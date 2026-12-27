@@ -1007,6 +1007,13 @@ def count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1 << 62 else None
 
 
+def metric_count(values):
+    """The sum of a metric's samples VALUES as a count (count()), else None: the sum of finite samples can still be
+    inf (two near 1e308: int() raised OverflowError), negative or beyond any count."""
+    total = sum(values)  # (math.fsum raises at an overflow; sum gives inf)
+    return count(int(total)) if math.isfinite(total) and total.is_integer() else None
+
+
 class Remembered:
     """FETCH(PATH), each path asked once (the listing and the status read share the answers), and after DEADLINE
     (time.monotonic()) nothing more is asked: what the status has then is shown."""
@@ -1131,8 +1138,8 @@ def status_raw(kind, fetch, fetch_text, models):
             by.append("llama.cpp /metrics")
             for name, key in (("llamacpp:requests_processing", "requests_running"),
                               ("llamacpp:requests_deferred", "requests_waiting")):
-                if name in metrics:
-                    usage[key] = int(sum(metrics[name]))
+                if name in metrics and metric_count(metrics[name]) is not None:
+                    usage[key] = metric_count(metrics[name])
     elif kind == "vllm":
         listing = optional(fetch, "/v1/models", {})
         raw = {m.get("id"): m for m in (listing.get("data") if isinstance(listing, dict) else None) or []
@@ -1146,8 +1153,8 @@ def status_raw(kind, fetch, fetch_text, models):
             by.append("vLLM /metrics")
             for name, key in (("vllm:num_requests_running", "requests_running"),
                               ("vllm:num_requests_waiting", "requests_waiting")):
-                if name in metrics:
-                    usage[key] = int(sum(metrics[name]))
+                if name in metrics and metric_count(metrics[name]) is not None:
+                    usage[key] = metric_count(metrics[name])
             # A fraction (1 is 100 %); with several engines the fullest one.
             cache = metrics.get("vllm:kv_cache_usage_perc") or metrics.get("vllm:gpu_cache_usage_perc")
             if cache:
@@ -1217,7 +1224,7 @@ def discover_status(kind, fetch, fetch_text, budget=STATUS_BUDGET):
     models = discover(kind, fetch)
     try:
         status = clean_status(status_raw(kind, fetch, fetch_text, models))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
         raise ValueError(f"unexpected answer from the {KINDS[kind]['label']}: {printable(exc)}") from None
     return models, dict(status, read_at=now_text())
 

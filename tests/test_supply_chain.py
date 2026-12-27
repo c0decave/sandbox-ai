@@ -981,3 +981,19 @@ def test_the_command_is_listed_documented_and_released():
         text = docs(name)
         assert heading in text and text.count("sandbox-ai supply-chain check [") >= 2, name
     assert "supply-chain" in (ROOT / "docs/releases/v0.2.71.md").read_text()
+
+
+def test_the_offline_lookup_reads_version_ranges_and_names_datadogs_entries(tmp_path):
+    """Review O6 (2026-12-25): the copy's format 2 has ranges (">=1.95.6 <1.95.8") and entries of Datadog's dataset;
+    the check reads both - a version outside the range is not on the list."""
+    (tmp_path / "npm.list").write_bytes(b"@solana/web3.js\tMAL-2024-1\t>=1.95.6 <1.95.8\n"
+                                        b"dd-only\tDATADOG\t*\nleft-pad\tMAL-2025-2\t1.3.1\n")
+    lookup = sc.default_lookup(tmp_path)
+    assert lookup("npm", "@solana/web3.js", "1.95.7") == ["MAL-2024-1"]
+    assert lookup("npm", "@solana/web3.js", "1.98.0") == [] and lookup("npm", "@solana/web3.js", "1.95.8") == []
+    assert lookup("npm", "@solana/web3.js", None) == []  # (no version: only what is malicious as a whole)
+    assert lookup("npm", "left-pad", "1.3.1") == ["MAL-2025-2"] and lookup("npm", "left-pad", "1.3.0") == []
+    assert lookup("npm", "dd-only", "0.0.1") == ["DATADOG"]
+    deps = [sc.Dep("npm", "dd-only", "0.0.1", "package-lock.json", 3)]
+    found = sc.dep_findings(sc.Scan(tmp_path) if hasattr(sc, "Scan") else None, deps, lookup)
+    assert "Datadog's malicious-software-packages-dataset" in found[0]["why"] and "osv.dev" not in found[0]["why"]

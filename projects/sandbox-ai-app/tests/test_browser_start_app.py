@@ -63,10 +63,13 @@ def test_the_button_offers_it_for_a_running_session_without_one(ui, sai, monkeyp
     page.update_buttons()
     button = page.run_named["browser"]
     assert button.isEnabled() and "start it now" in button.toolTip()
-    for other in (session(state="stopped"), session(live=False)):  # (stopped: Resume; older: nothing to offer)
-        monkeypatch.setattr(page, "current", lambda o=other: o)
-        page.update_buttons()
-        assert not page.run_named["browser"].isEnabled()
+    monkeypatch.setattr(page, "current", lambda: session(state="stopped"))  # (stopped: Resume)
+    page.update_buttons()
+    assert not page.run_named["browser"].isEnabled()
+    # an older sandbox-ai runs it, which adds none while it runs: Restart with it (audit r5 S12; it was greyed)
+    monkeypatch.setattr(page, "current", lambda: session(live=False))
+    page.update_buttons()
+    assert page.run_named["browser"].isEnabled() and "restart it with one" in page.run_named["browser"].toolTip()
 
 
 def test_a_predefined_browser_is_one_click_then_shown(ui, sai, monkeypatch):
@@ -237,6 +240,11 @@ def test_another_error_says_what_failed(ui, sai, monkeypatch):
     widgets.SHOWN.clear()
     page.open_browser()
     assert any("Its browser did not start: port 9222" in text for _title, text, _ in widgets.SHOWN), widgets.SHOWN
+    # (a warning: only those carry the box's own fixes - dead-end audit r2, A22)
+    with open(browser_start.__file__, encoding="utf-8") as handle:
+        source = handle.read()
+    box = source[source.index('tr("Its browser did not start: {why}"'):][:300]
+    assert "warning=True" in box and "unlock=lambda: self.run(*self.wanted, asked=True)" in box
 
 
 def test_on_another_host_through_the_remote_path(ui, sai, monkeypatch):

@@ -73,14 +73,17 @@ def test_copy_path_in_the_sandbox_is_not_offered_for_a_remote_file(served, monke
     menu.deleteLater()
 
 
-def test_owner_on_a_remote_system_says_at_once_that_it_is_not_done(served, monkeypatch):
-    """Owner… showed a dialog of this machine's user and groups for a remote file, and refused only after OK."""
+def test_owner_on_a_remote_system_never_offers_this_machines_user_and_groups(served, monkeypatch, wait):
+    """Owner… showed a dialog of this machine's user and groups for a remote file, and refused only after OK. It said
+    at once that it is not done there; since 0.2.87 (103dc5745, P5) it is done over SFTP, and the dialog is that
+    system's - its login's IDs, read first (test_files_remote_owner.py does the change itself)."""
     page, home, ws, host = served
     select(page.left, "docs")
-    opened = []
-    monkeypatch.setattr(files_page.OwnerDialog, "exec", lambda self: opened.append(self) or 0)
-    assert not page.chown_dialog(page.left)
-    assert not opened and "remote" in page.message.text(), page.message.text()
+    asked = []
+    monkeypatch.setattr(page, "ask_owner", lambda chosen, remote=None: asked.append(remote) or False)
+    assert page.chown_dialog(page.left)
+    assert wait(lambda: asked, 10)
+    assert asked == [(os.getuid(), os.getgid())], "the remote system's login, never None (this machine's dialog)"
 
 
 def test_a_remote_folder_in_the_recent_menu_has_no_double_slash(served, wait):

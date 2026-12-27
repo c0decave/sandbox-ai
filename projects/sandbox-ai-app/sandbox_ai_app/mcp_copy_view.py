@@ -156,10 +156,17 @@ class McpCopyDialog(QDialog):
             for other in [LOCAL, *sai.remote_hosts()]:
                 if other != host:
                     self.target_choice.addItem(label(other), other)
+            row = QHBoxLayout()
+            row.addWidget(self.target_choice, 1)
             if not self.target_choice.count():
-                self.target_choice.addItem(tr("No other host: add one on the Hosts page."), None)
+                # (no other host: the Hosts page's Add host… from here, then it is the one chosen - audit r3 A9:
+                # "No other host: add one on the Hosts page.")
+                self.target_choice.addItem(tr("No other host"), None)
                 self.target_choice.setEnabled(False)
-            form.addRow(tr("To host"), self.target_choice)
+                self.add_host_button = QPushButton(tr("Add a host…"))
+                self.add_host_button.clicked.connect(lambda _=False: self.add_host())
+                row.addWidget(self.add_host_button)
+            form.addRow(tr("To host"), row)
         else:
             here = target == LOCAL
             self.setWindowTitle((tr("MCP server from another host for {start} on this machine", start=printable(start))
@@ -255,6 +262,19 @@ class McpCopyDialog(QDialog):
             return self.target_choice.currentData()
         return self.fixed_target
 
+    def add_host(self):
+        """Add host… (the Hosts page's own) from the dialog; the host added is the one the copy goes to."""
+        from . import hosts_page
+
+        def added(name, _said):
+            if not widgets._alive(self):
+                return
+            self.target_choice.clear()
+            self.target_choice.addItem(printable(name), name)
+            self.target_choice.setEnabled(True)
+            self.add_host_button.hide()
+        return hosts_page.add_host_from(self, self.sai, added, source=self.add_host_button)
+
     def sources_read(self, rows, error):
         """The other hosts' servers in the choice; the hosts that did not answer said below it."""
         self.source.blockSignals(True)
@@ -339,7 +359,7 @@ class McpCopyDialog(QDialog):
         try:
             backend.mcp_copy_args(source, target, [name], dry_run=True, **choices)
         except ValueError as exc:
-            self.plan.setPlainText(printable_text(exc))
+            widgets.refused_in(self.plan, printable_text(exc))
             return
         key = self.key()
         self.serial += 1
@@ -359,7 +379,7 @@ class McpCopyDialog(QDialog):
             return
         accepting, self.accepting = self.accepting, False
         if error is not None:
-            self.plan.setPlainText(tr("Not checked: {reason}", reason=printable_text(error)[:1500]))
+            widgets.refused_in(self.plan, tr("Not checked: {reason}", reason=printable_text(error)[:1500]))
             self.unlock_button.show_for(error)
             self.checked_with = self.blocked_with = None
             self.update_state()

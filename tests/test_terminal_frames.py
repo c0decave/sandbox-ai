@@ -161,6 +161,70 @@ def test_tmux_takes_the_options_and_a_tmux_conf_cannot_undo_them(tmp_path):
         subprocess.run(base + ["kill-server"], capture_output=True, timeout=20)
 
 
+
+def attached_tmux(tmp_path, seconds=1.0):
+    """A real tmux server with the runtime's options and a client attached on a pseudo-terminal: (tmux argv prefix,
+    read(seconds) -> what the client's terminal got since the last read, end())."""
+    import os
+    import pty
+    import select
+    import time
+    socket_path = tmp_path / "s"
+    base = ["tmux", "-S", str(socket_path), "-f", "/dev/null"]
+    pid, fd = pty.fork()
+    if pid == 0:  # (the client: what the app's terminal tab is)
+        os.environ["TERM"] = "xterm-256color"
+        os.execvp("tmux", [*base, "-u", *rt.TMUX_OPTIONS, "new-session", "-x", "80", "-y", "24", "sh"])
+
+    def read(wait=0.8):
+        got, end = b"", time.time() + wait
+        while time.time() < end:
+            if select.select([fd], [], [], 0.05)[0]:
+                try:
+                    got += os.read(fd, 65536)
+                except OSError:
+                    break
+        return got
+
+    def end():
+        subprocess.run(base + ["kill-server"], capture_output=True, timeout=20)
+        os.close(fd)
+        os.waitpid(pid, 0)
+    for _ in range(100):  # (until the client is attached: a copy before that reaches no terminal)
+        read(0.1)
+        listed = subprocess.run(base + ["list-clients"], capture_output=True, text=True, timeout=20).stdout
+        if listed.strip():
+            break
+    read(seconds)
+    return base, read, end
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+def test_a_copy_in_tmux_reaches_the_apps_terminal_as_osc52_once(tmp_path):
+    """The user (2026-12-27): selecting in Claude Code's tab no longer offered "Copy to the clipboard" and nothing could
+    be copied - Claude Code's fullscreen mode puts a selection into tmux's paste buffer, which tmux kept to itself. Now
+    a buffer an agent loads or sets, and an agent's own OSC 52, each reach the attached terminal as one OSC 52 (the
+    app's bar asks then); nothing loops."""
+    base, read, end = attached_tmux(tmp_path)
+    try:
+        def osc52(data=None):
+            data = data if data is not None else b"".join(read(0.3) for _ in range(3))
+            for _ in range(15):  # (up to 5 s more on a busy machine, until one has come)
+                if b"\x1b]52;" in data:
+                    break
+                data += read(0.3)
+            return re.findall(rb"\x1b\]52;[cpqs0-7]*;([A-Za-z0-9+/=]*)(?:\x07|\x1b\\\\)", data)
+        subprocess.run(base + ["load-buffer", "-"], input=b"claude's selection", check=True, timeout=20)
+        assert [base64.b64decode(x) for x in osc52()] == [b"claude's selection"]
+        subprocess.run(base + ["set-buffer", "a set one"], check=True, timeout=20)
+        assert [base64.b64decode(x) for x in osc52()] == [b"a set one"]
+        subprocess.run(base + ["send-keys", "printf '\\033]52;c;%s\\a' " + base64.b64encode(b"own osc").decode(),
+                               "Enter"], check=True, timeout=20)
+        assert base64.b64encode(b"own osc") in b"".join(osc52())
+    finally:
+        end()
+
+
 # -- where a burst may end --
 
 

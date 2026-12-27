@@ -648,7 +648,10 @@ def test_unencrypted_on_a_host_without_plain_says_update_the_host_not_the_usage(
     monkeypatch.setattr(sai, "version", lambda: "0.2.76")
     asked_then("plain")
     status, out, err = sai.set_secret("LLM_KEY", VALUE, host="ct1")
-    assert status != 0 and "ct1" in err and "update" in err.lower() and "unrecognized" not in err, err
+    # (0.2.87: the words name no update to copy any more - the warning that shows them has "Update sandbox-ai on ct1"
+    # beside OK: backend.too_old_said is what update_offer.box_button asks)
+    assert status != 0 and "ct1" in err and "newer version" in err and "unrecognized" not in err, err
+    assert backend.too_old_said(err) == ("ct1", True), "its update is offered where the words are shown"
     assert VALUE not in err
 
 
@@ -720,7 +723,10 @@ def test_a_host_without_password_stdin_is_told_to_update_the_host(sai, cli, monk
     seen = {}
     unlocking([PASSWORD], seen)
     status, out, err = sai.set_secret("LLM_KEY", VALUE, host="ct1")
-    assert status != 0 and "ct1" in err and "update" in err.lower() and "unrecognized" not in err, err
+    # (0.2.87: the words name no update to copy any more - the warning that shows them has "Update sandbox-ai on ct1"
+    # beside OK: backend.too_old_said is what update_offer.box_button asks)
+    assert status != 0 and "ct1" in err and "newer version" in err and "unrecognized" not in err, err
+    assert backend.too_old_said(err) == ("ct1", True), "its update is offered where the words are shown"
     assert cli.kept == {} and PASSWORD not in err
 
 
@@ -860,3 +866,27 @@ def test_a_locked_store_cancelled_adds_no_git_login(git_box, sai, cli, monkeypat
     assert "locked" in git_box.message.text() or "Not added" in git_box.message.text()
     for dialog in dialogs:
         dialog.deleteLater()
+
+
+def test_the_question_never_shrinks_the_dialog_it_is_asked_in(sai, cli, qapp):
+    """Class review R5-12: the strip went into the open dialog with adjustSize(), twice (asked, answered): a dialog
+    the human had widened snapped back to its size hint."""
+    dialog = QDialog()
+    layout = QtWidgets.QVBoxLayout(dialog)
+    layout.addWidget(QtWidgets.QLineEdit("typed stays"))
+    layout.addWidget(QtWidgets.QPushButton("OK"))
+    dialog.open()
+    dialog.resize(1100, 700)  # the human's size
+    QApplication.processEvents()
+    sizes = []
+    asked_then("password", {})
+    worker = threading.Thread(target=lambda: sai.set_secret("LLM_KEY", VALUE))
+    worker.start()
+    while worker.is_alive():
+        QApplication.processEvents()
+        sizes.append((dialog.width(), dialog.height()))
+        worker.join(0.005)
+    QApplication.processEvents()
+    sizes.append((dialog.width(), dialog.height()))
+    assert all(width >= 1100 and height >= 700 for width, height in sizes), sorted(set(sizes))[:5]
+    dialog.close()

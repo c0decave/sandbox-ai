@@ -257,6 +257,6 @@ Bubblewrap does not exist on macOS.
     sandbox-ai toolchain list [--run [RUN]] [--json] the store; which running sandboxes use what (--run: one's)
     sandbox-ai toolchain show NAME[@VERSION]         its manifest: commands, variables, hosts, needs, sources
     sandbox-ai toolchain remove NAME[@VERSION]       out of the store
-    sandbox-ai toolchain attach [RUN] NAME[@VERSION] [--offline]     into a running sandbox
+    sandbox-ai toolchain attach [RUN] NAME[@VERSION] [--offline] [--yes]  into a running sandbox
     sandbox-ai toolchain detach [RUN] NAME [--force]                 out of it again
     sandbox-ai claude --toolchain go --toolchain jdk@21.0.9          at a start; .sandbox-ai.json: "options": ["--toolchain", "go"]

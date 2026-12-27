@@ -126,7 +126,7 @@ def last_commands(found, record, facts, run, entry, data):
     try:  # (the agent's HOME is its own: whatever is in it, `why` still answers)
         found_commands = cause.agent_commands(home, since=since if isinstance(since, (int, float)) else None,
                                               width=4000)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - a HOME it cannot read: why answers without the commands
         return []
     hide = getattr(getattr(s.launcher(), "RUNTIME", None), "redact_log_line", lambda text: text)
     return [{"at": item["at"], "command": hide(item["command"])[:300]} for item in found_commands]
@@ -227,13 +227,21 @@ def main(argv, out=print):
     printable = s.launcher_printable  # (sessions.printable: the launcher's, without loading it)
     found = s.entries(True)
     if args.name:
-        entry = s.find(args.name, found)
+        try:
+            entry = s.find(args.name, found)
+        except ValueError as exc:  # (not there: deleted, renamed, a typo - one line, class review R2C-5)
+            print(f"sandbox-ai why: {printable(str(exc))}", file=sys.stderr)
+            return 1
         result = answer(entry)
         if args.json:
             out(json.dumps(result, indent=2))
             return 0
         if result["ended_by"] is None:
             out(f"{printable(result['name'])}: {printable(result['evidence'])}")
+            if entry.get("state") == "orphaned" and module("fixes").choice_asked(
+                    f"stop {printable(result['name'])} now (save your work in it first)"):
+                # (the stop it names, asked with No first and done here - dead-end r9)
+                return module("fixes").run_one(["sandbox-ai", "stop", str(entry["name"])], True)[0]
             return 0
         paint = starts().module("textout")
         colour = paint.colour_enabled(sys.stdout)  # (the real errors red; warnings yellow: the user's rule)

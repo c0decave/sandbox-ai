@@ -298,6 +298,9 @@ def test_board_from_a_preset_to_apply_and_start(window, env, monkeypatch, wait, 
     assert w.set_project(project)
     assert page.directory == str(project) and not page.dirty()
     choose_in_gallery(monkeypatch, preset_id, typed)
+    # (Create starts the board by itself once it is checked and prepared - test_prepare_then_start; here Apply and
+    # Start are pressed by hand, each looked at on its own)
+    monkeypatch.setattr(page, "checked_preset_start", lambda: None)
     board = page.open_gallery()
     assert board is page.board
     # What the preset needs on the host (its MCP servers, an identity) and their catalogs are read in the background,
@@ -587,7 +590,9 @@ def test_session_lifecycle_and_tab_states(qapp, env, monkeypatch, wait, agent, e
         done("session", "pause")
         refresh("paused")
         assert tab("session:work")[0]["state"] == "paused"
-        assert [a for a, b in buttons.items() if b.isEnabled()] == ["resume"]
+        # (Attach, Attach in the app and Shell resume it first, then act - audit r4 P2 -: no action of their own now)
+        assert [a for a, b in buttons.items() if b.isEnabled() and widgets.fix_of(b) is None] == ["resume"]
+        assert [a for a, b in buttons.items() if widgets.fix_of(b) is not None] == ["attach", "attach-app", "shell"]
         assert actions()["resume"] and not actions()["pause"] and not actions()["attach-app"] and actions()["stop"]
         assert not actions()["shell"]
         page.session("resume")
@@ -619,7 +624,7 @@ def test_session_lifecycle_and_tab_states(qapp, env, monkeypatch, wait, agent, e
         refresh("stopped")
         assert tab("session:work")[0]["state"] == "stopped"
         assert actions()["resume"] and not actions()["stop"]
-        assert [a for a, b in buttons.items() if b.isEnabled()] == ["resume", "delete"]
+        assert [a for a, b in buttons.items() if b.isEnabled() and widgets.fix_of(b) is None] == ["resume", "delete"]
         page.session("delete")
         done("session", "delete")
         del registry["session"]
@@ -712,7 +717,9 @@ def test_an_approval_of_each_kind_and_scope(window, env, monkeypatch, wait, kind
     assert wait(lambda: page.answering is None, 10)
     sent = {"allow": ("allow", scope), "deny": ("deny", "run"),  # Deny is for the run (Deny once: once)
             "block": ("deny", "always")}[decision]
-    assert w.commands.argv("approvals") == [["approvals", sent[0], ident, "--scope", sent[1]]], "answered once"
+    # (an open row: --open-only, never changing an answer given meanwhile elsewhere - 89c4fb7d5)
+    assert w.commands.argv("approvals") == [["approvals", sent[0], ident, "--scope", sent[1], "--open-only"]], \
+        "answered once"
     # (a name allowed says what it opened: HTTPS of its addresses - answered_note's KIND)
     assert page.message.text() == pages.answered_note(*sent, kind), \
         "what was done, in a few words (not the question again)"
@@ -971,6 +978,8 @@ def test_every_setting_round_trips_through_a_restart(qapp, env, monkeypatch, age
     monkeypatch.setattr(theme, "apply", lambda mode, app=None: applied.append(mode) or mode)
     values = changed_settings(env)
     (env / "checkout").mkdir()
+    for name in ("agent_sandbox.py", "main.py"):  # (a folder that holds a sandbox-ai: the dialog saves no other)
+        (env / "checkout" / name).write_text("")
     assert set(values) == set(backend.SETTINGS), "a new setting: give it a value here"
     assert all(values[key] != default for key, default in backend.SETTINGS.items())
     values["default_agent"] = agent if agent != "claude" else "opencode"

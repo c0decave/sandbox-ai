@@ -26,7 +26,7 @@ class FakePodman:
     """`podman pod ps --format json`, `pod stop`, `pod rm` over a dict of pods; every command is kept."""
 
     def __init__(self):
-        self.pods, self.calls, self.answer = {}, [], True
+        self.pods, self.calls, self.answer, self.full, self.depends = {}, [], True, False, set()
 
     def add(self, name, status="Running", live=1, labels=None, infra=True):
         self.pods[name] = {"status": status, "live": live, "labels": labels or {}, "infra": infra}
@@ -45,7 +45,19 @@ class FakePodman:
                        + [{"Id": f"{name}-{i}", "Status": "running"} for i in range(pod["live"])]}
                       for name, pod in self.pods.items()]
             return SimpleNamespace(returncode=0, stdout=json.dumps(listed), stderr="")
+        if args[:1] == ["rm"] and "--depend" in args:  # a container and all that depend on it
+            self.depends.discard(args[-1])
+            return SimpleNamespace(returncode=0, stdout=args[-1], stderr="")
         pod = args[-1]
+        if args[:2] == ["pod", "rm"] and self.depends:  # (the user's host: a container outside it uses one of it)
+            held = sorted(self.depends)[0]
+            return SimpleNamespace(returncode=125, stdout="", stderr=(
+                f"Error: error removing container {held} from pod 27985c72: a container that depends on container "
+                f"{held} still exists: dependency exists"))
+        if self.full and args[:2] in (["pod", "stop"], ["pod", "rm"]):  # (the user's host: its disk full)
+            return SimpleNamespace(returncode=125, stdout="", stderr=(
+                f"Error: error removing container 6e3c from pod {pod}: saving container 6e3c state before stopping: "
+                "writing container 6e3c state: database or disk is full"))
         if pod not in self.pods:
             return SimpleNamespace(returncode=1, stdout="", stderr=f"Error: no such pod {pod}")
         if args[:2] == ["pod", "stop"]:
@@ -572,3 +584,130 @@ def test_the_runs_that_cannot_be_judged_are_told_to_a_caller_that_asks(podman, m
     unjudged.clear()
     net.running({}, unjudged)
     assert unjudged == {}  # damaged for hours: nobody writes it any more
+
+
+# --- a full disk: Podman cannot write its state, so nothing can be stopped ----------------------------------------
+
+
+FULL = "writing container 6e3c state: database or disk is full"
+
+
+@pytest.mark.parametrize("said, full", [(FULL, True), ("open /x: no space left on device", True),
+                                        ("Error: no such pod agent-x", False), ("", False)])
+def test_a_full_disk_is_told_by_what_podman_said(said, full):
+    assert live.disk_full(said) is full
+
+
+def test_stop_of_an_orphaned_session_on_a_full_disk_says_so_first_and_offers_the_fix(podman):
+    """The user's case (2026-12-27): the disk of the host was full, Podman could not write its state, the orphaned
+    session could not be stopped - and the error said "try: podman pod stop ... && podman pod rm", which fails the
+    same way (a dead end). Now: the full disk first, then the fix block the app and the web UI run (said_fix: gc
+    frees what sandbox-ai can, then the stop runs again) - no podman copy hint."""
+    make_session("claude-axross-mcp")
+    podman.add("agent-claude-3123c2f0", live=1, labels=session_label("claude-axross-mcp"))
+    podman.full = True
+    with pytest.raises(ValueError) as caught:
+        sessions.stop("claude-axross-mcp")
+    text = str(caught.value)
+    assert text.index("the disk is full") < text.index("database or disk is full")
+    assert "What fixes it (copy these lines), then run it again:\n  sandbox-ai gc" in text
+    assert "podman pod rm" not in text and "try:" not in text
+    assert sessions.status("claude-axross-mcp", sessions.load("claude-axross-mcp")) == "orphaned"
+
+
+def test_stop_of_an_orphaned_run_and_of_a_stray_pod_on_a_full_disk_say_so_too(podman):
+    register("codex-12345678", agent="codex", name="quiet-run")
+    podman.add("agent-codex-12345678", live=1)
+    podman.add("agent-claude-feedf00d", live=1)
+    podman.full = True
+    for name in ("quiet-run", "claude-feedf00d"):
+        with pytest.raises(ValueError) as caught:
+            st.act("stop", name, out=lambda line: None, wait=5)
+        text = str(caught.value)
+        assert "the disk is full" in text and "\n  sandbox-ai gc" in text and "podman pod" not in text, text
+
+
+def test_a_stop_that_fails_for_another_reason_keeps_its_words():
+    text = live.stop_refused("web", "agent-claude-1", "Error: cannot connect to Podman")
+    assert "the disk is full" not in text and "could not be stopped (Error: cannot connect to Podman)" in text
+
+
+def test_stop_of_an_orphaned_session_removes_what_depends_on_its_pod_first(podman, capsys):
+    """The user's case, the disk free again (2026-12-27): `podman pod rm --force` failed with "a container that
+    depends on container e1ca... still exists: dependency exists" at every try, so the orphaned session could neither
+    be stopped nor started again. The stop removes that container with what depends on it (podman rm --force
+    --depend), then the pod."""
+    held = "e1ca0fafa7dee915a62c6a9d9a0a4dc8bef0af75630b28cd47aa61844ffc58af"
+    make_session("claude-axross-mcp")
+    podman.add("agent-claude-3123c2f0", live=1, labels=session_label("claude-axross-mcp"))
+    podman.depends.add(held)
+    assert sessions.stop("claude-axross-mcp") == 0
+    assert ["rm", "--force", "--depend", held] in podman.calls
+    assert "agent-claude-3123c2f0" not in podman.pods
+    assert sessions.status("claude-axross-mcp", sessions.load("claude-axross-mcp")) == "stopped"
+
+
+def test_the_end_of_a_run_removes_what_holds_its_pod_then_the_pod(tmp_path, monkeypatch, capsys):
+    """The user's run (2026-12-27) was left orphaned: "a container that depends on container e1ca... still exists:
+    dependency exists" at its end. The launcher removes that container with what depends on it, then the pod - and
+    nothing is left running without its supervisor."""
+    a = launcher.parse_args(["codex", "--offline"])
+    held = "e1ca0fafa7dee915a62c6a9d9a0a4dc8bef0af75630b28cd47aa61844ffc58af"
+    calls, state = [], {"held": True}
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1:2] == ["rm"] and "--depend" in cmd:
+            state["held"] = False
+        elif cmd[1:3] == ["pod", "rm"] and state["held"]:
+            return SimpleNamespace(returncode=125, stdout="", stderr=(
+                f"Error: error removing container {held} from pod 27985c72: a container that depends on container "
+                f"{held} still exists: dependency exists\n"))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda cmd: None)
+    monkeypatch.setattr(launcher, "wait_child", lambda child, heard=None: 0)
+    outlived = []
+    monkeypatch.setattr(launcher, "sandbox_outlived", lambda *args: outlived.append(args))
+    assert launcher.run_pod(a, tmp_path, tmp_path) == 0
+    assert [cmd[1:] for cmd in calls if cmd[1:2] == ["rm"]] == [["rm", "--force", "--depend", held]]
+    assert [cmd[3:-1] for cmd in calls if cmd[1:3] == ["pod", "rm"]] == [["--force", "--time", "0"], ["--force"],
+                                                                         ["--force"]]
+    assert outlived == [] and "could not remove the pod" not in capsys.readouterr().err
+
+
+def test_stop_of_an_orphaned_session_removes_each_container_that_holds_its_pod(podman, capsys):
+    """Two containers of the pod held by containers outside it (Podman names one per `pod rm`): each goes with what
+    depends on it, then the pod - not one, then the same refusal again (weekly review 2026-12-27 R4)."""
+    held = ["e1ca0fafa7dee915a62c6a9d9a0a4dc8bef0af75630b28cd47aa61844ffc58af",
+            "f2db1fafa7dee915a62c6a9d9a0a4dc8bef0af75630b28cd47aa61844ffc58b0"]
+    make_session("claude-two-held", run="claude-4234d3f1")
+    podman.add("agent-claude-4234d3f1", live=1, labels=session_label("claude-two-held"))
+    podman.depends.update(held)
+    assert sessions.stop("claude-two-held") == 0
+    assert all(["rm", "--force", "--depend", one] in podman.calls for one in held), podman.calls
+    assert "agent-claude-4234d3f1" not in podman.pods
+
+
+def test_the_end_of_a_run_removes_each_container_that_holds_its_pod(tmp_path, monkeypatch, capsys):
+    a = launcher.parse_args(["codex", "--offline"])
+    held = ["e1ca0fafa7dee915a62c6a9d9a0a4dc8bef0af75630b28cd47aa61844ffc58af",
+            "f2db1fafa7dee915a62c6a9d9a0a4dc8bef0af75630b28cd47aa61844ffc58b0"]
+    calls, state = [], {"held": list(held)}
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1:2] == ["rm"] and "--depend" in cmd:
+            state["held"].remove(cmd[-1])
+        elif cmd[1:3] == ["pod", "rm"] and state["held"]:
+            return SimpleNamespace(returncode=125, stdout="", stderr=(
+                f"Error: error removing container {state['held'][0]} from pod 27985c72: a container that depends on "
+                f"container {state['held'][0]} still exists: dependency exists\n"))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda cmd: None)
+    monkeypatch.setattr(launcher, "wait_child", lambda child, heard=None: 0)
+    monkeypatch.setattr(launcher, "sandbox_outlived", lambda *args: None)
+    assert launcher.run_pod(a, tmp_path, tmp_path) == 0
+    assert [cmd[-1] for cmd in calls if cmd[1:2] == ["rm"]] == held
+    assert state["held"] == [] and "could not remove the pod" not in capsys.readouterr().err

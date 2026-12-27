@@ -1131,7 +1131,8 @@ app_desktop_entry() {
   mkdir -p "$(dirname -- "$file")"
   printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=sandbox-ai" "GenericName=AI agent sandboxes" \
     "Comment=Start, watch and answer AI agents in sandboxes" "Exec=${bin_dirs[0]}/$APP_COMMAND" \
-    "Icon=utilities-terminal" "Terminal=false" "Categories=Development;Security;" > "$file"
+    "Icon=$data_dir/current/projects/sandbox-ai-app/sandbox_ai_app/icons/app.svg" "Terminal=false" \
+    "Categories=Development;Security;" > "$file"  # (the app's own icon, logo 5: current follows every update)
 }
 
 path_hint() {

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QPushBut
 from . import applog, widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
+from .ui_hooks import short_notice
 
 LOCAL = "local"
 KIND_TITLES = {"host": N_("Hosts"), "wildcard": N_("Host wildcards"), "address": N_("Addresses"),
@@ -179,9 +180,9 @@ def said(parent):
         (host, name), result = SAID.pop(0)
         what = ", ".join(printable(ident.partition(":")[2]) for ident in result["saved"][:12]) + (
             " …" if len(result["saved"]) > 12 else "")
-        text = tr("{name}: saved into {path}: {what}. To take it back: edit the file, then trust it again "
-                  "(`sandbox-ai wizard trust`).", name=printable(name), what=what,
-                  path=printable(result.get("project") or ""))
+        # (audit r4 P18: it named the wizard's trust command to type; the Board does both)
+        text = tr("{name}: saved into {path}: {what}. To take it back: take it off the Board and press Apply there.",
+                  name=printable(name), what=what, path=printable(result.get("project") or ""))
         short_notice(parent, tr("Saved for later starts"), text if host == LOCAL else
                      tr("On {host}: {text}", host=printable(host), text=text))
 
@@ -341,7 +342,9 @@ def again_words(answer, key):
     ids, every = answer[key]
     if not ids:
         return ["--no-again", *kept]
-    return [*(["--again"] if every else [f"--again-only={ident}" for ident in ids]), *kept]
+    # Exactly the ids the dialog showed and ticked, never a bare --again (all ticked too): what an end of the run
+    # added after the list was read is not released unseen (review 2026-12-21 r5 M1).
+    return [*(f"--again-only={ident}" for ident in ids), *kept]
 
 
 # --- what you kept 'always' that its start does not read (sandbox-ai keep NAME --kept-always) --------------------
@@ -426,8 +429,8 @@ def ask_kept(parent, found, run=None, restart=False):
     scroll.setWidgetResizable(True)
     scroll.setWidget(holder)
     layout.addWidget(scroll, 1)
-    layout.addWidget(widgets.plain_label(tr("Taken in, they hold for this start only; the project file is not changed. "
-                                            "sandbox-ai net show lists what was kept."), role="secondary"))
+    layout.addWidget(widgets.explanation(tr("Taken in, they hold for this start only; the project file is not "
+                                            "changed.")))
     chosen = {"value": None}
     buttons = QHBoxLayout()
     yes = QPushButton(tr("Take them in"))
@@ -465,7 +468,17 @@ def kept_after(page, sai, host, name, words, then, restart=True, source=None, ru
     with_kept(page, sai, [(host, name)], asked, source=source, runner=runner)
 
 
-def again_before(page, sai, host, name, then, restart=True, source=None, runner=None, kept=False):
+def older_said(page, host, version):
+    """A short notice: the sandbox-ai on HOST (VERSION) is older than the answers of this restart's questions."""
+    from . import backend
+    # (noted as too old: the notice is then the warning with "Update sandbox-ai on HOST" - no pointer to the page
+    # Hosts in a toast that goes by itself, audit r3 A9)
+    short_notice(page, tr("{host} is older", host=printable(host)),
+                 backend.too_old(tr("sandbox-ai {version} there does not take the answers of this restart: it ran "
+                                    "without them.", version=printable(version)), host))
+
+
+def again_before(page, sai, host, name, then, restart=True, source=None, runner=None, kept=False, command=None):
     """The question of a restart or resume that runs without a terminal (a command in the background: no terminal to
     ask on, so sandbox-ai releases nothing again unasked - the user 2026-12-01: new approvals were lost at a restart):
     what the run of the session NAME on HOST released for the run (`keep NAME --last-run`: of a running session
@@ -473,8 +486,48 @@ def again_before(page, sai, host, name, then, restart=True, source=None, runner=
     question with it (ask_again). THEN(words) on the GUI thread with the words the command takes (again_words); []
     when there is nothing to ask about (an older host, again_at_resume yes or off, nothing released). Cancel: THEN is
     not called. RESTART: the question's buttons say Restart (False: Resume). The confirmation of the restart itself is
-    the caller's, asked before. KEPT (a command that is `resume`): then the question about what you kept 'always' that
-    its start does not read (kept_after), its answer --take-kept or --no-take-kept among the words."""
+    the caller's, asked before. KEPT (every restart: resume, mode, mcp attach|start, agents add|swap): then the
+    question about what you kept 'always' that its start does not read (kept_after), its answer --take-kept or
+    --no-take-kept among the words. COMMAND (mode, mcp, agents): only what the sandbox-ai on HOST
+    takes with it is asked (sai.restart_answers, bug class B2) - agents add|swap, run in a terminal tab, ask nothing
+    there unless it takes both (that sandbox-ai asks on its terminal itself); a host known to be older is said."""
+    if command is not None and hasattr(sai, "restart_answers"):
+        known, version = sai.restart_answers(host, command)
+        wanted = {"again", "kept"} if kept else {"again"}
+        if version is not None and not wanted <= known and hasattr(sai, "restart_answers_checked"):
+            # Its kept status says older - it may be days old (the host updated itself since): asked again in the
+            # background first (sai.restart_answers_checked; class review R2B-2), then the same steps.
+            def checked(found, error):
+                taken = found if error is None and isinstance(found, tuple) and len(found) == 2 else (known, version)
+                answers_for(page, sai, host, name, then, taken, wanted, restart, source, runner, kept, command)
+            (runner or widgets.background)(sai.restart_answers_checked, host, command, owner=page, source=source,
+                                           timeout=60, what=f"the sandbox-ai version on {host}", done=checked)
+            return
+        answers_for(page, sai, host, name, then, (known, version), wanted, restart, source, runner, kept, command)
+        return
+    ask_released(page, sai, host, name, then, restart, source, runner, kept)
+
+
+def answers_for(page, sai, host, name, then, taken, wanted, restart, source, runner, kept, command):
+    """again_before's steps once it is known which answers the sandbox-ai on HOST takes (TAKEN: restart_answers')."""
+    known, version = taken
+    if version is not None and not wanted <= known:
+        older_said(page, host, version)
+    if command == "agents" and (known is None or not wanted <= known):
+        then([])
+        return
+    if known is not None and "again" not in known:
+        if kept and "kept" in known:
+            kept_after(page, sai, host, name, [], then, restart=restart, source=source, runner=runner)
+        else:
+            then([])
+        return
+    ask_released(page, sai, host, name, then, restart, source, runner, kept and known is not None and "kept" in known)
+
+
+def ask_released(page, sai, host, name, then, restart, source, runner, kept):
+    """again_before's question about what the run released (and then about what you kept, with KEPT)."""
+
     def finish(words):
         if kept:
             kept_after(page, sai, host, name, words, then, restart=restart, source=source, runner=runner)

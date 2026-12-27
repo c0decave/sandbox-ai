@@ -40,6 +40,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 
+from .files import error_words
 from .i18n import N_, tr
 
 NAME = re.compile(r"sandbox-ai-app-(\d{2})-([a-z]+)-([a-z]{2})\.(mp4|vtt)")  # also scripts/make_dist.py VIDEO_NAME
@@ -548,7 +549,7 @@ def install_release(target, version, keys, repository=None, fetcher=fetch, progr
     try:
         verdict, detail = module.verify(sums, signature, trusted)
     except (RuntimeError, OSError) as exc:  # no ssh-keygen
-        raise VideoError(tr("The signature cannot be checked: {why}", why=exc)) from None
+        raise VideoError(tr("The signature cannot be checked: {why}", why=error_words(exc))) from None
     if verdict != "good":
         raise VideoError(tr("The release's signature is not good ({why}): nothing is downloaded.", why=detail))
     wanted = checksums(sums.decode("utf-8", errors="replace")).get(ARCHIVE)

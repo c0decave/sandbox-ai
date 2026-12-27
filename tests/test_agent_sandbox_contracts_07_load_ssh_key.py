@@ -971,7 +971,7 @@ def test_mcp_relay_config(scenario, tmp_path, monkeypatch):
         other = s.mcp_relay_config(a, "other")
         assert {k: v for k, v in other.items() if k != "tools_pin"} == {
             "server": "other", "rules": [], "server_requests": "ask", "request_rules": [], "remembered_requests": [],
-            "redact_activity": False}
+            "redact_activity": False, "call_timeout": 655}  # (an unanswered call ends at the relay: G-15)
     else:  # a tool source of the server travels, a host source does not
         assert [e["id"] for e in s.mcp_relay_config(a, "web")["rules"][0]["untrusted"]] == ["web"]
 

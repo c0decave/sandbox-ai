@@ -144,6 +144,12 @@ def restore_home(name, paths=(), yes=False, as_json=False, out=print, ask=None):
             raise ValueError(f"{printable(shown)} keeps no HOME of its own (" + (
                 "its HOME is your own folder" if own_home(data) else "--no-keep") + "): there is nothing to restore")
         state = status(name, data)
+        if state != "stopped" and not as_json and launcher().FIXES.choice_asked(
+                f"{printable(shown)} is {state}: stop it now, then restore its HOME"):
+            # (asked on a terminal, No first: its agent ends - dead-end round 9, slice 2)
+            stop_locked(name, 30)
+            data = load(name)
+            state = status(name, data)
         if state != "stopped":
             raise ValueError(f"{printable(shown)} is {state}: its agent could write the files again meanwhile; stop it "
                              f"first (sandbox-ai stop {printable(shown)})")
@@ -220,8 +226,13 @@ def check_keep_policy(shown):
                          f"sandbox-ai delete {shown} --yes")
 
 
-def stop(name, timeout=30, by=None):
-    """Stop the session NAME; BY: what stopped it and why, said at its end (record_stop; default: sandbox-ai stop)."""
+def stop(name, timeout=30, by=None, canary=False):
+    """Stop the session NAME; BY: what stopped it and why, said at its end (record_stop; default: sandbox-ai stop).
+    With BY it is the stop of a restart (resume --restart, mcp attach --restart, agents swap), after which it runs
+    on: one a canary paused is the human's answer alone (canary_gate; CANARY: given already). The human's own stop
+    (no BY) ends it, which is always allowed."""
+    if by is not None:
+        canary_gate(name, "stop it and start it again", answered=canary)
     with session_lock(name):
         return stop_locked(name, timeout, by)
 
@@ -266,7 +277,7 @@ def stop_locked(name, timeout, by=None):
     if state == "orphaned":
         return stop_orphaned(name, data, timeout)
     if state == "paused":
-        thaw(name, data)
+        thaw(name, data, ending=True)  # (frozen processes cannot end)
     activity_event(name, "stop")
     starts().record(display(name, data), "stop", name, current_run(name, data))
     # The supervisor forwards SIGTERM and runs the normal cleanup, including
@@ -285,9 +296,11 @@ def stop_locked(name, timeout, by=None):
                                "removed here")
         with contextlib.suppress(ProcessLookupError):
             os.kill(data["pid"], signal.SIGKILL)
+        print(f"agent-sandbox: session {shown}: its supervisor did not end within {timeout} s: killed; its end "
+              "(login write-back, memory, summaries) did not run", file=sys.stderr)
         time.sleep(0.5)
         try:
-            clear_stale_pod(name, data)  # only this session's own, labelled pod
+            clear_stale_pod(name, data, earlier=False)  # only this session's own, labelled pod
         except (ValueError, subprocess.CalledProcessError) as exc:
             LOG.warning("session", f"{shown}: its pod could not be removed", exc)
             print(f"agent-sandbox: {exc}", file=sys.stderr)
@@ -321,13 +334,16 @@ def stop_orphaned(name, data, timeout=30):
           file=sys.stderr)
     stopped, said = liveness().stop_pod(pod, url, timeout)
     if not stopped:
-        raise ValueError(f"{shown}: its pod {pod} could not be stopped ({launcher().printable(said) or 'it still runs'});"
-                         f" try: podman pod stop {pod} && podman pod rm {pod}")
+        raise ValueError(liveness().stop_refused(shown, pod, said))
     starts().write_exit(name, run, None)
     starts().record(display(name, data), "exit", name, run, status=None)
+    launcher().FIXES.canary_keep(session_dir(name))  # (its end is no answer to a canary: the mark stays)
     (session_dir(name) / "paused").unlink(missing_ok=True)
     left = launcher().runs_dir() / run  # its launcher's run directory, if a killed launcher left it
     if left.is_dir() and not left.is_symlink():
+        # What its run released for the run, kept with the session first: its resume offers it again (R2-1).
+        with contextlib.suppress(Exception):  # noqa: BLE001 - the stop goes on whatever this does
+            keep_module().remember_left(left)
         liveness().discard(left)
     starts().end_unused_servers(run)  # (its launcher is gone: its cleanup did not end its servers)
     print(f"agent-sandbox: session {shown} stopped; state kept in {session_dir(name)}"
@@ -614,6 +630,47 @@ def forget_canaries(home):
         pass  # nothing recorded, or no canaries in this version
 
 
+def running_for(directory, proc=None, runner=subprocess.run):
+    """The PIDs of the processes whose command line names DIRECTORY's tmux folder (a session's supervisor and what
+    it started name it: --tmux-socket-dir), read from /proc, or from ps where there is none (macOS)."""
+    wanted, found = os.fsencode(str(Path(directory) / "tmux")), []
+    proc = PROC if proc is None else proc
+    if proc.is_dir():
+        for entry in proc.iterdir():
+            if entry.name.isdigit() and int(entry.name) != os.getpid():
+                with contextlib.suppress(OSError):
+                    if wanted in (entry / "cmdline").read_bytes():
+                        found.append(int(entry.name))
+        return sorted(found)
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        listed = runner(["ps", "-axww", "-o", "pid=,args="], capture_output=True, check=False, timeout=30).stdout
+        found = [int(line.split(None, 1)[0]) for line in listed.splitlines()
+                 if wanted in line and line.split(None, 1)[0].isdigit() and int(line.split(None, 1)[0]) != os.getpid()]
+    return sorted(found)
+
+
+def delete_damaged(name, yes=False, proc=None):
+    """`sandbox-ai delete NAME --damaged [--yes]`: the directory of the session NAME whose session.json cannot be
+    read (starts lists it as damaged), removed with what is in it - its HOME too (YES: confirmed). Never a link, and
+    never while a process still names its tmux folder (its supervisor may run on: end that first). The one command
+    for it on every host (the app ran `rm -r` in a terminal there)."""
+    directory = session_dir(name)
+    shown = launcher().printable(str(name))
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"{shown}: {launcher().printable(str(directory))} is no directory of a start")
+    running = running_for(directory, proc)
+    if running:
+        raise ValueError(f"{shown} is damaged, but a process still runs for it (PID "
+                         f"{', '.join(map(str, running[:5]))}): end it first (kill PID), then delete it")
+    if not yes:
+        raise ValueError(f"Deleting removes {launcher().printable(str(directory))} including its HOME (its "
+                         "session.json cannot be read: nothing of it is kept); repeat with --yes")
+    remove_session_dir(name)
+    print(f"agent-sandbox: the damaged start {shown} was deleted ({launcher().printable(str(directory))})",
+          file=sys.stderr)
+    return 0
+
+
 def remove_session_dir(name):
     """The directory of the session NAME removed with what is in it (read-only folders made writable); a tree deeper
     than Python's recursion limit - the agent can leave one in its HOME - is removed without recursion."""
@@ -834,11 +891,40 @@ def option_paths(options):
 
 def plan_json(name, maps=()):
     """`session plan NAME --json`: what a copy of NAME to another host would start with ({"agent", "options",
-    "agent_args", "paths", "problems"}) - for the app and the web, which never change directory in their own
-    process to read it."""
-    agent, options, agent_args, problems = transfer_plan(name, maps)
-    return {"agent": agent, "options": options, "agent_args": agent_args, "paths": option_paths(options),
-            "problems": [str(p) for p in problems]}
+    "agent_args", "paths", "rules", "problems"}) - for the app and the web, which never change directory in their own
+    process to read it. A copy sends its rulesets along (receive_rules): a --rules file of this machine is in "rules",
+    not in "paths" (nothing to place there), and the project's own ruleset is no problem (class review round 2,
+    R2A-1); OPTIONS stay as saved (a host reads them for a session of its own: remote_session)."""
+    agent, options, agent_args, _ = transfer_plan(name, maps)
+    problems = transfer_plan(name, maps, lambda rules: "-")[3]  # (read and checked as a copy does; nothing is sent)
+    rules = [value for flag, value in option_pairs(options, "--rules") if not value.startswith("builtin:")]
+    # (its folders as this machine has them and this user's HOME: what a relayed copy asks the target about -
+    # transfer_folders.py)
+    folders = session_state().module("transfer_folders")
+    here = sys.modules.get(__name__) or SimpleNamespace(**globals())
+    return {"agent": agent, "options": options, "agent_args": agent_args,
+            "paths": option_paths(drop_option(options, "--rules")), "rules": rules,
+            "problems": [str(p) for p in problems],
+            "folders": folders.named(here, load(name), transfer_plan(name)[1]),
+            "homes": folders.homes(),
+            "origin": session_state().module("transfer_places").origin_of(resolve(name), load(name)),
+            "approvals": session_state().plan_approvals(name),
+            # (the schedules of its workspace: a relayed copy adds them at the target - transfer_schedules.py)
+            "schedules": session_state().module("transfer_schedules").of_workspace(load(name).get("workspace"))}
+
+
+def option_pairs(options, flag):
+    """[(FLAG, value)] of each FLAG VALUE and FLAG=VALUE in OPTIONS (canonical launcher options), in their order."""
+    found, index = [], 0
+    while index < len(options):
+        name, equals, value = str(options[index]).partition("=")
+        if name == flag:
+            if not equals:
+                value = str(options[index + 1]) if index + 1 < len(options) else ""
+                index += 1
+            found.append((flag, value))
+        index += 1
+    return found
 
 
 def transfer_plan(name, maps=(), send_rules=None):
@@ -880,8 +966,42 @@ def transfer_plan(name, maps=(), send_rules=None):
     # A HOME folder of yours (--state-dir) is this machine's and is not copied (as no session's HOME is): the copy
     # keeps a HOME of its own there.
     options = drop_option(options, "--state-dir")
+    if send_rules is not None and not problems:
+        options = sent_rule_files(options, send_rules, problems, data.get("cwd") or "/")
     return data["agent"], map_options(options, parse_maps(maps)) + sent, leading_options(data["agent"],
                                                                                   data.get("agent_args") or []), problems
+
+
+def sent_rule_files(options, send_rules, problems, cwd):
+    """OPTIONS with each --rules FILE of this machine sent along by SEND_RULES (receive_rules: its path there in its
+    place): a Board start's ruleset is such a file (--no-config, --rules ~/.config/sandbox-ai/app/rules/HASH.json) -
+    this machine's path went to the other host as it was, and no host has it (review 2026-12-21). One that cannot be
+    read or is no ruleset is a problem (PROBLEMS); builtin: rulesets are every host's own."""
+    l, kept, index = launcher(), [], 0
+    while index < len(options):
+        token = options[index]
+        flag, equals, value = token.partition("=")
+        if flag != "--rules":
+            kept.append(token)
+            index += 1
+            continue
+        if not equals:
+            value = options[index + 1] if index + 1 < len(options) else ""
+            index += 1
+        index += 1
+        if value.startswith("builtin:"):
+            kept += ["--rules", value]
+            continue
+        path = os.path.join(cwd, os.path.expanduser(value))
+        try:
+            l.read_ruleset(path, value)  # (checked as the launcher reads it: a regular file, a valid ruleset)
+            with open(path, encoding="utf-8") as stream:
+                document = json.loads(stream.read(l.CONFIG_LIMIT + 1))
+            kept += ["--rules", send_rules(document)]
+        except (OSError, ValueError, RecursionError) as exc:
+            problems.append(f"its ruleset {l.printable(value)} cannot go along: {l.printable(str(exc))}")
+            kept += ["--rules", value]
+    return kept
 
 
 def receive_rules(host, rules, run, out=print):
@@ -890,15 +1010,20 @@ def receive_rules(host, rules, run, out=print):
     the project's ruleset held only on this machine). ValueError with the reason (an older sandbox-ai there)."""
     text = json.dumps(rules, indent=2, sort_keys=True) + "\n"
     status, stdout, stderr = run(host, ["rules", "receive", "--json"], input=text, timeout=60)
+    if hosts().too_old_there(host, status, stdout, stderr) and hosts().update_offered(
+            host, f"{launcher().printable(host)}: its sandbox-ai is too old for the project's ruleset (sandbox-ai rules "
+                  "receive, 0.2.53)", again="send the ruleset"):
+        status, stdout, stderr = run(host, ["rules", "receive", "--json"], input=text, timeout=60)  # (r8 C8-4)
     try:
         path = json.loads(stdout).get("path") if status == 0 else None
     except (ValueError, RecursionError, AttributeError):
         path = None
     if not isinstance(path, str) or not path.startswith("/"):
         said = (stderr or stdout or "").strip()
-        if "invalid choice: 'receive'" in said:
-            raise ValueError(f"the sandbox-ai on {launcher().printable(host)} is too old for it (sandbox-ai rules "
-                             f"receive, 0.2.53): update it (sandbox-ai hosts update {launcher().printable(host)})")
+        if hosts().too_old_there(host, status, stdout, stderr):  # (its version, never the words alone: B2)
+            raise hosts().too_old_error(host, f"the sandbox-ai on {launcher().printable(host)} is too old for it "
+                                            f"(sandbox-ai rules receive, 0.2.53): update it (sandbox-ai hosts update "
+                                            f"{launcher().printable(host)})")
         raise ValueError(launcher().printable(said[-300:]) or f"exit status {status}")
     out(f"sandbox-ai session copy: the project's ruleset was copied to {launcher().printable(host)} "
         f"({launcher().printable(path)}): the copy gets it as --rules")
@@ -959,7 +1084,7 @@ def check_warnings(stderr):
 
 
 def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run=None, out=print, replace=False,
-                 progress=None):
+                 progress=None, fix=False, plan_folders=False, place_ask=None):
     """Session NAME to HOST (a host of sandbox-ai hosts): its configuration checked there (a dry run with exactly
     those options), then started there as a session of its own (NEW_NAME, else the same name); MOVE stops this
     one afterwards (its HOME stays here until it is deleted). A session of that name there already would be resumed
@@ -971,64 +1096,187 @@ def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run
     progress.steps = ["checking", "starting"] if start else ["checking"]
     status = 1
     try:
-        status = copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress)
+        status = copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress, fix,
+                                    plan_folders, place_ask)
     finally:
         progress.finish(status == 0)
     return status
 
 
-def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress):
+def secrets_lacking(host, options, run, source=None):
+    """[(secret, what names it, whether this machine keeps it)] of the secrets OPTIONS name that HOST keeps none of
+    (hosts.missing_secrets over RUN: names only). Empty when nothing can be read: the launcher there has the last
+    word. SOURCE: the host the session is on (a relay) - "keeps it" is then that host's, not this machine's."""
+    try:
+        here = None
+        if source:
+            store = session_state().module("secret_store")
+            here = store.remote_names(type("Hosts", (), {"run": staticmethod(run)}), source)
+        return hosts().missing_secrets(host, list(options), here=here, via=run)
+    except Exception as exc:  # noqa: BLE001 - not answered: the check there says what is missing
+        LOG.debug("session", f"session copy: the secrets of the start were not looked at on {host}: "
+                             f"{launcher().printable(exc)}")
+        return []
+
+
+def secrets_there(out, command, host, lacking, move, fix=False, source=None):
+    """The secrets LACKING (secrets_lacking) on HOST before a copy or move goes on: offered (hosts.secret_fixes - one
+    this machine keeps is sent after a yes of its own, one nobody keeps is typed and kept there), then looked at
+    again. True when the host keeps them all now; else it is said as before (say_lacking), with what brings each."""
+    h = hosts()
+    try:
+        h.fix_there(host, f"sandbox-ai session {command}: {launcher().printable(host)} keeps no secret this start "
+                    "names", h.secret_fixes(host, lacking, **({"source": source} if source else {})), fix=fix,
+                    again=f"{command} it again", flag=None)
+    except ValueError as exc:
+        if launcher().FIXES.on_terminal():  # (asked and declined, or a fix failed: its words)
+            out(str(exc))
+            return False
+        if fix:  # (done without asking and it failed: why - a locked store, no primary password there - comes first)
+            out(str(exc))
+        say_lacking(out, command, launcher().printable(host), lacking, move, source)
+        return False
+    return True
+
+
+def lacking_there(out, command, host, start, run, fix=False, dry_run=None):
+    """After HOST refused the dry run of START (the agent, its options): what it lacks there (hosts.there_plan: that
+    host's own fix plan), asked about once and made THERE (hosts.fix_there). True: made - the check runs again.
+    False: the host named nothing sandbox-ai can make (its refusal is said by the caller). ValueError: declined, or
+    no terminal and no --fix - the commands, each for this machine (sandbox-ai hosts run HOST -- ...). DRY_RUN: the
+    standard output of the refused dry run there, where the caller ran it (else it is run)."""
+    h = hosts()
+    fixes, mode = h.there_plan(host, start, via=run, dry_run=dry_run)
+    if not fixes:
+        return False
+    there = launcher().printable(host)
+    return bool(h.fix_there(host, f"sandbox-ai session {command}: {there} lacks what this start needs; nothing was "
+                            f"{'moved' if command == 'move' else 'copied'}", fixes, mode=mode, fix=fix,
+                            again=f"{command} it again"))
+
+
+def say_lacking(out, command, there, lacking, move, source=None):
+    """What a copy or move says of the secrets LACKING (secrets_lacking) on the host THERE: each one with what brings
+    it, then that nothing was started there. SOURCE: the host that keeps them (a relay), not this machine."""
+    keeper = launcher().printable(source) if source else "this machine"
+    for secret, what, kept in lacking:
+        out(f"sandbox-ai session {command}: {there} keeps no secret {secret} ({what}); " + (
+            f"{keeper} does: sandbox-ai secrets send {secret} {there}" + (f" --from {keeper}" if source else "")
+            if kept else f"neither does {keeper}: sandbox-ai hosts run {there} -- secrets set {secret}"))
+    out(f"sandbox-ai session {command}: nothing was started on {there}" + ("; nothing was stopped here" if move else "")
+        + f" - bring the secrets there, then {command} again")
+
+
+def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress, fix=False,
+                       plan_folders=False, place_ask=None):
     other_host(host)
-    run = run or hosts().run
+    run = run or hosts().run_reached  # (the connection's fix offered on the way: audit r4, Q5)
     printable = launcher().printable
     shown = printable(display(name, load(name)))
     target = new_name or display(name, load(name))
     there = printable(host)
     if not re.fullmatch(launcher().SESSION_NAME, str(target)):
         raise ValueError(f"not a session name: {printable(target)}")
+    here = sys.modules.get(__name__) or SimpleNamespace(**globals())
+    # (--config-only starts a run of its own there from its settings: one a canary paused is said, and asked about
+    # before that start - transfer_canary.fresh; live round 7, H4)
+    marked = session_state().module("transfer_canary").fresh(here, name, start)
+    if marked is not None:
+        out(f"sandbox-ai session copy: {session_state().module('transfer_canary').note(shown, marked)}")
     progress.phase("checking", f"checking it on {there}")
+    # Where its folders go there (transfer_folders.py): one that cannot lie at its path there gets a place below that
+    # user's HOME, asked once - nothing of them is sent with --config-only: a workspace that is nowhere there is made.
+    cannot = transfer_plan(name, maps, lambda rules: "-")[3]  # (what cannot go along: said before the host is asked)
+    for problem in cannot:
+        out(f"sandbox-ai session copy: {problem}")
+    if cannot:
+        return 1
+    arranged = session_state().folders_there(here, name, load(name), host, list(maps), False, run,
+                                             "move" if move else "copy", there, out, place_ask, plan_folders,
+                                             can_send=False)
+    if isinstance(arranged, int):
+        return arranged
+    maps = arranged[0]
     agent, options, agent_args, problems = transfer_plan(name, maps, lambda rules: receive_rules(host, rules, run,
                                                                                               out))
     if problems:
         for problem in problems:
             out(f"sandbox-ai session copy: {problem}")
         return 1
+    # The secrets its options name that the host keeps none of (an --llm server's key, --secret-env, ...): said with
+    # what brings each one, before anything is checked or started there (review 2026-12-21 R1-2).
+    # (a locked store there is opened first: a secret brought there goes into it)
+    if not session_state().module("transfer_parts").store_open(
+            type("Sessions", (), {"hosts": staticmethod(hosts), "launcher": staticmethod(launcher)}), host, options,
+            run, out, "move" if move else "copy", move=move):
+        return 1
+    lacking = secrets_lacking(host, options, run)
+    if lacking and not secrets_there(out, "move" if move else "copy", host, lacking, move, fix):
+        return 1
+    # (its kits go along too: a start there that names one would be refused, or get an empty kit of that name)
+    session_state().module("transfer_parts").send_kits(hosts().LOCAL, host, options, run, out,
+                                                       "move" if move else "copy", printable,
+                                                       offer=hosts().update_offered,
+                                                       older=hosts().too_old_there)
     existing = remote_session(host, target, run)
     there_already = isinstance(existing, list)
     if existing is None:
         out(f"sandbox-ai session copy: warning: whether {there} has a session {printable(target)} already could not "
             "be told (an older sandbox-ai there, or SSH failed); one there would be resumed with its own options, and "
             "it is never deleted by this copy")
-    if there_already and not replace:
+    if there_already and not replace and not launcher().FIXES.choice_asked(
+            f"{there} has a session {printable(target)} already (its own saved options): replace it - deleted there "
+            "first, its HOME there too"):  # (asked on a terminal, No first - dead-end round 9, slice 2)
         out(f"sandbox-ai session copy: {there} has a session {printable(target)} already; a start of that name would "
             f"resume it with its own saved options ({printable(shlex.join(existing)) or 'none'}), not these. Choose "
             "another name there (--as NAME), or replace it (--replace: it is deleted there first, its HOME there too)")
         return 1
+    replace = replace or there_already
     check = [agent, "--dry-run", "--no-config", *options]
     status, stdout, stderr = run(host, check, timeout=180)
+    # (LISTED: what it lacks there was listed and asked about - its login among them: not asked about again)
+    listed = status not in (0, 124, 127, 255) and lacking_there(out, "move" if move else "copy", host,
+                                                                [agent, "--no-config", *options], run, fix,
+                                                                dry_run=stdout or "")
+    if listed:
+        status, stdout, stderr = run(host, check, timeout=180)  # (what it lacked is there now: checked again)
     if status in (124, 127, 255):  # (hosts.run: SSH failed, no ssh, no answer - nothing was checked there)
-        out(f"sandbox-ai session copy: {there} " + ("did not answer the check within 180 s" if status == 124 else
-                                                     f"was not reached over SSH (exit status {status})")
-            + ": nothing was copied")
+        what, hint = session_state().module("transfer_parts").unreached(
+            hosts(), there, status, stderr, "did not answer the check within 180 s")
+        out(f"sandbox-ai session copy: {what}: nothing was copied")
         for line in (stderr or stdout or "").strip().splitlines()[-6:]:
             out(f"  {printable(line)}")
-        out(f"  check the connection: sandbox-ai hosts test {there}")
+        out(f"  {hint}")
         return 1
     if status != 0:
         out(f"sandbox-ai session copy: {shown} cannot start on {there} as it is:")
         for line in (stderr or stdout or "").strip().splitlines()[-12:]:
-            out(f"  {printable(line)}")
+            # (the host's own commands, written as this machine types them: audit r4, Q13)
+            out(f"  {session_state().module('transfer_parts').for_here(printable(line), there)}")
         out("  (folders of this machine that lie elsewhere there: --map LOCAL=REMOTE)")
         return 1
     login = login_warning(host, agent, run) if uses_host_login(agent, options) else None
+    if login and not listed and launcher().FIXES.next_offered(
+            f"log {printable(agent)} in on {there} (kept for all its sandboxes)",
+            ["sandbox-ai", "hosts", "run", host, "--", "login", agent]) == 0:
+        login = None  # (logged in there right here, on this terminal - dead-end round 9, slice 2)
     for warning in ([login] if login else []) + check_warnings(stderr):
-        out(f"sandbox-ai session copy: warning: {warning}")
+        out(f"sandbox-ai session copy: warning: {session_state().module('transfer_parts').for_here(warning, there)}")
     if not start:
         out(f"sandbox-ai session copy: {shown} can start on {there} (checked, not started)"
             + (f"; its session {printable(target)} there is replaced (--replace)" if there_already else ""))
         return 0
     if replace and existing is not ABSENT:
         status, stdout, stderr = run(host, ["session", "delete", target, "--yes"], timeout=120)
+        if status != 0 and re.search(r"Stop session .* before deleting it", (stderr or "") + (stdout or "")):
+            # It runs there: stopped there after one question (--replace deletes it anyway), then deleted.
+            h = hosts()
+            h.fix_there(host, f"sandbox-ai session copy: the session {printable(target)} on {there} runs: it is "
+                        "stopped before it is replaced", [launcher().FIXES.fix(
+                            "host", target, f"on {there}: the session {printable(target)} still runs",
+                            "stop it there", [["sandbox-ai", "hosts", "run", host, "--", "stop", target]],
+                            duration="seconds")], fix=fix, again="copy it again")
+            status, stdout, stderr = run(host, ["session", "delete", target, "--yes"], timeout=120)
         if status != 0 and not (existing is None and "No session named" in (stderr or "") + (stdout or "")):
             out(f"sandbox-ai session copy: the session {printable(target)} on {there} could not be replaced "
                 f"(exit {status}; a running one is stopped first: sandbox-ai hosts run {there} stop "
@@ -1058,9 +1306,15 @@ def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replac
         f"(attach: sandbox-ai hosts run {launcher().printable(host)} -- session attach {launcher().printable(target)})")
     for line in artex_left_behind(name, target, host, move):
         out(f"sandbox-ai session copy: warning: {line}")
+    # (the schedules of its workspace: added there, paused here by a move - transfer_schedules.py)
+    workspace = load(name).get("workspace")
+    timed = session_state().module("transfer_schedules")
+    timed.carry(here, timed.of_workspace(workspace), hosts().LOCAL, host, maps, move, run, out,
+                "move" if move else "copy", "here", there, fix, ask=place_ask, workspaces=[workspace])
     if move:
         stop(name)
         out(f"sandbox-ai session copy: {shown} stopped here; its HOME stays until: sandbox-ai session delete {shown}")
+    session_state().module("transfer_parts").attach_offered(here, host, target, there)
     return 0
 
 
@@ -1160,6 +1414,9 @@ def cli(argv):
         if command == "resume":
             add_again_options(sub)
             add_kept_options(sub)
+            sub.add_argument("--fix-plan", action="store_true",
+                             help="print as JSON what its resume lacks and what would fix each (as a start's "
+                                  "--fix-plan); nothing is made or started")
     for command, text in [("copy", "A session with its state to another host (sandbox-ai hosts), continued there"),
                           ("move", "As copy, then stop the session here (its HOME stays until it is deleted)")]:
         sub = commands.add_parser(command, help=text, description=(
@@ -1169,16 +1426,31 @@ def cli(argv):
             "import, a dry run first) and start it there. A running session is paused for the snapshot; "
             + ("a move stops it here once it runs there." if command == "move" else "a copy thaws it right after.")
             + " Logins and keys only with --include-secrets (asked). --config-only: only its configuration, "
-              "started afresh there (as before 0.1.193)."))
-        sub.add_argument("name")
-        sub.add_argument("host", help="a host of sandbox-ai hosts")
+              "started afresh there (as before 0.1.193). HOST:NAME takes a session of another host - to a third "
+              "host, or to this machine (local) - through this machine: neither host needs the other's key."))
+        sub.add_argument("name", metavar="[HOST:]NAME",
+                         help="a session of this machine; HOST:NAME: a session of that host, relayed by this machine "
+                              "(its export there piped into the import at the target)")
+        sub.add_argument("host", help="a host of sandbox-ai hosts; with HOST:NAME also local (this machine)")
         sub.add_argument("--as", dest="new_name", metavar="NAME", help="the session's name there (default: the same)")
         sub.add_argument("--map", action="append", default=[], metavar="LOCAL=REMOTE",
                          help="a folder of this machine that lies elsewhere there (repeatable)")
         sub.add_argument("--check", action="store_true", help="only check that it can start there")
+        if command == "move":
+            sub.add_argument("--delete-source", action="store_true",
+                             help="delete the session here, its HOME too, once it runs there (its state arrived "
+                                  "complete: every file is checked there); without it a terminal is asked at the "
+                                  "end, No first, and a script leaves it stopped here")
+        sub.add_argument("--plan-folders", action="store_true",
+                         help="only print, as JSON, where each of its folders would go there (asked of that host: a "
+                              "folder that cannot lie at its path there gets a place below that user's HOME); "
+                              "nothing is asked, made or sent")
         sub.add_argument("--replace", action="store_true",
                          help="a session of that name there is deleted first (its HOME there too); without, it is "
                               "refused")
+        sub.add_argument("--fix", action="store_true",
+                         help="what the other host lacks for its start (an identity, a toolchain, an MCP server) is "
+                              "made there without asking first (a secret is sent only after its own question)")
         sub.add_argument("--config-only", action="store_true",
                          help="only its configuration, started afresh there: no HOME, memory, checkpoints or "
                               "approvals (the agent begins a new conversation)")
@@ -1216,7 +1488,7 @@ def cli(argv):
     if a.command == "export":
         return session_state().run_export(here, a)
     if a.command == "import":
-        return session_state().run_import(here, a)
+        return session_state().run_import(here, a, argv=argv)
     if a.command == "duplicate":
         return session_state().run_duplicate(here, a)
     if a.command == "new-from":
@@ -1236,6 +1508,19 @@ def cli(argv):
         return show_status(resolve(a.name), a.json)
     if a.command == "options":
         return session_options(a.name, a.drop_option, a.dry_run, a.json)
+    if a.command in ("copy", "move") and ":" in a.name:
+        # HOST:NAME - a session of another host, to a host or to this machine: relayed by this machine.
+        source, _, name = a.name.partition(":")
+        refused = [option for option, given in (("--config-only", a.config_only), ("--via-file", a.via_file)) if given]
+        if refused:
+            raise ValueError(f"a session of another host ({launcher().printable(source)}:...) goes with its state, streamed: "
+                             f"not with {', '.join(refused)}")
+        return session_state().relay(here, source, name, a.host, a.new_name, a.map, move=a.command == "move",
+                                     check=a.check, replace=a.replace, include_secrets=a.include_secrets,
+                                     with_workspace=a.with_workspace, checkpoints=not a.no_checkpoints,
+                                     grant=a.grant_approvals, yes=a.yes, include_caches=a.include_caches,
+                                     progress=session_state().progress_of(a), plan_folders=a.plan_folders,
+                                     fix=a.fix, delete_source=getattr(a, "delete_source", False))
     if a.command in ("copy", "move"):
         if a.config_only:
             state_only = [option for option, given in (("--with-workspace", a.with_workspace),
@@ -1243,21 +1528,34 @@ def cli(argv):
                                                        ("--include-caches", a.include_caches),
                                                        ("--via-file", a.via_file),
                                                        ("--include-secrets", a.include_secrets),
-                                                       ("--grant-approvals", a.grant_approvals)) if given]
+                                                       ("--grant-approvals", a.grant_approvals),
+                                                       # (its HOME, the conversation, would be nowhere else)
+                                                       ("--delete-source", getattr(a, "delete_source", False)))
+                          if given]
             if state_only:
                 raise ValueError(f"--config-only copies no state: not with {', '.join(state_only)}")
             return copy_to_host(resolve(a.name), a.host, a.new_name, a.map, move=a.command == "move",
-                                start=not a.check, replace=a.replace, progress=session_state().progress_of(a))
+                                start=not a.check, replace=a.replace, progress=session_state().progress_of(a),
+                                fix=a.fix, plan_folders=a.plan_folders)
         return session_state().transfer(here, a.name, a.host, a.new_name, a.map, move=a.command == "move",
                                         check=a.check, replace=a.replace, include_secrets=a.include_secrets,
                                         with_workspace=a.with_workspace, checkpoints=not a.no_checkpoints,
                                         grant=a.grant_approvals, yes=a.yes, include_caches=a.include_caches,
-                                        via_file=a.via_file, progress=session_state().progress_of(a))
+                                        via_file=a.via_file, progress=session_state().progress_of(a), fix=a.fix,
+                                        plan_folders=a.plan_folders,
+                                        delete_source=getattr(a, "delete_source", False))
     key = resolve(a.name)
     if a.command == "delete":
         return delete(key, a.yes, a.artex_data)
     if a.command == "stop":  # what it got during its run, into its project file: asked or as your keep_at_stop says
         keep_module().at_stop(key)
+    if a.command == "resume" and a.fix_plan:
+        try:
+            print(json.dumps(resume_fix_plan(key), indent=1))
+        except ValueError as exc:  # (a refusal no fix lifts: as JSON too, {"fixes": [], "error"} - audit r2, C17)
+            print(json.dumps({"fixes": [], "error": launcher().printable(str(exc))}, indent=1))
+            raise
+        return 0
     if a.command == "resume":
         choice = kept_choice(a)
         return resume(key, again=again_choice(a), **({"take_kept": choice} if choice is not None else {}))

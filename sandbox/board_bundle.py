@@ -86,9 +86,18 @@ LOGIN_OPTIONS = ("--copy-auth", "--auth-file", "--auth-from-session", "--import-
                  "--local-config")
 # The internal options of a start and what a passed-on preset may not carry (presets.REFUSED, the app's NOT_PASSED_ON):
 # never in an imported start.
-INTERNAL_OPTIONS = ("--config", "--no-config", "--session", "--dry-run", "--tmux-socket-dir", "--pod-name",
-                    "--mcp-socket-dir", "--mcp-approvals-dir", "--helper-of", "--start-id", "--name", "--vpn-lent-by",
-                    "--team-member", "--preset-value", "--probe")
+def _hidden_options():
+    loaded = sys.modules.get("sandbox_ai_hidden_options")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_hidden_options", HERE / "hidden_options.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_hidden_options", loaded)
+    return loaded
+
+
+INTERNAL_OPTIONS = ("--config", "--no-config", "--session", "--dry-run", "--name", "--preset-value", "--probe") + tuple(
+    _hidden_options().INTERNAL_OPTIONS)  # (the launcher's own options of one start: hidden_options, R1-3)
 # Options whose value is a host folder or file (the launcher's PATH_OPTIONS, without the logins and the rulesets).
 FOLDER_OPTIONS = ("--workspace", "--mount", "--copy", "--state-dir", "--log-dir", "--gui-vnc", "--runtime", "--kit-dir",
                   "--privacy-rules", "--mcp-mount", "--workspace-name")
@@ -1056,9 +1065,14 @@ def read_bundle(path, stdin=None):
         fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
     except OSError as exc:
         raise ValueError(f"{path}: {'a symlink, not followed' if exc.errno == 40 else exc.strerror}") from None
+    try:  # (looked at before Python wraps it: its FileIO refuses a folder as "Is a directory: FD", class review R2C-8)
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
+        raise ValueError(f"{path}: not a regular file")
     with open(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"{path}: not a regular file")
         return read_bundle_bytes(stream)
 
 
@@ -1476,7 +1490,10 @@ def plan_parts(plan, bundle, received, choices, names, secrets, here):
                                      f"image recorded ({record['id'][:19]}…)")
             elif record["kind"] == "pulled":
                 plan["missing"]["images"].append({"name": new, "fix": f"sandbox-ai images pull {record['image']} "
-                                                                       f"--as {new}"})
+                                                                       f"--as {new}",
+                                                  # (what makes it with no more input: the app and the web run it)
+                                                  "commands": [["sandbox-ai", "images", "pull", str(record["image"]),
+                                                                "--as", new]]})
             else:
                 plan["missing"]["images"].append({"name": new, "fix": "build it there (sandbox-ai images build-image "
                                                                        f"{new} --file CONTAINERFILE), or import the "
@@ -1506,7 +1523,8 @@ def plan_parts(plan, bundle, received, choices, names, secrets, here):
                               for item in bundle.get("env", []) if item["name"] not in os.environ]
     with contextlib.suppress(OSError, ValueError):
         identities = module("identities").load()
-        plan["missing"]["identities"] = [{"name": name, "fix": f"sandbox-ai identities add {name}"}
+        plan["missing"]["identities"] = [{"name": name, "fix": f"sandbox-ai identities add {name}",
+                                          "commands": [["sandbox-ai", "identities", "add", name]]}
                                          for name in bundle["by_name"].get("identities", []) if name not in identities]
     profiles = set(module("vpn").list_profiles())
     plan["missing"]["vpn"] = [{"name": name, "fix": f"sandbox-ai vpn add {name} ..."}
@@ -2206,6 +2224,11 @@ def import_main(a, out=print, stdin=None):
         f"{plan['board']} - or: {plan['command']}")
     if a.json:
         print(json.dumps({**public_plan(plan), "written": True, "check": False, "board_document": board}, indent=2))
+        return 0
+    if plan.get("command"):  # (on a terminal its start asked once and run right here: what it lacks it offers itself)
+        status = launcher().FIXES.next_offered("start it", shlex.split(plan["command"]))
+        if status is not None:
+            return status
     return 0
 
 
@@ -2296,6 +2319,10 @@ def show_main(a, out=print):
             out("checked: it can start here" if status == 0 else "checked: it cannot start here as it is:")
             for line in result["check"]["said"] if status else []:
                 out(f"  {line}")
+        # (on a terminal its start asked once and run right here - what it lacks, the start offers itself)
+        started = launcher().FIXES.next_offered("start it", command)
+        if started is not None:
+            return started
     return status
 
 
@@ -2343,7 +2370,7 @@ def parser():
                                     formatter_class=help_style,
                                     description="Take a bundle in as passed on: its plan first (what is created, "
                                                 "reused, replaced, what is missing), asked, then its parts written "
-                                                "and the board kept (never started).")
+                                                "and the board kept; on a terminal its start is asked about then.")
     importing.add_argument("file", metavar="FILE", help="the bundle ('-': standard input)")
     importing.add_argument("--check", action="store_true", help="Only show the plan: nothing is written")
     importing.add_argument("--as", dest="as_name", metavar="NAME", help="The board's name here (default: the "

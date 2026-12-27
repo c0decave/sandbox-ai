@@ -119,11 +119,11 @@ def test_type_goes_to_the_proxy_marked_as_the_humans_and_end_is_asked_first(wind
     asked = []
     monkeypatch.setattr("sandbox_ai_app.ssh_sessions_view.ask_first", lambda parent, action, *a, **k: asked.append(action) or False)
     box.end()
-    assert asked == ["ssh-kill"] and calls[-1][0] == "inject"      # refused: nothing was ended
+    assert asked == ["ssh-session-end"] and calls[-1][0] == "inject"      # refused: nothing was ended
     monkeypatch.setattr("sandbox_ai_app.ssh_sessions_view.ask_first", lambda parent, action, *a, **k: asked.append(action) or True)
     box.end()
     assert wait(lambda: ("kill", "run-1", "s0001") in calls, 10)
-    assert backend.needs_confirm("ssh-kill", {}) is not None
+    assert backend.needs_confirm("ssh-session-end", {}) is not None
 
 
 def test_nothing_is_typed_when_the_human_cancels_or_types_nothing(window, monkeypatch, wait):
@@ -213,3 +213,105 @@ def test_the_box_speaks_german_polish_and_finnish(window, monkeypatch, wait, lan
     assert box.title() == title
     assert box.buttons["end"].text() != "End session…" and box.buttons["replay"].text() != "Replay"
     assert V.state_of({"live": False, "reason": "closed"}) != "ended: closed"
+
+
+# -- a host's sandboxes: the same box, the same buttons, over SSH (remote parity P3) --
+
+REMOTE = {**LIVE, "id": "s0005", "run": "run-9", "name": "far-run", "host": "mac"}
+
+
+def test_the_backend_reads_and_controls_a_hosts_sessions_over_ssh(env, monkeypatch):
+    sai = backend.SandboxAI()
+    calls = []
+
+    def host_run(name, *args, timeout=120, input=None, limit=None):
+        calls.append((name, args, input))
+        if args[:2] == ("ssh-keys", "sessions"):
+            return 0, json.dumps([{"id": "s0005", "live": True, "run": "run-9", "name": "far-run"}, {"id": "old"}, 7]), ""
+        if args[:2] == ("ssh-keys", "kill") and args[3] == "s0042":
+            return 1, "", "sandbox-ai ssh-keys: no session 's0042'\n"
+        return 0, "typed 3 bytes\n", ""
+    monkeypatch.setattr(sai, "host_run", host_run)
+    rows = sai.ssh_sessions("mac")
+    assert rows == [{"id": "s0005", "live": True, "run": "run-9", "name": "far-run", "host": "mac"}]  # (a row without its run: an older host)
+    assert calls[-1] == ("mac", ("ssh-keys", "sessions", "--json"), None)
+    sai.ssh_inject("run-9", "s0005", "ls\n", host="mac")
+    assert calls[-1] == ("mac", ("ssh-keys", "inject", "run-9", "s0005", "--stdin"), "ls\n")   # (never an argument there)
+    sai.ssh_kill("run-9", "s0005", host="mac")
+    assert calls[-1] == ("mac", ("ssh-keys", "kill", "run-9", "s0005"), None)
+    with pytest.raises(ValueError, match="no session"):
+        sai.ssh_kill("run-9", "s0042", host="mac")
+    for hostile in ("--all", "-x", ""):
+        with pytest.raises(ValueError):
+            sai.ssh_kill("run-9", hostile, host="mac")
+        with pytest.raises(ValueError):
+            sai.ssh_inject(hostile, "s0005", "x", host="mac")
+
+
+def remote_box(window, monkeypatch, wait):
+    window.sai.in_terminal = lambda argv, title="": None
+    monkeypatch.setattr(window.sai, "ssh_proxy_supported", lambda: True)
+    monkeypatch.setattr(window.sai, "ssh_sessions", lambda host="local": [dict(REMOTE)] if host == "mac" else [dict(LIVE)])
+    monkeypatch.setattr(window.sai, "host_terminal", lambda name, *args, env=None: ["ssh", "-tt", name, "sandbox-ai", *args])
+    page = window.sandboxes
+    opened = []
+    page.ssh_box.in_terminal = lambda argv, title: opened.append((argv, title))
+    page.ssh_box.hosts = lambda: ["mac"]
+    page.ssh_box.refresh()
+    assert wait(lambda: page.ssh_box.reading is None and len(page.ssh_box.rows) == 2, 10)
+    return page.ssh_box, opened
+
+
+def test_a_hosts_sessions_are_listed_with_their_host_and_watched_there(window, monkeypatch, wait):
+    box, opened = remote_box(window, monkeypatch, wait)
+    runs = [box.table.item(r, 0).text() for r in range(box.table.rowCount())]
+    assert runs == ["web-run", "far-run (mac)"]
+    box.table.selectRow(widgets.find_row(box.table, "mac:run-9:s0005"))
+    assert all(box.buttons[k].isEnabled() for k in ("watch", "type", "line", "end", "replay"))
+    box.watch()
+    box.watch(True)
+    box.replay()
+    assert [argv for argv, _ in opened] == [
+        ["ssh", "-tt", "mac", "sandbox-ai", "ssh-keys", "watch", "run-9", "s0005"],
+        ["ssh", "-tt", "mac", "sandbox-ai", "ssh-keys", "watch", "run-9", "s0005", "--type"],
+        ["ssh", "-tt", "mac", "sandbox-ai", "ssh-keys", "replay", "run-9", "s0005"]]
+    assert opened[0][1] == "SSH watch s0005 (far-run (mac))"
+
+
+def test_type_and_end_of_a_hosts_session_go_to_that_host(window, monkeypatch, wait):
+    box, _ = remote_box(window, monkeypatch, wait)
+    calls = []
+    monkeypatch.setattr(window.sai, "ssh_inject", lambda run, session, text, host="local": calls.append(("inject", run, session, text, host)))
+    monkeypatch.setattr(window.sai, "ssh_kill", lambda run, session, host="local": calls.append(("kill", run, session, host)))
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("uptime", True))
+    monkeypatch.setattr("sandbox_ai_app.ssh_sessions_view.ask_first", lambda parent, action, *a, **k: True)
+    box.table.selectRow(widgets.find_row(box.table, "mac:run-9:s0005"))
+    box.type_line()
+    box.end()
+    assert wait(lambda: len(calls) == 2, 10)
+    assert sorted(calls) == [("inject", "run-9", "s0005", "uptime\n", "mac"), ("kill", "run-9", "s0005", "mac")]
+
+
+def test_a_host_that_does_not_answer_leaves_the_other_sessions_listed(window, monkeypatch, wait):
+    window.sai.in_terminal = lambda argv, title="": None
+    monkeypatch.setattr(window.sai, "ssh_proxy_supported", lambda: True)
+
+    def sessions(host="local"):
+        if host == "mac":
+            raise ValueError("ssh: connect to host mac port 22: Connection refused")
+        return [dict(LIVE)]
+    monkeypatch.setattr(window.sai, "ssh_sessions", sessions)
+    box = window.sandboxes.ssh_box
+    box.hosts = lambda: ["mac"]
+    box.refresh()
+    assert wait(lambda: box.reading is None and len(box.rows) == 1, 10)
+    assert box.error is None and box.table.rowCount() == 1
+
+
+def test_the_sessions_page_names_the_hosts_with_running_starts(window):
+    from sandbox_ai_app.backend import Instance
+    page = window.sandboxes
+    running = Instance("run", "mac:far-run", "far-run", state="running", host="mac")
+    stopped = Instance("session", "nas:old", "old", state="stopped", host="nas")
+    page.remote = {"mac": [running], "nas": [stopped]}
+    assert page.ssh_box.hosts() == ["mac"]

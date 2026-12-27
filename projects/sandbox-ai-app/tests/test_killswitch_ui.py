@@ -158,7 +158,7 @@ def test_the_kill_switch_waits_for_a_running_start_and_a_sandbox_ai_that_has_it(
     select_items(page.table, [items(page)["session:work"]])
     page.cuttable = False  # an older sandbox-ai: no `net cut`
     page.update_buttons()
-    assert not page.cut_button.isEnabled() and "0.1.94" in page.cut_button.toolTip()
+    assert widgets.fix_of(page.cut_button) and "0.1.94" in page.cut_button.toolTip()
 
 
 def test_the_emergency_stop_cuts_everything_at_once_and_says_how_to_lift_it(window, monkeypatch, wait):
@@ -175,6 +175,8 @@ def test_the_emergency_stop_cuts_everything_at_once_and_says_how_to_lift_it(wind
     monkeypatch.setattr(window.sai, "remote_hosts", lambda: ["ct1", "ct2", "ct3"])  # ct3: added since the last look
 
     def host_run(host, *args, **kwargs):
+        if args[:2] != ("net", "cut"):  # (only the cuts: the page's own reads of a host after one - its SSH key
+            return 1, "", "not in this test"  # sessions, 0.2.87 - may come before the assertions)
         calls.append((host, *args))
         mode = args[3]
         if host == "ct2":
@@ -189,29 +191,34 @@ def test_the_emergency_stop_cuts_everything_at_once_and_says_how_to_lift_it(wind
     assert wait(lambda: notices)
     assert sorted(calls) == [(host, "net", "cut", "--all-runs", "all", "--json") for host in ("ct1", "ct2", "ct3",
                                                                                               "local")]
-    assert widgets.SHOWN == []  # no question: it must be instant
+    # no question before it: it must be instant - what failed is said after it, in the window, per host (audit r8
+    # A8-2: notifications are off by default)
+    assert sorted(shown[1].split("\n")[0] for shown in widgets.SHOWN) == ["Not cut on ct1.", "Not cut on ct2."], \
+        widgets.SHOWN
     title, text, level, button = notices[-1]
     assert title == "Emergency stop: every sandbox's network is cut" and level == "error"
     assert text.startswith("Cut: claude-abc, mcp-fetch, ") and "web on ct1" in text and "api-9 on ct3" in text
     assert "old-1 on ct1: started by a sandbox-ai older than 0.1.94" in text
     assert "ct2: ssh: connect to host ct2: Connection timed out" in text
-    assert "File › Lift every cut…" in text and "sandbox-ai net cut --all-runs off" in text
-    assert button is not None and button[0] == "Show the sandboxes"
+    assert "File › Lift every cut…" not in text and "sandbox-ai net cut --all-runs off" not in text
+    assert button is not None and button[0] == "Lift every cut…"  # (the way back: a button, never words - A8-20)
     # The header's button does the same; File › Lift every cut asks first (a question nothing waits for).
     notices.clear()
     window.emergency_button.click()
-    assert wait(lambda: notices) and calls[-1][4] == "all"
+    assert wait(lambda: notices) and [call for call in calls if call[1:3] == ("net", "cut")][-1][4] == "all"
     notices.clear()
     calls.clear()
     assert window.actions["lift-cut"].text() == "Lift every cut…"  # it asks first: "…" as Stop… has
     window.actions["lift-cut"].trigger()
     assert widgets.SHOWN[-1][0] == "Lift every cut" and "also those you cut one by one" in widgets.SHOWN[-1][1]
-    assert wait(lambda: notices) and {call[4] for call in calls} == {"off"}
+    # (a host whose cut failed is offered its fix at once - with AUTO_ANSWER that fix runs too: only the cuts here)
+    cuts = lambda: [call for call in calls if call[1:3] == ("net", "cut")]  # noqa: E731
+    assert wait(lambda: notices) and {call[4] for call in cuts()} == {"off"}, calls
     assert notices[-1][0] == "Every cut lifted" and notices[-1][1].startswith("Lifted: claude-abc")
     monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # not lifted when the question is not answered yes
     calls.clear()
     window.actions["lift-cut"].trigger()
-    assert calls == []
+    assert cuts() == []
 
 
 def test_the_emergency_stop_right_after_the_start_reaches_every_host(window, monkeypatch, wait):

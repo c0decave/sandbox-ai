@@ -1,0 +1,118 @@
+{
+ "client": "poetry",
+ "version": "2.5.1",
+ "recorded": "2026-12-25, scripts/record_package_clients.py serve + shapes: the real client behind sandbox-ai's connection proxy with the package guard, the real registry behind that",
+ "where": "Linux x86_64 (Debian 12)",
+ "commands": "poetry install --no-root (six==1.16.0, idna==3.6); poetry add of a listed name",
+ "note": "decision deny: refused by the guard under test (a listed package: nothing was fetched). A status 403 with decision passed came from the recording machine's own sandbox (sandbox-ai 0.2.86), not from the registry.",
+ "requests": [
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/simple/idna/",
+   "status": 200,
+   "type": "application/vnd.pypi.simple.v1+json",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "idna",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/pypi/idna/3.6/json",
+   "status": 200,
+   "type": "application/json",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "idna",
+   "version": "3.6",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "files.pythonhosted.org",
+   "path": "/packages/c2/e7/a82b05cf63a603df6e68d59ae6a68bf5064484a0718ea5033660af4b54a9/idna-3.6-py3-none-any.whl.metadata",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "pypi",
+   "kind": null,
+   "name": null,
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/simple/six/",
+   "status": 200,
+   "type": "application/vnd.pypi.simple.v1+json",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "six",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/pypi/six/1.16.0/json",
+   "status": 200,
+   "type": "application/json",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "six",
+   "version": "1.16.0",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "files.pythonhosted.org",
+   "path": "/packages/d9/5a/e7c31adbe875f2abbb91bd84cf2dc52d792b5a01506781dbcf25c91daf11/six-1.16.0-py2.py3-none-any.whl.metadata",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "pypi",
+   "kind": null,
+   "name": null,
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "files.pythonhosted.org",
+   "path": "/packages/d9/5a/e7c31adbe875f2abbb91bd84cf2dc52d792b5a01506781dbcf25c91daf11/six-1.16.0-py2.py3-none-any.whl",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "pypi",
+   "kind": "download",
+   "name": "six",
+   "version": "1.16.0",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "files.pythonhosted.org",
+   "path": "/packages/c2/e7/a82b05cf63a603df6e68d59ae6a68bf5064484a0718ea5033660af4b54a9/idna-3.6-py3-none-any.whl",
+   "status": 200,
+   "type": "binary/octet-stream",
+   "ecosystem": "pypi",
+   "kind": "download",
+   "name": "idna",
+   "version": "3.6",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/simple/beautifulsop/",
+   "status": 404,
+   "type": "text/plain",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "beautifulsop",
+   "version": null,
+   "decision": "passed"
+  }
+ ]
+}

@@ -106,7 +106,7 @@ def parse_error(argv, tries=8):
     """None when sandbox-ai takes ARGV (the words after `sandbox-ai`), else what its parser said. A placeholder in
     capitals the parser refuses for its type or choices is given a value it takes, and parsed again."""
     error = parse_once(argv)
-    typed = re.search(r"argument \S+: invalid (?:int|float) value: '([^']*)'", error or "")
+    typed = re.search(r"argument \S+: (?:invalid (?:int|float) value|not a number): '([^']*)'", error or "")
     choice = re.search(r"argument \S+: invalid choice: '([^']*)' \(choose from '?([^',)]*)", error or "")
     if tries and (typed or choice):
         bad, sample = (typed[1], "1") if typed else (choice[1], choice[2])

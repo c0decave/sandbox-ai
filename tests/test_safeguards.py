@@ -346,8 +346,12 @@ def test_desktop_notifications_have_the_levels_urgency(monkeypatch):
     monkeypatch.setattr(ap.shutil, "which", lambda name: "/usr/bin/notify-send")
     monkeypatch.setattr(ap.subprocess, "run", lambda command, **kw: argv.append(command))
     ap.desktop_notification("t", "x", urgency="normal")
+    ap.desktop_notification("t", "x", urgency="critical")
     ap.desktop_notification("t", "x", urgency="loud")
-    assert "--urgency=normal" in argv[0] and "--urgency=critical" in argv[1]
+    ap.desktop_notification("t", "x", alarm=True)
+    # Kept on screen until closed (critical) only for an alarm; an error expires like a warning (r3 L5)
+    assert [next(w for w in command if w.startswith("--urgency=")) for command in argv] == [
+        "--urgency=normal", "--urgency=normal", "--urgency=normal", "--urgency=critical"]
 
 
 # -- the command ----------------------------------------------------------------------------------------

@@ -125,8 +125,8 @@ def test_a_bad_host_is_not_sent(opened):
 def test_the_policy_greys_what_it_forbids_with_why(opened):
     window, _ = opened(FakeSai(forbidden=["untrusted-certs"]))
     enabled = [window.cert_value.model().item(i).isEnabled() for i in range(window.cert_value.count())]
-    assert [window.cert_value.itemData(i) for i in range(window.cert_value.count())] == ["deny", "ask", "allow"]
-    assert enabled == [True, False, False]
+    assert [window.cert_value.itemData(i) for i in range(window.cert_value.count())] == ["deny", "ask", "allow", "allow-logins"]
+    assert enabled == [True, False, False, False]
     assert window.cert_value.currentData() == "deny"
     assert "forbids loosening" in window.cert_value.itemData(2, Qt.ItemDataRole.ToolTipRole)
     window2, _ = opened(FakeSai(max_scope="once"))
@@ -222,7 +222,8 @@ def test_the_blocked_list_offers_the_lifts_of_a_refused_certificate(opened, wait
 
 
 def test_the_decide_field_knows_the_kind_and_keeps_its_words():
-    assert DF.GUARD_VALUES["untrusted-certs"] == ("deny", "ask", "allow") and DF.GUARD_LAX["untrusted-certs"] == ("ask", "allow")
+    assert DF.GUARD_VALUES["untrusted-certs"] == ("deny", "ask", "allow", "allow-logins")
+    assert DF.GUARD_LAX["untrusted-certs"] == ("ask", "allow", "allow-logins")
     assert DF.read("untrusted-certs@lab.example.test=allow") == ("untrusted-certs@lab.example.test", "allow")
     assert DF.read("untrusted-certs=maybe") is None
     assert DF.hosted(["untrusted-certs@lab.example.test=allow", "young-packages=deny"]) == [
@@ -415,3 +416,62 @@ def test_a_loosening_applies_at_once_without_a_question(opened, wait, monkeypatc
     window.rev_apply.click()
     assert wait(lambda: any("revocation=off" in c for cmd in sai.commands() for c in cmd), 20)
     assert not [a for a in asked if a == "net-allow"], "no question before a loosening"
+
+
+def test_browse_for_a_run_on_another_host_chooses_the_ca_file_on_that_host(opened, monkeypatch):
+    """Class review round 2 (R2A-2): Browse… opened this machine's file dialog for a run on another host, and its
+    path went to that host in `net allow --upstream-ca HOST=PATH` - not there, or another file of that path trusted
+    there. A run on another host chooses from that host's folders (remote_chooser), its path there."""
+    from sandbox_ai_app import remote_chooser, state
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName",
+                        lambda *a, **k: pytest.fail("this machine's file dialog for a run on h1"))
+    monkeypatch.setattr(state, "choose_path", lambda *a, **k: pytest.fail("this machine's file dialog for h1"))
+    chosen = []
+    monkeypatch.setattr(remote_chooser, "choose_file", lambda parent, host, title, key="file", start="", sai=None,
+                        name_filter="": chosen.append((host, key)) or "/etc/pki/lab-ca.pem")
+    window, _ = opened(host="h1")
+    assert "h1" in window.ca_file.placeholderText()
+    window.browse()
+    assert chosen == [("h1", "ca")] and window.ca_file.text() == "/etc/pki/lab-ca.pem"
+
+
+# --- allow-logins (user 2026-12-25): logins and keys to an unverified server, and the model provider named -----------------
+
+def test_the_decide_field_keeps_allow_logins():
+    assert DF.read("untrusted-certs=allow-logins") == ("untrusted-certs", "allow-logins")
+    assert DF.read("untrusted-certs@api.example.org=allow-logins") == ("untrusted-certs@api.example.org", "allow-logins")
+    assert DF.loosens("untrusted-certs", "allow-logins")
+    assert DF.hosted(["untrusted-certs@lab.example.test=allow-logins"]) == ["untrusted-certs@lab.example.test=allow-logins"]
+
+
+def test_allow_logins_is_offered_asked_first_and_its_warning_shown(opened, wait, monkeypatch):
+    from sandbox_ai_app import certificates_window
+    asked = []
+    monkeypatch.setattr(certificates_window, "ask_first", lambda *args, **kw: asked.append((args[1], args[3])) or True)
+    sai = FakeSai(decide={"untrusted-certs@grid.example.org": "allow-logins"})
+    real = sai.host_run
+
+    def host_run(host, *args, **kwargs):  # (the run says what now goes to an unverified server)
+        status, out, err = real(host, *args, **kwargs)
+        if list(args[:2]) == ["approvals", "kinds"] and any("allow-logins" in a for a in args):
+            document = json.loads(out)
+            document["warnings"] = ["untrusted-certs@lab.example.test=allow-logins: the proxy adds logins and keys"]
+            out = json.dumps(document)
+        return status, out, err
+    sai.host_run = host_run
+    window, _ = opened(sai)
+    assert window.cert_value.findData("allow-logins") >= 0
+    assert window.cert_tree.topLevelItem(0).text(1) == "Allow, with logins and keys"
+    window.cert_host.setText("lab.example.test")
+    window.cert_value.setCurrentIndex(window.cert_value.findData("allow-logins"))
+    window.cert_apply.click()
+    assert wait(lambda: sai.commands(), 20)
+    assert sai.commands()[-1] == ["approvals", "kinds", RUN, "untrusted-certs@lab.example.test=allow-logins", "--json"]
+    assert asked and asked[0][0] == "net-allow" and "logins and keys" in asked[0][1]
+    assert wait(lambda: not window.working and "logins and keys" in window.message.text(), 20)
+
+
+def test_allow_logins_is_held_back_by_the_policy_like_allow(opened):
+    window, _ = opened(FakeSai(forbidden=["untrusted-certs"]))
+    index = window.cert_value.findData("allow-logins")
+    assert not window.cert_value.model().item(index).isEnabled()

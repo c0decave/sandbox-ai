@@ -209,6 +209,16 @@ def test_a_name_without_a_scheme_is_no_address(live):
     assert opened() is None
 
 
+def test_a_relative_name_is_this_machines_even_where_the_folder_is_below_work(tmp_path):
+    """A relative name is a path of this machine, relative to CWD: never read as the agent's /work path, also where
+    CWD lies below /work (a checkout there: it was "no such file: example.org/index.html", 0.2.89 green run)."""
+    (tmp_path / "w").mkdir()
+    with pytest.raises(ValueError, match="not inside a workspace.*http://"):
+        B.open_file_url("example.org/index.html", [(str(tmp_path / "w"), "/work")], cwd="/work/project")
+    (tmp_path / "w" / "a.html").write_text("a")
+    assert B.open_file_url("/work/a.html", [(str(tmp_path / "w"), "/work")], cwd="/work/project")[1] == "/work/a.html"
+
+
 @pytest.mark.parametrize("path", ["/etc/passwd", "/tmp", "/", "/work/../etc/passwd", "/workspaces/other/a.html",
                                   "/work2/a.html"])
 def test_a_path_outside_the_workspaces_is_refused(live, path):

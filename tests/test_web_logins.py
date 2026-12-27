@@ -4,6 +4,7 @@ import hashlib  # noqa: F401
 import json  # noqa: F401
 import os  # noqa: F401
 import pytest  # noqa: F401
+import re  # noqa: F401
 import subprocess  # noqa: F401
 import sys  # noqa: F401
 import time  # noqa: F401
@@ -354,17 +355,17 @@ def test_changes_need_the_csrf_token_same_origin_json_and_a_known_host_name():
     # what a running sandbox is given while it runs: workspaces, devices, limits (a widening one confirmed)
     ("GET", "/api/hosts/ct1/workspaces/web", None, ["workspace", "list", "web", "--json"]),
     ("POST", "/api/hosts/ct1/workspaces/web", {"directory": "/home/u/src/other", "read_only": True},
-     ["workspace", "add", "web", "/home/u/src/other", "--ro"]),
+     ["workspace", "add", "web", "/home/u/src/other", "--ro", "--json"]),
     ("POST", "/api/hosts/ct1/workspaces/web", {"directory": "/home/u/src/my lib", "confirm": True},
-     ["workspace", "add", "web", "/home/u/src/my lib"]),
+     ["workspace", "add", "web", "/home/u/src/my lib", "--json"]),
     # a file or a folder ("path"), with a name of its own at /workspaces/NAME
     ("POST", "/api/hosts/ct1/workspaces/web", {"path": "/home/u/notes.md", "name": "notes.v2", "read_only": True},
-     ["workspace", "add", "web", "/home/u/notes.md", "--name=notes.v2", "--ro"]),
+     ["workspace", "add", "web", "/home/u/notes.md", "--name=notes.v2", "--ro", "--json"]),
     ("POST", "/api/hosts/ct1/workspaces/web", {"path": "/home/u/src/lib", "name": "", "confirm": True},
-     ["workspace", "add", "web", "/home/u/src/lib"]),
+     ["workspace", "add", "web", "/home/u/src/lib", "--json"]),
     ("POST", "/api/hosts/ct1/workspaces/web", {"path": "/home/u/src/lib", "name": "Lib_2", "read_only": False,
                                                "confirm": True},
-     ["workspace", "add", "web", "/home/u/src/lib", "--name=Lib_2"]),
+     ["workspace", "add", "web", "/home/u/src/lib", "--name=Lib_2", "--json"]),
     ("POST", "/api/hosts/ct1/workspaces/web/remove", {"workspace": "/workspaces/other"},
      ["workspace", "remove", "web", "/workspaces/other"]),
     # an MCP server (or a helper agent) into a running start now, and out of it again (--live)
@@ -1105,8 +1106,9 @@ def test_options_an_older_host_does_not_know_are_said_not_sent(logged_in):
     for method, path, body in newer:
         status, said = logged_in(method, "/api/hosts/ct1" + path, body)
         assert status == 409 and said.get("code") == "host-too-old", (path, status, said)
-        assert said["params"]["version"] == "0.1.77" and "update it on the page Hosts" in said["error"], said
-    assert logged_in.runner.calls == [], "nothing ran on the older host"
+        assert said["params"]["version"] == "0.1.77" and "does not know" in said["error"] and "page Hosts" not in said["error"], said
+    # nothing ran on the older host; its status, kept long ago, had its version asked once first (R2B-2)
+    assert logged_in.runner.calls == [("ct1", ["version", "--verbose"])], "nothing ran on the older host"
     for method, path, body in newer:
         logged_in(method, "/api/hosts/ct2" + path, body)
     assert len({tuple(args[:2]) for host, args in logged_in.runner.calls if host == "ct2"}) >= 7, "0.1.78 runs them"
@@ -1149,6 +1151,34 @@ def test_a_start_that_allows_every_question_asks_an_older_host_to_be_updated(log
     assert w.terminal_command({**start, "host": "ct2", "options": json.dumps(["--ask", "allow"])})[0] == "ct2"
 
 
+def test_a_start_never_sends_the_launchers_own_options_an_older_host_does_not_know(logged_in):
+    """The app's way (ccdacd326, B7.6) for the web: the launcher's own options of a recorded start pasted into the
+    form (--workspaces-as-given, --tmux-socket-dir, --pod-name, --start-id ...) are never sent - each start sets its
+    own; an older host refused the start for them ("unrecognized arguments"). --workspaces-as-given goes only where
+    the host knows it (as_given_on); --workspace-name is the human's (hidden from --help, known everywhere); the
+    agent's own arguments after "--" stay as they are. Through the terminal of a start and the fix plan's route."""
+    hosts = w.module("hosts")
+    hosts.save({"ct1": hosts.check("ct1", {"ssh": "root@192.0.2.10"})})
+    hosts.save_statuses({"ct1": {"version": "0.1.70", "ssh": "root@192.0.2.10", "port": 22, "checked": 1}})
+    own = ["--workspaces-as-given", "--tmux-socket-dir", "/tmp/t", "--pod-name=p1", "--start-id", "s1", "--last-config",
+           "--no-first-prompt", "--helper-of", "h1", "--dns-lists-allow", "x.example"]
+    options = [*own, "--cpus", "2", "--workspace-name", "lib=/srv/lib", "--", "--start-id", "kept"]
+    start = {"host": "ct1", "kind": "start", "agent": "claude", "workspace": "/srv/p", "options": json.dumps(options)}
+    host, argv = w.terminal_command(start)
+    line = re.search(r"else exec sandbox-ai (claude .*?); fi", " ".join(argv))[1]  # (what runs there)
+    launcher, _, agent = line.partition(" -- ")
+    for word in ("--workspaces-as-given", "--tmux-socket-dir", "/tmp/t", "--pod-name", "--start-id", "--last-config",
+                 "--no-first-prompt", "--helper-of", "--dns-lists-allow", "x.example"):
+        assert word not in launcher, (word, line)
+    assert host == "ct1" and "--cpus 2" in launcher and "--workspace-name lib=/srv/lib" in launcher, line
+    assert agent.split()[:2] == ["--start-id", "kept"], line
+    logged_in.runner.answers[("claude",)] = (0, json.dumps({"fixes": [], "questions": "all", "mode": "medium"}), "")
+    logged_in("POST", "/api/hosts/ct1/fix-plan", {"agent": "claude", "workspace": "/srv/p", "options": options})
+    (args,) = [args for name, args in logged_in.runner.calls if name == "ct1" and args[-1:] == ["--fix-plan"]]
+    assert not set(args[:args.index("--")]) & {"--workspaces-as-given", "--tmux-socket-dir", "--pod-name=p1",
+                                                "--start-id", "--last-config", "--helper-of"}, args
+
+
 def test_the_marketplace_browser_asks_an_older_host_to_be_updated(logged_in):
     """sandbox-ai plugins marketplaces, the new kits commands, the default kit's plugins and the plugin lists fetched
     in a terminal came with 0.1.78: a host whose last status names an older version is told to update, nothing runs
@@ -1167,8 +1197,9 @@ def test_the_marketplace_browser_asks_an_older_host_to_be_updated(logged_in):
     for method, path, body in newer:
         status, said = logged_in(method, "/api/hosts/ct1" + path, body)
         assert status == 409 and said.get("code") == "host-too-old", (path, status, said)
-        assert "update it on the page Hosts" in said["error"]
-    assert logged_in.runner.calls == [], "nothing ran on the older host"
+        assert "does not know" in said["error"]
+    # nothing ran on the older host; its status, kept long ago, had its version asked once first (R2B-2)
+    assert logged_in.runner.calls == [("ct1", ["version", "--verbose"])], "nothing ran on the older host"
     assert logged_in("POST", "/api/hosts/ct1/kits/team/add-plugin", {"plugin": "egm@sandbox-ai", "confirm": True})[0] == 200
     for method, path, body in newer:
         assert logged_in(method, "/api/hosts/ct2" + path, body)[0] == 200, path

@@ -240,7 +240,8 @@ def test_edit_and_back_the_live_preview_find_and_zoom(docs, wait):
     bar.open()
     bar.find.setText("todo")
     assert bar.status.text() == "1 of 1" and window.markdown.browser.textCursor().selectedText() == "todo"
-    assert not bar.replace_toggle.isEnabled(), "nothing replaced in the rendering"
+    # nothing replaced in the rendering: its click switches to editing, Replace open (audit r8 A8-18)
+    assert widgets.fix_of(bar.replace_toggle) is not None and "editing" in bar.replace_toggle.toolTip()
     size = window.markdown.browser.font().pointSizeF()
     window.zoom(1)
     assert window.markdown.browser.font().pointSizeF() > size

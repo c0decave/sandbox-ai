@@ -607,10 +607,11 @@ def transcript_tail(path, limit=TRANSCRIPT_TAIL):
     except OSError:
         return []
     try:
+        info = os.fstat(fd)  # (before Python wraps it, which refuses a folder: class review R2C-8)
+        if not stat.S_ISREG(info.st_mode):
+            os.close(fd)
+            return []
         with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                return []
             size = info.st_size
             stream.seek(max(0, size - limit))
             data = stream.read(limit)

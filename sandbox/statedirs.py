@@ -93,7 +93,27 @@ CHUNK = 1 << 20
 # rotates them at this size; gc those of a server whose log reader does not run, MCP_LOCK not held), the older parts
 # compressed beside them, at most MCP_ARCHIVE_LIMIT of them per log; decided approvals go after APPROVALS_DAYS.
 MCP_LOGS = ("supervisor.log", "mcp-calls.jsonl")
-MCP_LOG_PART = int(os.environ.get("SANDBOX_AI_MCP_LOG_PART") or 32 << 20)
+
+
+def mcp_log_part(value=None, warn=None):
+    """SANDBOX_AI_MCP_LOG_PART (VALUE: the variable's) as bytes, else 32 MiB: a value that is no positive number of
+    bytes ("32M") is said (WARN, default stderr) and the default taken - it broke every command at import."""
+    value = os.environ.get("SANDBOX_AI_MCP_LOG_PART", "") if value is None else value
+    try:
+        part = int(value.strip()) if value.strip() else None
+    except ValueError:
+        part = 0
+    if part is not None and not 0 < part < 1 << 40:
+        if warn is not None or not getattr(sys, "sandbox_ai_log_part_said", False):  # (once per process: two copies)
+            sys.sandbox_ai_log_part_said = True
+            (warn or (lambda text: print(text, file=sys.stderr)))(
+                f"sandbox-ai: SANDBOX_AI_MCP_LOG_PART={value[:40]!r} is no number of bytes: 32 MiB used")
+        part = None
+    return part or 32 << 20
+
+
+MCP_LOG_PART = mcp_log_part()
+
 MCP_ARCHIVE_LIMIT = 256 << 20
 MCP_LOCK = ".log.lock"
 APPROVALS_DAYS = 30
@@ -106,6 +126,13 @@ ENDED_RUNS = 200
 # nothing was written into for longer (old_logs) - the connection log's bodies, file and process records among them.
 # Without log_days, from LOG_DAYS_GRACE days after the first pass found such logs on (LOG_DAYS_FILE).
 LOG_DAYS = 30
+# `mcp add --build` / --build-plan: the repository's archive of each commit (cache/mcp-build/OWNER-REPO-COMMIT.tar.gz,
+# up to 128 MiB) and a log per build (state/mcp-build/NAME-COMMIT-STAMP.log). gc and its daily pass remove an archive
+# unused for BUILD_ARCHIVE_DAYS days - never the newest of a repository: the catalog's commit now - and the logs by
+# log_days (class review round 2, R2A-5: nothing ever removed either).
+BUILD_ARCHIVE_DAYS = 14
+BUILD_ARCHIVE = re.compile(r"(.+)-[0-9a-f]{40}\.tar\.gz")
+BUILD_LOG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*-[0-9a-f]{1,40}-\d{8}T\d{6}Z\.log")
 LOG_DAYS_GRACE = 14
 LOG_DAYS_FILE = "log-days.json"
 ROOTFS_DAYS = 7             # an MCP root file system no server names is removed once it is this old (a new install)
@@ -1587,6 +1614,7 @@ def old_logs(log_root=None, days=LOG_DAYS, live_runs=(), busy_dirs=(), now=None)
     NAME, NAME.N, NAME.gz) and the shared logs of a folder no run logs into (BUSY_DIRS). Never the log a running run
     writes, a link, or anything in a hidden folder (one being removed); a spend log written in this month neither (a
     month's spend limit counts it). [{"path", "bytes", "last_written"}], the oldest first."""
+    default_root = log_root is None  # (then the build logs of `mcp add --build` too: old_build_logs)
     log_root = Path(log_root) if log_root is not None else state_root() / "logs"
     now = time.time() if now is None else now
     cutoff = now - days * 86400
@@ -1597,12 +1625,12 @@ def old_logs(log_root=None, days=LOG_DAYS, live_runs=(), busy_dirs=(), now=None)
     for folder in busy_dirs:
         with contextlib.suppress(OSError, RuntimeError, TypeError, ValueError):
             busy.add(os.path.realpath(folder))
+    found = old_build_logs(cutoff) if default_root else []
     try:
         folders = sorted(p for p in log_root.iterdir() if p.is_dir() and not p.is_symlink()
                          and not p.name.startswith("."))
     except OSError:
-        return []
-    found = []
+        folders = []
     for folder in folders:
         in_use = os.path.realpath(folder) in busy
         try:
@@ -1625,6 +1653,60 @@ def old_logs(log_root=None, days=LOG_DAYS, live_runs=(), busy_dirs=(), now=None)
                                                                 else cutoff):
                 found.append({"path": entry.path, "bytes": Scan.used(info), "last_written": iso(info.st_mtime)})
     return sorted(found, key=lambda item: (item["last_written"], item["path"]))
+
+
+def regular_files(folder, pattern):
+    """[(DirEntry, stat)] of the regular files in FOLDER whose name is PATTERN (no link, nothing hidden)."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return []
+    found = []
+    for entry in entries:
+        if not pattern.fullmatch(entry.name):
+            continue
+        with contextlib.suppress(OSError):
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode):
+                found.append((entry, info))
+    return found
+
+
+def old_build_logs(cutoff, root=None):
+    """The build logs of `mcp add --build` (state/mcp-build) last written before CUTOFF (seconds): old_logs' form. A
+    build that runs writes its log: it is never that old."""
+    root = Path(root) if root is not None else state_root() / "mcp-build"
+    return [{"path": entry.path, "bytes": Scan.used(info), "last_written": iso(info.st_mtime)}
+            for entry, info in regular_files(root, BUILD_LOG) if info.st_mtime < cutoff]
+
+
+def old_build_archives(root=None, days=BUILD_ARCHIVE_DAYS, now=None):
+    """The source archives of `mcp add --build` (cache/mcp-build/OWNER-REPO-COMMIT.tar.gz) unused for more than DAYS
+    days (a build or plan that takes one from there marks it used), never the newest of a repository (the catalog's
+    commit now: a build of it needs no download again). [{"path", "bytes", "last_written"}], the oldest first."""
+    root = Path(root) if root is not None else roots()["cache"] / "mcp-build"
+    now = time.time() if now is None else now
+    newest = {}
+    found = regular_files(root, BUILD_ARCHIVE)
+    for entry, info in found:
+        repository = BUILD_ARCHIVE.fullmatch(entry.name).group(1)
+        newest[repository] = max(newest.get(repository, 0), info.st_mtime)
+    old = [{"path": entry.path, "bytes": Scan.used(info), "last_written": iso(info.st_mtime)}
+           for entry, info in found if info.st_mtime < now - days * 86400
+           and info.st_mtime < newest[BUILD_ARCHIVE.fullmatch(entry.name).group(1)]]
+    return sorted(old, key=lambda item: (item["last_written"], item["path"]))
+
+
+def prune_build_archives(dry_run=False, now=None, days=BUILD_ARCHIVE_DAYS):
+    """gc's and the daily pass's step: old_build_archives removed (DRY_RUN: listed). {"days", "found", "bytes",
+    "removed", "freed", "errors"}."""
+    found = old_build_archives(days=days, now=now)
+    result = {"days": days, "found": len(found), "bytes": sum(item["bytes"] for item in found), "removed": [],
+              "freed": 0, "errors": []}
+    if found and not dry_run:
+        done = remove_old_logs(found, days, now)
+        result.update(removed=done["removed"], freed=done["bytes"], errors=done["errors"])
+    return result
 
 
 def remove_old_logs(found, days, now=None):
@@ -1792,15 +1874,32 @@ def auto(spawn=subprocess.Popen, now=None, env=None):
         return False
 
 
-def auto_main():
+def auto_main(starts=None):
     """`statedirs.py --auto`: the daily pass itself (gc's compaction, bounded to AUTO_SECONDS), its outcome in the
-    stamp file and launcher.log."""
+    stamp file and launcher.log. It runs in the background without a standard error (auto): what ends it is an
+    ERROR line in launcher.log, never a pass that just stops."""
     with contextlib.suppress(OSError):
         os.nice(19)
     import importlib.util
-    spec = importlib.util.spec_from_file_location("sandbox_ai_starts_for_statedirs", HERE / "starts.py")
-    starts = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(starts)
+    try:
+        if starts is None:
+            spec = importlib.util.spec_from_file_location("sandbox_ai_starts_for_statedirs", HERE / "starts.py")
+            starts = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(starts)
+        return auto_pass(starts)
+    except Exception as exc:  # noqa: BLE001 - said where it is read: nobody sees this process' standard error
+        log = sys.modules.get("sandbox_ai_launchlog")
+        if log is None:
+            spec = importlib.util.spec_from_file_location("sandbox_ai_launchlog", HERE / "launchlog.py")
+            log = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(log)
+        log.error("statedirs", "the daily pass (log compaction, expiry, caches) ended by an error; sandbox-ai gc does "
+                               "it by hand", exc)
+        return 1
+
+
+def auto_pass(starts):
+    """The daily pass with STARTS (starts.py) loaded: auto_main."""
     result = starts.compact_logs(dry_run=False, budget=Budget(AUTO_SECONDS))
     try:  # the logs of the MCP servers whose log reader does not run (a running one rotates its own)
         mcp = compact_mcp()
@@ -1815,6 +1914,12 @@ def auto_main():
     except (OSError, ValueError, RuntimeError) as exc:
         aged = {"removed": [], "freed": 0, "errors": [str(exc)]}
     result["errors"] += aged["errors"]
+    # the source archives of `mcp add --build` unused for BUILD_ARCHIVE_DAYS (never a repository's newest)
+    try:
+        archives = prune_build_archives()
+    except OSError as exc:
+        archives = {"removed": [], "freed": 0, "errors": [str(exc)]}
+    result["errors"] += archives["errors"]
     # the default expiry of kept starts (none with keep_days 0; keep_days itself is applied at every start)
     try:
         expired = starts.expire_by_default()
@@ -1824,8 +1929,9 @@ def auto_main():
     # that was deleted): ended as gc ends them; never one started on its own
     try:
         ended = [item["instance"] for item in starts.end_unused_servers() if item["stopped"]]
-    except Exception:  # noqa: BLE001 - the daily pass goes on; sandbox-ai gc says what is left
+    except Exception as exc:  # noqa: BLE001 - the daily pass goes on; sandbox-ai gc says what is left
         ended = []
+        result["errors"].append(f"the MCP servers nobody uses were not ended: {type(exc).__name__}: {exc}")
     # the download caches of the kept starts unused for a week (prune_caches; a start's own end drops its caches)
     try:
         dropped = starts.prune_caches_auto(starts.entries(True, prune=False),
@@ -1842,10 +1948,15 @@ def auto_main():
              "expiring": [e["name"] for e in expired.get("expiring") or []],
              "expiry_skipped": expired.get("skipped") or [], "caches": len(dropped),
              "caches_freed": sum(item["bytes"] for item in dropped)}))
-    if result["compressed"] or result["split"] or result["errors"]:
+    if result["errors"]:  # (what failed first, with its own words: a count alone said nothing of why)
+        starts.LOG.warning("statedirs", f"daily pass: {len(result['errors'])} left as they were: "
+                                        + "; ".join(str(error) for error in result["errors"][:3])
+                                        + (" ..." if len(result["errors"]) > 3 else ""))
+    for skipped in [item for item in expired.get("skipped") or [] if item.get("name") == "-"]:
+        starts.LOG.warning("statedirs", f"daily pass: the expiry of kept starts did not run: {skipped.get('reason')}")
+    if result["compressed"] or result["split"]:
         starts.LOG.info("statedirs", f"daily compaction of the logs: {len(result['compressed'])} compressed, "
                                      f"{len(result['split'])} split, {human(result['saved'])} freed"
-                        + (f"; {len(result['errors'])} left as they were" if result["errors"] else "")
                         + ("; the rest tomorrow" if result["unfinished"] else ""))
     if dropped:
         starts.LOG.info("statedirs", f"daily pass: dropped {human(sum(item['bytes'] for item in dropped))} of download "
@@ -1855,6 +1966,9 @@ def auto_main():
     if ended:
         starts.LOG.info("statedirs", f"daily pass: ended {len(ended)} MCP server(s) nobody used any more: "
                                      + ", ".join(ended))
+    if archives["removed"]:
+        starts.LOG.info("statedirs", f"daily pass: removed {len(archives['removed'])} source archive(s) of mcp add "
+                                     f"--build unused for {BUILD_ARCHIVE_DAYS} days ({human(archives['freed'])})")
     if aged["removed"]:
         starts.LOG.info("statedirs", f"daily pass: removed {len(aged['removed'])} log file(s) older than "
                                      f"{aged.get('days')} days ({human(aged['freed'])}; log_days)")

@@ -357,6 +357,9 @@ def test_ask_git(scenario, tmp_path, monkeypatch):
 
 def test_ask_git_more_ways(tmp_path, monkeypatch):
     """Tokens from sandbox-ai secrets, a credentials file named at the server prompt, and --token-proxy."""
+    # (the secrets named are kept: one that is not is offered to be typed in - test_dead_end_r9_s1)
+    monkeypatch.setattr(w.launcher(), "load_secret_store_module",
+                        lambda: type("Kept", (), {"get": staticmethod(lambda name, ask=False: "kept")}))
     store = tmp_path / "creds"
     store.write_text("https://u:t@git.example.org\n")
     prompts = Prompts(["n", "secret", "GH_PUSH", "https://git.example.org", "secret", "", str(tmp_path / "missing"),
@@ -905,7 +908,8 @@ def test_edit_quit_or_untrusted_writes_nothing(scenario, tmp_path):
     else:
         path.write_text('{"version": 1, "agent": "codex", "options": "--dns"}')
         before = path.read_text()
-        assert w.run(prompt=scripted([]), out=out.append, project=project, mode="edit") is None
+        # (asked whether to replace it with a new one - r9 slice 1 - and declined: nothing written)
+        assert w.run(prompt=scripted(["n"]), out=out.append, project=project, mode="edit") is None
         assert any("options must be a list of strings" in line for line in out)
     assert path.read_text() == before
 

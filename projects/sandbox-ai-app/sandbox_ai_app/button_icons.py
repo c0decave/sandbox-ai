@@ -86,6 +86,9 @@ SVGS = {
     "shell": _svg('<path d="M4 6l6 6-6 6"/><path d="M12.5 18.5h8"/>'),
     # (a window split in three panes: Split right / down)
     "panes": _svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M12 12h9"/>'),
+    # (a pane's grip: six dots - drag it onto another pane, click it for the pane's commands: pane_tree.Grip)
+    "grip": _svg(*(f'<circle cx="{x}" cy="{y}" r="1.8" fill="currentColor" stroke="none"/>' for y in (6, 12, 18)
+                   for x in (9, 15))),
     # (a magic wand with its sparks: the tab's menu of shells, file managers and panes - shell_menu.py)
     "wand": _svg('<path d="M3.5 20.5l10-10"/><path d="M12.5 7.5l4 4"/>',
                  '<path d="M17.5 2.5v4M15.5 4.5h4M7 3.5v3M5.5 5h3M20 13v3M18.5 14.5h3"/>'),
@@ -101,6 +104,8 @@ SVGS = {
     "restart": _svg('<path d="M18.5 9A7.5 7.5 0 1 0 19 14"/><path d="M19 3.5V9h-5.5"/>'),
     # (a turning arrow and a plus: a running session started again with something only a restart gives)
     "restart-with": _svg('<path d="M18.5 9A7.5 7.5 0 1 0 19 14"/><path d="M19 3.5V9h-5.5"/>', PLUS),
+    # (a turning arrow with a gap at its head, as ↻: a terminal tab whose connection dropped connects again)
+    "reconnect": _svg('<path d="M19.5 13A7.5 7.5 0 1 1 17.3 6.7L20 9.5"/><path d="M20 4v5.5h-5.5"/>'),
     "copy": _svg('<rect x="2.5" y="2.5" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="12" height="12" rx="2"/>'),
     "move": _svg('<rect x="2.5" y="5.5" width="10" height="13" rx="2"/><path d="M9 12h12.5M17.5 8l4 4-4 4"/>'),
     "duplicate": _svg('<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><rect x="7.5" y="7.5" width="9" height="9" rx="2"/>',

@@ -7,7 +7,10 @@
   sandbox-ai update --install           download the newest signed release now, check it and install it
   sandbox-ai update --rollback          back to the version before (install.sh keeps the last 2 in versions/)
   sandbox-ai update --scheduled         what the timer runs: the daily check, the download, the install in the window
-                                        (and sandbox-ai outdated --check: MCP servers, toolchains, at most every 6 h)
+                                        (and sandbox-ai outdated --check: MCP servers, toolchains, at most every 6 h;
+                                        the images in use a rebuild is advised for: image_refresh.py)
+  sandbox-ai update --refresh-image IMAGE
+                                        what a start of an outdated image begins in the background: its build
 
 The modes (one per installation, update_mode in ~/.config/sandbox-ai/defaults.json):
   off       nothing is checked unless asked (sandbox-ai update --check, the app's Check for updates)
@@ -35,8 +38,9 @@ mode - never root for a user's installation. It runs `sandbox-ai update --schedu
 also refreshes the package guard's copy of the known malicious packages once a day (sync_packages_along; sandbox-ai
 packages): the signed copy of that same source if it publishes a newer one, else OSV's dumps built here (an hour after
 a failure it tries again). That refresh follows packages_sync (daily, the default, or off), not the update mode: in
-mode off the timer stays for it and asks the network nothing else; the installation makes the timer (packages update
---if-missing), `defaults set packages_sync off` with mode off takes it away. An update only
+mode off the timer stays for it (and for images_refresh daily: image_refresh.py) and asks the network nothing else;
+the installation makes the timer (packages update --if-missing), packages_sync and images_refresh off with mode off
+take it away. An update only
 takes the signed path (install.sh --fetch, then install.sh --from BUNDLE --verify; a package: package_update.py's
 download, checked twice the same way), never code from a workspace.
 Without a timer (notify, never set) the check runs when sandbox-ai is used on a terminal or the app
@@ -367,7 +371,8 @@ def manual_way(info):
         return (f"download the new {PACKAGES.get(info.get('package'), 'package')} from the release page and check it "
                 "with SHA256SUMS (or install with install.sh, which updates itself)")
     if kind == "checkout":
-        return f"git -C {info['tree']} pull, then install it: ./install.sh --from . (in {info['tree']})"
+        # (`sandbox-ai update` asks on a terminal and does both - main.checkout_updated; the doctor's fix, r4 Q14)
+        return f"sandbox-ai update (it asks, then does both: git -C {info['tree']} pull, ./install.sh --from .)"
     if kind == "system":
         return "sudo sandbox-ai update (a system installation is root's to update)"
     if kind == "tree":
@@ -673,7 +678,9 @@ def timer_state(run=subprocess.run):
 
 def timer_on(run=subprocess.run, out=print, info=None):
     spec = timer(info)
-    return spec.pop("schedule").enable(run=run, out=out, timer=spec)
+    schedule = spec.pop("schedule")
+    # (asked on a terminal when no systemd session of the user runs: the linger fix, then the timer - audit r3, C2)
+    return schedule.enable_asked(out=out, enabler=lambda: schedule.enable(run=run, out=out, timer=spec))
 
 
 def timer_off(run=subprocess.run, out=print):
@@ -712,7 +719,22 @@ def status(info=None, run=subprocess.run, at=None):
             "last_install": state.get("last_install"), "rollback": rollback_target(info),
             "rollback_now": installs_by_hand(info),
             "skipped": state.get("skip_version"), "notes": notes_link(result["available"], chosen["source"])
-            if result.get("available") else None}
+            if result.get("available") else None, "images": images_status()}
+
+
+def images_status():
+    """images_refresh with what its last runs did: {"setting", "failed": {image: {"time", "error"}}, "built":
+    {image: time}, "waiting": [ids of replaced images a container still uses]} (image_refresh.py's state)."""
+    try:
+        refresh = load_module("image_refresh")
+        state = refresh.load_state()
+        rows = state.get("images") if isinstance(state.get("images"), dict) else {}
+        return {"setting": refresh.setting(defaults_path()), "failed": refresh.failures(state),
+                "built": {image: row.get("time") for image, row in rows.items()
+                          if isinstance(row, dict) and row.get("ok") is True},
+                "waiting": [i for i in state.get("replaced") or [] if isinstance(i, str)]}
+    except Exception:  # noqa: BLE001 - never a failure of the update mode's status
+        return {"setting": images_refresh(), "failed": {}, "built": {}, "waiting": []}
 
 
 def result_text(result):
@@ -760,6 +782,12 @@ def show(info=None, out=print, run=subprocess.run):
         out(f"last install: {last.get('from')} -> {last.get('to')} at {shown(last.get('time'))}")
     if data["rollback"]:
         out(f"rollback: {data['rollback']} (sandbox-ai update --rollback)")
+    images = data["images"]
+    out("images: " + ("rebuilt by the timer when a rebuild is advised, at most once a day each (images_refresh daily)"
+                      if images["setting"] == "daily" else "not rebuilt by themselves (images_refresh off)"))
+    for image, failed in sorted(images["failed"].items()):
+        out(f"  error: {image}: its build failed at {shown(failed.get('time'))}: {failed.get('error')} (the image "
+            "there stays; sandbox-ai outdated --update builds it now)")
     if data["notes"] and (data["result"] or {}).get("newer"):
         out(f"release notes: {data['notes']}")
     return 0
@@ -783,12 +811,12 @@ def set_mode(mode, window=None, source=None, info=None, out=print, run=subproces
     out(f"update mode: {mode}" + (f", window {settings()['window']}" if mode == "auto" else ""))
     if mode not in SELF_MODES:
         drop_pending(info)
-    if mode == "off" and packages_sync() == "off":
+    if mode == "off" and packages_sync() == "off" and images_refresh() == "off":
         timer_off(run, out)
         return 0
     if mode == "off":
-        out("  the timer stays, for the copy of the known malicious packages it refreshes once a day, and asks "
-            "nothing else of the network (sandbox-ai defaults set packages_sync off: no timer at all in mode off)")
+        out("  the timer stays, for the copy of the known malicious packages and the images in use it refreshes once "
+            "a day (sandbox-ai defaults set packages_sync off, images_refresh off: no timer at all in mode off)")
     try:
         timer_on(run, out, info)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -803,15 +831,15 @@ def timer_kinds():
 
 
 def keep_timer(info=None, run=subprocess.run, out=print, ensure=True):
-    """The update timer as the daily refresh of the known malicious packages needs it (packages_sync daily: the timer
-    runs whatever the update mode is) - or no longer needs it (packages_sync off, update mode off: removed). ENSURE:
+    """The update timer as a daily job needs it (packages_sync or images_refresh daily: the timer runs whatever the
+    update mode is) - or no longer needs it (both off, update mode off: removed). ENSURE:
     made when it is missing (the installation's step); not: only taken away when nothing wants it (the command that
     changed packages_sync). Where no timer can be made it says so; the refresh then runs with `sandbox-ai update` and
     when sandbox-ai is used on a terminal."""
     info = info or installation()
     if os.environ.get("SANDBOX_AI_NO_TIMER") == "1":  # (tests, and a host that runs its timers some other way)
         return False
-    wanted = packages_sync() == "daily" or settings()["mode"] != "off"
+    wanted = packages_sync() == "daily" or images_refresh() == "daily" or settings()["mode"] != "off"
     try:
         have = timer_state(run)["installed"]
         if not wanted:
@@ -1057,6 +1085,15 @@ def packages_sync():
         return "daily"
 
 
+def images_refresh():
+    """images_refresh of defaults.json: "daily" (the default) or "off" - the images in use rebuilt by the timer's run
+    when a rebuild is advised (image_refresh.py), whatever the update mode is."""
+    try:
+        return load_module("image_refresh").setting(defaults_path())
+    except Exception:  # noqa: BLE001 - the update is what runs: the default then
+        return "daily"
+
+
 def refresh_packages(source=None, out=print, at=None):
     """The daily refresh of the copy (packages.refresh: the signed copy of the release source SOURCE when it publishes
     a newer one, else OSV's dumps built here), when it is due: once a day, an hour after a failure. It never fails
@@ -1177,6 +1214,17 @@ def outdated_along(out=print):
         return None
 
 
+def images_along(out=print, image=None):
+    """The timer's run also rebuilds the images in use a rebuild is advised for (image_refresh.refresh: at most once
+    a day each, the replaced ones removed once unused) - unless images_refresh is off. IMAGE: that one alone (a
+    start's). Never an error of the update run: what goes wrong is one line."""
+    try:
+        return load_module("image_refresh").refresh(out=out, image=image, force=image is not None)
+    except Exception as exc:  # noqa: BLE001 - the update is what the timer runs first
+        out(f"images: the refresh failed: {printable(exc)}")
+        return None
+
+
 # -- the command line's hint ------------------------------------------------------------------------------------------
 
 def spawn_check():
@@ -1225,6 +1273,9 @@ def cli_hint(command, argv, stream=None, clock=now, interactive=None, start=spaw
     if not check_wanted and packages_sync() == "daily":
         with contextlib.suppress(Exception):
             packages_wanted = load_module("packages").refresh_due(now=at)
+    if not (check_wanted or packages_wanted):  # (the images in use: once a day, as the timer's run would)
+        with contextlib.suppress(Exception):  # (no refresh module or state: the timer's own run decides)
+            packages_wanted = load_module("image_refresh").wanted_now(at)
     if (check_wanted or packages_wanted) and not (isinstance(claimed, (int, float)) and 0 <= at - claimed < RETRY_EVERY) \
             and not any(path.is_file() for path in (defaults_path().parent.parent / "systemd" / "user" /
                                                     f"{TIMER_NAME}.timer",
@@ -1263,8 +1314,10 @@ the AppImage, the macOS app or a pip installation in a folder you may write. The
 system installation, a copy you cannot write) get notify, which says how to update them.
 
 The timer: a systemd user timer or a LaunchAgent (sandbox-ai-update), every 15 minutes, runs
-sandbox-ai update --scheduled as you; mode off removes it - unless packages_sync is daily (the default): the timer then
-stays, refreshing the copy of the known malicious packages once a day and asking the network nothing else.
+sandbox-ai update --scheduled as you; mode off removes it - unless packages_sync or images_refresh is daily (the
+default): the timer then stays, refreshing the copy of the known malicious packages and the images in use (those a
+rebuild is advised for, at most once a day each; images_refresh off: never by themselves), asking the network
+nothing else.
 
 Examples:
   sandbox-ai update mode                       the mode and the last check
@@ -1304,33 +1357,46 @@ def mode_command(argv, out=print, err=None):
         return 2
 
 
-def main(argv, out=print, err=None):
-    """`sandbox-ai update mode ...`, --apply, --install, --rollback, --scheduled (main.py hands these here)."""
+def asked(question, read=None, terminal=None):
+    """QUESTION ("... [y/N]") answered yes on a terminal (READ, TERMINAL: for tests); False without one."""
+    if not (terminal if terminal is not None else sys.stdin.isatty() and sys.stderr.isatty()):
+        return False
+    try:
+        if read is None:
+            print(f"sandbox-ai update: {question} ", end="", file=sys.stderr, flush=True)
+            typed = input()
+        else:
+            typed = read(question)
+    except EOFError:
+        return False
+    return str(typed).strip().lower() in (("", "y", "yes", "j", "ja") if question.endswith("[Y/n]") else
+                                          ("y", "yes", "j", "ja"))
+
+
+def in_use_asked(exc, read=None, terminal=None):
+    """Busy EXC (what runs): on a terminal asked once whether to go on while it runs (--while-running) - No first:
+    what runs goes on with the version it started with (dead-end round 9: only the option was named)."""
+    return asked(f"in use: {'; '.join(printable(reason, 200) for reason in exc.reasons[:5])}. Go on anyway (what "
+                 "runs keeps the version it started with)? [y/N]", read, terminal)
+
+
+def main(argv, out=print, err=None, read=None, terminal=None):
+    """`sandbox-ai update mode ...`, --apply, --install, --rollback, --scheduled (main.py hands these here). READ,
+    TERMINAL: the answers and whether it is a terminal (tests)."""
     err = err or (lambda text: print(text, file=sys.stderr))
     if argv[:1] == ["mode"]:
         return mode_command(argv[1:], out, err)
     while_running = "--while-running" in argv
     words = [word for word in argv if word != "--while-running"]
     try:
-        if words == ["--scheduled"]:
-            done = scheduled(out=out)
-            outdated_along(out)
+        try:
+            done = run_words(words, while_running, out, read, terminal)
+        except Busy as exc:
+            if while_running or not in_use_asked(exc, read, terminal):
+                raise
+            done = run_words(words, True, out, read, terminal)
+        if done is not None:
             return done
-        if words == ["--apply"]:
-            old, new = apply(while_running=while_running, out=out)
-            out(f"sandbox-ai update: installed {new} (was {old}); release notes: "
-                f"{notes_link(new, settings()['source'])}")
-            return 0
-        if words == ["--install"]:
-            done = install_now(while_running=while_running, out=out)
-            if done is not None:
-                out(f"sandbox-ai update: installed {done[1]} (was {done[0]}); release notes: "
-                    f"{notes_link(done[1], settings()['source'])}")
-            return 0
-        if words == ["--rollback"]:
-            old, new = rollback(while_running=while_running)
-            out(f"sandbox-ai update: back to {new} (was {old}); download and auto leave {old} out from now on")
-            return 0
     except Busy as exc:
         err("sandbox-ai update: not now, this installation is in use: " + "; ".join(exc.reasons) +
             " (stop them first, or --while-running: they go on with the version they started with)")
@@ -1341,6 +1407,53 @@ def main(argv, out=print, err=None):
     err(f"sandbox-ai update: {' '.join(argv)!r}: --apply, --install, --rollback and --scheduled take no other options "
         "(--while-running only)")
     return 2
+
+
+def run_words(words, while_running, out, read=None, terminal=None):
+    """main's WORDS done: their exit status, or None for words it does not know."""
+    if words == ["--scheduled"]:
+        done = scheduled(out=out)
+        outdated_along(out)
+        images_along(out)
+        return done
+    if len(words) == 2 and words[0] == "--refresh-image":
+        # (a start of an outdated image began this: its build in the background, the next restart takes it)
+        if not load_module("image_refresh").IMAGE.fullmatch(words[1]):
+            raise ValueError(f"--refresh-image takes one of sandbox-ai's images (localhost/NAME:latest), not "
+                             f"{printable(words[1], 80)!r}")
+        images_along(out, image=words[1])
+        return 0
+    if words == ["--apply"]:
+        try:
+            old, new = apply(while_running=while_running, out=out)
+        except Busy:
+            raise
+        except ValueError as exc:
+            # Nothing downloaded: the newest installed now instead, asked once (it said "sandbox-ai update
+            # installs the newest now" - dead-end round 9).
+            if not str(exc).startswith("nothing is downloaded") or not asked(
+                    "nothing is downloaded: download the newest release and install it now? [Y/n]", read,
+                    terminal):
+                raise
+            done = install_now(while_running=while_running, out=out)
+            if done is None:
+                out("sandbox-ai update: the newest release is installed already")
+                return 0
+            old, new = done
+        out(f"sandbox-ai update: installed {new} (was {old}); release notes: "
+            f"{notes_link(new, settings()['source'])}")
+        return 0
+    if words == ["--install"]:
+        done = install_now(while_running=while_running, out=out)
+        if done is not None:
+            out(f"sandbox-ai update: installed {done[1]} (was {done[0]}); release notes: "
+                f"{notes_link(done[1], settings()['source'])}")
+        return 0
+    if words == ["--rollback"]:
+        old, new = rollback(while_running=while_running)
+        out(f"sandbox-ai update: back to {new} (was {old}); download and auto leave {old} out from now on")
+        return 0
+    return None
 
 
 def signature_line(result, trusted):
@@ -1433,8 +1546,15 @@ def package_main(argv, out=print, err=None):
                                 settings()["source"])
         if given.get("--check"):
             return package_check(info, source, out)
-        done = install_now(info, version, source, bool(given.get("--while-running")),
-                           bool(given.get("--allow-downgrade")), bool(given.get("--force")), out=out)
+        running = bool(given.get("--while-running"))
+        try:
+            done = install_now(info, version, source, running, bool(given.get("--allow-downgrade")),
+                               bool(given.get("--force")), out=out)
+        except Busy as exc:
+            if running or not in_use_asked(exc):
+                raise
+            done = install_now(info, version, source, True, bool(given.get("--allow-downgrade")),
+                               bool(given.get("--force")), out=out)
         if done is not None:
             out(f"sandbox-ai update: installed {done[1]} (was {done[0]}); the version before is kept (sandbox-ai "
                 f"update --rollback); release notes: {notes_link(done[1], source)}")

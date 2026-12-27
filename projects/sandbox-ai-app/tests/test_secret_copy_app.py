@@ -179,7 +179,7 @@ def test_a_host_too_old_for_plain_is_told_to_be_updated_and_a_bad_name_is_refuse
                                               "--plain")])
     monkeypatch.setattr(sai, "version", lambda: "0.2.78")
     status, _out, err = sai.send_secret("melious_key", "lab", plain=True)
-    assert status == 2 and "sandbox-ai hosts update lab --from-here" in err and "usage" not in err
+    assert status == 2 and "usage" not in err and backend.too_old_said(err) == ("lab", True)  # (its update button)
     assert sai.send_secret("--yes", "lab")[0] == 2 and sai.send_secret("melious_key", "local")[0] == 2
     assert sai.send_secret("melious_key", "-oProxyCommand=x")[0] == 2
 
@@ -200,7 +200,7 @@ def test_the_question_names_the_secrets_and_the_host_and_how_to_bring_the_others
     assert "- melious_key (--llm melious)" in text and "Copy them from this machine to lab?" in text
     assert "over SSH into lab's secret store" in text and "never shown or logged" in text
     assert "lab keeps none of these secrets that the start uses, and this machine keeps none either:" in text
-    assert "nowhere: kept on far. There, run: sandbox-ai secrets send nowhere lab" in text
+    assert "nowhere: kept on far." in text and "sandbox-ai secrets send" not in text
     assert VALUE not in text
 
 
@@ -208,7 +208,7 @@ def test_a_start_here_says_where_the_secret_is_kept_and_how_to_send_it_here():
     title, text, copyable = secret_copy.question(found_for("local", here=[], missing=[("nowhere", "--secret-env T=nowhere")]))
     assert title == "Secrets missing on this machine" and copyable == []
     assert "This machine keeps none of these secrets that the start uses:" in text
-    assert "kept on far. Send it here from there: sandbox-ai secrets send nowhere THIS_MACHINE" in text
+    assert "nowhere: kept on far." in text
 
 
 # --- the gate ---------------------------------------------------------------------------------------------------------
@@ -264,7 +264,7 @@ def test_a_start_that_names_nothing_is_not_held_up_and_nothing_is_read(question_
 
 
 def test_copy_copies_what_this_machine_keeps_and_then_the_start_goes_on(question_recorded):
-    page, went = Page(found=found_for(), answer="copy"), []
+    page, went = Page(found=found_for(missing=[("melious_key", "--llm melious")]), answer="copy"), []
     assert gate(page, lambda: went.append("go")) is True
     assert page.copies == [(["melious_key"], "lab")] and went == ["go"]
     [(title, text, keys)] = question_recorded
@@ -440,6 +440,7 @@ def test_a_restart_of_a_session_asks_first_too(qapp, sai, world, monkeypatch, qu
     page.sai = sai
     monkeypatch.setattr(sai, "require_options", lambda *a, **k: None)
     monkeypatch.setattr(widgets, "background", run_now)
+    monkeypatch.setattr(restart_question.team_build, "background", run_now)  # (its team image: none named here)
     monkeypatch.setattr(restart_question, "ask_first", lambda *a, **k: True)
     monkeypatch.setattr(sai, "host_terminal", lambda host_, *words: ["ssh", host_, *words])
     assert restart_question.restart_now(page, sai, "lab", "web") is True
@@ -486,3 +487,46 @@ def test_the_password_not_typed_makes_no_start(question_recorded):
     page.found = {"host": "lab", "names": [("melious_key", "--llm melious")], "missing": [], "unlock": "unlocked"}
     gate(page, lambda: started.append(1))
     assert started == [1]
+
+
+# -- live audit 2026-12-25, R10: the host's store is locked and nothing asked while it was sent ---------------------
+
+LOCKED_THERE = ("lab did not keep it: sandbox-ai secrets: the secrets are locked (encrypted with the primary "
+                "password): sandbox-ai secrets unlock")
+
+
+def test_a_copy_to_a_locked_store_asks_that_hosts_password_then_copies_again(question_recorded, monkeypatch):
+    """Where the send itself could not ask (no window's question: SandboxAI.secret_asker), the refusal is no "Not
+    copied ... sandbox-ai secrets unlock. Start anyway?": the password of THAT host is asked, the keys that were not
+    kept are sent again, and the start goes on."""
+    from sandbox_ai_app import unlock_offer
+    unlocks = []
+    monkeypatch.setattr(backend.SandboxAI, "UNLOCKED_AT", {})
+    page, went = Page(found=found_for(), copied=[("melious_key", LOCKED_THERE)]), []
+
+    def offer(parent, sai_, host_, then=None, note=""):
+        unlocks.append(host_)
+        page.copied = None  # (unlocked: the next send is kept)
+        then()
+    monkeypatch.setattr(unlock_offer, "offer", offer)
+    assert gate(page, lambda: went.append("go")) is True
+    assert unlocks == ["lab"] and went == ["go"]
+    assert page.copies == [(["melious_key"], "lab"), (["melious_key"], "lab")]
+    assert [title for title, _, _ in question_recorded] == ["Copy these keys to lab?"], "no 'Not copied' box"
+
+
+def test_a_store_that_stays_locked_after_its_unlock_is_said_once(question_recorded, monkeypatch):
+    from sandbox_ai_app import unlock_offer
+    monkeypatch.setattr(backend.SandboxAI, "UNLOCKED_AT", {})
+    asked = []
+    page, went = Page(found=found_for(), copied=[("melious_key", LOCKED_THERE)]), []
+    page.answers = iter(["copy", None])
+
+    def offer(parent, sai_, host_, then=None, note=""):
+        asked.append(host_)
+        backend.SandboxAI.UNLOCKED_AT[host_] = __import__("time").monotonic()
+        then()
+    monkeypatch.setattr(unlock_offer, "offer", offer)
+    assert gate(page, lambda: went.append("go")) is True
+    assert asked == ["lab"] and went == []
+    assert [title for title, _, _ in question_recorded] == ["Copy these keys to lab?", "Not copied"]

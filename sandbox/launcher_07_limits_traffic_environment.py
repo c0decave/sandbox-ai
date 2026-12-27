@@ -385,6 +385,8 @@ def register_run(a, run, session):
     keep_project_record(a, directory, kept if kept is not None and kept.is_dir() else None)
     (directory / "run.json").write_text(json.dumps({
         "run": run, "agent": a.agent, "backend": a.backend, "workspace": a.workspaces[0], "pid": os.getpid(),
+        # The image it runs on (list --json "image": what a restart got - the image of that name then)
+        "image": a.image,
         # Remote folders (sshfs://) mounted on this host for the run: their sources by mount point (workspace list,
         # the app and the web show the source); `workspace add sshfs://...` adds its own to remotefs' record.
         "remote": [{key: entry.get(key) for key in ("source", "point", "mode", "sandbox")}
@@ -694,10 +696,26 @@ def name_start(a):
     starts = load_starts_module()
     if a.name is not None:
         if not a.dry_run:
-            starts.check_free(a.name)
+            try:
+                starts.check_free(a.name)
+            except ValueError as exc:  # (with its way on: the start under a free name - offered, not only refused)
+                raise FIXES.Missing(str(exc), name_fixes(a, starts)) from None
         return a.name
     style = getattr(a, "name_style", None) or getattr(a, "name_style_default", None) or "codename"
     return starts.default_name(a.agent, project_label(a), style)
+
+
+def name_fixes(a, starts):
+    """The fix of a start A whose --name runs or is kept already: the start under the first free name NAME-2,
+    NAME-3 ... (STARTS: starts.py's names_taken) - yours to choose, never taken by --fix; the other start stays as it
+    is (resume or delete it yourself: its line in the refusal)."""
+    taken = starts.names_taken()
+    for number in range(2, 100):
+        name = f"{str(a.name)[:36].rstrip('-._') or 'start'}-{number}"
+        if name not in taken and re.fullmatch(SESSION_NAME, name):
+            return [FIXES.fix("option", "name", f"the name {a.name} is in use", f"start it as {name}",
+                              options={"remove": ["--name"], "add": ["--name", name]}, choice=f"name:{a.name}")]
+    return []
 
 
 def history_event(a, event, status=None):
@@ -811,6 +829,51 @@ def plugin_fix(a):
                      [load_kits_module().install_command(missing, a.agent if a.agent in load_kits_module().STORE_AGENTS
                                                          else "claude").split()],
                      duration="minutes", terminal=True, needed=False)
+
+
+def hook_fixes(a):
+    """The fixes (fixes.py) for the hooks of the start A's kits that are not approved (new, or changed since): `kits
+    trust-hooks KIT --agent AGENT`, which shows them and asks, in this terminal. Not needed - the start goes on, they
+    do not run (kit_hook_notes says so) - so they join what else the start lacks (--fix-plan, --fix-only; dead-end
+    audit r2, C20). [] for hooks that cannot be read (the note says why) and where kits do not apply."""
+    if not kits_apply(a):
+        return []
+    kits, found = load_kits_module(), []
+    records = kits.trust_records()
+    for label, folder in kits.kit_hook_sources(a.agent, kits.sources(a)):
+        info = kits.read_hooks(a.agent, folder)
+        kit = kits.trust_argument(label, folder)
+        if info["errors"] or not info["hooks"] or kits.hooks_trusted(a.agent, info["sha256"], kit, records):
+            continue
+        found.append(FIXES.fix("kit", kit, f"{label}: {len(info['hooks'])} hook(s) for {a.agent} not approved: they "
+                               "do not run", "review and approve them, in this terminal",
+                               [["sandbox-ai", "kits", "trust-hooks", kit, "--agent", a.agent]], duration="seconds",
+                               terminal=True, needed=False, ident=f"kit-hooks:{kit}"))
+    return found
+
+
+def hooks_asked(a, read=None, terminal=None, run_command=None):
+    """The kits' hooks of the start A that are not approved (hook_fixes), asked about on this terminal before the
+    sandbox is made - "...: review and approve them, in this terminal? [y/N]" - and `kits trust-hooks` run right here
+    (it shows them and asks itself): approved, they run in this start. Not in a dry run, a probe, an MCP server's or
+    a helper's sandbox, nor without a terminal (the note says them, --fix-plan lists them). The ids done."""
+    if getattr(a, "dry_run", False) or getattr(a, "probe", False) or getattr(a, "mcp_socket_dir", None) or \
+            getattr(a, "helper_of", None):
+        return []
+    if not (sys.stdin.isatty() and sys.stdout.isatty() if terminal is None else terminal):
+        return []
+    done = []
+    try:
+        items = hook_fixes(a)
+    except Exception as exc:  # noqa: BLE001 - only an offer: the start says what its hooks are later
+        LOG.debug("kits", "the kits' hooks were not looked at before the start", exc)
+        return []
+    for item in items:
+        if FIXES.answer(f"{item['missing']}: {item['title']}? [y/N]", read) not in FIXES.YES[1:5]:
+            continue
+        if (run_command or FIXES.run_one)(item["commands"][0], True)[0] == 0:
+            done.append(item["id"])
+    return done
 
 
 def kit_plan(a):
@@ -2190,7 +2253,7 @@ def check_nested(a):
         raise FIXES.Missing(lacking, [FIXES.fix(
             "host", "net-tun", "/dev/net/tun is not on this host (--nested-containers needs it for the containers' "
             "networks: slirp4netns, pasta)", "load the tun module", [["sudo", "modprobe", "tun"]],
-            manual="it needs root: sandbox-ai never runs sudo for you (at every boot: echo tun | sudo tee "
+            manual=FIXES.ROOT_WHY + " (at every boot: echo tun | sudo tee "
                    "/etc/modules-load.d/tun.conf; in an LXC or Proxmox container its host passes the device in)")])
 
 

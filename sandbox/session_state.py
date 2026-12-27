@@ -106,11 +106,24 @@ PART_LIMIT = 255            # bytes of one part of it
 RESERVE = 512 << 20         # bytes an import leaves free on the disk of its staging folder
 SPACE_STEP = 64 << 20       # bytes written between two looks at the free space
 OPTIONS_LIMIT = 2000        # words of a configuration
+def _hidden_options():
+    """hidden_options.py (the launcher's own options of one start), loaded once in this process."""
+    loaded = sys.modules.get("sandbox_ai_hidden_options")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_hidden_options", HERE / "hidden_options.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_hidden_options", loaded)
+    return loaded
+
+
 # Options a session's saved configuration never holds (the launcher adds them at every start: its HOME, sockets,
 # pod, name; or they are commands, not configuration): an archive that names one is refused.
-NEVER_SAVED = ("--state-dir", "--start-id", "--tmux-socket-dir", "--pod-name", "--mcp-socket-dir", "--helper-of",
-               "--mcp-approvals-dir", "--session", "--name", "--project-name", "--keep", "--no-keep", "--dry-run",
-               "--probe", "--version", "--help", "--config")
+# The launcher's own options of one start (hidden_options, R1-3) among them - but --workspaces-as-given, which a session
+# started from the app keeps (run_options).
+NEVER_SAVED = ("--state-dir", "--session", "--name", "--project-name", "--keep", "--no-keep", "--dry-run", "--probe",
+               "--version", "--help", "--config") + tuple(
+    option for option in _hidden_options().INTERNAL_OPTIONS if option != "--workspaces-as-given")
 # Options that give the sandbox (or its proxy) a secret or login of the machine that starts it: asked at an import.
 SECRET_OPTIONS = ("--env", "--secret-env", "--api-key", "--git-token-env", "--git-token-file", "--git-token-secret",
                   "--git-credentials", "--auth-file", "--copy", "--copy-auth", "--auth-from-session",
@@ -158,10 +171,12 @@ class ImportRefused(ValueError):
 
 # --- the state's parts in an export --------------------------------------------------------------------------------
 
-def start_plan(s, key):
+def start_plan(s, key, send_rules=None):
     """{"agent", "options", "agent_args", "cwd", "problems"} the session KEY starts with elsewhere (sessions.py's
-    transfer_plan: its saved options with its trusted project file's merged in; --no-config at the other end)."""
-    agent, options, agent_args, problems = s.transfer_plan(key)
+    transfer_plan: its saved options with its trusted project file's merged in; --no-config at the other end).
+    SEND_RULES(rules): the path there of a ruleset sent to the host (receive_rules) - a copy or move; without it (an
+    export) a ruleset of this machine is a problem or stays this machine's path."""
+    agent, options, agent_args, problems = s.transfer_plan(key, send_rules=send_rules)
     data = s.load(key)
     return {"agent": agent, "options": options, "agent_args": agent_args, "cwd": data.get("cwd"),
             "workspace": data.get("workspace"), "project": data.get("project"),
@@ -272,6 +287,7 @@ def add_workspace(exporter, prefix, found):
     exporter.where = "workspace/"
     before, files = exporter.bytes, exporter.files
     try:
+        exporter.root = workspace  # (a link that names a path below it is carried: transfer_links.py)
         exporter.add_tree(fd, f"{prefix}/workspace", "")
     finally:
         os.close(fd)
@@ -303,13 +319,15 @@ def collect_approvals(found):
     net = module("net")
     try:
         record = net.running().get(run)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - not running here: its run is not read
         record = None
     if not record:
         return result
     given = net.given(record)
     hosts, tcp = set(given["hosts"]), set(given["tcp"])
     try:
+        if found.get("state") == "paused":  # (a frozen sandbox answers nothing: its timeout is not waited for)
+            raise ValueError("the session is paused")
         decided = approvals.decided(record).get("decided") or []
     except Exception as exc:  # noqa: BLE001 - its supervisor gave no answer
         decided = []
@@ -342,7 +360,7 @@ def collect_released(key, found):
             keep.remember_running(found["id"])
     try:
         return keep.read_released(key)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - what cannot be read is left out of the export
         return []
 
 
@@ -357,17 +375,47 @@ def released_from(parts):
     return [kept for kept in (keep.released_item(item) for item in items) if kept]
 
 
-def parts_for(s, key, with_workspace=False, checkpoints=True, memory=True):
-    """EXTRA of session_inspect.export: the session's start plan, memory, checkpoints, workspace, approvals and what
-    its runs released for the run (MEMORY False, no checkpoints and no workspace: a check's light archive)."""
+def parts_for(s, key, with_workspace=False, checkpoints=True, memory=True, plan=None, asked=None):
+    """EXTRA of session_inspect.export: the session's start plan (PLAN: the one a copy made already, its ruleset sent),
+    memory, checkpoints, workspace, approvals and what its runs released for the run (MEMORY False, no checkpoints and
+    no workspace: a check's light archive). ASKED: {"approvals", "released"} as the running sandbox said them before
+    it was paused for the snapshot (a frozen one answers nothing: each question waited for its timeout)."""
     def extra(exporter, prefix, found):
-        parts = {"start": start_plan(s, key), "approvals": collect_approvals(found),
-                 "released": collect_released(key, found)}
+        parts = {"start": plan if plan is not None else start_plan(s, key),
+                 "approvals": asked["approvals"] if asked else collect_approvals(found),
+                 "released": asked["released"] if asked else collect_released(key, found)}
         parts["memory"] = add_memory(exporter, prefix, found) if memory else None
         parts["checkpoints"] = add_checkpoints(exporter, prefix, found) if checkpoints else None
         parts["workspace"] = add_workspace(exporter, prefix, found) if with_workspace else None
-        return parts
+        # (which session this is, for a machine that gets it twice: transfer_places.py)
+        parts["origin"] = module("transfer_places").origin_of(key, s.load(key))
+        parts["home_machines"] = home_machines(s, key)
+        return module("transfer_canary").marked(s, key, parts)
     return extra
+
+
+MACHINE = re.compile(r"[a-z0-9_]{1,20}")
+
+
+def machines_of(values):
+    """The processors VALUES names (an archive's "home_machines", a record's): the ones that are a processor's name,
+    each once, eight at most - data of another machine."""
+    return list(dict.fromkeys(value for value in texts(values, 32) if MACHINE.fullmatch(value)))[:8]
+
+
+def home_machines(s, key):
+    """The processors the HOME of session KEY ran on: where an import brought it from (its record's), and this
+    machine's when it was started here - a session that only passed through (imported, never started, sent on) holds
+    no program of this processor."""
+    data = s.load(key)
+    before = machines_of((data.get("imported") or {}).get("machines") if isinstance(data.get("imported"), dict) else [])
+    ran = bool(data.get("run") or data.get("pod"))
+    if not ran and before:
+        with contextlib.suppress(Exception):  # noqa: BLE001 - no record of its starts: it did not run
+            entry = module("starts").find(key)
+            ran = bool(isinstance(entry, dict) and entry.get("run"))
+    here = si().processor()
+    return machines_of([*before, *([here] if here and (ran or not before) else [])])
 
 
 @contextlib.contextmanager
@@ -402,10 +450,11 @@ def thaw(s, key):
 
 
 @contextlib.contextmanager
-def pause_marker(s, key):
+def pause_marker(s, key, keep=False):
     """ON_PAUSED of a snapshot that is no copy or move (an export, a duplicate): a staging folder that says this
     process paused the session KEY, made when it is paused and removed at the end - what a killed process leaves of it
-    gives the pause back at the next transfer or import (reap_stale), as a move's marker does."""
+    gives the pause back at the next transfer or import (reap_stale), as a move's marker does. KEEP: the marker stays
+    when the export ended well (export --hold: the session stays paused; a failure removes it - the snapshot thaws)."""
     made = []
 
     def paused():
@@ -413,9 +462,13 @@ def pause_marker(s, key):
         module("transfer_guard").claim(made[-1], {"thaw": key})
     try:
         yield paused
+    except BaseException:
+        keep = False
+        raise
     finally:
-        for folder in made:
-            shutil.rmtree(folder, ignore_errors=True)
+        if not keep:
+            for folder in made:
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 def unpack_packed_home(s, key, out=None):
@@ -432,16 +485,24 @@ def unpack_packed_home(s, key, out=None):
     return True
 
 
+@module("transfer_canary").copies
 def export_state(s, name, out, include_secrets=False, with_workspace=False, checkpoints=True, keep_paused=False,
-                 held=None, include_caches=False, progress=None, light=False, stream=None, on_paused=None):
+                 held=None, include_caches=False, progress=None, light=False, stream=None, on_paused=None, plan=None,
+                 hold=False):
     """`sandbox-ai session export`: the archive of the start NAME with its state (session_inspect.export with
     parts_for), a running session paused for the moment (snapshot). HELD: a dict that gets the snapshot's state.
     INCLUDE_CACHES: what a tool fetches or builds again (state_classes: caches, downloads) goes along too (else it is
     left out, listed with its size). STREAM: the archive is written to that binary stream (a pipe to another machine)
     instead of the file OUT. LIGHT: a check's archive - the start plan, approvals and released items only, no HOME,
-    memory, checkpoints or workspace (and no pause). PROGRESS: transfer_progress.Progress."""
+    memory, checkpoints or workspace (and no pause). PROGRESS: transfer_progress.Progress. PLAN: the start plan
+    (start_plan) a copy or move made already, with its ruleset sent to the host. HOLD (with KEEP_PAUSED: `session
+    export NAME - --hold`, a relayed move's): a running session stays paused when this returns, and the marker that
+    says so stays too - whoever asked stops it (it runs elsewhere) or thaws it (session resume); if neither comes,
+    the next transfer, export or import here gives it back (reap_stale: this process is gone). The result's "held"."""
     found = si().locate(name)
     key = found["id"]
+    # (one a canary paused, or stopped with its mark: a copy is the human's answer - and arrives marked: canary_part)
+    module("transfer_canary").gate(s, key, keep_paused)
     if not light and found["home"] is None and unpack_packed_home(s, key):
         found = si().locate(name)
     if with_workspace and isinstance(found.get("workspace"), str) and stream is None:
@@ -457,21 +518,35 @@ def export_state(s, name, out, include_secrets=False, with_workspace=False, chec
                        bytes_total=counted["bytes"] + counted["workspace_bytes"],
                        files_total=counted["files"] + counted["workspace_files"])
     # (a copy or move has its own marker of the pause - ON_PAUSED -, an export and a duplicate get one here)
-    marker = (pause_marker(s, key) if on_paused is None and in_sessions and not light
+    marker = (pause_marker(s, key, keep=hold and keep_paused) if on_paused is None and in_sessions and not light
               else contextlib.nullcontext(on_paused))
-    with marker as paused, (snapshot(s, key, keep_paused, paused) if in_sessions and not light
-                            else contextlib.nullcontext({"state": found["state"]})) as state:
-        if held is not None:
-            held.update(state)
-        extra = (parts_for(s, key, with_workspace and not light, checkpoints and not light, memory=not light)
-                 if in_sessions else None)
-        if stream is not None:
-            result = si().export_stream(name, stream, include_secrets, extra, include_caches, progress, light)
-        else:
-            result = si().export(name, out, include_secrets, extra, include_caches, progress, light)
+    # What the running sandbox is asked (its run's answered approvals, what it released for the run): before the
+    # pause - a frozen sandbox answers nothing, and each question waited for its timeout (live 2026-12-25: 1.5
+    # minutes more for every copy of a running session, its approvals "could not be read").
+    asked = None
+    if in_sessions and not light and s.status(key, s.load(key)) == "running":
+        asked = {"approvals": collect_approvals(found), "released": collect_released(key, found)}
+    taken = {}
+    try:
+        with marker as paused, (snapshot(s, key, keep_paused, paused) if in_sessions and not light
+                                else contextlib.nullcontext({"state": found["state"]})) as state:
+            taken = state
+            if held is not None:
+                held.update(state)
+            extra = (parts_for(s, key, with_workspace and not light, checkpoints and not light, memory=not light,
+                               plan=plan, asked=asked) if in_sessions else None)
+            if stream is not None:
+                result = si().export_stream(name, stream, include_secrets, extra, include_caches, progress, light)
+            else:
+                result = si().export(name, out, include_secrets, extra, include_caches, progress, light)
+    except BaseException:
+        if hold and keep_paused and taken.get("paused"):
+            thaw(s, key)  # (held for a move whose export failed: nobody would give it back)
+        raise
     if progress is not None:
         progress.flush()
     result["snapshot"] = state.get("state")
+    result["held"] = bool(hold and keep_paused and state.get("paused"))
     if in_sessions and not light:
         result["artex_data"] = s.artex_not_exported(key)  # (not in the archive: said, with how to take it)
     return result
@@ -516,6 +591,15 @@ def texts(value, limit=None):
     what is no string in it is left out), at most LIMIT of them."""
     found = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
     return found if limit is None else found[:limit]
+
+
+def plan_approvals(name):
+    """The network approvals of the session NAME as start options (approval_words), for `session plan --json`: what
+    a relayed copy asks about with --grant-approvals. [] when they cannot be read."""
+    try:
+        return approval_words(collect_approvals(si().locate(name)))
+    except Exception:  # noqa: BLE001 - never in the way of a plan
+        return []
 
 
 def approval_words(approvals):
@@ -565,9 +649,17 @@ def member_parts(name):
     return parts
 
 
-def open_dirs(root_fd, parts, created):
+class SameName(Exception):
+    """A member's name is on this disk already in another spelling (a disk that does not tell names apart by their
+    case or their Unicode form: APFS, HFS+): what this import staged under the first spelling stays; this member is
+    left out and said."""
+
+
+def open_dirs(root_fd, parts, created, staged=None):
     """The descriptor of ROOT_FD/PARTS, each folder made (0700) where missing: only folders this import made (CREATED:
-    their paths) are entered, so nothing there is a link."""
+    their paths) are entered, so nothing there is a link. STAGED: the files written so far - a folder whose name is
+    there already though the archive named it once (not in CREATED, not in STAGED) is the one this import made in
+    another spelling: entered (its files join it); a file in that place is SameName."""
     fd = os.dup(root_fd)
     path = ()
     try:
@@ -577,9 +669,16 @@ def open_dirs(root_fd, parts, created):
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
                 except FileExistsError:
-                    raise ImportRefused(f"{printable('/'.join(path))} is in the archive twice") from None
+                    if staged is None or path in staged:
+                        raise ImportRefused(f"{printable('/'.join(path))} is in the archive twice") from None
                 created.add(path)
-            inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            try:
+                inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            except NotADirectoryError:
+                if staged is None:
+                    raise
+                created.discard(path)
+                raise SameName("/".join(path)) from None
             os.close(fd)
             fd = inner
         return fd
@@ -600,8 +699,11 @@ def read_archive(stream, staging, progress=None):
     limits = si()
     done_files = 0
     staged, created, total, entries, prefix = {}, set(), 0, 0, None
+    same = {}  # {parts: [size, sha256]} of the files left out for their name (SameName): read and hashed all the same
     root_fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     checked_at = 0
+    umask = os.umask(0o077)
+    os.umask(umask)
     try:
         try:
             tar = tarfile.open(fileobj=stream, mode="r|gz", tarinfo=CheckedInfo)
@@ -629,8 +731,19 @@ def read_archive(stream, staging, progress=None):
                     raise ImportRefused(f"more than {limits.EXPORT_FILES} files and folders")
                 if len(parts) > limits.EXPORT_DEPTH + 8:
                     raise ImportRefused(f"{printable(member.name)[:200]}: nested too deep")
+                # (a workspace's files and folders keep who may read and run them - never who may write, never
+                # setuid -, within this user's umask; everything else of an archive is its owner's only)
+                shared = len(parts) > 1 and parts[1] == "workspace"
                 if member.isdir():
-                    os.close(open_dirs(root_fd, parts, created))
+                    try:
+                        made = open_dirs(root_fd, parts, created, staged)
+                        try:
+                            if shared:
+                                os.fchmod(made, ((member.mode & 0o755) | 0o700) & ~umask)
+                        finally:
+                            os.close(made)
+                    except SameName:
+                        same[tuple(parts)] = None  # (a folder where a file of that name is: its files follow it)
                     continue
                 if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.issparse():
                     kind = ("a link" if member.issym() or member.islnk() else
@@ -645,20 +758,33 @@ def read_archive(stream, staging, progress=None):
                     raise ImportRefused(f"more than {human(limits.EXPORT_TOTAL)} in all: too large to import")
                 if total - checked_at >= SPACE_STEP or member.size >= SPACE_STEP:
                     checked_at = total
-                    if free_bytes(staging) < member.size + RESERVE:
-                        raise ImportRefused(f"the disk of {printable(staging)} is too full to take it (keeps "
-                                            f"{human(RESERVE)} free)")
+                    free = free_bytes(staging)
+                    if free < member.size + RESERVE:
+                        raise ImportRefused(
+                            f"the disk of {printable(Path(staging).parent)} is too full for "
+                            f"{printable(member.name)[:200]} ({human(member.size)}): {human(max(free, 0))} is free, "
+                            f"{human(RESERVE)} stays free - "
+                            "free space there" + (", or leave its checkpoints out (--no-checkpoints)"
+                                                  if "checkpoints" in parts[:2] else ""))
                 key = tuple(parts)
-                if key in staged or key in created:
+                if key in staged or key in created or key in same:
                     raise ImportRefused(f"{printable(member.name)[:200]} is in the archive twice")
-                folder = open_dirs(root_fd, parts[:-1], created)
+                fd = None
                 try:
-                    mode = 0o700 if member.mode & 0o100 else 0o600  # (only the owner's bits: no setuid, setgid)
-                    fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode,
-                                 dir_fd=folder)
-                finally:
-                    os.close(folder)
-                digest, left = hashlib.sha256(), member.size
+                    folder = open_dirs(root_fd, parts[:-1], created, staged)
+                    try:
+                        mode = 0o700 if member.mode & 0o100 else 0o600  # (only the owner's bits: no setuid, setgid)
+                        if shared:
+                            mode |= member.mode & 0o055
+                        fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                     mode, dir_fd=folder)
+                    finally:
+                        os.close(folder)
+                except (SameName, FileExistsError, IsADirectoryError):
+                    # The name is there in another spelling (README and readme on a disk of macOS): the first one
+                    # stays, this one is read and checked against the manifest as every file, and left out - said.
+                    fd = None
+                digest, left, hole = hashlib.sha256(), member.size, False
                 try:
                     source = tar.extractfile(member)
                     while left > 0:
@@ -666,18 +792,28 @@ def read_archive(stream, staging, progress=None):
                         if not chunk:
                             raise ImportRefused(f"{printable(member.name)[:200]} ends early: the archive is damaged")
                         digest.update(chunk)
-                        view = memoryview(chunk)
+                        # (a stretch of nothing stays a hole: a disk image does not fill the disk here)
+                        hole = fd is not None and len(chunk) >= 65536 and chunk.count(0) == len(chunk)
+                        view = memoryview(chunk) if fd is not None and not hole else b""
+                        if hole:
+                            os.lseek(fd, len(chunk), os.SEEK_CUR)
                         while view:
                             view = view[os.write(fd, view):]
                         left -= len(chunk)
                         if progress is not None:
                             progress.advance(total - member.size + (member.size - left), done_files)
-                    if member.mtime and 0 < member.mtime < 2 ** 33:
+                    if hole:
+                        os.ftruncate(fd, member.size)
+                    if fd is not None and member.mtime and 0 < member.mtime < 2 ** 33:
                         os.utime(fd, (member.mtime, member.mtime))  # (the agent's newest conversation is the newest)
                 except (tarfile.TarError, EOFError, zlib.error) as exc:
                     raise ImportRefused(f"the archive is damaged ({printable(exc)[:200]})") from None
                 finally:
-                    os.close(fd)
+                    if fd is not None:
+                        os.close(fd)
+                if fd is None:
+                    same[key] = [member.size, digest.hexdigest()]
+                    continue
                 staged[key] = [member.size, digest.hexdigest()]
                 done_files += 1
                 if progress is not None:
@@ -688,12 +824,17 @@ def read_archive(stream, staging, progress=None):
             progress.flush()
     if prefix is None:
         raise ImportRefused("the archive is empty")
-    return check_manifest(staging, prefix, staged), Path(staging) / prefix
+    left = {key: value for key, value in same.items() if value is not None}
+    manifest = check_manifest(staging, prefix, staged, left)
+    # (set here, whatever the archive says under that name: the files this disk could not hold beside another one)
+    manifest["same_name"] = sorted("/".join(key[1:]) for key in same)
+    return manifest, Path(staging) / prefix
 
 
-def check_manifest(staging, prefix, staged):
+def check_manifest(staging, prefix, staged, left=None):
     """The manifest of the staged archive, checked against STAGED ({parts: [size, sha256]}): every file in it, of its
-    size and checksum, and nothing else."""
+    size and checksum, and nothing else. LEFT: the files read and hashed but not kept (SameName): checked as the
+    others."""
     path = Path(staging) / prefix / si().MANIFEST
     if (prefix, si().MANIFEST) not in staged:
         raise ImportRefused("the archive has no manifest.json: it was not made by `sandbox-ai session export` of "
@@ -703,7 +844,7 @@ def check_manifest(staging, prefix, staged):
     # What lists the archive's files is as large as their names and checksums, and what the session starts with: a
     # manifest far beyond that is no export's - and is never parsed (a quarter of a megabyte of gzip is 256 MiB of
     # "{}," here, and gigabytes of memory once it is read).
-    room = MANIFEST_PARTS + sum(len(json.dumps("/".join(key))) + MANIFEST_ENTRY for key in staged)
+    room = MANIFEST_PARTS + sum(len(json.dumps("/".join(key))) + MANIFEST_ENTRY for key in {**staged, **(left or {})})
     if path.stat().st_size > room:
         raise ImportRefused(f"its manifest.json is larger than a list of its files ({human(path.stat().st_size)} for "
                             f"{len(staged) - 1} files): not one of a session's archive")
@@ -716,7 +857,7 @@ def check_manifest(staging, prefix, staged):
     version = manifest.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version < 2:
         raise ImportRefused("its manifest.json has no version this import knows")
-    if version > ARCHIVE_VERSION:
+    if version > module("transfer_canary").MARKED_VERSION:  # (ARCHIVE_VERSION, or a marked one's)
         raise ImportRefused(f"it was made by a newer sandbox-ai ({printable(manifest.get('sandbox_ai'))}, archive "
                             f"version {version}): update this one (sandbox-ai update)")
     if manifest.get("prefix") != prefix:
@@ -733,7 +874,7 @@ def check_manifest(staging, prefix, staged):
         if not (isinstance(value, list) and len(value) == 2 and isinstance(value[0], int) and isinstance(value[1], str)):
             raise ImportRefused("its manifest.json is damaged")
         listed[tuple(member_parts(name))] = value
-    files = {key: value for key, value in staged.items() if key != (prefix, si().MANIFEST)}
+    files = {key: value for key, value in {**staged, **(left or {})}.items() if key != (prefix, si().MANIFEST)}
     for key, value in files.items():
         if key not in listed:
             raise ImportRefused(f"{printable('/'.join(key))[:200]} is not in its manifest")
@@ -807,9 +948,15 @@ def asked_options(s, options, maps, workspace=None, cwd=None, files=False):
     # (the folder it starts in is not asked: the launcher starts there with --no-config and its workspace named, so
     # it reads nothing of it and gives the sandbox nothing of it)
     named = [path for path in (workspace,) if isinstance(path, str)] + list(s.option_paths(options))
+    # (a ruleset this host keeps - the one a copy sent here first, rules receive - given as --rules: no folder of the
+    # archive's; R2A-1)
+    received = os.path.normpath(str(module("rules_cmd").received_dir()))
+    rulesets = {os.path.normpath(value) for _, value in s.option_pairs(options, "--rules")}
     for path in dict.fromkeys(os.path.normpath(p) for p in named):
         if s.mapped(path, maps) != path:
             continue  # (you said where it lies here)
+        if path in rulesets and os.path.dirname(path) == received:
+            continue
         why = ("the workspace it works in" + (", its files from the archive written there" if files else "")
                if path == (os.path.normpath(workspace) if workspace else None) else
                "a folder or file it mounts, reads or writes")
@@ -1073,6 +1220,34 @@ def reap_stale(s):
     return module("transfer_guard").reap(staging_root(s), on_reaped=thaw_for(s))
 
 
+def session_lives(s):
+    return lambda key: (s.root() / str(key) / "session.json").is_file()
+
+
+def places_root(s):
+    """Where the notes of the folders imports filled are kept (transfer_places.py): sandbox-ai's state folder."""
+    return s.root().parent
+
+
+def place_ours(s, again):
+    """(OURS, MADE) of transfer_folders.place for the request's AGAIN ({"origin", "name", "replace"}): OURS(path) -
+    whether a folder with files here is the place an earlier run of the same copy made, to be filled again by this
+    one (transfer_places.reusable); MADE: those places (the one of the session this run replaces first, then the
+    newest)."""
+    places = module("transfer_places")
+    again = again if isinstance(again, dict) else {}
+    origin, name, replaced = again.get("origin"), again.get("name"), None
+    if isinstance(name, str) and re.fullmatch(s.SESSION_NAME, name):
+        with contextlib.suppress(ValueError):
+            replaced = s.resolve(name)
+    ours = lambda path: places.reusable(places.ours(places_root(s), path, origin),  # noqa: E731
+                                        again.get("replace") is True, session_lives(s), replaced)
+    notes = places.read(places_root(s)) if places.an_origin(origin) else {}
+    made = sorted((path for path, record in notes.items() if record.get("origin") == origin and ours(path)),
+                  key=lambda path: (notes[path].get("session") != replaced, -(notes[path].get("at") or 0)))
+    return ours, made[:8]
+
+
 def place_problem(path, workspace, create):
     """A ValueError for the folder PATH (the workspace or the folder it starts in, as the archive named it:
     WORKSPACE) that cannot be used here, naming the folder that stops it; None when it can."""
@@ -1117,6 +1292,7 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
     guard.claim(staging)
     made_key = made_workspace = made_memory = None
     workspace_existed = False
+    places, again, aside, noted, note_before = module("transfer_places"), None, None, False, None
     stage = "reading the archive"
     try:
         if expect.get("bytes"):
@@ -1149,12 +1325,17 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         with contextlib.suppress(ValueError):
             existing = s.resolve(name)
         if existing is not None and not replace:
-            raise ValueError(f"there is a session {printable(name)} here already: choose another name (--as NAME) or "
-                             "replace it (--replace: it is deleted first, its HOME too)")
-        if existing is not None and s.status(existing, s.load(existing)) != "stopped":
+            raise module("transfer_parts").ImportAsk(f"there is a session {printable(name)} here already: choose another "
+                                                     "name (--as NAME) or replace it (--replace: it is deleted first, "
+                                                     "its HOME too)", "name", name)
+        if existing is not None and s.status(existing, s.load(existing)) != "stopped" and not (
+                s.launcher().FIXES.choice_asked(f"the session {printable(name)} here runs: stop it, then replace "
+                                                "it") and s.stop(existing) == 0):
+            # (asked on a terminal, No first: its agent ends - dead-end round 9, slice 2)
             raise ValueError(f"the session {printable(name)} here runs: stop it first (sandbox-ai stop "
                              f"{printable(name)}), or choose another name (--as NAME)")
         parts = manifest.get("parts") or {}
+        origin = parts.get("origin") if places.an_origin(parts.get("origin")) else None
         workspace_here = here_path(mapped_path(s, workspace, maps))
         cwd_here = mapped_path(s, cwd, maps)
         options_here = ["--no-config", *[v for v in s.map_options(options, maps) if v != "--no-config"]]
@@ -1163,10 +1344,19 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
             raise ImportRefused("the archive holds a workspace's files but names no workspace to put them in")
         will_have_files = bool(with_files or (expect.get("workspace_bytes") and not no_workspace))
         warnings = [f"cannot go along: {printable(p)}" for p in texts((parts.get("start") or {}).get("problems"), 50)]
-        made_for, here = manifest.get("machine"), si().processor()
-        if isinstance(made_for, str) and made_for and here and made_for != here:
+        same = texts(manifest.get("same_name"))
+        if same:
+            warnings.append(f"left out ({len(same)}): names that differ only by case (or Unicode form) from one that "
+                            "is kept - this disk does not tell them apart: "
+                            + ", ".join(printable(name)[:120] for name in same[:8])
+                            + (f" and {len(same) - 8} more" if len(same) > 8 else ""))
+        # (the processors its HOME ran on - an archive of an older sandbox-ai names the one that wrote it)
+        here = si().processor()
+        ran_on = machines_of(parts.get("home_machines")) or machines_of([manifest.get("machine")])
+        others = [machine for machine in ran_on if machine != here]
+        if here and others:
             # (the agent's own installs - uv's Pythons, ~/.cargo/bin, node's binaries - are programs of that processor)
-            warnings.append(f"its HOME was made on a machine of another processor ({printable(made_for)[:20]}, this "
+            warnings.append(f"its HOME was made on a machine of another processor ({', '.join(others)}, this "
                             f"one is {printable(here)[:20]}): the programs the agent installed in it (uv's Pythons, "
                             "~/.cargo/bin, ~/.local/bin, node's binaries) do not run here - install them again")
         # The folders it will use, looked at before anything is made: the one that stops it is named - not the bare
@@ -1177,12 +1367,16 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
             if problem:
                 raise problem
             if not empty_or_missing(workspace_here):
-                raise ValueError(files_there(workspace_here, workspace))
+                # (the place an earlier run of the same copy made is filled again; any other folder with files never)
+                again = places.ours(places_root(s), workspace_here, origin)
+                if not places.reusable(again, replace, session_lives(s), existing):
+                    raise ValueError(files_there(workspace_here, workspace))
             short = guard.room([(workspace_here, int(expect.get("workspace_bytes")
                                                      or (parts.get("workspace") or {}).get("bytes") or 0))],
                                RESERVE) if guard.device(workspace_here) != guard.device(staging) else []
             if short:
-                raise guard.NoSpace("; ".join(short) + ": its workspace's files do not fit there")
+                raise guard.NoSpace("; ".join(short) + ": its workspace's files do not fit there - free space there, "
+                                    f"or give it a folder on another disk (--map {printable(workspace)[:300]}=FOLDER)")
         for folder in dict.fromkeys(p for p in (cwd_here, workspace_here) if isinstance(p, str)):
             if not will_have_files or folder != workspace_here:
                 problem = place_problem(folder, workspace, create=False) if os.path.lexists(folder) else None
@@ -1197,8 +1391,9 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                                                         manifest.get("sandbox_ai"), "created": manifest.get("created")},
                   "include_secrets": bool(manifest.get("include_secrets")), "approvals": offered,
                   "not_carried": [printable(t) for t in texts(approvals.get("not_carried"), 50)], "granted": [],
-                  "asked": asked, "warnings": warnings, "checked": False, "imported": False,
+                  "asked": asked, "warnings": warnings, "same_name": same, "checked": False, "imported": False,
                   "workspace_files": bool(with_files), "replaces": existing is not None,
+                  "workspace_again": bool(again),
                   "released": released_from(parts), "manifest_sha256": digest}
         if offered and grant and not check:
             if not yes:
@@ -1242,9 +1437,35 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         else:
             (directory / "home").mkdir(mode=0o700)
         os.chmod(directory / "home", 0o700)
+        # Its links (links.json: transfer_links.py) are made last, into folders this import made: the HOME's now,
+        # its workspace's once its files are placed. Never at a check.
+        links, link_records = module("transfer_links"), []
+        result["links"] = {"made": 0, "left": []}
+        if not check:
+            link_records = links.read(top)
+            result["links"] = links.make(directory / "home", link_records, "home", printable)
         if with_files and not check:
             stage = "placing the workspace's files"
-            made_workspace, workspace_existed = workspace_here, os.path.lexists(workspace_here)
+            note_before = places.record_of(places_root(s), workspace_here)
+            staged = places.identity(top / "workspace")
+            if again:
+                # Filled again: what is there is put aside (beside it, the same disk), the session's files take its
+                # place; it is removed once the session is kept, and put back when anything fails before that.
+                places.settle_aside(workspace_here, again)
+                aside = places.aside_of(workspace_here)
+                places.note(places_root(s), workspace_here, origin, again.get("session"),
+                            [*(again.get("ids") or []), staged], aside)
+                noted = True
+                os.rename(workspace_here, aside)
+            else:
+                if not os.path.lexists(workspace_here):
+                    os.makedirs(workspace_here, mode=0o755)  # (made first: the folder that is noted is this one)
+                    made_workspace = workspace_here
+                if origin:
+                    places.note(places_root(s), workspace_here, origin, None,
+                                [places.identity(workspace_here), staged])
+                    noted = True
+            made_workspace, workspace_existed = workspace_here, made_workspace is None and not again
             try:
                 place_tree(top / "workspace", workspace_here)
             except NotEmpty:
@@ -1256,19 +1477,24 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                 raise ValueError(f"the workspace's files cannot be placed in {printable(workspace_here)}: "
                                  f"{printable(exc.strerror or exc)} ({printable(exc.filename)}) - say where they "
                                  f"belong here (--map {printable(workspace)}=FOLDER)") from None
+            if noted:  # (the folder as it is now: a copy onto another disk made a new one)
+                places.note(places_root(s), workspace_here, origin, (again or {}).get("session"), None, aside)
+            result["links"] = links.merged(result["links"], links.make(workspace_here, link_records, "workspace",
+                                                                       printable))
         if not cwd_here or not os.path.isdir(cwd_here):
             cwd_here = workspace_here
         if not cwd_here or not os.path.isdir(cwd_here):
             if not (check and will_have_files):
-                raise ValueError(f"its workspace {printable(workspace_here)} is not on this machine: say where it lies "
-                                 "here (--map LOCAL=REMOTE), or take its files along (export --with-workspace)")
+                raise module("transfer_parts").ImportAsk(
+                    f"its workspace {printable(workspace_here)} is not on this machine: say where it lies here (--map "
+                    f"{printable(workspace)}=FOLDER), or take its files along (export --with-workspace)", "workspace", workspace)
         result["cwd"] = cwd_here
         data = {"agent": agent, "options": options_here, "agent_args": agent_args, "backend": None,
                 "podman_url": None, "cwd": cwd_here, "created": s.now(), "volume_id": s.volume_id(),
                 "workspace": workspace_here,
                 "ready": True, "name": name, "project": project_label(parts), "keep": True, "mode": "tmux",
                 "imported": {"from": printable(manifest.get("name"))[:80], "at": s.now(),
-                             "sandbox_ai": printable(manifest.get("sandbox_ai"))[:40]}}
+                             "sandbox_ai": printable(manifest.get("sandbox_ai"))[:40], "machines": ran_on}}
         # (a check of an archive with its workspace's files: the folder is not made yet - the dry run starts in the
         # session's own folder, its workspace named by its options)
         stage = "asking the launcher whether it can start"
@@ -1297,14 +1523,22 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
             if again is not None and again != existing:
                 raise ValueError(f"the name {printable(name)} was taken meanwhile; choose another (--as NAME)")
             if existing is not None:
+                module("transfer_canary").replaced(s, existing, result)  # (a marked one: said, its mark goes with it)
                 s.delete(existing, yes=True)
             if scope:
                 data["memory_scope"] = scope
             s.save(key, data)
             # What its last run released for the run: kept with the session (its own folder), so that the next resume
             # here asks about it as it would have there. Never at a check (that returned above).
-            module("keep").write_released(key, result["released"])
+            keep = module("keep")
+            with keep.released_lock(key):  # (r1 L2: every write of it under its lock)
+                keep.write_released(key, result["released"])
+            module("transfer_canary").arrive(s, key, parts, result)  # (a canary's mark comes with it: gated here)
         made_key = None  # kept
+        if noted:
+            places.note(places_root(s), workspace_here, origin, key)
+        if aside is not None:
+            shutil.rmtree(aside, ignore_errors=True)
         s.starts().record(name, "import", key, None, agent=agent, workspace=workspace_here)
         result.update(id=key, imported=True, home=str(directory / "home"))
         return result
@@ -1323,6 +1557,12 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                 shutil.rmtree(made_memory, ignore_errors=True)
             if made_workspace is not None:
                 clear_made(made_workspace, workspace_existed)
+            if aside is not None and os.path.isdir(aside) and not os.path.lexists(workspace_here):
+                with contextlib.suppress(OSError):
+                    os.rename(aside, workspace_here)  # (the files that were there, back in their place)
+            if noted:
+                with contextlib.suppress(OSError):
+                    places.put_back(places_root(s), workspace_here, note_before)
 
 
 
@@ -1372,7 +1612,17 @@ def import_lines(result):
     checkpoints = result.get("checkpoints")
     if checkpoints:
         lines.append(f"  checkpoints: {len(checkpoints['ids'])} (sandbox-ai checkpoint list {shown})")
-    if result.get("imported"):
+    made_links = result.get("links") or {}
+    if made_links.get("made"):
+        lines.append(f"  links: {made_links['made']} links of its HOME and workspace made again (each stays inside "
+                     "its folder)")
+    for item in made_links.get("left") or []:
+        lines.append(f"  note: link not made: {printable(item)}")
+    if result.get("replaced_canary") is not None:
+        lines.append(module("transfer_canary").replaced_line(shown, result["replaced_canary"]))
+    if result.get("canary") is not None:
+        lines.append(module("transfer_canary").line(shown, result["canary"], bool(result.get("imported"))))
+    elif result.get("imported"):
         lines.append(f"continue it (the agent resumes its conversation): sandbox-ai resume {shown}")
     else:
         lines.append("it can start here (checked: nothing was kept)")
@@ -1500,6 +1750,7 @@ def precheck_duplicate(s, key, new_name, maps, with_workspace, choice=None):
     return []
 
 
+@module("transfer_canary").copies
 def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=False, checkpoints=True, grant=False,
               yes=False, ask=None, out=print, include_caches=False, progress=None, folder=None):
     """`sandbox-ai session duplicate NAME NEW`: a second session of this machine from the state of NAME (a running one
@@ -1513,6 +1764,7 @@ def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=
     key = s.resolve(name)
     if not re.fullmatch(s.SESSION_NAME, str(new_name)):
         raise ValueError(f"not a session name: {printable(new_name)}")
+    module("transfer_canary").gate(s, key)  # (asked before anything is made; its export finds the answer)
     confirm_secrets(include_secrets, yes, ask)
     workspace = s.load(key).get("workspace")
     if folder:
@@ -1540,67 +1792,10 @@ def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=
     return result
 
 
-PROJECT_FILE = ".sandbox-ai.json"
-
-
-def project_bytes(l, path):
-    """(bytes, None) of the project file PATH, read once as a start reads it (a regular file, no link, no larger than
-    a start takes: read_config_bytes); (None, None) when there is none, (None, why) for anything else by that name
-    (a link, a folder, a pipe: an agent works in that folder, and a look and then a read were two questions)."""
-    try:
-        return l.read_config_bytes(path), None
-    except FileNotFoundError:
-        return None, None
-    except (OSError, ValueError) as exc:
-        return None, str(exc)
-
-
 def own_project_file(s, workspace, folder, result):
-    """A duplicate in another FOLDER than the original's WORKSPACE gets a project file of its own (user 2026-12-14: the
-    same .sandbox-ai.json only for the same folder): the original's, copied there (the copy of the folder brought it
-    already) and trusted where the original's is trusted with exactly these bytes - its own from now on, a change of
-    the one never the other's. An untrusted one is copied with the folder's files but never trusted; a project file
-    the folder has of its own is never overwritten, and neither is one it is trusted with (a start refuses a trusted
-    file that is missing or changed: the agent there took its limits away) - said in RESULT's notes. Never an error:
-    the session is made already (review 2026-12-14 c: a folder, a pipe, a file made in between by that name, a
-    folder that is not written ended the duplicate in one, or held it)."""
-    if not isinstance(workspace, str) or not isinstance(folder, str) or here_path(folder) == here_path(workspace):
-        return
-    l = s.launcher()
-    source, target = Path(workspace) / PROJECT_FILE, Path(folder) / PROJECT_FILE
-    data, _ = project_bytes(l, source)
-    if data is None:
-        return
-    digest = hashlib.sha256(data).hexdigest()
-    known = l.trusted_configs(note=lambda line: None)
-    trusted = known.get(str(l.config_key(source))) == digest
-    notes = result.setdefault("notes", [])
-    own = f"{printable(folder)} has a project file of its own: it is kept as it is (the new session starts with the " \
-        "original's settings all the same)"
-    there, other = project_bytes(l, target)
-    if other or there not in (None, data):
-        notes.append(own)
-        return
-    if not trusted:  # (nobody trusted it: never written into a folder of the human's choice)
-        return
-    if known.get(str(l.config_key(target)), digest) != digest:
-        notes.append(f"{printable(folder)} has a trusted project file of its own (not the one that is there now): the "
-                     "original's is not put in its place")
-        return
-    try:
-        if there is None:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-        l.trust_config(target, digest)
-    except FileExistsError:  # (made there between the look and the making: the folder's own)
-        notes.append(own)
-    except OSError as exc:
-        notes.append(f"{printable(str(target))}: the original's project file is not the new session's own "
-                     f"({printable(exc.strerror or exc)}): put one there and trust it (sandbox-ai wizard trust FILE)")
-    else:
-        notes.append(f"{printable(str(target))}: the original's project file, its own from now on (trusted as the "
-                     "original's)")
+    """A duplicate in another FOLDER than the original's WORKSPACE gets a project file of its own
+    (transfer_project.own_project_file)."""
+    return module("transfer_project").own_project_file(s, workspace, folder, result, printable)
 
 
 def duplicate_state(s, key, new_name, maps, with_workspace, include_secrets, checkpoints, grant, yes, ask, out,
@@ -1674,7 +1869,8 @@ def remote_text(stdout, stderr, limit=12):
 
 
 def answered(stdout):
-    """What a host's `session import --json` said that this machine says on: {"asked": [text], "warnings": [text]}.
+    """What a host's `session import --json` said that this machine says on: {"asked": [text], "warnings": [text],
+    "same_name": [entries its disk left out: a name it does not tell from one it kept]}.
     A host's answer is data of another machine: JSON of another shape (a list, a number, lists of other things) says
     nothing - it never ends a copy that was kept there in a traceback."""
     try:
@@ -1682,12 +1878,33 @@ def answered(stdout):
     except (TypeError, ValueError, RecursionError):
         found = None
     found = found if isinstance(found, dict) else {}
-    return {key: texts(found.get(key), 200) for key in ("asked", "warnings")}
+    return {key: texts(found.get(key), 200) for key in ("asked", "warnings", "same_name", "not_carried")}
 
 
-def older(stdout, stderr):
-    said = " ".join(remote_text(stdout, stderr, 40))
-    return "invalid choice: 'import'" in said or "unrecognized arguments" in said
+def links_unmade(exported, stdout, there, command):
+    """The line for the links an archive carried (EXPORTED: the export's result, its parts' "links") that the import
+    on THERE did not make: its answer STDOUT names no "links" - a sandbox-ai there that does not know them yet (before
+    0.2.87) keeps the archive and ignores them."""
+    parts = exported.get("parts") if isinstance(exported, dict) else None
+    count = (parts.get("links") or {}).get("count") if isinstance(parts, dict) and isinstance(parts.get("links"),
+                                                                                             dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        return []
+    try:
+        found = json.loads(stdout)
+    except (TypeError, ValueError, RecursionError):
+        found = None
+    if isinstance(found, dict) and isinstance(found.get("links"), dict):
+        return []
+    return [f"sandbox-ai session {command}: warning: {count} link{'' if count == 1 else 's'} in its folders were "
+            f"not made on {there}: its sandbox-ai does not know them yet - update it (sandbox-ai hosts update "
+            f"{there}), then {command} it again with --replace"]
+
+
+def older(stdout, stderr, host, status=2):
+    """HOST's answer (STATUS, STDOUT, STDERR) is that of a sandbox-ai older than this one that lacks the command or an
+    option: hosts.too_old_there - its version, never the words alone (weekly review 2026-12-27, B2)."""
+    return module("hosts").too_old_there(host, status, stdout, stderr)
 
 
 def unreachable(out, command, there, status, stdout, stderr, sent=None):
@@ -1702,13 +1919,12 @@ def unreachable(out, command, there, status, stdout, stderr, sent=None):
             out(f"  {line}")
         out(f"  a try again needs --replace if it is there; here the session is as it was")
     elif status in (124, 127, 255):
-        out(f"sandbox-ai session {command}: {there} " + ("did not answer in time" if status == 124 else
-                                                          f"was not reached over SSH (exit status {status})")
-            + ": nothing was copied")
+        what, hint = module("transfer_parts").unreached(module("hosts"), there, status, stderr)
+        out(f"sandbox-ai session {command}: {what}: nothing was copied")
         for line in remote_text(stdout, stderr, 6):
             out(f"  {line}")
-        out(f"  check the connection: sandbox-ai hosts test {there}")
-    elif older(stdout, stderr):
+        out(f"  {hint}")
+    elif older(stdout, stderr, there, status):
         out(f"sandbox-ai session {command}: the sandbox-ai on {there} is older and cannot take a session's state: "
             f"update it (sandbox-ai hosts update {there}), or copy only its configuration (--config-only)")
     else:
@@ -1719,6 +1935,7 @@ def unreachable(out, command, there, status, stdout, stderr, sent=None):
 
 
 CHECK_SECONDS = 180      # the check on the host: a small archive and a dry run there
+STREAM_SAID = 1 << 20      # bytes of what the sending host said that are kept
 STREAM_IDLE = 600        # seconds the host may take no byte of the state and say nothing before the transfer is ended
 TRANSFER_SECONDS = 7200  # the whole transfer, at most
 
@@ -1767,22 +1984,28 @@ def spelled_maps(maps, data):
     return result
 
 
+@module("transfer_canary").copies
 def transfer(s, name, host, new_name=None, maps=(), move=False, check=False, replace=False, include_secrets=False,
              with_workspace=False, checkpoints=True, grant=False, yes=False, run=None, run_file=None, ask=None,
-             out=print, run_stream=None, include_caches=False, via_file=False, progress=None):
+             out=print, run_stream=None, include_caches=False, via_file=False, progress=None, fix=False,
+             place_ask=None, plan_folders=False, delete_source=False, source_ask=None, update_hooks=None):
     """`sandbox-ai session copy|move NAME HOST` with its state: the host asked first (does it take a session's state?),
-    then a check there with a small archive of the configuration and the sizes (`session import --check`: the folders
+    then where its folders go there (transfer_folders.py: a folder that cannot lie at its path there gets a place below
+    that user's HOME - asked once on a terminal, PLACE_ASK(question) for tests; PLAN_FOLDERS: only that plan, as
+    JSON), then a check there with a small archive of the configuration and the sizes (`session import --check`: the folders
     there, the room on its disks, a dry run - before the session is paused or a byte of its state is sent), then the
     state streamed as the standard input of `session import -` there (no archive is kept here; VIA_FILE: written
     into a file here first, after measuring the room for it), then `session resume` there; a copy thaws it here
     right after the snapshot, a move stops it here once it runs there (a failure there thaws it again). One transfer
     of a session runs at a time (a lock that a dead process never holds). A SIGTERM (the app's Cancel, a closed window)
-    ends it through its clean-up: the connection, the partial files and the pause. CHECK: only the check there.
+    ends it through its clean-up: the connection, the partial files and the pause. A move leaves the session here,
+    stopped, until it is deleted: DELETE_SOURCE deletes it once it runs there, a terminal is asked (SOURCE_ASK: for
+    tests), No first. CHECK: only the check there.
     PROGRESS: transfer_progress.Progress (phases checking, transferring, importing, starting, cleaning). The exit
     status."""
     s.other_host(host)
     hosts = s.hosts()
-    run = run or hosts.run
+    run = run or hosts.run_reached
     run_file = run_file or hosts.run_with_file
     run_stream = run_stream or hosts.run_with_stream
     guard, tp = module("transfer_guard"), module("transfer_progress")
@@ -1794,26 +2017,450 @@ def transfer(s, name, host, new_name=None, maps=(), move=False, check=False, rep
     command = "move" if move else "copy"
     if not re.fullmatch(s.SESSION_NAME, str(target)):
         raise ValueError(f"not a session name: {printable(target)}")
-    plan_problems = s.transfer_plan(key)[3]
+    if not plan_folders:
+        module("transfer_canary").gate(s, key, move)  # (before the host is asked anything; the export finds it)
+    # (its ruleset files read and checked here; sent only once the host has answered: transfer_locked)
+    plan_problems = s.transfer_plan(key, send_rules=lambda rules: "-")[3]
     for problem in plan_problems:
         out(f"sandbox-ai session {command}: {problem}")
     if plan_problems:
         return 1
-    confirm_secrets(include_secrets, yes, ask)
+    if not plan_folders:
+        confirm_secrets(include_secrets, yes, ask)
     progress = progress or tp.Progress("none")
     progress.steps = [step for step in ("checking", "packing" if via_file and not check else None,
                                         "transferring", "importing", "starting", "cleaning") if step]
     if check:
         progress.steps = ["checking"]
-    status = 1
+    status, outcome = 1, {}
     with guard.terminable(), guard.transfer_lock(s.session_dir(key), f"{command} to {there}"):
         try:
             status = transfer_locked(s, key, data, shown, there, target, command, host, maps, move, check, replace,
                                      include_secrets, with_workspace, checkpoints, grant, yes, run, run_file,
-                                     run_stream, ask, out, include_caches, via_file, progress)
+                                     run_stream, ask, out, include_caches, via_file, progress, fix, place_ask,
+                                     plan_folders, outcome, update_hooks)
         finally:
             progress.finish(status == 0)
+    if status == 0 and outcome.get("moved"):
+        # (after the transfer's lock is given back: a delete waits for no transfer of its own)
+        module("transfer_parts").source_after_move(s, shown, there, delete_source, source_ask, out,
+                                                   lambda: s.delete(key, yes=True), f"sandbox-ai session delete {shown}",
+                                                   lacking=outcome.get("lacking", 0))
+    if status == 0 and outcome.get("started"):
+        module("transfer_parts").attach_offered(s, host, outcome["started"], there)
     return status
+
+
+def relay(*args, **kwargs):
+    """relay_run - and once more from its start when the target's sandbox-ai was updated for it."""
+    outcome = {}
+    status = relay_run(*args, **kwargs, outcome=outcome)
+    if outcome.get("again"):
+        status = relay_run(*args, **kwargs, updated=True)
+    return status
+
+
+def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check=False, replace=False,
+              include_secrets=False, with_workspace=False, checkpoints=True, grant=False, yes=False, ask=None,
+              out=print, include_caches=False, progress=None, argv=None, run=None, popen=None, plan_folders=False,
+              place_ask=None, fix=False, delete_source=False, source_ask=None, update_hooks=None, updated=False,
+              outcome=None):
+    """`sandbox-ai session copy|move SOURCE:NAME TARGET`: the session NAME of the host SOURCE to TARGET - another host
+    of sandbox-ai hosts, or this machine ("local") - relayed by this machine: `session export NAME -` on SOURCE is the
+    standard input of `session import -` on TARGET (two SSH connections of this machine; neither host needs to know
+    the other, nothing is kept here), then `session resume` on TARGET; a move then stops it on SOURCE (its HOME stays
+    there until it is deleted). The import checks the archive as untrusted input and by a dry run before anything is
+    kept; CHECK: only that (nothing kept, nothing started). The exit status."""
+    import subprocess
+    hosts = s.hosts()
+    argv, run, popen = argv or hosts.argv, run or hosts.run_reached, popen or subprocess.Popen
+    guard, tp = module("transfer_guard"), module("transfer_progress")
+    command = "move" if move else "copy"
+    known = hosts.load()
+    if source in (None, "", hosts.LOCAL) or source not in known:
+        raise ValueError(f"no host {printable(source)} (sandbox-ai hosts list); a session of this machine is named "
+                         "without a host")
+    if target != hosts.LOCAL and target not in known:
+        raise ValueError(f"no host {printable(target)} (sandbox-ai hosts list); this machine is: {hosts.LOCAL}")
+    if target == source:
+        raise ValueError(f"{printable(source)} is where the session is: a second session there is sandbox-ai hosts "
+                         f"run {printable(source)} -- session duplicate NAME NEW")
+    wanted = new_name or name
+    for value in (name, wanted):
+        if not re.fullmatch(s.SESSION_NAME, str(value)):
+            raise ValueError(f"not a session name: {printable(value)}")
+    here, there = printable(source), ("this machine" if target == hosts.LOCAL else printable(target))
+    shown = printable(name)
+    # The source's help is asked first, for a copy too: only this version's export writes the archive to its standard
+    # output and says its result beside it (--hold, --json). 0.2.86 and older have no `export -`: they write a file
+    # named "-" into the HOME there, and the target reads "not a tar.gz archive" (live 2026-12-25) - refused here,
+    # with what updates it. A source that does not answer its help: asked as before, without the newer words.
+    def source_help():
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            status, said, _ = run(source, ["session", "export", "--help"], timeout=60)
+            said = said if status == 0 and isinstance(said, str) else ""
+            return "--hold" in said, said
+        return False, ""
+    knows, answered_help = source_help()
+    if answered_help.strip() and not knows and not plan_folders:
+        # Updated there and then (asked once on a terminal, --fix without asking), and the relay goes on - never
+        # only the command to type (user rule 2026-12-25).
+        refusal = (f"sandbox-ai session {command}: the sandbox-ai on {here} is older and cannot send a session's "
+                   f"state to another host: update it (sandbox-ai hosts update {here}), then {command} it again - "
+                   "nothing was sent")
+        try:
+            module("transfer_parts").update_there(s, source, refusal, command, fix, update_hooks)
+        except ValueError as exc:
+            for line in str(exc).splitlines():
+                out(line)
+            return 1
+        knows, answered_help = source_help()
+        if answered_help.strip() and not knows:
+            out(f"sandbox-ai session {command}: the sandbox-ai on {here} is still too old after its update (it "
+                f"knows no `session export - --hold`): nothing was sent - sandbox-ai hosts list says its version")
+            return 1
+    # Where its folders go at the target, before anything is exported: the source says which it names and its user's
+    # HOME (session plan), the target where they can lie (transfer_folders.py). A host that answers neither (an
+    # older sandbox-ai): as before.
+    maps, tf = list(maps), module("transfer_folders")
+    planned = relayed_plan(source, name, run)
+    named = planned and planned["folders"]
+    if not plan_folders:
+        try:  # (a session of that name at the target: asked about before anything is exported)
+            wanted, replace = tf.settle_name(s, target, wanted, replace, run, command, there, out, ask=place_ask)
+        except ValueError as exc:
+            out(f"sandbox-ai session {command}: {exc}")
+            return 1
+    if named is not None or plan_folders:
+        try:
+            add, with_workspace, found = (None, with_workspace, None) if named is None else tf.arrange(
+                s, target, named, maps, with_workspace, run, command, there, out, ask=place_ask,
+                source_homes=planned["homes"], plan_only=plan_folders,
+                again={"origin": planned.get("origin"), "name": wanted, "replace": bool(replace),
+                       "folder": next((item["path"] for item in named if item["role"] == "workspace"), None)})
+        except ValueError as exc:
+            for line in str(exc).splitlines():
+                out(f"sandbox-ai session {command}: {line}" if not line.startswith(" ") else line)
+            return 1
+        if plan_folders:
+            out(json.dumps({"host": target, "home": None, "folders": [], **(found or {}),
+                            "known": found is not None}, indent=1))
+            return 0
+        maps = [*(add or []), *maps]
+    if planned and planned["agent"]:
+        # What its start lacks at the target - a secret it names, its image, a toolchain, an MCP server -: asked
+        # about and made there before anything is exported, as the copy of this machine's session does (live
+        # 2026-12-25: said only after the whole state was sent, as a command to type).
+        # (a secret the source host keeps is sent from there: secrets send --from, a pipe of this machine)
+        # (a locked store there is opened first - a secret brought there goes into it -, not found out by the start
+        # after everything was sent)
+        if not module("transfer_parts").store_open(s, target, planned["options"], run, out, command, move=move):
+            return 1
+        lacking = s.secrets_lacking(target, planned["options"], run, source=source)
+        if lacking and not s.secrets_there(out, command, target, lacking, move, fix, source=source):
+            return 1
+        # (its kits, packed on the source host and given to the target: transfer_parts.py)
+        module("transfer_parts").send_kits(source, target, planned["options"], run, out, command, printable,
+                                           offer=s.hosts().update_offered, older=s.hosts().too_old_there)
+        s.lacking_there(out, command, target, [planned["agent"], "--no-config", *s.map_options(
+            [value for value in planned["options"] if value != "--no-config"],
+            s.parse_maps([value for value in maps if "=" in str(value)]))], run, fix)
+    confirm_secrets(include_secrets, yes, ask)
+    # (its network approvals, named by the source's plan; one that names none - an older sandbox-ai - is asked as
+    # before, without them)
+    offered = planned.get("approvals") if planned else None
+    if offered is None:
+        granted = confirm_approvals(["those it had"], grant, yes, ask)
+    else:
+        granted = confirm_approvals(offered, grant, yes, ask)
+        if grant and not offered:
+            out(f"sandbox-ai session {command}: {shown} has no network approvals to grant again (--grant-approvals)")
+    progress = progress or tp.Progress("none")
+    progress.steps = ["checking"] if check else ["transferring", "importing", "starting", "cleaning"]
+    # A move holds the session paused on its host from the snapshot on (export --hold), until it is stopped there
+    # once it runs at the target - or thawed again when anything fails: what its agent did in between (the import and
+    # the start at the target: minutes when an image is built) would be lost, and deleted with --delete-source. A
+    # source whose sandbox-ai knows no --hold thaws it right after the snapshot, as before.
+    hold = bool(knows and move and not check)
+    export_words = ["session", "export", name, "-", *(["--include-secrets", "--yes"] if include_secrets else []),
+                    *(["--with-workspace"] if with_workspace else []), *([] if checkpoints else ["--no-checkpoints"]),
+                    *(["--include-caches"] if include_caches else []), *(["--hold"] if hold else []),
+                    *(["--json"] if knows else [])]
+    import_words = transfer_args(wanted, maps, replace, granted, check, [], None)
+    status, started, held = 1, [], {"paused": hold, "stopped": False}
+
+    def end(process):
+        if process.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(process.pid, 15)
+            with contextlib.suppress(Exception):
+                process.wait(timeout=10)
+
+    try:
+        with guard.terminable():
+            progress.phase("checking" if check else "transferring",
+                           f"the state of {shown} from {here} to {there}")
+            sender = popen(argv(source, export_words), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, start_new_session=True)
+            started.append(sender)
+            receiver = popen(argv(target, import_words), stdin=sender.stdout, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, start_new_session=True)
+            started.append(receiver)
+            sender.stdout.close()  # (the receiver holds the pipe: a sender that ends closes its input)
+            said = []
+            reader = threading.Thread(target=lambda: said.append(sender.stderr.read(STREAM_SAID)), daemon=True)
+            reader.start()
+            try:
+                stdout, stderr = receiver.communicate(timeout=TRANSFER_SECONDS)
+            except subprocess.TimeoutExpired:
+                out(f"sandbox-ai session {command}: no end within {TRANSFER_SECONDS} s: ended; {there} kept nothing "
+                    f"unless it says so (sandbox-ai hosts run {there} -- list --all)")
+                return 1
+            sender.wait(timeout=60)
+            reader.join(timeout=10)
+            stdout, stderr = (value.decode("utf-8", "replace") for value in (stdout, stderr))
+            sent = (said[0] if said else b"").decode("utf-8", "replace")
+            exported = export_said(sent)
+            if exported:  # (what the export did, known before anything can fail: held only when it paused it)
+                held["paused"] = bool(exported.get("held"))
+            # (both ended badly: a target that refused the state while it arrived closed the export's pipe - its
+            # reason is the one to say; one that only read a stream that ended has none of its own)
+            refused_there = receiver.returncode != 0 and stderr.strip() and "not a tar.gz archive" not in stderr
+            if sender.returncode != 0 and not refused_there:
+                out(f"sandbox-ai session {command}: {shown} could not be exported on {here}"
+                    + (" (it was not reached)" if sender.returncode == 255 else "") + ":")
+                for line in remote_text("", sent):
+                    out(f"  {line}")
+                if " paused by a canary " in sent:  # (fixes.canary_refusal there: its answer is given on that host)
+                    out(f"  answer the canary there: sandbox-ai hosts run {here} -- canaries resume {shown}")
+                return 1
+            if receiver.returncode != 0 and target != hosts.LOCAL and not updated and \
+                    older(stdout, stderr, target, receiver.returncode):
+                # (a target whose sandbox-ai takes no session's state: updated there and then, and the relay once
+                # more from its start - nothing was kept there, the source is thawed by the clean-up below)
+                said = []
+                unreachable(said.append, command, there, receiver.returncode, stdout, stderr)
+                try:
+                    module("transfer_parts").update_there(s, target, "\n".join(said), command, fix, update_hooks)
+                except ValueError as exc:
+                    for line in str(exc).splitlines():
+                        out(line)
+                    return 1
+                if outcome is not None:
+                    outcome["again"] = True
+                return 1
+            if receiver.returncode != 0:
+                out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
+                for line in remote_text(stdout, stderr):
+                    out(f"  {line}")
+                return 1
+            result = answered(stdout)
+            for item in result["asked"] + result["warnings"]:
+                out(f"sandbox-ai session {command}: warning: {printable(item)}")
+            for item in result["not_carried"] if not check else []:
+                out(f"sandbox-ai session {command}: not carried along: {printable(item)[:300]}")
+            left = [item for item in exported.get("left_out") or [] if isinstance(item, dict)]
+            for line in workspace_left_out([f"{item.get('path')}: {item.get('why')}" for item in left] if exported
+                                           else [line.strip() for line in sent.splitlines()], command):
+                out(line)
+            for line in home_left_out(left, command):
+                out(line)
+            if target != hosts.LOCAL and not check:
+                for line in links_unmade(exported, stdout, there, command):
+                    out(line)
+            if check:
+                out(f"sandbox-ai session {command}: {shown} of {here} can start on {there} with its state (checked, "
+                    "nothing kept)")
+                status = 0
+                return 0
+            where = "" if target == hosts.LOCAL else f"hosts run {there} -- "
+            marked_said = module("transfer_canary").said_of((exported or {}).get("parts"))
+            if marked_said is not None and module("transfer_canary").not_started(
+                    s, None, out, command, shown, there, printable(wanted), where, move, marked_said):
+                status = 0
+                return 0  # (a canary's mark came with it: never started by the copy - gated there)
+            progress.phase("starting", f"starting it on {there}")
+            try:
+                started_, stdout, stderr = module("transfer_parts").start_there(hosts, target, wanted, run, there,
+                                                                                printable)
+            except guard.Interrupted:
+                # Ended while it started there: it is kept there, stopped or started - said, with where to look.
+                out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(wanted)}; its "
+                    f"start there was ended: look at it with sandbox-ai {where}list --all, start it with sandbox-ai "
+                    f"{where}resume {printable(wanted)}" + (f"; {shown} stays on {here} as it was" if move else ""))
+                raise
+            if started_ != 0:
+                out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(wanted)}, but its "
+                    f"start there failed (exit {started_}):")
+                for line in remote_text(stdout, stderr):
+                    out(f"  {line}")
+                out(f"  start it there: sandbox-ai {where}resume {printable(wanted)}"
+                    + (f"; {shown} stays on {here} as it was" if move else ""))
+                return started_ or 1
+            if move:
+                progress.phase("cleaning", f"stopping it on {here}")
+                stopped, stdout, stderr = run(source, ["session", "stop", name], timeout=300)
+                held["stopped"] = stopped == 0
+                if stopped != 0:
+                    out(f"sandbox-ai session move: {shown} runs on {there} as {printable(wanted)}, but it could not "
+                        f"be stopped on {here}: sandbox-ai hosts run {here} -- session stop {shown}")
+                    for line in remote_text(stdout, stderr, 4):
+                        out(f"  {line}")
+                    if not module("transfer_parts").again_on_source(s, run, source, name, "stop", here, shown):
+                        return 1  # (tried again right here when asked - dead-end round 9, slice 2)
+                    held["stopped"] = True
+                    out(f"sandbox-ai session move: {shown} stopped on {here}")
+            out(f"sandbox-ai session {command}: {shown} of {here} runs on {there} as {printable(wanted)}")
+            if planned and planned.get("schedules"):
+                module("transfer_schedules").carry(
+                    s, planned["schedules"], source, target, maps, move, run, out, command, f"on {here}", there, fix,
+                    ask=place_ask, workspaces=[item["path"] for item in named or [] if item["role"] == "workspace"])
+            if move:
+                def delete_there():
+                    gone, stdout, stderr = run(source, ["session", "delete", name, "--yes"], timeout=300)
+                    return 0 if gone == 0 else (" ".join(remote_text(stdout, stderr, 2)) or f"exit {gone}")
+                module("transfer_parts").source_after_move(
+                    s, shown, there, delete_source, source_ask, out, delete_there,
+                    f"sandbox-ai hosts run {here} -- session delete {shown}", where=f"on {here}",
+                    lacking=len(home_lacking(left)) + len(home_same(result["same_name"])))
+            status = 0
+            module("transfer_parts").attach_offered(s, target, wanted, there)
+            return 0
+    finally:
+        for process in started:
+            end(process)
+        if held["paused"] and not held["stopped"]:
+            # (held for a move that did not get there: thawed again on its host - it runs on as it was. Only a
+            # session its host says is paused: `session resume` of a stopped one would start it.)
+            with contextlib.suppress(Exception):  # noqa: BLE001 - never in the way of what is said
+                state = module("transfer_folders").session_there(source, name, run)
+                done = run(source, ["session", "resume", name], timeout=120) if state == "paused" else None
+                thawed = done[0] if done else (1 if state is None else 0)
+                # (one a canary paused was paused before this move and stays so: its refusal said it - never a
+                # hint at the resume the rule refuses; live round 7, low 2)
+                if thawed != 0 and "paused by a canary" not in " ".join(str(part) for part in (done or ())[1:]):
+                    out(f"sandbox-ai session {command}: {shown} may still be paused on {here}: sandbox-ai hosts run "
+                        f"{here} -- session resume {shown}")
+                    if module("transfer_parts").again_on_source(s, run, source, name, "resume", here, shown):
+                        out(f"sandbox-ai session {command}: {shown} resumed on {here}")
+        progress.finish(status == 0)
+
+
+def folders_there(s, key, data, host, maps, with_workspace, run, command, there, out, place_ask=None,
+                  plan_folders=False, known=True, can_send=True, target=None, replace=False):
+    """Where the folders of session KEY go on HOST (transfer_folders.arrange), agreed: (the maps with what was agreed,
+    whether its workspace's files go along) - or the exit status, when only the plan was asked for (PLAN_FOLDERS: it
+    is printed as JSON), or when it was declined or is not sure without a terminal (said). KNOWN: the host answers
+    where folders can lie (an older sandbox-ai does not: the maps as they are)."""
+    tf = module("transfer_folders")
+    found = None
+    if known:
+        try:
+            # (its start's options as its plan has them - what its project file adds too; nothing is sent for it)
+            options = s.transfer_plan(key, send_rules=lambda rules: "-")[1]
+            add, with_workspace, found = tf.arrange(s, host, tf.named(s, data, options), maps, with_workspace, run,
+                                                    command, there, out, ask=place_ask, plan_only=plan_folders,
+                                                    can_send=can_send, again={
+                                                        "origin": module("transfer_places").origin_of(key, data),
+                                                        "folder": data.get("workspace"),
+                                                        "name": str(target or s.display(key, data)),
+                                                        "replace": bool(replace)})
+        except ValueError as exc:
+            for line in str(exc).splitlines():
+                out(f"sandbox-ai session {command}: {line}" if not line.startswith(" ") else line)
+            return 1
+        if add:
+            maps = spelled_maps([*add, *maps], data)
+    if plan_folders:
+        out(json.dumps({"host": host, "home": None, "folders": [], **(found or {}), "known": found is not None},
+                       indent=1))
+        return 0
+    return list(maps), with_workspace
+
+
+def workspace_left_out(items, command, limit=12):
+    """What a copy or move says of the workspace's entries that did not go along (ITEMS: "workspace/PATH: why" - a
+    link, a file that could not be read; an export lists them, live 2026-12-25: a move said nothing of them)."""
+    found = [printable(item) for item in items if isinstance(item, str) and item.startswith("workspace/")]
+    if not found:
+        return []
+    return [f"sandbox-ai session {command}: warning: not taken along from its workspace ({len(found)}): "
+            + "; ".join(found[:limit]) + (f"; and {len(found) - limit} more" if len(found) > limit else "")]
+
+
+def home_lacking(items):
+    """The entries of a HOME among an export's "left_out" ITEMS that nothing makes again, each as "path: why"
+    (home_left_out says them; a move does not delete a HOME that still holds the only copy of one)."""
+    canary = si().CANARY
+    return [f"{printable(item.get('path'))}: {printable(item.get('why'))}" for item in items or []
+            if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("why"), str)
+            and not item.get("secret") and not item.get("regenerable") and item["why"] != canary
+            and not item["why"].startswith("not a regular file") and item["path"] not in ("home", "…")
+            and not item["path"].startswith(("workspace/", "checkpoints/", "memory/", "objects/"))]
+
+
+def home_same(names):
+    """Of the NAMES an import left out on its disk (same_name), those of the HOME."""
+    return [name for name in names or [] if isinstance(name, str) and name.startswith("home/")]
+
+
+def home_left_out(items, command, limit=8):
+    """What a copy or move says of the entries of its HOME that did not go along and that nothing makes again (ITEMS:
+    an export's "left_out" - a file that could not be read, a link that points outside, a name an import refuses, one
+    too large). Not said: logins and keys (said on their own), caches (said with their size), this machine's canaries,
+    sockets and FIFOs (the agent's own, made again by its start)."""
+    found = home_lacking(items)
+    if not found:
+        return []
+    return [f"sandbox-ai session {command}: warning: not taken along from its HOME ({len(found)}): "
+            + "; ".join(found[:limit]) + (f"; and {len(found) - limit} more (sandbox-ai session export lists them)"
+                                          if len(found) > limit else "")]
+
+
+def export_said(text):
+    """What `session export NAME - --json` said on its standard error (TEXT) - its result, {} when it is none (an
+    error's words, an older sandbox-ai's lines)."""
+    for line in reversed(str(text or "").strip().splitlines()[-5:]):
+        if line.startswith("{"):
+            try:
+                found = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(found, dict):
+                return found
+    return {}
+
+
+def relayed_plan(source, name, run):
+    """What the host SOURCE says of its session NAME (`session plan NAME --json` there): {"agent", "options" (its
+    start, as a copy starts it), "folders" (the folders it names - transfer_folders.named there; None: an older
+    sandbox-ai says none), "homes" (that user's HOME in its spellings)}; None when it does not answer."""
+    tf = module("transfer_folders")
+    try:
+        status, stdout, _ = run(source, ["session", "plan", name, "--json"], timeout=60)
+        plan = json.loads(stdout) if status == 0 else None
+    except (ValueError, RecursionError, OSError, TypeError):
+        plan = None
+    if not isinstance(plan, dict):
+        return None
+    options = plan.get("options")
+    start = {"agent": plan["agent"] if isinstance(plan.get("agent"), str) and isinstance(options, list) and all(
+        isinstance(value, str) for value in options) else None, "options": options, "folders": None, "homes": [],
+        "origin": plan["origin"] if module("transfer_places").an_origin(plan.get("origin")) else None,
+        "schedules": module("transfer_schedules").read_rows(plan.get("schedules")),
+        # (as an archive's: only a host name and an ADDRESS:PORT - approval_words; None: it names none)
+        "approvals": approval_words({"run": {
+            "hosts": [word[13:] for word in texts(plan["approvals"]) if word.startswith("--allow-host ")],
+            "tcp": [word[12:] for word in texts(plan["approvals"]) if word.startswith("--allow-tcp ")]}})
+        if isinstance(plan.get("approvals"), list) else None}
+    if not isinstance(plan.get("folders"), list):
+        return start
+    folders = [{"path": os.path.normpath(item["path"]), "role": "workspace" if item.get("role") == "workspace" else
+                "folder", "kind": item.get("kind") if item.get("kind") in ("folder", "file", "missing") else "missing",
+                "empty": bool(item.get("empty"))} for item in plan["folders"][:tf.LIMIT]
+               if isinstance(item, dict) and tf.a_path(item.get("path"))]
+    homes = [path for path in plan.get("homes") or [] if tf.a_path(path)] if isinstance(plan.get("homes"), list) else []
+    return {**start, "folders": folders, "homes": homes}
 
 
 def transfer_args(target, maps, replace, granted, check, expect, progress_mode):
@@ -1826,17 +2473,86 @@ def transfer_args(target, maps, replace, granted, check, expect, progress_mode):
 
 def transfer_locked(s, key, data, shown, there, target, command, host, maps, move, check, replace, include_secrets,
                     with_workspace, checkpoints, grant, yes, run, run_file, run_stream, ask, out, include_caches,
-                    via_file, progress):
+                    via_file, progress, fix=False, place_ask=None, plan_folders=False, outcome=None,
+                    update_hooks=None):
     guard = module("transfer_guard")
     reap_stale(s)
     progress.phase("checking", f"asking {there}")
     # Asked first, before a snapshot is taken: whether the host answers, and takes a session's state - and which
     # options of the import it knows (an older sandbox-ai is called without what it does not know).
     status, stdout, stderr = run(host, ["session", "import", "--help"], timeout=60)
+    if status not in (0, 124, 127, 255) and older(stdout, stderr, host, status) and not plan_folders:
+        # An older sandbox-ai there: updated there and then (asked once on a terminal, --fix without asking), then
+        # asked again - never only the command to type (user rule 2026-12-25).
+        said = []
+        unreachable(said.append, command, there, status, stdout, stderr)
+        try:
+            module("transfer_parts").update_there(s, host, "\n".join(said), command, fix, update_hooks)
+        except ValueError as exc:
+            for line in str(exc).splitlines():
+                out(line)
+            return 1
+        status, stdout, stderr = run(host, ["session", "import", "--help"], timeout=60)
     if status in (124, 127, 255) or status != 0:
         unreachable(out, command, there, status, stdout, stderr)
         return 1
+    if "--place" not in (stdout or "") and not plan_folders and not check:
+        # A sandbox-ai there that takes a session's state but is older than this one (0.2.86 and before: no place
+        # is proposed for a folder that cannot lie at its path, links are not made, a run again makes a second
+        # copy): its update is offered first - a yes on a terminal; a no, or no terminal: as it is, and what it
+        # leaves out is said. Never by --fix alone: the copy works without it, and an update of another machine's
+        # sandbox-ai is not what "make what the start lacks" was said for (the web interface passes --fix).
+        with contextlib.suppress(ValueError):
+            if module("transfer_parts").update_there(
+                    s, host, f"sandbox-ai session {command}: the sandbox-ai on {there} is older than this one: it "
+                    "takes a session's state, but proposes no place for its folders and makes no links", command,
+                    False, update_hooks):
+                status, stdout, stderr = run(host, ["session", "import", "--help"], timeout=60)
+                if status != 0:
+                    unreachable(out, command, there, status, stdout, stderr)
+                    return 1
     knows = lambda option: option in (stdout or "")  # noqa: E731
+    if not plan_folders and knows("--place"):
+        # A session of that name there already: asked about before anything is sent (replace it, or another name;
+        # a sandbox-ai there that knows no --place refuses it itself, as before).
+        try:
+            target, replace = module("transfer_folders").settle_name(s, host, target, replace, run, command, there,
+                                                                     out, ask=place_ask)
+        except ValueError as exc:
+            out(f"sandbox-ai session {command}: {exc}")
+            return 1
+    # Where its folders go there, before anything is checked, paused or sent: one that cannot lie at its path there
+    # gets a place below that user's HOME (asked once; user report 2026-12-25: "cannot be made here ... --map").
+    arranged = folders_there(s, key, data, host, maps, with_workspace, run, command, there, out, place_ask,
+                             plan_folders, knows("--place"), target=target, replace=replace)
+    if isinstance(arranged, int):
+        return arranged
+    maps, with_workspace = arranged
+    # Its start plan as the host gets it: a --rules file of this machine (a Board start's) and the project's own
+    # ruleset are sent there first (`rules receive`, kept there by their digest) - the archive names their path there,
+    # as the config-only copy does (class review round 2, R2A-1). Its dry run there reads them: a check needs them too.
+    sent_rules = []
+
+    def send_rules(rules):
+        sent_rules.append(s.receive_rules(host, rules, run, out))
+        return sent_rules[-1]
+    plan = start_plan(s, key, send_rules)
+    for problem in plan["problems"]:
+        out(f"sandbox-ai session {command}: {problem}")
+    if plan["problems"]:
+        return 1
+    # The secrets its options name that the host keeps none of: said with what brings each one, before anything is
+    # checked, paused or sent (R2A-3; the config-only copy's lines).
+    # (a locked store there is opened first - a secret brought there goes into it -, not found out by the start
+    # after everything was sent)
+    if not module("transfer_parts").store_open(s, host, plan["options"], run, out, command, move=move):
+        return 1
+    lacking = s.secrets_lacking(host, plan["options"], run)
+    if lacking and not s.secrets_there(out, command, host, lacking, move, fix):
+        return 1
+    # Its kits (--kit NAME) go along, before the check there looks for them (transfer_parts.py).
+    module("transfer_parts").send_kits(s.hosts().LOCAL, host, plan["options"], run, out, command, printable,
+                                       offer=s.hosts().update_offered, older=s.hosts().too_old_there)
     unpack_packed_home(s, key, lambda line: out(f"sandbox-ai session {command}: {line}"))
     found = si().locate(key)
     counted = si().estimate(found, include_caches, found.get("workspace") if with_workspace else None)
@@ -1851,15 +2567,46 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
 
     def light(stream):
         result = export_state(s, key, None, include_secrets, with_workspace, checkpoints, include_caches=include_caches,
-                              light=True, stream=stream)
+                              light=True, stream=stream, plan=plan)
         offered[:] = approval_words((result.get("parts") or {}).get("approvals") or {})
         light_result.update(result)
     light_result = {}
     status, stdout, stderr = run_stream(host, transfer_args(target, maps, replace, False, True, expect, None), light,
                                         timeout=CHECK_SECONDS, idle=CHECK_SECONDS)
-    if status in (124, 127, 255) or status != 0 and older(stdout, stderr):
+    if status in (124, 127, 255) or status != 0 and older(stdout, stderr, host, status):
         unreachable(out, command, there, status, stdout, stderr)
         return 1
+    if status != 0 and s.lacking_there(out, command, host, [plan["agent"], "--no-config", *s.map_options(
+            plan["options"], s.parse_maps([value for value in maps if "=" in value]))], run, fix):
+        # (what its start lacked on the host was made there: the check once more, as it was)
+        status, stdout, stderr = run_stream(host, transfer_args(target, maps, replace, False, True, expect, None),
+                                            light, timeout=CHECK_SECONDS, idle=CHECK_SECONDS)
+    if status != 0 and module("transfer_canary").too_old(" ".join(remote_text(stdout, stderr, 40))):
+        # (a session with a canary's mark, and a sandbox-ai there that does not know the mark: its update offered)
+        try:
+            module("transfer_parts").update_there(
+                s, host, f"sandbox-ai session {command}: a canary had paused {shown}, and the sandbox-ai on {there} "
+                "is too old to keep that mark: nothing was sent", command, fix, update_hooks)
+        except ValueError as exc:
+            for line in str(exc).splitlines():
+                out(line)
+            return 1
+        status, stdout, stderr = run_stream(host, transfer_args(target, maps, replace, False, True, expect, None),
+                                            light, timeout=CHECK_SECONDS, idle=CHECK_SECONDS)
+    if status != 0:
+        # (an MCP server's own definition there mounts a folder that is not there: that folder given there - asked
+        # once, --fix without asking - then the check once more; r8 C8-11)
+        try:
+            given = module("transfer_parts").mcp_folder_given(s, host, there, command,
+                                                               remote_text(stdout, stderr, 40), run, fix)
+        except ValueError as exc:
+            out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
+            for line in [*(f"  {line}" for line in remote_text(stdout, stderr)), *str(exc).splitlines()]:
+                out(line)
+            return 1
+        if given:
+            status, stdout, stderr = run_stream(host, transfer_args(target, maps, replace, False, True, expect, None),
+                                                light, timeout=CHECK_SECONDS, idle=CHECK_SECONDS)
     if status != 0:
         out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
         for line in remote_text(stdout, stderr):
@@ -1890,11 +2637,15 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
     if offered and not granted:
         out(f"sandbox-ai session {command}: network approvals not granted there (--grant-approvals, asked): "
             f"{' '.join(offered)}")
+    schedules = module("transfer_schedules")
+    timed = schedules.of_workspace(data.get("workspace"))
     if check:
+        for line in schedules.planned_lines(timed, command, there):
+            out(line)
         out(f"sandbox-ai session {command}: {shown} can start on {there} with its state (checked, nothing kept "
-            "there)")
+            + ("there but its ruleset)" if sent_rules else "there)"))
         return 0
-    held, moved, folder = {}, False, None
+    held, moved, folder, sent_state = {}, False, None, {}
     try:
         if via_file:
             folder = transfer_dir(s)
@@ -1906,9 +2657,10 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
             progress.phase("packing", "writing the state into an archive", bytes_total=total,
                            files_total=counted["files"] + counted["workspace_files"])
             archive = folder / "state.tar.gz"
-            export_state(s, key, str(archive), include_secrets, with_workspace, checkpoints, keep_paused=move,
-                         held=held, include_caches=include_caches, progress=progress,
-                         on_paused=lambda: guard.claim(folder, {"thaw": key}))
+            sent_state.update(export_state(
+                s, key, str(archive), include_secrets, with_workspace, checkpoints, keep_paused=move,
+                held=held, include_caches=include_caches, progress=progress, plan=plan,
+                on_paused=lambda: guard.claim(folder, {"thaw": key})) or {})
             progress.phase("transferring", "sending the archive", bytes_total=archive.stat().st_size)
             status, stdout, stderr = run_file(host, transfer_args(target, maps, replace, granted, False, expect,
                                                                   progress_mode), str(archive),
@@ -1919,9 +2671,10 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
             folder = transfer_dir(s)  # (holds only the marker that gives the pause back; no archive is written)
 
             def stream_state(stream):
-                export_state(s, key, None, include_secrets, with_workspace, checkpoints, keep_paused=move, held=held,
-                             include_caches=include_caches, progress=progress, stream=stream,
-                             on_paused=lambda: guard.claim(folder, {"thaw": key}))
+                sent_state.update(export_state(
+                    s, key, None, include_secrets, with_workspace, checkpoints, keep_paused=move, held=held,
+                    include_caches=include_caches, progress=progress, stream=stream, plan=plan,
+                    on_paused=lambda: guard.claim(folder, {"thaw": key})) or {})
 
             def heard(event):
                 if event.get("phase") == "importing":
@@ -1929,7 +2682,7 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
             status, stdout, stderr = run_stream(host, transfer_args(target, maps, replace, granted, False, expect,
                                                                     progress_mode), stream_state,
                                                 timeout=TRANSFER_SECONDS, idle=STREAM_IDLE, on_event=heard)
-        if status in (124, 127, 255) or status != 0 and older(stdout, stderr):
+        if status in (124, 127, 255) or status != 0 and older(stdout, stderr, host, status):
             unreachable(out, command, there, status, stdout, stderr, sent=target if status == 255 or status == 124
                         else None)
             return 1
@@ -1943,11 +2696,26 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
         for item in result["asked"] + result["warnings"]:
             if item not in said:
                 out(f"sandbox-ai session {command}: warning: {printable(item)}")
+        for item in result["not_carried"]:  # (answers of its run that are no network approval: asked again there)
+            out(f"sandbox-ai session {command}: not carried along: {printable(item)[:300]}")
+        for line in workspace_left_out([f"{item.get('path')}: {item.get('why')}" for item in
+                                        sent_state.get("left_out") or [] if isinstance(item, dict)], command):
+            out(line)
+        for line in home_left_out(sent_state.get("left_out"), command):
+            out(line)
+        for line in links_unmade(sent_state, stdout, there, command):
+            out(line)
+        if outcome is not None:
+            outcome["lacking"] = len(home_lacking(sent_state.get("left_out"))) + len(home_same(result["same_name"]))
         if progress.name != "importing":
             progress.phase("importing", "checked and kept there")
+        if module("transfer_canary").not_started(s, key, out, command, shown, there, printable(target),
+                                                 f"hosts run {there} -- ", move):
+            return 0  # (a canary's mark came with it: never started by the copy - gated there)
         progress.phase("starting", f"starting it on {there}")
         try:
-            status, stdout, stderr = run(host, ["session", "resume", target], timeout=900)
+            status, stdout, stderr = module("transfer_parts").start_there(s.hosts(), host, target, run, there,
+                                                                          printable)
         except guard.Interrupted:
             # Ended while it started there: it is kept there, stopped or half started - said, with how to go on.
             out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(target)}; its start "
@@ -1965,15 +2733,23 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
             return status or 1
         out(f"sandbox-ai session {command}: {shown} runs on {there} as {printable(target)}, its conversation "
             f"continued (attach: sandbox-ai hosts run {there} -- session attach {printable(target)})")
+        if outcome is not None:
+            outcome["started"] = target  # (its attach offered once the move is done: transfer)
         for line in s.artex_left_behind(key, target, host, move):
             out(f"sandbox-ai session {command}: warning: {line}")
+        # (the schedules of its workspace: added there, paused here by a move - transfer_schedules.py)
+        schedules.carry(s, timed, s.hosts().LOCAL, host, maps, move, run, out, command, "here", there, fix,
+                        ask=place_ask, workspaces=[data.get("workspace"), here_path(data.get("workspace"))])
         progress.phase("cleaning", "taking the pause away and removing what was made")
         if move:
             moved = True
             if held.get("state") in ("running", "paused", "orphaned"):
                 s.stop(key)
-            out(f"sandbox-ai session {command}: {shown} stopped here; its HOME stays until: sandbox-ai session delete "
-                f"{shown}")
+            if outcome is None:
+                out(f"sandbox-ai session {command}: {shown} stopped here; its HOME stays until: sandbox-ai session "
+                    f"delete {shown}")
+            else:
+                outcome["moved"] = True  # (said by the caller, which deletes it here or says how)
         return 0
     finally:
         if folder is not None:
@@ -2055,6 +2831,12 @@ def add_parsers(commands):
                           help="import only the archive an earlier --check looked at: the manifest_sha256 its --json "
                                "said (an archive that changed since is refused; what goes with --yes after a check)")
     imported.add_argument("--json", action="store_true", help="what was checked and kept, as JSON")
+    imported.add_argument("--place", action="store_true",
+                          help="only answer where folders can lie here (what a copy or move from another machine asks "
+                               "before it sends anything): FILE is -, the request is JSON on standard input "
+                               "({\"folders\": [{\"path\": PATH}], \"homes\": [the other user's HOME]}), the answer "
+                               "JSON - each folder as it is here, and a free place for it below your HOME; "
+                               "\"make\": [FOLDER] makes the folders that were agreed. Nothing is imported")
     add_progress_option(imported)
     imported.add_argument("--expect-bytes", type=int, default=None, metavar="N",
                           help="the bytes of state the archive will hold (its sender counted them): the room for them "
@@ -2083,7 +2865,11 @@ def add_parsers(commands):
     duplicated.add_argument("--json", action="store_true", help="what was made, as JSON")
 
 
-def run_import(s, a, out=print, ask=None):
+def run_import(s, a, out=print, ask=None, argv=None):
+    if a.place:
+        if a.file != "-":
+            raise ValueError("--place takes its request on standard input: session import - --place")
+        return module("transfer_folders").run_place(out, ours_for=lambda again: place_ours(s, again))
     source = sys.stdin.buffer if a.file == "-" else os.path.abspath(os.path.expanduser(a.file))
     if source is not sys.stdin.buffer and not os.path.isfile(source):
         raise ValueError(f"no archive {printable(a.file)}")
@@ -2094,19 +2880,23 @@ def run_import(s, a, out=print, ask=None):
     try:
         # (ended by SIGTERM or SIGHUP - a timeout of the app, a closed terminal -: through its clean-up, as a copy is)
         with module("transfer_guard").terminable():
-            result = import_archive(s, source, a.new_name, a.map, check=a.check, replace=a.replace,
-                                    grant=a.grant_approvals, yes=a.yes, no_workspace=a.no_workspace, ask=ask, out=out,
-                                    progress=progress, expect=expect if a.expect_bytes or a.expect_workspace_bytes
-                                    else None, checked=a.checked)
-    except BaseException:
+            result = module("transfer_parts").import_asked(a, s.SESSION_NAME, lambda name, maps, replace: import_archive(
+                s, source, name, maps, check=a.check, replace=replace, grant=a.grant_approvals, yes=a.yes,
+                no_workspace=a.no_workspace, ask=ask, out=out, progress=progress,
+                expect=expect if a.expect_bytes or a.expect_workspace_bytes else None, checked=a.checked))
+    except BaseException as exc:
         progress.finish(False)
-        raise
+        again = module("transfer_parts").newer_offered(s, exc, a, argv)  # (dead-end round 9, slice 2)
+        if again is None:
+            raise
+        return again
     progress.finish(True)
     if a.json:
         out(json.dumps(result, indent=2))
     else:
         for line in import_lines(result):
             out(line)
+        module("transfer_parts").continued(s, result)  # (asked: dead-end round 9, slice 2)
     return 0
 
 
@@ -2129,6 +2919,7 @@ def run_duplicate(s, a, out=print, ask=None):
             out(line)
         for note in result.get("notes") or []:  # (the project file of a clone in another folder: own_project_file)
             out(f"sandbox-ai session duplicate: {note}")
+        module("transfer_parts").continued(s, result)  # (asked: dead-end round 9, slice 2)
     return 0
 
 
@@ -2137,6 +2928,10 @@ def run_export(s, a, out=print, ask=None):
     include = getattr(a, "include_secrets", False)
     if include:
         si().confirm_secrets(a, ask)
+    if getattr(a, "hold", False) and (a.out != "-" or not si().local_host(a.host)):
+        raise ValueError("--hold goes with OUT - (the archive on standard output, for a relayed move)")
+    if si().local_host(a.host):
+        reap_stale(s)  # (what an export that died left here: its staging folder, the session it had paused)
     if not si().local_host(a.host):
         if not a.out.startswith("/"):
             raise ValueError("with --host OUT is a path of that host: give it in full (/...)")
@@ -2144,6 +2939,26 @@ def run_export(s, a, out=print, ask=None):
                                       *(["--with-workspace"] if a.with_workspace else []),
                                       *(["--no-checkpoints"] if a.no_checkpoints else []),
                                       *(["--include-caches"] if a.include_caches else []), "--", a.out], timeout=3600)
+    elif a.out == "-":
+        # The archive on standard output (a pipe to `session import -` elsewhere: session copy HOST:NAME relays it);
+        # what it says of it goes to standard error, never into the archive.
+        if sys.stdout.isatty():
+            raise ValueError("OUT - writes the archive to standard output: pipe it (| sandbox-ai session import -)")
+        hold = bool(getattr(a, "hold", False))
+        with module("transfer_guard").terminable():
+            result = export_state(s, a.name, None, include, a.with_workspace, not a.no_checkpoints,
+                                  include_caches=a.include_caches, stream=sys.stdout.buffer, keep_paused=hold,
+                                  hold=hold)
+        try:
+            sys.stdout.buffer.flush()
+        except BaseException:
+            if result.get("held"):
+                thaw(s, si().locate(a.name)["id"])
+            raise
+        result.setdefault("path", "standard output")
+        for line in ([json.dumps(result)] if a.json else si().answer_lines(a.host, "export", export_lines, result)):
+            print(line, file=sys.stderr)
+        return 0
     else:
         progress = progress_of(a)
         try:

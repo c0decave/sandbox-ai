@@ -110,7 +110,7 @@ def test_add_toolchain_to_a_running_sandbox_from_the_store(ui, sai, picked, monk
     action, text, accept = ui.asked[-1]
     assert action == "toolchain-add" and accept == "Add"
     assert "/opt/toolchains/go" in text and "proxy.golang.org, --allow-github" in text and "MiB" not in text
-    assert ran(sai, "local", "toolchain", "attach") == ("local", "toolchain", "attach", "claude-1", "go")
+    assert ran(sai, "local", "toolchain", "attach") == ("local", "toolchain", "attach", "claude-1", "go", "--json")
     assert ran(sai, "local", "toolchain", "add") is None  # in the store: nothing is downloaded
     assert picked.notices[-1][1] == (0, "attached go 1.27.3 to claude-1 at /opt/toolchains/go", "")
 
@@ -124,7 +124,7 @@ def test_a_toolchain_of_the_catalog_is_downloaded_first_and_not_attached_when_th
     assert picked.seen[0][0] == "Add toolchain to api on box"
     assert "downloaded from the signed catalog into the store first (500 MiB)" in ui.asked[-1][1]
     assert ran(sai, "box", "toolchain", "add") == ("box", "toolchain", "add", "jdk")
-    assert ran(sai, "box", "toolchain", "attach") == ("box", "toolchain", "attach", "api", "jdk")
+    assert ran(sai, "box", "toolchain", "attach") == ("box", "toolchain", "attach", "api", "jdk", "--json")
     sai.asked.clear()
     sai.answers[("toolchain", "add")] = (1, "", "sandbox-ai toolchain: SHA-256 ... the signed catalog says ...")
     page.add_toolchain()
@@ -159,7 +159,7 @@ def test_a_toolchain_under_a_license_is_added_only_after_its_own_question(ui, sa
     page.add_toolchain()
     assert ran(sai, "box", "toolchain", "add") == ("box", "toolchain", "add", "android-sdk",
                                                     "--accept-android-sdk-license")
-    assert ran(sai, "box", "toolchain", "attach") == ("box", "toolchain", "attach", "api", "android-sdk")
+    assert ran(sai, "box", "toolchain", "attach") == ("box", "toolchain", "attach", "api", "android-sdk", "--json")
     # A row whose option this app does not know is no license it accepts for you: added as any other (the host's
     # sandbox-ai then refuses without its option, and says so).
     sai.asked.clear()
@@ -319,9 +319,9 @@ def test_the_boards_toolchains_field_lists_the_qt_toolchains_with_their_versions
     view.value_provider("--toolchain")(lambda items, note=None: filled.append((items, note)))
     wait_until(qapp, lambda: filled, 10.0)
     assert filled[0] == ([("pyside6 6.12.0 (in the store)", "pyside6"),
-                          ("pyside6 6.11.3 (add it first: sandbox-ai toolchain add pyside6@6.11)", "pyside6@6.11"),
-                          ("qt 6.12.0 (add it first: sandbox-ai toolchain add qt)", "qt"),
-                          ("qt 6.11.3 (add it first: sandbox-ai toolchain add qt@6.11)", "qt@6.11")], None)
+                          ("pyside6 6.11.3 (not in the store: the start adds it, asked first)", "pyside6@6.11"),
+                          ("qt 6.12.0 (not in the store: the start adds it, asked first)", "qt"),
+                          ("qt 6.11.3 (not in the store: the start adds it, asked first)", "qt@6.11")], None)
 
 
 def test_the_boards_toolchains_field_lists_every_version(sai, qapp, monkeypatch):
@@ -334,9 +334,10 @@ def test_the_boards_toolchains_field_lists_every_version(sai, qapp, monkeypatch)
     view.value_provider("--toolchain")(lambda items, note=None: filled.append((items, note)))
     wait_until(qapp, lambda: filled, 10.0)
     assert filled[0] == ([("jdk 21.0.13+9 (in the store)", "jdk"), ("jdk 17.0.21+9 (in the store)", "jdk@17"),
-                          ("jdk 11.0.33+10 (add it first: sandbox-ai toolchain add jdk@11)", "jdk@11")], None)
-    assert i18n.TEXTS["{name} {version} (add it first: sandbox-ai toolchain add {value})"]["de"] == \
-        "{name} {version} (erst hinzufügen: sandbox-ai toolchain add {value})"
+                          ("jdk 11.0.33+10 (not in the store: the start adds it, asked first)", "jdk@11")], None)
+    # (round 3, A8/A9: no command to copy in the list - the start adds what the store lacks, asked first)
+    assert "{name} {version} (add it first: sandbox-ai toolchain add {value})" not in i18n.TEXTS
+    assert "toolchain add" not in i18n.TEXTS["{name} {version} (not in the store: the start adds it, asked first)"]["de"]
     view.deleteLater()
 
 
@@ -351,16 +352,166 @@ def test_add_toolchain_offers_each_version_and_attaches_the_one_chosen(ui, sai, 
     page.add_toolchain()
     assert picked.seen[0][1] == ["jdk 21.0.13+9: java", "jdk 17.0.21+9: java",
                                  "jdk 11.0.33+10 (downloaded from the signed catalog first)"]
-    assert ran(sai, "local", "toolchain", "attach") == ("local", "toolchain", "attach", "claude-1", "jdk@17")
+    assert ran(sai, "local", "toolchain", "attach") == ("local", "toolchain", "attach", "claude-1", "jdk@17", "--json")
     assert ran(sai, "local", "toolchain", "add") is None
     sai.asked.clear()
     picked.want = "jdk 11"
     page.add_toolchain()
     assert ran(sai, "local", "toolchain", "add") == ("local", "toolchain", "add", "jdk@11")
-    assert ran(sai, "local", "toolchain", "attach") == ("local", "toolchain", "attach", "claude-1", "jdk@11")
+    assert ran(sai, "local", "toolchain", "attach") == ("local", "toolchain", "attach", "claude-1", "jdk@11", "--json")
     # one version is attached: no other version of it is offered
     sai.answers[("toolchain", "list", "--run")] = (0, json.dumps([{"name": "jdk", "version": "17.0.21+9",
                                                                   "source": "added"}]), "")
     picked.seen.clear()
     page.add_toolchain()
     assert picked.seen == [] and "attached to it already" in picked.notices[-1][1]
+
+
+# --- a toolchain its host's store lacks after all: the app builds what it needs, on that host (user report 2026-12-25)
+
+PYSIDE = {"name": "pyside6", "version": "6.10.1", "commands": ["pyside6-uic", "pyside6-rcc"], "hosts": [],
+          "allow": [], "size": 300 << 20}
+LACKING = ("sandbox-ai toolchain: the toolchain pyside6 is not in the store: sandbox-ai toolchain add pyside6\n"
+           "What fixes it (copy these lines), then attach it again:\n  sandbox-ai toolchain add pyside6\n"
+           "Or attach it again with --yes: sandbox-ai does it first, without asking.\n")
+
+
+def lacking_once(attaches, then=(0, "attached pyside6 6.10.1 to api at /opt/toolchains/pyside6", "")):
+    def attach(host, args):
+        attaches.append((host, *args))
+        return (1, "", LACKING) if len(attaches) == 1 else then
+    return attach
+
+
+def toolchain_commands(sai):
+    return [asked[:3] for asked in sai.asked if asked[1:2] == ("toolchain",) and asked[2] in ("add", "attach")]
+
+
+def test_a_toolchain_the_remote_hosts_store_lacks_is_added_there_after_one_question_then_attached(ui, sai, picked,
+                                                                                                    monkeypatch):
+    page = page_on(ui, sai, monkeypatch, running("mac"))
+    sai.answers[("toolchain", "list", "--json")] = (0, json.dumps([PYSIDE]), "")  # (its list said it was there)
+    sai.answers[("toolchain", "catalog")] = catalog(PYSIDE)
+    sai.answers[("toolchain", "add")] = (0, "added pyside6 6.10.1", "")
+    attaches = []
+    sai.answers[("toolchain", "attach")] = lacking_once(attaches)
+    page.add_toolchain()
+    offers = [asked for asked in ui.asked if "not in the store" in asked[1]]
+    assert len(offers) == 1, ui.asked
+    action, text, accept = offers[0]
+    assert action == "toolchain-add" and "pyside6" in text and "mac" in text and "api" in text
+    assert accept == "Add and attach"
+    assert toolchain_commands(sai) == [("mac", "toolchain", "attach"), ("mac", "toolchain", "add"),
+                                       ("mac", "toolchain", "attach")]
+    assert ran(sai, "mac", "toolchain", "add") == ("mac", "toolchain", "add", "pyside6")
+    assert attaches[-1] == ("mac", "toolchain", "attach", "api", "pyside6", "--json")
+    assert picked.notices[-1][1] == (0, "attached pyside6 6.10.1 to api at /opt/toolchains/pyside6", "")
+
+
+def test_declined_the_refusal_is_shown_and_nothing_is_added(ui, sai, picked, monkeypatch):
+    page = page_on(ui, sai, monkeypatch, running("mac"))
+    sai.answers[("toolchain", "list", "--json")] = (0, json.dumps([PYSIDE]), "")
+    sai.answers[("toolchain", "catalog")] = catalog(PYSIDE)
+    attaches = []
+    sai.answers[("toolchain", "attach")] = lacking_once(attaches)
+    answers = iter([True, False])  # the mount: yes; the add on mac: no
+    monkeypatch.setattr(ui, "ask_first", lambda parent, action, title, text, accept, **more:
+                        ui.asked.append((action, text, accept)) or next(answers))
+    page.add_toolchain()
+    assert toolchain_commands(sai) == [("mac", "toolchain", "attach")]
+    assert picked.notices[-1][1] == (1, "", LACKING)
+
+
+def test_a_failed_add_is_said_first_and_nothing_is_attached(ui, sai, picked, monkeypatch):
+    page = page_on(ui, sai, monkeypatch, running("mac"))
+    sai.answers[("toolchain", "list", "--json")] = (0, json.dumps([PYSIDE]), "")
+    sai.answers[("toolchain", "catalog")] = catalog(PYSIDE)
+    sai.answers[("toolchain", "add")] = (1, "downloading pyside6 ...\n", "sandbox-ai toolchain: the download failed\n")
+    attaches = []
+    sai.answers[("toolchain", "attach")] = lacking_once(attaches)
+    page.add_toolchain()
+    assert toolchain_commands(sai) == [("mac", "toolchain", "attach"), ("mac", "toolchain", "add")]
+    status, out, err = picked.notices[-1][1]
+    shown = (out + err).strip()
+    assert status == 1 and shown.startswith("pyside6 was not added on mac, so it was not attached")
+    assert shown.index("the download failed") < shown.index("downloading pyside6")  # (the error before the progress)
+
+
+def test_the_refusals_name_the_toolchains_to_add():
+    assert backend.toolchains_lacking(LACKING) == ["pyside6"]
+    assert backend.toolchains_lacking("sandbox-ai toolchain: the toolchain go, python is not in the store: "
+                                      "sandbox-ai toolchain add go python") == ["go", "python"]
+    assert backend.toolchains_lacking("the toolchain jdk 17 is not in the store (installed: 21.0.9): sandbox-ai "
+                                      "toolchain add jdk@17") == ["jdk@17"]
+    assert backend.toolchains_lacking("could not attach go: the helper failed") == []
+    assert backend.toolchains_lacking("is not in the store: sandbox-ai toolchain add ../x; rm -rf /") == []
+
+
+KEPT = ("sandbox-ai toolchain: claude-01205c72 runs in podman machine's VM: a toolchain cannot be mounted into it while "
+        "it runs. --toolchain python is kept in the session's options: its next start has it - restart it now with: "
+        "sandbox-ai resume api --restart\n")
+
+
+def test_where_only_a_restart_attaches_it_the_restart_is_offered(ui, sai, picked, monkeypatch):
+    """A host where a running sandbox takes no toolchain (a Mac: podman machine's VM) keeps it for the next start:
+    the restart that gives it is offered, asked first (its sandbox ends), and done on that host."""
+    page = page_on(ui, sai, monkeypatch, running("mac"))
+    sai.answers[("toolchain", "list", "--json")] = (0, "[]", "")
+    sai.answers[("toolchain", "catalog")] = catalog({**GO, "name": "python", "version": "3.14.10"})
+    sai.answers[("toolchain", "add")] = (0, "added python 3.14.10", "")
+    sai.answers[("toolchain", "attach")] = (1, "", KEPT)
+    restarted = []
+    monkeypatch.setattr(page, "restart_agent", lambda host, start, title: restarted.append((host, start)))
+    page.add_toolchain()
+    action, text, accept = ui.asked[-1]
+    assert action == "start-restart" and "kept in the session's options" in text and "Restart api now" in text
+    assert restarted == [("mac", "api")]
+    answers = iter([True, False])  # the add and mount: yes; the restart: no - what the host said is shown
+    monkeypatch.setattr(ui, "ask_first", lambda parent, action, title, text, accept, **more: next(answers))
+    restarted.clear()
+    page.add_toolchain()
+    assert restarted == [] and picked.notices[-1][1] == (1, "", KEPT)
+    assert backend.toolchain_restart(KEPT) == "api" and backend.toolchain_restart("resume x; y --restart") is None
+
+
+# --- what the catalog cannot offer here, said as that (audit 5 F1, F3) -------------------------------------------
+
+def test_a_toolchain_only_for_other_machines_is_said_as_that(ui, sai, picked, monkeypatch):
+    """Audit 5 F3: pyside6 on an arm64 Mac was said as "attached already, or neither store nor catalog has it"."""
+    page = page_on(ui, sai, monkeypatch, running("mac"))
+    sai.answers[("toolchain", "list", "--json")] = (0, "[]", "")
+    sai.answers[("toolchain", "catalog")] = (0, json.dumps({
+        "toolchains": [GO], "signature": {"state": "good"}, "arch": "aarch64",
+        "elsewhere": [{"name": "pyside6", "arch": ["x86_64"]}]}), "")
+    sai.answers[("toolchain", "list", "--run")] = (0, "[]", "")
+    page.toolchain_for("mac", "claude-1", "pyside6")
+    assert picked.notices[-1][1] == ("pyside6 is not available for this machine (aarch64): the signed catalog has it "
+                                     "for x86_64 only.")
+    assert ran(sai, "mac", "toolchain", "attach") is None and ran(sai, "mac", "toolchain", "add") is None
+
+
+def test_an_unverifiable_catalog_says_why_and_offers_what_makes_the_check_possible(ui, sai, picked, monkeypatch):
+    """Audit 5 F1: the catalog went silently ("In a terminal: sandbox-ai toolchain catalog"). Now why, how many, and
+    its fix (here: sandbox-ai update, done there), then the choice anew."""
+    page = page_on(ui, sai, monkeypatch, running("mac"))
+    sai.answers[("toolchain", "list", "--json")] = (0, "[]", "")
+    update = {"id": "catalog-key", "kind": "catalog", "name": "toolchains", "missing": "no trusted key",
+              "title": "get sandbox-ai's keys", "commands": [["sandbox-ai", "update"]], "verdict": "manual"}
+    reads = []
+
+    def read(host, args):
+        reads.append(args)
+        return (0, json.dumps({"toolchains": [GO, JDK], "signature": {"state": "unverifiable", "reason":
+                                                                     "no trusted key"}, "signature_fixes": [update],
+                               "arch": "aarch64"}), "")
+    sai.answers[("toolchain", "catalog")] = read
+    monkeypatch.setattr(ui.widgets, "AUTO_ANSWER", False)  # (declined: nothing is done, said once)
+    shown = []
+    monkeypatch.setattr(ui.widgets, "choose", lambda parent, title, text, choices, **kw: shown.append(
+        (text, choices)))
+    page.toolchain_for("mac", "claude-1")
+    text, choices = shown[0]
+    assert text.startswith("The toolchain catalog of mac could not be verified (no trusted key), so its 2 "
+                           "toolchains are not offered.")
+    assert "In a terminal" not in text and choices == [("again", "Check again")]
+    assert len(reads) == 1

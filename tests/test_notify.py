@@ -416,12 +416,14 @@ def test_a_missing_or_locked_secret_says_so_without_asking(monkeypatch):
 def test_a_server_that_does_not_answer_holds_up_nothing(fake):
     server = fake(hold=True)
     channel = N.check_channel({"name": "slow", "kind": "webhook", "url": server.url, "rate": 0})
-    d = N.Dispatcher(sender=lambda c, e, l: N.send(c, e, l, timeout=1))
+    # (the sender waits 2 s for the server, which holds 3 s: a tell that held up for it is told apart from a busy
+    # runner's slack - weekly review 2026-12-27, R2-B, B6)
+    d = N.Dispatcher(sender=lambda c, e, l: N.send(c, e, l, timeout=2))
     began = time.monotonic()
     assert d.tell("questions", "r", "q", config={"channels": [channel]}) == ["slow"]
-    assert time.monotonic() - began < 0.5
+    assert time.monotonic() - began < 1.5
     assert server.got.wait(5)
-    d.finish(5)
+    d.finish(6)
     assert "timed out" in (N.status_of("slow") or {}).get("error", "")
     error = N.send(channel, [event()], timeout=1)
     assert error and "not sent" in error
@@ -496,7 +498,7 @@ def test_question_words_never_carry_arguments_or_a_url_path():
     approvals = load("sandbox_ai_approvals_notify_words", "approvals.py")
     words = approvals.phone_words
     assert words({"kind": "connect", "destination": "1.2.3.4:443", "host": "github.com"}) == \
-        ("wants a network connection", "github.com (1.2.3.4:443)")
+        ("wants a network connection", "1.2.3.4:443, named github.com (not verified)")
     assert words({"kind": "dns", "name": "evil.example"}) == ("wants a name looked up", "evil.example")
     assert words({"kind": "http", "method": "POST", "url": "https://api.example/v1/x?token=SECRET"}) == \
         ("sent a request a rule holds", "POST api.example")

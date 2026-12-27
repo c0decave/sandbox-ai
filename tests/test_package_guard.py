@@ -38,7 +38,8 @@ safeguards = load("sandbox_safeguards_packages", "safeguards.py")
 
 needs_openssl = pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
 HOSTS = ("registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "index.crates.io", "static.crates.io",
-         "proxy.golang.org", "other.example")
+         "proxy.golang.org", "other.example", "github.com", "rubygems.org", "api.nuget.org", "repo1.maven.org",
+         "repo.packagist.org", "api.github.com", "registry.npmmirror.com", "nexus.corp.example")
 NOW = 1795000000  # the guard's clock in these tests (2026-11-18)
 DAY = 86400
 
@@ -52,6 +53,10 @@ LISTS = {
     "pypi": "reqeusts\tMAL-2025-3\t*\nrequests\tMAL-2025-4\t2.99.0\n",
     "crates": "rustdecimal\tMAL-2022-1\t*\n",
     "go": "github.com/evil/Mod\tMAL-2025-7\t1.0.1\n",
+    "rubygems": "evil_gem\tMAL-2025-20\t*\n",
+    "nuget": "evil.package\tMAL-2025-21\t>=1.0.0 <2.0.0\n",
+    "maven": "com.evil:lib\tMAL-2025-22\t*\n",
+    "packagist": "evil/pkg\tMAL-2025-23\t*\n",
 }
 
 
@@ -121,22 +126,28 @@ def registries():
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+    Registry.answers = answers  # (a test adds what its registry answers)
     return Registry, seen
 
 
 @pytest.fixture
 def world(tmp_path):
     """The fake registries behind a real proxy with the package guard: send(host, path) -> the agent's answer."""
+    yield from make_world(tmp_path)
+
+
+def make_world(tmp_path, hosts=HOSTS):
+    """world's body: HOSTS are the names the fake registries answer under (a certificate each)."""
     session, upstream = tmp_path / "session-run", tmp_path / "upstream-run"
     rt.create_ca(session, tmp_path / "session-ca", bundles=())
     rt.create_ca(upstream, tmp_path / "upstream-ca", bundles=())
     contexts = {}
-    for host in HOSTS:
+    for host in hosts:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(str(rt.server_certificate(upstream, host)), str(upstream / "leaf.key"))
         contexts[host] = context
     front = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    front.load_cert_chain(str(rt.server_certificate(upstream, HOSTS[0])), str(upstream / "leaf.key"))
+    front.load_cert_chain(str(rt.server_certificate(upstream, hosts[0])), str(upstream / "leaf.key"))
 
     def choose(sock, name, _context):
         if name in contexts:
@@ -149,14 +160,17 @@ def world(tmp_path):
     made = []
 
     class World:
-        def start(self, packages=None, asker=None, **config):
+        def start(self, packages=None, asker=None, without=(), **config):
             lists = write_lists(tmp_path / "lists")
+            for ecosystem in without:  # (a copy that has no list of that ecosystem)
+                (lists / f"{ecosystem}.list").unlink()
             proxy = tp.Proxy(tmp_path, pki, server.server_address[1],
                              {"packages": {"lists": str(lists), **(packages or {})}, **config})
             proxy.server.packages.clock = lambda: NOW
             proxy.server.asker = asker
             made.append(proxy)
             self.proxy, self.seen, self.pki, self.port = proxy, seen, pki, server.server_address[1]
+            self.answers = handler.answers
             return self
 
         def send(self, host, path, headers=(), name=None, method="GET"):
@@ -332,7 +346,7 @@ def test_a_known_malicious_version_is_refused_with_its_advisory(world):
     assert world.seen == []  # nothing reached the registry
     record = world.records(lambda r: r.get("event") == "denied")[0]
     assert record["package"] == {"ecosystem": "npm", "name": "evil-pkg", "version": "1.0.0", "age_days": None,
-                                 "malicious": "MAL-2025-1"}
+                                 "malicious": "MAL-2025-1", "source": "osv"}
     assert record["rule"] == "malicious" and record["ruleset"] == "package-guard" and record["decision"] == "deny"
     # only the listed version of a package with clean ones
     assert world.send("registry.npmjs.org", "/left-pad/-/left-pad-1.3.1.tgz").startswith(b"HTTP/1.1 403")
@@ -349,7 +363,7 @@ def test_the_human_may_allow_a_malicious_version_for_that_one_download(world):
     kind, details = asker.questions[0]
     assert kind == "http" and details["ruleset"] == "package-guard" and details["rule"] == "malicious"
     assert details["package"] == {"ecosystem": "npm", "name": "evil-pkg", "version": "1.0.0", "age_days": None,
-                                  "malicious": "MAL-2025-1"}  # no command that would allow it always
+                                  "malicious": "MAL-2025-1", "source": "osv"}  # no command that would allow it always
     assert "MAL-2025-1" in details["reason"] and details["call_digest"]
     record = world.records(lambda r: r.get("event") == "http")[0]
     assert record["approval"]["decision"] == "allow" and record["package"]["malicious"] == "MAL-2025-1"
@@ -546,6 +560,127 @@ def test_a_registry_behind_another_name_or_an_unclear_path_is_no_way_around(worl
 
 
 @needs_openssl
+def test_cargos_own_download_address_is_judged(world):
+    """O1: cargo asks static.crates.io for /crates/NAME/VERSION/download (the index's config.json says so), and the
+    API's form on crates.io; both are the download of that version."""
+    world.start()
+    for host, path in (("static.crates.io", "/crates/rustdecimal/1.0.0/download"),
+                       ("static.crates.io", "/crates/rustdecimal/rustdecimal-1.0.0.crate"),
+                       ("static.crates.io", "/crates/RustDecimal/1.0.0/download")):
+        answer = world.send(host, path)
+        assert answer.startswith(b"HTTP/1.1 403") and b"MAL-2022-1" in answer, (host, path, answer[:200])
+    assert world.seen == []
+    world.send("index.crates.io", "/se/rd/serde")
+    assert world.send("static.crates.io", "/crates/serde/1.0.0/download").startswith(b"HTTP/1.1 200")
+    young = world.send("static.crates.io", "/crates/serde/1.0.1/download")
+    assert young.startswith(b"HTTP/1.1 403") and b"crates serde 1.0.1 was released 1 day ago" in young
+
+
+@needs_openssl
+def test_gems_nuget_maven_and_composer_downloads_are_judged(world):
+    world.start()
+    refused = (("rubygems.org", "/gems/evil_gem-0.1.0.gem", b"MAL-2025-20"),
+               ("rubygems.org", "/downloads/evil_gem-0.1.0.gem", b"MAL-2025-20"),
+               ("api.nuget.org", "/v3-flatcontainer/evil.package/1.5.0/evil.package.1.5.0.nupkg", b"MAL-2025-21"),
+               ("repo1.maven.org", "/maven2/com/evil/lib/1.0/lib-1.0.jar", b"MAL-2025-22"),
+               ("api.github.com", "/repos/evil/pkg/zipball/0123456789abcdef0123456789abcdef01234567", b"MAL-2025-23"))
+    for host, path, advisory in refused:
+        answer = world.send(host, path)
+        assert answer.startswith(b"HTTP/1.1 403") and advisory in answer, (host, path, answer[:300])
+    assert world.seen == []
+    passed = (("rubygems.org", "/gems/rake-13.0.6.gem"),
+              ("api.nuget.org", "/v3-flatcontainer/evil.package/2.0.0/evil.package.2.0.0.nupkg"),  # past the range
+              ("api.nuget.org", "/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg"),
+              ("repo1.maven.org", "/maven2/org/good/lib/1.0/lib-1.0.jar"),
+              ("repo1.maven.org", "/maven2/com/evil/lib/1.0/lib-1.0.pom"),  # (metadata: no code)
+              ("api.github.com", "/repos/good/pkg/zipball/0123456789abcdef0123456789abcdef01234567"),
+              ("api.github.com", "/repos/evil/pkg/issues"))
+    for host, path in passed:
+        assert world.send(host, path).startswith(b"HTTP/1.1 200"), (host, path)
+
+
+@needs_openssl
+def test_a_public_mirror_and_a_registry_of_yours_are_judged_too(world):
+    """O5: the mirrors known by default, and the hosts the run names ("registries", --package-registry)."""
+    world.start(packages={"registries": {"nexus.corp.example/repository/npm-all": "npm",
+                                         "nexus.corp.example/repository/pypi-all": "pypi"}})
+    for host, path, advisory in (
+            ("registry.npmmirror.com", "/evil-pkg/-/evil-pkg-1.0.0.tgz", b"MAL-2025-1"),
+            ("nexus.corp.example", "/repository/npm-all/evil-pkg/-/evil-pkg-1.0.0.tgz", b"MAL-2025-1"),
+            ("nexus.corp.example", "/repository/pypi-all/packages/reqeusts/1.0/reqeusts-1.0.tar.gz", b"MAL-2025-3")):
+        answer = world.send(host, path)
+        assert answer.startswith(b"HTTP/1.1 403") and advisory in answer, (host, path, answer[:300])
+    assert world.seen == []
+    # the same host outside the named prefixes is no registry
+    assert world.send("nexus.corp.example", "/other/evil-pkg/-/evil-pkg-1.0.0.tgz").startswith(b"HTTP/1.1 200")
+    assert world.send("nexus.corp.example", "/repository/npm-all/left-pad/-/left-pad-1.3.0.tgz").startswith(
+        b"HTTP/1.1 200")
+
+
+@needs_openssl
+def test_a_listed_go_module_is_refused_at_its_repository_too(world):
+    """O2: proxy.golang.org answers 404/410 (or GOPROXY=direct) and Go fetches the repository itself: the listed
+    module is judged there, by its name."""
+    world.start()
+    for path in ("/evil/Mod.git/info/refs?service=git-upload-pack", "/evil/mod/info/refs?service=git-upload-pack",
+                 "/evil/mod?go-get=1"):
+        answer = world.send("github.com", path)
+        assert answer.startswith(b"HTTP/1.1 403") and b"MAL-2025-7" in answer, (path, answer[:300])
+    assert world.seen == []
+    record = world.records(lambda r: r.get("event") == "denied")[0]
+    assert record["package"]["form"] == "vcs" and record["package"]["name"] == "github.com/evil/Mod"
+    assert world.send("github.com", "/good/mod.git/info/refs?service=git-upload-pack").startswith(b"HTTP/1.1 200")
+    assert world.send("github.com", "/evil/mod").startswith(b"HTTP/1.1 200")  # (the page: no fetch of code)
+
+
+@needs_openssl
+def test_a_run_without_a_list_says_so_once_and_every_record_carries_it(world):
+    """O3: no list of an ecosystem is never silent: the first download's record is marked (the safeguards show it),
+    and every download's record says that it was not looked up."""
+    world.start(without=("pypi",))
+    first = world.send("files.pythonhosted.org", "/packages/aa/bb/cc/reqeusts-1.0.tar.gz")
+    second = world.send("files.pythonhosted.org", "/packages/aa/bb/cc/other-1.0.tar.gz")
+    assert first.startswith(b"HTTP/1.1 200") and second.startswith(b"HTTP/1.1 200")
+    records = world.records(lambda r: r.get("package", {}).get("ecosystem") == "pypi")
+    assert [r["package"].get("malicious_checked") for r in records] == [False, False]
+    assert [r["package"].get("unchecked") for r in records] == ["no list", "no list"]
+    assert [bool(r["package"].get("unchecked_first")) for r in records] == [True, False]
+    shown = safeguards.from_package(records[0], "run-1", None)
+    assert shown and "pypi downloads are not looked up in the known malicious packages" in json.dumps(shown)
+    assert safeguards.from_package(records[1], "run-1", None) is None
+    # an ecosystem whose list is there is looked up, and says nothing of the kind
+    assert world.send("registry.npmjs.org", "/evil-pkg/-/evil-pkg-1.0.0.tgz").startswith(b"HTTP/1.1 403")
+    npm = world.records(lambda r: r.get("package", {}).get("ecosystem") == "npm")[0]
+    assert "unchecked" not in npm["package"] and npm["package"].get("malicious_checked") is not False
+
+
+@needs_openssl
+def test_a_lookup_that_fails_refuses_and_says_so(world):
+    """O13: an error in the lookup is a refusal with a line of sandbox-ai's, never a closed connection."""
+    world.start()
+
+    def broken(found):
+        raise OSError("the list went away")
+    world.proxy.server.packages.verdict = broken
+    answer = world.send("registry.npmjs.org", "/left-pad/-/left-pad-1.3.0.tgz")
+    assert answer.startswith(b"HTTP/1.1 403"), answer[:200]
+    assert b"sandbox-ai:" in answer and b"the lookup of npm left-pad in the known malicious packages failed" in answer
+    assert b"OSError: the list went away" in answer and world.seen == []
+    record = world.records(lambda r: r.get("event") == "denied")[0]
+    assert record["rule"] == "lookup-failed" and record["package"]["malicious_checked"] is False
+
+
+@needs_openssl
+def test_a_name_no_registry_takes_is_refused_not_passed(world):
+    """O14: a name longer than the lists hold cannot be looked up: refused."""
+    world.start()
+    name = "a" * 300
+    answer = world.send("registry.npmjs.org", f"/{name}/-/{name}-1.0.0.tgz")
+    assert answer.startswith(b"HTTP/1.1 403") and b"cannot be looked up" in answer
+    assert world.seen == []
+
+
+@needs_openssl
 def test_without_the_guard_nothing_is_judged_or_changed(world, tmp_path):
     """--no-package-guard: proxy.json has no "packages"."""
     world.start()
@@ -649,6 +784,34 @@ def test_the_question_names_the_package_its_age_and_the_advisory(tmp_path):
     assert by_scope[("allow", "run")]["enabled"] and by_scope[("allow", "always")]["enabled"]
     assert "remembers pypi:requests@2.32.0" in by_scope[("allow", "always")]["why"]
     assert "--everywhere" in by_scope[("allow", "always")]["why"]
+
+
+def test_the_question_says_where_a_verdict_comes_from_and_takes_the_new_ecosystems():
+    base = {"id": "1-2-3", "kind": "http", "method": "GET", "ruleset": "package-guard", "url": "https://x.example/"}
+    datadog = {**base, "rule": "malicious", "package": {"ecosystem": "npm", "name": "evil-pkg", "version": "1.0.0",
+                                                         "age_days": None, "malicious": "DATADOG",
+                                                         "source": "datadog"}}
+    text = approvals.describe(datadog)
+    assert "KNOWN MALICIOUS (listed in Datadog's malicious-software-packages-dataset)" in text
+    assert "osv.dev" not in text and approvals.widest_answer(datadog, {}, "always") == "once"
+    vcs = {**base, "rule": "malicious", "package": {"ecosystem": "go", "name": "github.com/evil/Mod", "version": None,
+                                                     "malicious": "MAL-2025-7", "source": "osv", "form": "vcs"}}
+    assert "its repository, not the module proxy" in approvals.describe(vcs)
+    unchecked = {**base, "rule": "min-age", "package": {"ecosystem": "pypi", "name": "requests", "version": "2.32.0",
+                                                         "age_days": 5, "malicious_checked": False,
+                                                         "unchecked": "no list"}}
+    assert "NOT looked up in the known malicious packages (no list)" in approvals.describe(unchecked)
+    # "Allow always" remembers the exact version, in every ecosystem the guard knows
+    for ecosystem, name in (("rubygems", "rails"), ("nuget", "newtonsoft.json"), ("packagist", "monolog/monolog"),
+                            ("maven", "org.apache.commons:commons-lang3"),
+                            ("go", "github.com/" + "a" * 300 + "/mod")):
+        young = {**base, "rule": "min-age", "package": {"ecosystem": ecosystem, "name": name, "version": "1.2.3",
+                                                         "age_days": 2}}
+        assert approvals.package_remembers(young) == f"{ecosystem}:{name}@1.2.3", ecosystem
+    assert approvals.package_remembers({**base, "package": {"ecosystem": "npm", "name": "a" * 300,
+                                                            "version": "1.0.0"}}) is None
+    assert approvals.package_remembers({**base, "package": {"ecosystem": "hex", "name": "phoenix",
+                                                            "version": "1.0.0"}}) is None
 
 
 def test_ask_allow_never_answers_a_malicious_package_by_itself(tmp_path):
@@ -808,7 +971,7 @@ def test_the_proxy_process_opens_the_lists_before_it_gives_up_its_rights(tmp_pat
     monkeypatch.setattr(rt, "PACKAGES_DIR", write_lists(tmp_path / "lists"))
     monkeypatch.setattr(rt.os, "chown", lambda path, uid, gid: None)
     order, servers, opened = [], [], rt.open_package_lists
-    monkeypatch.setattr(rt, "open_package_lists", lambda directory=None: order.append("lists") or opened(directory))
+    monkeypatch.setattr(rt, "open_package_lists", lambda directory=None, copy=None: order.append("lists") or opened(directory, copy))
     monkeypatch.setattr(rt, "drop_to_proxy_user", lambda settings=None: order.append("drop"))
     monkeypatch.setattr(rt.ProxyServer, "wait", lambda self: 0)
     monkeypatch.setattr(rt.ProxyServer, "serve", lambda self, listeners: servers.append((self, listeners)))

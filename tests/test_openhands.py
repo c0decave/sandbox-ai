@@ -110,7 +110,7 @@ def test_check_refuses_what_openhands_cannot_do_here():
     with pytest.raises(ValueError, match="is for OpenHands"):
         openhands.check(ns("claude", "automations"))
     openhands.check(ns("openhands"), companions=["claude"])  # --with: a layer of the team image since 0.1.98
-    with pytest.raises(ValueError, match="cannot be enforced for OpenHands: its agent server 1.58.1 takes hooks only with each conversation"):
+    with pytest.raises(ValueError, match="cannot be enforced for OpenHands: its agent server 1.69.0 takes hooks only with each conversation"):
         openhands.check(ns("openhands"), hooks_active=True)
     with pytest.raises(ValueError, match="needs the network"):
         openhands.check(ns("openhands", "model-catalog", offline=True))
@@ -267,12 +267,12 @@ def test_openhands_has_no_login_to_keep(tmp_path):
 
 # --- the image's command: its uvx, the settings, the Canvas, one task -------------------------------------------------
 
-VERSIONS = {"openhands-agent-server": "1.58.1", "openhands-sdk": "1.58.1", "openhands-tools": "1.58.1",
-            "openhands-workspace": "1.58.1", "openhands-automation": "1.26.0"}
-CANVAS_SERVER = ["--python", ">=3.12,<3.15", "--from", "openhands-agent-server==1.58.1", "--with",
-                 "openhands-sdk==1.58.1", "--with", "openhands-tools==1.58.1", "--with", "openhands-workspace==1.58.1",
+VERSIONS = {"openhands-agent-server": "1.69.0", "openhands-sdk": "1.69.0", "openhands-tools": "1.69.0",
+            "openhands-workspace": "1.69.0", "openhands-automation": "1.40.0"}
+CANVAS_SERVER = ["--python", ">=3.12,<3.15", "--from", "openhands-agent-server==1.69.0", "--with",
+                 "openhands-sdk==1.69.0", "--with", "openhands-tools==1.69.0", "--with", "openhands-workspace==1.69.0",
                  "--with", "posthog>=6,<7", "agent-server", "--import-modules", "x", "--host", "127.0.0.1"]
-CANVAS_AUTOMATION = ["--python", ">=3.12,<3.15", "--from", "openhands-automation==1.26.0", "uvicorn",
+CANVAS_AUTOMATION = ["--python", ">=3.12,<3.15", "--from", "openhands-automation==1.40.0", "uvicorn",
                      "openhands.automation.app:app", "--host", "127.0.0.1", "--port", "18001"]
 
 
@@ -280,6 +280,10 @@ def test_the_image_uvx_runs_the_installed_releases_only():
     assert cli.uvx_target(CANVAS_SERVER, VERSIONS) == ("agent-server", ["--import-modules", "x", "--host",
                                                                         "127.0.0.1"])
     assert cli.uvx_target(CANVAS_AUTOMATION, VERSIONS) == ("automation", CANVAS_AUTOMATION[5:])
+    # Canvas 1.54.0 pins the server's dependencies with its own constraints file after --python (its default branch,
+    # without OH_AGENT_SERVER_VERSION; uv 0.6.5 and newer).
+    pinned = ["--constraints", "/opt/openhands/node_modules/@openhands/agent-canvas/config/python-constraints.txt"]
+    assert cli.uvx_target(CANVAS_SERVER[:2] + pinned + CANVAS_SERVER[2:], VERSIONS)[0] == "agent-server"
     # Every other uvx call is the real uvx's (MCP servers, kits).
     for args in (["ruff", "--version"], ["--from", "mcp-server-fetch==1.0", "mcp-server-fetch"], ["playwright"],
                  ["--with", "requests", "python", "-c", "print(1)"]):
@@ -289,22 +293,22 @@ def test_the_image_uvx_runs_the_installed_releases_only():
                  ["--reinstall", "--from", "git+https://github.com/OpenHands/software-agent-sdk@main"
                   "#subdirectory=openhands-agent-server", "agent-server"],
                  ["--from", "/src/openhands-agent-server", "--with-editable", "/src/openhands-sdk", "agent-server"],
-                 ["--from", "openhands-agent-server==1.58.1", "--with", "openhands-sdk==1.59.0", "agent-server"],
+                 ["--from", "openhands-agent-server==1.69.0", "--with", "openhands-sdk==1.59.0", "agent-server"],
                  ["--from", "openhands-agent-server>=1.58", "agent-server"],
-                 ["--from", "openhands-automation==1.26.0", "--index-url", "https://evil", "uvicorn",
+                 ["--from", "openhands-automation==1.40.0", "--index-url", "https://evil", "uvicorn",
                   "openhands.automation.app:app"],
-                 ["--from", "openhands-agent-server==1.58.1", "python", "-c", "x"],
-                 ["--unknown-flag", "--from", "openhands-agent-server==1.58.1", "agent-server"]):
+                 ["--from", "openhands-agent-server==1.69.0", "python", "-c", "x"],
+                 ["--unknown-flag", "--from", "openhands-agent-server==1.69.0", "agent-server"]):
         with pytest.raises(ValueError):
             cli.uvx_target(args, VERSIONS)
 
 
 def test_the_versions_come_from_the_venv(tmp_path):
     site = tmp_path / "venv/lib/python3.12/site-packages"
-    for name in ("openhands_agent_server-1.58.1.dist-info", "openhands_sdk-1.58.1.dist-info", "requests-2.dist-info"):
+    for name in ("openhands_agent_server-1.69.0.dist-info", "openhands_sdk-1.69.0.dist-info", "requests-2.dist-info"):
         (site / name).mkdir(parents=True)
-    assert cli.installed_versions(tmp_path / "venv") == {"openhands-agent-server": "1.58.1",
-                                                         "openhands-sdk": "1.58.1"}
+    assert cli.installed_versions(tmp_path / "venv") == {"openhands-agent-server": "1.69.0",
+                                                         "openhands-sdk": "1.69.0"}
 
 
 def test_the_uvx_script_passes_other_calls_to_the_real_uvx(tmp_path):
@@ -427,10 +431,10 @@ def test_the_python_lock_pins_the_reviewed_packages_with_hashes():
     blocks = [block for block in re.split(r"\n(?=\S)", text) if block and not block.startswith("#")]
     assert all("--hash=sha256:" in block for block in blocks)
     assert not re.search(r"^(git\+|-e |file:)", text, re.M)
-    assert "openhands-agent-server==1.58.1" in text and "openhands-automation==1.26.0" in text
+    assert "openhands-agent-server==1.69.0" in text and "openhands-automation==1.40.0" in text
 
 
-def test_the_lock_script_needs_the_cutoff_and_the_packages(monkeypatch):
+def test_the_lock_script_needs_the_cutoff_and_the_packages(monkeypatch, tmp_path):
     script = load("openhands_lock_cmd_tests", "scripts/openhands_lock.py")
     seen = {}
 
@@ -439,7 +443,10 @@ def test_the_lock_script_needs_the_cutoff_and_the_packages(monkeypatch):
         return argparse.Namespace(stdout="x==1 \\\n    --hash=sha256:" + "0" * 64 + "\n")
 
     monkeypatch.setattr(script.subprocess, "run", run)
-    script.compile_lock(openhands, str(ROOT / "tests"))
+    # (its requirements.in in a folder of the test's own: written into tests/ it left the checkout changed, and
+    # release.py refuses a work branch with changed tracked files)
+    script.compile_lock(openhands, str(tmp_path))
+    assert (tmp_path / "requirements.in").read_text().splitlines() == list(openhands.PYTHON_PACKAGES)
     assert "--exclude-newer" in seen["command"] and openhands.LOCK_BEFORE in seen["command"]
     assert "--generate-hashes" in seen["command"] and "--universal" in seen["command"]
     assert seen["env"]["UV_NO_CONFIG"] == "1"
@@ -449,7 +456,8 @@ def test_the_lock_script_needs_the_cutoff_and_the_packages(monkeypatch):
 
 def test_the_cutoff_is_fourteen_days_before_the_review():
     review = (ROOT / "docs/OPENHANDS_REVIEW.md").read_text()
-    assert "Reviewed on 2026-11-14" in review and openhands.LOCK_BEFORE.startswith("2026-10-31")
+    assert "Reviewed on 2026-11-14" in review and "## Update to 1.54.0 / 1.69.0 (2026-12-27)" in review
+    assert openhands.LOCK_BEFORE.startswith("2026-12-13")
 
 
 @pytest.fixture
@@ -558,3 +566,13 @@ def test_the_docs_say_telemetry_is_never_switchable():
     assert "### Telemetry: always off, never switchable" in review
     assert all(host in review for host in openhands.TELEMETRY_HOSTS) and "us.i.posthog.com" in review
     assert all(name in review for name in openhands.TELEMETRY_ENV if name.startswith(("AGENT", "DO_", "OH_TELE")))
+
+
+def test_no_test_makes_a_lock_in_the_checkout():
+    """SCAN (weekly review R3-D, B20): a lock script's work folder in a test is the test's own, never a folder of the
+    checkout (tests/requirements.in was left changed by every pin raise; release.py refuses such a work branch)."""
+    found = [f"{path.name}:{number}" for path in sorted((ROOT / "tests").glob("test_*.py"))
+             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+             if re.search(r"compile_lock\([^)]*ROOT", line)]
+    assert not found, found
+    assert not (ROOT / "tests" / "requirements.in").exists()

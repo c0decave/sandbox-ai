@@ -230,14 +230,22 @@ answers* and `sandbox-ai logs DIR --connections`:
   own representation instead, kept as your choice. `--wire`: the wire view as
   JSON lines.
 
-**Search and filters:** a text in the whole wire message of request and answer
-(case-insensitive; a regular expression and match case on request), marked in
-the panes with next, previous and a count, the table narrowed to the hits;
-filters by host (`*.example.org`), method, status (`404`, `4xx`, `none`,
-`refused`), outcome (allowed, refused, asked, passed by pentest-all, error),
-content type, size and time - combined, cleared with one button, kept.
+**Search and filters:** the search looks for a text in the whole wire message of
+request and answer (case-insensitive; a regular expression and match case on
+request), marks it in the panes ("in this request: 1 of 3", the requests found),
+steps across the requests (Next, F3, Shift+F3) and with *only matching* narrows
+the table. The filter bar: a text (every word in the row; `-word` or `!word`
+hides, `*.example.org` and `host:NAME` are hosts), Outcome (allowed, refused,
+asked, passed by pentest-all, error, *problems*: every red and amber row),
+Method (a connection's protocol too), Status (`404`, `4xx`, `none`), Kind (HTTP,
+connections, TCP captures, UDP, DNS); *More filters*: protocol, content type,
+size (`10k-2M`, `>10k`) and time (`10:15-11:00`, a time of day from the log's
+start on, past midnight too). The active filters are chips above the table (×
+removes one, *Reset filters* all), with "N of M shown". Ctrl+F: the search,
+Ctrl+L: the filter, Esc empties a field. Kept across starts.
 `sandbox-ai logs DIR --connections --grep TEXT [--regex] [--case] [--host H]
-[--method M] [--status S] [--outcome O]` (`-n` counts what passed).
+[--method M] [--status S] [--outcome O] [--kind K] [--content-type T]
+[--size RANGE] [--time RANGE]` (`-n` counts what passed).
 
 **Copy as curl command, Python script, Ruby script** (right-click, the request
 pane's *Copy as...*, the web's buttons, `sandbox-ai logs DIR --connections
@@ -312,7 +320,8 @@ those of this machine's `launcher.log` (every sandbox-ai command writes it; no
 NAME needed) and `--mcp-calls` the MCP tool calls one row each (time, server,
 event, tool, decision, why, arguments: an MCP server's own, else those of the
 start's log directory, which the runs of its project share). `--lines N` sets
-how many (default 200; `0`: all that was read), `--follow` (`-f`) goes on
+how many (default 200; `0`: all that was read), `--errors` shows only the
+errors and warnings of `--launcher` or `--supervisor`, `--follow` (`-f`) goes on
 printing what is written until Ctrl+C, also across a rotation. A look reads at
 most the last 8 MiB of a log and says so; what looks like a secret is masked as
 in `launcher.log`, and every control character (bidi controls too) is shown
@@ -327,6 +336,7 @@ only while it runs (`sandbox-ai approvals history NAME`).
 ```bash
 sandbox-ai logs brisk-otter --supervisor -f      # follow a session's supervisor.log
 sandbox-ai logs --launcher -n 50                 # the newest 50 lines of launcher.log
+sandbox-ai logs --launcher --errors              # only its errors and warnings
 sandbox-ai logs mcp-fetch --mcp-calls            # an MCP server's tool calls as rows
 sandbox-ai logs brisk-otter --list               # which logs it has, and why not
 ```

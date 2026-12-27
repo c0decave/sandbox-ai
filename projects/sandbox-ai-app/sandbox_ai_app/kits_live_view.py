@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import applog, backend
+from . import applog, backend, live_fixes
+from . import said_fix
 from .files import printable, printable_text
 from .host_choice import LOCAL, HostChooser, on_host
 from .i18n import N_, tr
@@ -108,7 +109,7 @@ class GiveDialog(QDialog):
             return
         if error is not None:
             self.which_note.setText(tr("The kits there could not be read ({error}): type the name or path.",
-                                       error=printable_text(error)[:300]))
+                                       error=said_fix.inside(error, 300)) + said_fix.block_after(error))
             return
         self.inventory = document if isinstance(document, dict) else {}
         self.which_note.setText("")
@@ -135,15 +136,19 @@ class GiveDialog(QDialog):
         return self.hosts.host() if self.hosts is not None else self.fixed_host
 
     def kind_changed(self):
-        local = self.host() in (None, LOCAL)
-        self.browse.setEnabled(local and self.kind.currentData() in ("skill", "command", "agent_file"))
+        self.browse.setEnabled(self.kind.currentData() in ("skill", "command", "agent_file"))
         if hasattr(self, "which"):
             self.fill_choices()
 
     def choose(self):
         kind = self.kind.currentData()
-        path = QFileDialog.getExistingDirectory(self, tr("Skill folder")) if kind == "skill" else \
-            QFileDialog.getOpenFileName(self, tr("File"))[0]
+        if self.host() not in (None, LOCAL):  # the start is on a host: a folder or file there (its SFTP)
+            from . import remote_chooser as RC
+            path = RC.choose_folder(self, self.host(), tr("Skill folder"), "skills", sai=self.sai) if kind == "skill" \
+                else RC.choose_file(self, self.host(), tr("File"), "skills", sai=self.sai)
+        else:
+            path = QFileDialog.getExistingDirectory(self, tr("Skill folder")) if kind == "skill" else \
+                QFileDialog.getOpenFileName(self, tr("File"))[0]
         if path:
             self.value.setText(path)
 
@@ -239,9 +244,12 @@ def give(parent, sai, host, start, kind, value, keep, source=None, after=None, a
     applog.log("INFO", "kits", f"give {kind} {printable(value)} to {printable(start)} on {printable(host)}")
     retry = None if allow_findings else (
         lambda: give(parent, sai, host, start, kind, value, keep, source, after, allow_findings=True))
-    background(lambda: sai.host_kits_attach(host, args), owner=parent, work=True, source=source, timeout=990,
-               done=lambda result, error: given(parent, sai, host, start, title, result, error, source, after,
-                                                retry=retry))
+
+    def now():  # (asked already; again after what it lacked was done there - live_fixes)
+        background(lambda: sai.host_kits_attach(host, args), owner=parent, work=True, source=source, timeout=990,
+                   done=lambda result, error: given(parent, sai, host, start, title, result, error, source, after,
+                                                    retry=retry, again=now))
+    now()
 
 
 def take_out(parent, sai, host, start, value, source=None, after=None, scope=None):
@@ -281,12 +289,16 @@ def taken_out(parent, sai, host, start, value, title, result, error, source=None
     given(parent, sai, host, start, title, result, error, source, after)
 
 
-def given(parent, sai, host, start, title, result, error, source=None, after=None, retry=None):
+def given(parent, sai, host, start, title, result, error, source=None, after=None, retry=None, again=None):
     """What sandbox-ai said; where the agent reads it only when it starts, the offer to start it again inside the
     sandbox (asked first: agent-restart). Refused for hidden text: the findings shown, and RETRY (giving it with
-    --allow-findings) offered."""
+    --allow-findings) offered. Refused with what fixes it (paused: resumed first; a plugin's hooks: reviewed in a
+    terminal there; only a restart gives it: the restart question), that is offered, then AGAIN() (live_fixes)."""
     if after is not None:
         after()
+    if error is not None and again is not None and live_fixes.handled(
+            parent, sai, host, live_fixes.refusal(error=error), again, title, start=start):
+        return
     applog.log("INFO" if error is None else "WARNING", "kits", f"{title} {printable(start)} on {printable(host)}: "
                + ("done" if error is None else f"not done: {applog.error_text(error)}"))
     if error is not None and retry is not None and "--allow-findings" in str(error):
@@ -304,13 +316,33 @@ def given(parent, sai, host, start, title, result, error, source=None, after=Non
         if ask_first(parent, "agent-restart", title, text + "\n\n" + tr(
                 "Start the agent again inside its sandbox now? What it does now ends; its conversation continues, the "
                 "sandbox, its network and MCP servers stay."), tr("Start the agent again")):
-            background(lambda: sai.host_agent_restart(host, start), owner=parent, work=True, source=source,
-                       timeout=150, done=lambda done_, error_: restarted(parent, title, done_, error_))
+            restart(parent, title, lambda accept: sai.host_agent_restart(host, start, accept=accept), source=source)
         return
     short_notice(parent, title, text)
 
 
-def restarted(parent, title, result, error):
+def restart(parent, title, call, source=None, accept=False, after=None):
+    """CALL(accept) - `sandbox-ai kits restart-agent START` on its host (accept: --accept-workspace-changes), asked
+    for first by the caller -, then what it said (restarted); refused for files its agent runs or reads at a start that
+    changed in the workspace, they are shown and "Accept and restart" offered. AFTER: run once it ended, either way."""
+    def done(result, error):
+        restarted(parent, title, result, error, retry=None if accept else
+                  lambda: restart(parent, title, call, source=source, accept=True, after=after))
+        if after is not None:
+            after()
+    background(lambda: call(accept), owner=parent, work=True, source=source, timeout=150, done=done)
+
+
+def restarted(parent, title, result, error, retry=None):
+    if isinstance(error, backend.WorkspaceChanged) and retry is not None:
+        # (always asked, whatever the confirmation settings say: the human's word on what changed, security review G-02;
+        # backend.needs_confirm has no setting that lets "workspace-changes-accept" go ahead unasked)
+        if ask_first(parent, "workspace-changes-accept", title, tr(
+                "Changed in its workspace since the start (its agent runs or reads them when it starts):\n\n{files}\n\n"
+                "Look at them first.", files="\n".join(error.files[:20]) + ("\n…" if len(error.files) > 20 else "")),
+                tr("Accept and restart")):
+            retry()
+        return
     if error is not None:
         warn(parent, title, tr("The agent was not started again: {reason}", reason=printable_text(error)[:1500]),
              modal=False)

@@ -176,7 +176,8 @@ def test_drags_and_copies_of_folders_that_hang_leave_no_thread_each(setup, wait,
         page.export_urls(right, [right.by_name[f"mnt{number}"]])
     assert hung.most <= files_page.EXPORT_STUCK, f"{hung.most} looks waiting at once"
     hung.gate.set()
-    assert wait(lambda: hung.now == 0, 10)
+    # (the looks have ended, not only their wait: one given up still on its way is joined for AGAIN_WAIT only)
+    assert wait(lambda: hung.now == 0 and files_page._within["running"] == 0, 10)
     assert page.export_urls(right, [entry]), "once it answers, the folder goes out again"
 
 

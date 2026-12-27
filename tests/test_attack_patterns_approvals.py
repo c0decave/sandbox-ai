@@ -32,7 +32,9 @@ def test_the_blocked_entry_names_the_decision_that_lifts_it():
     entry = ap.blocked_entry("run", "test-action", "GET http://app.example.org/x", "t", "security test pattern refused",
                              None, "test-action", "url-guard", guard=found)
     why = ap.blocked_why(entry)
-    assert "--decide sqli@app.example.org=allow" in why and "approvals kinds RUN sqli@app.example.org=allow" in why
+    # (the entry's run named in its command, RUN only where none is known: 6d4a1db64)
+    assert "--decide sqli@app.example.org=allow" in why and "approvals kinds run sqli@app.example.org=allow" in why
+    assert "approvals kinds RUN" in ap.blocked_why({**entry, "run": None})
     assert "Security test allowances" in why and "security test pattern" in why
     assert ap.blocked_actions(entry, {}, "always") is not None
 

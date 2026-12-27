@@ -46,12 +46,14 @@ def test_the_launchers_warnings_are_read_from_what_it_said():
     assert B.launcher_warnings("") == [] and B.launcher_warnings(None) == [] and B.path_warnings([]) == ""
 
 
-def test_the_warnings_are_introduced_in_the_apps_language():
+def test_the_warnings_are_said_without_a_preamble():
+    """User 2026-12-21 ("was soll einem diese Meldung sagen???"): each warning names its own risk, one line each - no
+    general sentence before them."""
     try:
         i18n.set_language("de")
         text = B.path_warnings(["Workspace /home/u is your HOME directory"])
-        assert text.startswith("Sie entscheiden, was eine Sandbox bekommt") and "nur lesbar" in text
-        assert "• Workspace /home/u is your HOME directory" in text
+        assert text == "• Workspace /home/u is your HOME directory"
+        assert "Sie entscheiden" not in text
     finally:
         i18n.set_language("en")
 
@@ -63,7 +65,7 @@ def test_the_boards_verdict_accepts_with_the_warning(page):
     page.check_token += 1
     page.checked(page.check_token, ({"agent": "claude"}, HOME_WARNING), None, "local")
     assert page.verdict.text().startswith("The launcher accepts these options, with a warning:")
-    assert "your HOME directory" in page.verdict.whole_text() and "read-only" in page.verdict.whole_text()
+    assert "your HOME directory" in page.verdict.whole_text()
     assert page.verdict.property("role") == "notice-warn" and page.launcher_ok
     page.checked(page.check_token, ({"agent": "claude"}, ""), None, "local")
     assert page.verdict.text() == "The launcher accepts these options."
@@ -87,7 +89,8 @@ def test_a_workspace_added_with_a_warning_shows_it(qapp, monkeypatch):
     monkeypatch.setattr(ui, "warn", lambda parent, title, text, *a, **kw: shown.append((title, text)))
     target.update_buttons = lambda: done.append("buttons")
     target.load_devices = lambda: done.append("devices")
-    target.device_done = lambda title, result, error, draft=None: done.append("plain")
+    # (0.2.87: the outcome is handed the host and what to run again after a fix - live_fixes)
+    target.device_done = lambda title, result, error, draft=None, **more: done.append("plain")
     ui_class = next(cls for cls in vars(ui).values() if isinstance(cls, type) and "workspace_added" in vars(cls))
     ui_class.workspace_added(target, "Add workspace", (0, "added /home/u to web at /workspaces/u (rw)\n",
                                                        HOME_WARNING + "\n"), None)

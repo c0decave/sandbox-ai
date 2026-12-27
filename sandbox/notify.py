@@ -123,6 +123,32 @@ LOG = launch_log()
 _secret_store = None
 
 
+_fixes = None
+
+
+def fixes():
+    """fixes.py (next_offered, secret_offered): what a command names as its next step, asked and done right here."""
+    global _fixes
+    if _fixes is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_notify", HERE / "fixes.py")
+        with LOADING:
+            if _fixes is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _fixes = loaded
+    return _fixes
+
+
+def missing_secrets(channel):
+    """The secrets CHANNEL names that are not kept (a locked store: not said - they are there, just not readable)."""
+    store, missing = secret_store(), []
+    for name in secret_names(channel):
+        with contextlib.suppress(ValueError):
+            if store.get(name, ask=False) is None:
+                missing.append(name)
+    return missing
+
+
 def secret_store():
     global _secret_store
     if _secret_store is None:
@@ -976,11 +1002,9 @@ def run_command(args, out):
             save({**document, "channels": kept + [channel]})
             out(f"{channel['name']}: {'replaced' if replaced else 'added'} - {where(channel)}; events "
                 f"{','.join(channel['events'])}; when {channel['when']}; detail {channel['detail']}")
-            store = secret_store()
-            for name in secret_names(channel):
-                with contextlib.suppress(ValueError):  # locked: it is there, just not readable now
-                    if store.get(name, ask=False) is None:
-                        out(f"note: the secret {name} is not kept yet: sandbox-ai secrets set {name}")
+            for name in missing_secrets(channel):  # (asked on a terminal and kept right there - dead-end r9)
+                if not fixes().secret_offered(name, f"for the channel {channel['name']}"):
+                    out(f"note: the secret {name} is not kept yet: sandbox-ai secrets set {name}")
             if channel["kind"] == "ntfy" and channel["url"] == DEFAULT_NTFY and not channel.get("token_secret") \
                     and len(channel["topic"]) < 20:
                 out("note: on ntfy.sh whoever knows the topic reads its messages: take a long random one (20 "
@@ -988,7 +1012,8 @@ def run_command(args, out):
             if channel["kind"] == "whatsapp" and not channel.get("template"):
                 out("note: without --template WhatsApp delivers the text only within 24 hours after the recipient "
                     "last wrote to that number; an approved template works always")
-            out(f"try it: sandbox-ai notify test {channel['name']}")
+            if fixes().next_offered("send it a test message", ["sandbox-ai", "notify", "test", channel["name"]]) is None:
+                out(f"try it: sandbox-ai notify test {channel['name']}")
             return 0
         if args.command == "remove":
             kept = [c for c in document["channels"] if c["name"] != args.name]
@@ -1010,6 +1035,8 @@ def run_command(args, out):
         channel = next((c for c in document["channels"] if c["name"] == args.name), None)
         if channel is None:
             raise ValueError(f"no channel {args.name}")
+        for name in missing_secrets(channel):  # (its secret kept right here first, then the test goes out)
+            fixes().secret_offered(name, f"for the channel {channel['name']}")
         item = {"event": "questions", "run": "test", "what": "a test message of sandbox-ai notify",
                 "detail": "nothing waits", "time": time.time()}
         error = send(channel, [item], document.get("link"))

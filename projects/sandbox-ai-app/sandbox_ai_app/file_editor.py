@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from . import applog, files, theme, widgets
+from . import applog, files, files_denied, theme, widgets
 from .files import printable, printable_text
 from .i18n import tr
 from .markdown_view import LONG_RUN, LONG_WORD, ImageSource, MarkdownView, is_markdown
@@ -592,15 +592,26 @@ class FindBar(QWidget):
     def show_replace(self, on):
         self.replace_row.setVisible(bool(on) and self.editor.view == "text")
 
+    def replace_in_text(self, switch):
+        """SWITCH to the text (editing), then Replace shown there."""
+        switch()
+        if self.editor.view == "text":
+            self.fit_view()
+            self.replace_toggle.setChecked(True)
+            self.show_replace(True)
+
     def fit_view(self):
         """What the view shown offers: hex bytes in the hex view, replacing in the text view (unless read-only)."""
         text = self.editor.view != "hex"
         self.hex_bytes.setVisible(not text)
+        # (greyed with the way there as its click: the text view, then Replace open - audit r8 A8-18)
         if self.editor.view == "markdown":
-            set_enabled(self.replace_toggle, False, tr("Replace in the text: Edit."))
+            set_enabled(self.replace_toggle, False, tr("Replace works in the text: a click switches to editing."),
+                        fix=lambda: self.replace_in_text(self.editor.edit_markdown))
         else:
-            set_enabled(self.replace_toggle, text, tr("The hex editor never changes a file's size: replace in the "
-                                                      "text view."))
+            set_enabled(self.replace_toggle, text, tr("The hex editor never changes a file's size: a click switches "
+                                                      "to the text view."),
+                        fix=None if text else lambda: self.replace_in_text(lambda: self.editor.switch("text")))
         self.show_replace(self.replace_toggle.isChecked())
         writable = self.editor.view in ("text", None) and not self.editor.text.isReadOnly()
         for widget in (self.replace_button, self.replace_all_button, self.replacement):
@@ -876,6 +887,7 @@ class EditorWindow(QDialog):
         self.resize(900, 640)
         layout = QVBoxLayout(self)
         self.base_margins = layout.contentsMargins()  # (the window's [x] makes room above: a tab has none)
+        self.shown_path = shown
         self.where = plain_label(printable(shown), role="secondary")
         self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.header = FileHeader(self, self.where)
@@ -883,6 +895,11 @@ class EditorWindow(QDialog):
         self.notice = plain_label(selectable=True, log="editor")
         self.notice.hide()
         layout.addWidget(self.notice)
+        # (a file that refuses to be read: Permissions…, Owner…, Take ownership… right here, then it reads again -
+        # the file manager's own actions; a window of another page has none)
+        self.denied_row = files_denied.DeniedRow(parent) if hasattr(parent, "chmod_items") else None
+        if self.denied_row is not None:
+            layout.addWidget(self.denied_row)
         self.stack = QStackedWidget()
         self.text = QPlainTextEdit()
         self.text.setFont(MONO)
@@ -1062,6 +1079,8 @@ class EditorWindow(QDialog):
         return f"{printable(getattr(root, 'label', None) or '?')}: {printable(getattr(self, 'relative', '') or '')}"
 
     def say(self, text, warning=False):
+        if getattr(self, "denied_row", None) is not None:
+            self.denied_row.hide()  # (the offer goes with what it was for; a refusal shows it again: loaded)
         self.notice.setText(text)
         widgets.set_sheet(self.notice, f"color: {theme.color('warn')};" if warning else "")
         self.notice.setVisible(bool(text))
@@ -1088,6 +1107,12 @@ class EditorWindow(QDialog):
             applog.log("WARNING", "files", f"editor: {self.place()} cannot be opened: {applog.error_text(error)}"
                        + (" (a Reload: the window keeps what it showed)" if self.view is not None else ""))
             self.say(tr("Cannot open {name}: {error}", name=printable(self.name), error=printable(error)), True)
+            if self.denied_row is not None and files_denied.denied(error):
+                root = self.root
+                self.denied_row.offer(
+                    files_denied.Where(root, self.relative, self.shown_path, True, bool(
+                        getattr(root, "sandbox", False)) and not getattr(root, "remote", False), "file"),
+                    self.load, lambda text: self.say(text, True) or self.denied_row.show())
             if self.view is not None:  # (a Reload: the window stays as it was - it said "read-only" from then on and
                 self.reload_view = None  # could not save any more, while its text still took what was typed)
                 set_enabled(self.save_button, not self.read_only and not self.saving)
@@ -1506,6 +1531,36 @@ class EditorWindow(QDialog):
             if in_place:
                 return self.save(replace=replaced, data=data, in_place=True)
             self.say(tr("Not saved: {error}", error=printable(error)), True)
+            return False
+        if isinstance(error, files.ReadOnly) and error.mode is not None and not getattr(self, "made_writable", False):
+            # (audit r4 P19: "Change its permissions first." - the Permissions… of the Files page was not offered:
+            # asked once, its owner's write bit set, then the save again; a file of another owner says why not)
+            writable = confirm(self, tr("Make the file writable?"), tr(
+                "{error}\n\nAllow its owner to write it (permissions {old} to {new}) and save?",
+                error=printable(error), old=f"{stat.S_IMODE(error.mode):o}",
+                new=f"{stat.S_IMODE(error.mode) | 0o200:o}"), tr("Make writable and save"))
+            if not isValid(self):
+                return False
+            self.busy(False)
+            if not writable:
+                self.say(tr("Not saved: {error}", error=printable(error)), True)
+                return False
+            root, relative, mode = self.root, self.relative, stat.S_IMODE(error.mode) | 0o200
+            self.busy(True)
+
+            def changed(_result, failure):
+                if not isValid(self):
+                    return
+                self.busy(False)
+                if failure is not None:
+                    self.say(tr("Not saved: {error}", error=printable(failure)), True)
+                    return
+                self.made_writable = True  # (refused again all the same: said, not asked in a loop)
+                try:
+                    self.save(replace=replaced, data=data, in_place=in_place)
+                finally:
+                    self.made_writable = False
+            background(lambda: root.chmod_entry(relative, mode), owner=self, work=True, done=changed)
             return False
         if isinstance(error, files.Gone):
             # (removed, renamed or moved - also from the Files page - since it was opened: it asked to replace "the

@@ -94,8 +94,9 @@ class ApprovalsPage(BulkMixin, QWidget):
         details_layout.addWidget(self.context)
         # The run's log entries to the same address or name: quoted, monospace, read-only, under a label that
         # says whose words they are - the agent chose these names and URLs.
-        self.context_log_label = plain_label(tr("Last connections of this run to it, from its log (text the agent "
-                                                "chose, shown as it is):"), role="secondary")
+        self.context_log_label = plain_label(tr("Last connections:"), role="secondary")
+        self.context_log_label.setToolTip(tr("Last connections of this run to it, from its log (text the agent "
+                                             "chose, shown as it is):"))
         self.context_log = QPlainTextEdit()
         self.context_log.setReadOnly(True)
         self.context_log.setFont(MONO)
@@ -239,6 +240,11 @@ class ApprovalsPage(BulkMixin, QWidget):
         self.history_text.setAccessibleName(tr("History of the answers on the host chosen"))
         self.history_text.hide()
         history_layout.addWidget(self.history_text)
+        # (why a host's answers could not be read: a status line, so its fix stands beside it - audit r5 S11)
+        self.history_note = plain_label("", role="notice-error", selectable=True)
+        self.history_note.update_then = lambda: self.load_history()
+        self.history_note.hide()
+        history_layout.addWidget(self.history_note)
         self.history_token = 0
         always_box = QGroupBox(tr("Allowed or blocked always, per project: the next starts keep to it"))
         always_layout = QVBoxLayout(always_box)
@@ -441,7 +447,30 @@ class ApprovalsPage(BulkMixin, QWidget):
         directories are gone, sandbox-ai kept what they asked and what was answered (backend.ended_questions)."""
         pending, answered = snapshot
         ended = self.sai.ended_questions() if hasattr(self.sai, "ended_questions") else []
-        return pending, [*answered, *ended] if ended else answered
+        return self.with_kept((pending, [*answered, *ended] if ended else answered))
+
+    def with_kept(self, snapshot):
+        """SNAPSHOT (open, answered) with each answer the project still keeps "always" marked so ("kept": "always",
+        as another host's list says it): Block always and Allow always are never shown as only "for this run"
+        (review 2026-12-21 r3 L2). An older sandbox-ai that cannot say: as before."""
+        pending, answered = snapshot
+        if not answered or not hasattr(self.sai, "kept_always_questions"):
+            return snapshot
+        try:
+            kept = self.sai.kept_always_questions()
+        except Exception as _exc:  # noqa: BLE001 - a file that cannot be read: shown as before
+            applog.swallowed("pages", "ApprovalsPage.with_kept: what the projects keep cannot be read", _exc)
+            return snapshot
+        if not kept:
+            return snapshot
+        marked = []
+        for run, record, q in answered:
+            result = q.get("result") if isinstance(q, dict) and isinstance(q.get("result"), dict) else None
+            workspace = record.get("workspace") if isinstance(record, dict) else None
+            if result and isinstance(workspace, str) and q.get("id") in kept.get(workspace_key(workspace), ()):
+                q = {**q, "result": {**result, "kept": "always"}}
+            marked.append((run, record, q))
+        return pending, marked
 
     def polled(self, token, result, error):
         self.polling = None
@@ -485,7 +514,22 @@ class ApprovalsPage(BulkMixin, QWidget):
         self.local_pending, self.local_answered = pending, answered
         if previous is None or answered != previous[1]:
             self.show_history(answered)
+            if previous is not None:
+                self.answers_changed()
         self.show_all(now)
+
+    def answers_changed(self):
+        """An answer was given - here or anywhere else (the web, the CLI, a notification): the lists that show what it
+        changed follow it (review 2026-12-21 r3 L3) - Allowed now while it is shown, Remembered when the file of
+        approvals changed since it was read."""
+        if self.shown_now() and self.page_tabs.currentWidget() is self.inspection and \
+                self.sections.currentWidget() is self.allowed:
+            self.allowed.refresh()
+        signature = self.sai.approved_signature() if hasattr(self.sai, "approved_signature") else None
+        if signature is not None and self.always_loaded and signature != getattr(self, "always_signature", None) \
+                and (self.always_host.currentData() or LOCAL) == LOCAL:
+            self.load_always()
+        self.always_signature = signature
 
     def show_all(self, now=None):
         """Every question of this machine and of the other hosts in one table (the tab chosen: open, allowed, refused,
@@ -940,11 +984,13 @@ class ApprovalsPage(BulkMixin, QWidget):
     def show_open(self, pending, now=None):
         """PENDING: [(host, run, record, question)] of every state, LOCAL ones first; the table lists those of the
         host and the tab chosen."""
-        # In the order they were asked first, the oldest on top, each host's apart (this machine's first): a question
-        # a retry opened again keeps its place, and the ids are compared as numbers ("10" after "9"). (The answered
-        # tabs are sorted by their answers below.)
-        hosts = {host: index for index, host in enumerate(dict.fromkeys(entry[0] for entry in pending))}
-        pending = sorted(pending, key=lambda entry: (hosts[entry[0]], backend.asked_order(entry[3])))
+        # In the order they were asked first, the oldest on top, each host's apart (this machine's first, then the
+        # others by name): a question a retry opened again keeps its place, and the ids are compared as numbers ("10"
+        # after "9"). (The answered tabs are sorted by their answers below.) Equal in all that (asked in the same
+        # second with the same id: two runs, two hosts): by the run's name, then the id as text - never in the order
+        # the runs and hosts were read in, which differs from one read to the next (user 2026-12-26: "die einträge
+        # ... schwanken in ihrer position").
+        pending = sorted(pending, key=listed_order)
         keys = [(host, run, q.get("id")) for host, run, _, q in pending]
         waiting = [entry for entry in pending if entry_state(entry[3]) == "open"]
         self.project_pending = sum(1 for host, _, record, _ in waiting if host == LOCAL and self.of_project(record))
@@ -980,6 +1026,7 @@ class ApprovalsPage(BulkMixin, QWidget):
             # question was asked - one that waited a minute for its answer sat among those asked a minute later, and
             # the answers of one second came oldest first, so the list looked shuffled (user 2026-12-01, the Allowed
             # tab). The open ones keep the order they were asked in: the oldest, nearest its time out, stays on top.
+            # (stable: answers equal in it keep the order above, by host, run and id)
             pending.sort(key=lambda entry: backend.answer_order(entry[3]), reverse=True)
         if hasattr(self, "none_waiting"):
             self.none_waiting.setVisible(not pending)
@@ -1021,9 +1068,17 @@ class ApprovalsPage(BulkMixin, QWidget):
                             item.setToolTip(safe_tooltip(tr("A sandbox of the current project")))
             fit_columns(self.open)  # bold text is wider
             self.selection_changed()
-        # The cells themselves, collected first: setting them may move rows when the table is sorted by them.
+        # The cells themselves, collected first; set with the sorting off, then sorted once: sorted by Asked or Time
+        # left (a header clicked once: the window's state keeps it), each cell set moved its row at once (Qt re-sorts
+        # a changed cell), among rows that still had the second before - of questions asked in the same second, the
+        # first one set went below the others, and back at the next second: the rows swapped every second (user
+        # 2026-12-26: "die liste sich mit den sekunden ändert"). Sorted once after them, rows equal in the column keep
+        # their order (a stable sort).
         cells = [(self.questions.get(row_key(self.open, row)), self.open.item(row, 3), self.open.item(row, 4))
                  for row in range(self.open.rowCount())]
+        sorting = self.open.isSortingEnabled() and self.open.horizontalHeader().sortIndicatorSection() in (3, 4)
+        if sorting:
+            self.open.setSortingEnabled(False)
         before = [(asked.text(), cell.text()) for _, asked, cell in cells if asked is not None and cell is not None]
         for entry, asked, cell in cells:
             if entry is None or asked is None or cell is None:
@@ -1052,6 +1107,8 @@ class ApprovalsPage(BulkMixin, QWidget):
                 cell.setData(SORT_ROLE, left)
                 color = "bad" if left <= 10 else "warn" if left <= 30 else None
                 cell.setForeground(QColor(theme.color(color)) if color else self.open.palette().text())
+        if sorting:
+            self.open.setSortingEnabled(True)  # (sorts by that column again: the rows set above, once)
         after = [(asked.text(), cell.text()) for _, asked, cell in cells if asked is not None and cell is not None]
         if any(len(new) > len(old) for pair_before, pair_after in zip(before, after)
                for old, new in zip(pair_before, pair_after)):
@@ -1066,13 +1123,19 @@ class ApprovalsPage(BulkMixin, QWidget):
             return question.timing(now)
         return backend.question_timing(question, now, default=self.seconds)
 
-    def show_history(self, answered):
-        key = tuple((run, q.get("id"), json.dumps(q.get("result"), sort_keys=True)) for run, _, q in answered)
+    def show_history(self, answered, host=LOCAL):
+        """The history table: ANSWERED [(run, record, question)] of HOST - only of the host chosen (this machine's
+        scans never replace a host's rows)."""
+        if host != (self.history_host.currentData() or LOCAL):
+            return
+        key = (host,) + tuple((run, q.get("id"), json.dumps(q.get("result"), sort_keys=True)) for run, _, q in answered)
         if key == self.history_key:
             return
         self.history_key = key
         rows, colors, keys, order = [], [], [], []
-        for run, record, q in sorted(answered, key=lambda e: str(e[2].get("time", "")), reverse=True):
+        # The newest first; of one second the highest id first, then by the run: never in the order the runs were read.
+        for run, record, q in sorted(answered, key=lambda e: (*backend.asked_order(e[2]), str(e[0]),
+                                                              str(e[2].get("id"))), reverse=True):
             result = q.get("result") if isinstance(q.get("result"), dict) else {}
             decision = result.get("decision")
             # Local time, as everywhere in the app; the scope (with the name where the name was allowed) and the
@@ -1221,7 +1284,29 @@ class ApprovalsPage(BulkMixin, QWidget):
                                 "it, or allow the name at the next start (--allow-host).")
         if why is None and entry[1].get("kind") not in ("connect", "dns"):
             rules["block"] = tr("Only names and addresses can be blocked always.")
+        elif why is None and self.widest(entry) != "always":
+            # (a block is remembered for the project as an allow always: the same caps - approvals.block_refused)
+            record = self.records.get(self.key_of(entry)) if entry[2] == LOCAL else None
+            mode = record.get("mode") if isinstance(record, dict) and isinstance(record.get("mode"), dict) else {}
+            rules["block"] = tr("Block always is capped by the security mode {mode}: deny it for this run.",
+                                mode=printable(mode["name"])) \
+                if mode.get("name") and mode.get("approval_scope") in ("once", "run") else \
+                tr("Block always is capped by the administrator's policy or the run's security mode: deny it for "
+                   "this run.")
         return rules
+
+    @staticmethod
+    def allow_refused_words(reason):
+        """Why another host allows only a deny (approvals list --json "allow_refused"), in the app's language where its
+        sandbox-ai's English sentence is known (its DNS_ONCE; the app's own default for a null "max_scope") - the
+        German page said it in English (weekly review R2-C, B15); any other reason as it came."""
+        reason = str(reason or "")
+        if reason.startswith("an allowed name stays pinned for the run"):
+            return tr("This run approves at most once, and an allowed name stays pinned for the run: deny it, or allow "
+                      "the name at the next start (--allow-host).")
+        if not reason or reason == "its host allows only a deny":
+            return tr("its policy or the run's security mode allows only a deny")
+        return printable(reason)
 
     @staticmethod
     def remote_allow_refused(entry):
@@ -1230,7 +1315,7 @@ class ApprovalsPage(BulkMixin, QWidget):
         question = entry[1]
         if question.get("allow_refused") or question.get("max_scope") is None:
             return tr("On {host} this can only be denied: {reason}", host=printable(entry[2]),
-                      reason=printable(question.get("allow_refused") or "?"))
+                      reason=ApprovalsPage.allow_refused_words(question.get("allow_refused")))
         if question.get("kind") != "browser":
             return None
         if question.get("url_refused"):
@@ -1290,6 +1375,8 @@ class ApprovalsPage(BulkMixin, QWidget):
         question = entry[1]
         if scope == EVERY:  # (the name at every address, for the run: offered where it keeps asking)
             self.answer("allow", "run", entry=entry, parent=parent, name=True, every_address=True)
+        elif scope == MIRRORS:  # (a workbench's package mirrors, for the run: approvals allow ID --mirrors)
+            self.answer("allow", "run", entry=entry, parent=parent, mirrors=True)
         elif backend.answerable(question) and backend.name_offer(question) is not None:
             self.answer("allow", scope, entry=entry, parent=parent, name=True)
         else:
@@ -1578,12 +1665,9 @@ class ApprovalsPage(BulkMixin, QWidget):
 
     def show_context(self):
         """Details of the selected question, looked up once per question in a thread (a name lookup may
-        take seconds); another host's log is not read from here."""
+        take seconds); another host's from that host (host_context: its run's log is read there)."""
         entry = self.current()
-        if entry and entry[2] != LOCAL:
-            self.set_context(tr("Asked on {host}: the answer goes there, over SSH.", host=printable(entry[2])), [])
-            return
-        if not entry or entry[1].get("kind") not in ("dns", "connect"):
+        if not entry or entry[1].get("kind") not in ("dns", "connect") or isinstance(entry[1], BlockedRow):
             self.set_context("", [])
             return
         run, question, host = entry
@@ -1593,8 +1677,11 @@ class ApprovalsPage(BulkMixin, QWidget):
             return
         self.contexts[key] = (tr("Reading what the run's log knows about it…"), [])
         self.set_context(*self.contexts[key])
-        background(self.sai.question_context, run, self.records.get(key, {}), question, timeout=30,
-                   done=lambda result, error: self.context_ready(key, result, error))
+        done = lambda result, error: self.context_ready(key, result, error)  # noqa: E731
+        if host != LOCAL:
+            background(host_context.question_context, self.sai, host, question, timeout=90, done=done)
+            return
+        background(self.sai.question_context, run, self.records.get(key, {}), question, timeout=30, done=done)
 
     def context_ready(self, key, result, error):
         if key not in self.questions:
@@ -1615,25 +1702,40 @@ class ApprovalsPage(BulkMixin, QWidget):
     # -- the history of another host --
 
     def load_history(self):
-        """The history of the host chosen: this machine's in the table (from the scans); a host's as `sandbox-ai
-        approvals history` there says it, read in the background."""
+        """The history of the host chosen, in the one table: this machine's from the scans; a host's from its
+        questions in every state (host_questions), read in the background. The text box says only that it is being
+        asked, or why there was no answer."""
         self.history_token += 1
         token, host = self.history_token, self.history_host.currentData() or LOCAL
-        self.history.setVisible(host == LOCAL)
-        self.history_text.setVisible(host != LOCAL)
+        self.history.setVisible(True)
+        self.history_text.setVisible(False)
+        self.history_note.setText("")
+        self.history_note.setVisible(False)
+        self.history_key = None
         if host == LOCAL:
+            self.show_history(getattr(self, "local_answered", []), LOCAL)
             return
-        self.history_text.setPlainText(tr("Asking {host}…", host=printable(host)))
-        background(self.sai.host_approvals_history, host, timeout=90,
-                   done=lambda text, error: self.history_ready(token, host, text, error))
+        if host in self.remote:  # (read by the scans already: shown at once, then read again)
+            self.show_history(host_context.answered(self.remote[host]), host)
+        else:
+            self.history.setVisible(False)
+            self.history_text.setVisible(True)
+            self.history_text.setPlainText(tr("Asking {host}…", host=printable(host)))
+        background(self.sai.host_questions, host, timeout=90,
+                   done=lambda found, error: self.history_ready(token, host, found, error))
 
-    def history_ready(self, token, host, text, error):
+    def history_ready(self, token, host, found, error):
         if token != self.history_token:
             return
         if error is not None:
-            self.history_text.setPlainText(tr("{host}: no answer", host=printable(host)) + f" ({printable_text(error)})")
+            self.history.setVisible(False)
+            self.history_text.setVisible(False)
+            self.history_note.setText(tr("{host}: no answer", host=printable(host)) + said_fix.bracketed(error))
+            self.history_note.setVisible(True)
             return
-        self.history_text.setPlainText(text or tr("No answers on {host} yet.", host=printable(host)))
+        self.history_text.setVisible(False)
+        self.history.setVisible(True)
+        self.show_history(host_context.answered(found or []), host)
 
     # -- allowed always --
 
@@ -1653,6 +1755,7 @@ class ApprovalsPage(BulkMixin, QWidget):
         """What was allowed "always", per project (read from sandbox-ai's file in a thread); NOTE is shown
         when it is there (e.g. "Forgotten.")."""
         self.always_loaded = True
+        self.always_signature = self.sai.approved_signature() if hasattr(self.sai, "approved_signature") else None
         self.always_token += 1
         token = self.always_token
         host = self.always_host.currentData() or LOCAL
@@ -1676,13 +1779,9 @@ class ApprovalsPage(BulkMixin, QWidget):
             rows = []
         else:
             self.always_message.setText(note or ("" if rows else tr("Nothing is allowed always.")))
-        kinds = {"host": tr("allowed: host name"), "tcp": tr("allowed: address and port"),
-                 "mcp-request": tr("allowed: an MCP server's request"),
-                 "privacy-warning": tr("allowed: a privacy warning to one host"),
-                 "push-warning": tr("allowed: a push to one repository with this warning"),
-                 "domain": tr("allowed: a domain and every name below it (project file)"),
-                 "blocked-host": tr("blocked: host name"), "blocked-tcp": tr("blocked: address and port")}
-        fill(self.always, [[printable(project), remembered_text(entry, kind), kinds.get(kind, printable(kind))]
+        # (each entry's kind: Forget… says what a running sandbox keeps - an allow, or the refusal of a block)
+        self.always_kinds = {(project, entry): kind for project, entry, kind in rows}
+        fill(self.always, [[printable(project), remembered_text(entry, kind), remembered_kind(kind)]
                            for project, entry, kind in rows], [("bad" if kind.startswith("blocked") else None)
                                                              for _, _, kind in rows],
              keys=[(project, entry) for project, entry, _ in rows])
@@ -1698,10 +1797,16 @@ class ApprovalsPage(BulkMixin, QWidget):
             return
         project, entry = key
         host = getattr(self, "always_shown", LOCAL)  # the host whose list is shown, never the one chosen meanwhile
-        text = tr("Forget {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now keep "
-                  "what they already allowed until they end (take it back there with Sessions › Revoke…, sandbox-ai "
-                  "net revoke).", entry=remembered_text(entry, "push-warning" if str(entry).startswith("push:") else ""),
-                  project=printable(project))
+        if str(getattr(self, "always_kinds", {}).get(key, "")).startswith("blocked"):
+            # (a running sandbox read its blocked lists at its start: it keeps refusing it - review r5 I2)
+            text = tr("Forget the block of {entry} for {project}? The project's next sandboxes ask again. Sandboxes "
+                      "running now keep refusing it until they end (allow it there on the Blocked tab).",
+                      entry=remembered_text(entry, ""), project=printable(project))
+        else:
+            text = tr("Forget {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now "
+                      "keep what they already allowed until they end (take it back there with Sessions › Revoke…).",
+                      entry=remembered_text(entry, getattr(self, "always_kinds", {}).get(key, "")),
+                      project=printable(project))
         if host != LOCAL:
             text = tr("On {host}: {text}", host=printable(host), text=text)
         if not ask_first(self, "approval-forget", tr("Forget"), text, tr("Forget")):
@@ -1717,10 +1822,16 @@ class ApprovalsPage(BulkMixin, QWidget):
         """Forget… with several entries selected: one question naming them, then each (approvals forget)."""
         keys = [key for key in keys if key]
         host = getattr(self, "always_shown", LOCAL)  # the host whose list is shown, never the one chosen meanwhile
-        text = widgets.several(tr(
-            "Forget these {count} entries? Their projects' next sandboxes ask again. Sandboxes running now keep what "
-            "they already allowed until they end (take it back there with Sessions › Revoke…, sandbox-ai net revoke).",
-            count=len(keys)), [f"{printable(entry)} ({printable(project)})" for project, entry in keys])
+        kinds = getattr(self, "always_kinds", {})
+        if any(str(kinds.get(key, "")).startswith("blocked") for key in keys):
+            asked = tr("Forget these {count} entries? Their projects' next sandboxes ask again. Sandboxes running now "
+                       "keep what they already allowed, and refusing what was blocked, until they end.",
+                       count=len(keys))
+        else:
+            asked = tr("Forget these {count} entries? Their projects' next sandboxes ask again. Sandboxes running "
+                       "now keep what they already allowed until they end (take it back there with Sessions › "
+                       "Revoke…).", count=len(keys))
+        text = widgets.several(asked, [f"{printable(entry)} ({printable(project)})" for project, entry in keys])
         if host != LOCAL:
             text = tr("On {host}: {text}", host=printable(host), text=text)
         if not keys or not ask_first(self, "approval-forget", tr("Forget"), text, tr("Forget")):
@@ -1859,7 +1970,7 @@ class ApprovalsPage(BulkMixin, QWidget):
         self.message.setText(tr("Undoing…"))
 
     def answer(self, decision, scope=None, entry=None, parent=None, open_here=False, asked=False, name=False,
-               all_of_kind=False, keep_host=False, every_address=False):
+               all_of_kind=False, keep_host=False, every_address=False, mirrors=False):
         """Send the answer in the background (`sandbox-ai approvals` may take up to a minute; on another host through
         `sandbox-ai hosts run HOST --`), one per question: a slow host's answer holds up no other question. It goes
         at once, as clicked - no question first, also not for "always" (Undo beside the note takes it back): Allow
@@ -1872,7 +1983,8 @@ class ApprovalsPage(BulkMixin, QWidget):
         host took the answer. ASKED: given from the question's notification. NAME: a connection's NAME allowed, not
         only its address (--name). ALL_OF_KIND: the answer for every question of its kind in this run, the open ones and
         the rest of it (--all-of-kind; scope run). KEEP_HOST (an allow with ALL_OF_KIND): for the push's host only and
-        kept in the project file (--host --keep: pushes@HOST, later starts never ask)."""
+        kept in the project file (--host --keep: pushes@HOST, later starts never ask). MIRRORS (an allow for the
+        run): every package mirror its workbench question offers (--mirrors)."""
         entry = entry or self.current()
         if not entry or self.key_of(entry) in self.answers or self.key_of(entry) in self.answered_there:
             return False
@@ -1936,27 +2048,35 @@ class ApprovalsPage(BulkMixin, QWidget):
         name = bool(name) and decision == "allow" and backend.name_offer(question) is not None
         # (the name at every address for the run: --every-address, where the question offers it)
         every = name and bool(every_address) and backend.every_address_offer(question) and scope == "run"
+        mirrors = bool(mirrors) and decision == "allow" and scope == "run" and not name and not all_of_kind and \
+            backend.mirrors_offer(question) is not None
         if host == LOCAL and all_of_kind:
             self.answers[key] = background(
                 lambda: self.sai.answer(ident, decision, "run", all_of_kind=True, **({"keep_host": True}
                                                                                      if keep_host else {})),
                 timeout=ANSWER_WAIT, work=True, done=done)
+        elif host == LOCAL and mirrors:
+            self.answers[key] = background(lambda: self.sai.answer(ident, decision, "run", open_only=True, mirrors=True),
+                                           timeout=ANSWER_WAIT, work=True, done=done)
         elif host == LOCAL and name:
-            self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, name=True,
+            self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, name=True, open_only=True,
                                                                    **({"every_address": True} if every else {})),
                                            timeout=ANSWER_WAIT, work=True, done=done)
         elif host == LOCAL:
             # sandbox-ai answers within 60 s; a call that hangs past that (e.g. on a stuck pipe) frees the buttons.
-            self.answers[key] = background(self.sai.answer, ident, decision, scope, timeout=ANSWER_WAIT, work=True,
-                                           done=done)
+            # (--open-only: answered elsewhere meanwhile, it is not changed from here - "no open question", r3 M6)
+            self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, open_only=True),
+                                           timeout=ANSWER_WAIT, work=True, done=done)
         elif not self.sai.question_id.fullmatch(str(ident)):
             self.message.setText(tr("Not a question of sandbox-ai: {ident}", ident=printable(ident)[:60]))
             return
         else:
             argv = ["approvals", decision, ident, "--scope", scope] + (["--no-open"] if url is not None else []) + \
                 (["--name"] if name else []) + (["--every-address"] if every else []) + \
+                (["--mirrors"] if mirrors else []) + \
                 (["--all-of-kind"] if all_of_kind else []) + \
-                (["--host", "--keep"] if keep_host else [])
+                (["--host", "--keep"] if keep_host else []) + \
+                (["--open-only"] if self.sai.takes_open_only(host) else [])
             if url is not None and decision == "allow" and isinstance(question.get("callback"), dict):
                 # A login's callback to the sandbox's loopback: this machine's catcher relays it (oauth_relay.py).
                 self.answers[key] = background(
@@ -2001,12 +2121,14 @@ class ApprovalsPage(BulkMixin, QWidget):
         if kind in RUN_AT_MOST and widest == "run" and policy == "always" and \
                 mode.get("approval_scope") in (None, "always"):
             if package_of(question) and package_of(question).get("allow"):
-                return tr("A download is allowed at most for this run. To allow the package in every run of the "
-                          "project: {command}", command=shown(package_of(question)["allow"], 300))
+                return self.allowed_for_project(entry, record, package_of(question)["allow"], tr(
+                    "A download is allowed at most for this run; its package can be allowed in every run of the "
+                    "project."))
             if secret_of(question) and secret_of(question).get("allow"):
-                return tr("A request with a secret is allowed at most for this run (the same kind of value to the "
-                          "same host is then not asked about again). For every run of the project: {command}",
-                          command=shown(secret_of(question)["allow"], 600))
+                return self.allowed_for_project(entry, record, secret_of(question)["allow"], tr(
+                    "A request with a secret is allowed at most for this run (the same kind of value to the same "
+                    "host is then not asked about again); that kind of value to that host can be allowed in every "
+                    "run of the project."))
             return tr("Pushes, requests, tool calls and devices are allowed at most for this run: none of them is "
                       "kept for later sessions.")
         if mode.get("approval_scope") in backend.SCOPES and \
@@ -2015,6 +2137,39 @@ class ApprovalsPage(BulkMixin, QWidget):
                       scope=words.get(mode["approval_scope"], tr("once")))
         return tr("Allowed at most {scope} here: the administrator's policy (max_approval_scope).",
                   scope=words.get(widest, tr("once")))
+
+    def allowed_for_project(self, entry, record, command, text):
+        """TEXT (why ENTRY is allowed at most for this run) with what allows it in every run of the project as its
+        fix (live_fixes.with_fix: the button greyed with it stays pressable): asked once, then COMMAND - the allow-list
+        command the guard's question names, sandbox-ai's own only (guard_allow_argv) - runs for the project of the
+        run that asked (RECORD's workspace), and ENTRY is allowed for this run. Audit r4 P7: the command was shown
+        to copy. Without a command of the guard's own or a project: plain words, nothing to run."""
+        from . import live_fixes
+        argv, project = guard_allow_argv(command), record.get("workspace")
+        if argv is None or not isinstance(project, str) or not project:
+            return tr("Pushes, requests, tool calls and devices are allowed at most for this run: none of them is "
+                      "kept for later sessions.")
+
+        def maker(widget, again=None):
+            def fix():
+                what = " ".join(argv[2:])
+                if choose(self, tr("Allow always"), text + "\n\n" + tr(
+                        "Allow {what} in every run of the project {project}, and this one for this run?",
+                        what=printable(what), project=printable(project)),
+                        [("do", tr("Allow in every run"))]) != "do":
+                    return
+
+                def done(result, error):
+                    status, out, err = result if error is None else (1, "", printable_text(error))
+                    if status != 0:
+                        warn(self, tr("Allow always"), printable_text((err or out).strip()[-800:])
+                             or tr("exit status {status}", status=status))
+                        return
+                    self.answer("allow", "run", entry=entry)
+                background(self.sai.host_run, LOCAL, *argv, "--project", project, timeout=60, owner=self, work=True,
+                           done=done)
+            return fix
+        return live_fixes.with_fix(text, maker)
 
     def past_widest(self, entry):
         """The widest scope an answered ENTRY may be allowed again with (sandbox-ai's approvals.past_cap: another

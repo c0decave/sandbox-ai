@@ -627,19 +627,24 @@ def test_team_start_checks_every_members_start_before_the_first_starts(tmp_path,
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(team, "logins_first", lambda *a, **k: None)
     monkeypatch.setattr(team, "existing_sessions", lambda name, agents: [])
-    started, said = [], []
+    started, said, asked = [], [], []
 
     def run(argv, **kw):
         if "--dry-run" in argv:
             refused = "codex" in argv[3:5]
             return subprocess.CompletedProcess(argv, 1 if refused else 0, "", "agent-sandbox: note: x\n"
                                                "agent-sandbox: 2 problems with it:\n- one\n- two\n" if refused else "")
+        if "--fix-plan" in argv:  # (after a refusal: what the members lack is asked of each launcher; starts nothing)
+            asked.append(argv)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"fixes": [], "questions": "all",
+                                                                    "mode": "medium"}), "")
         started.append(argv)
         return subprocess.CompletedProcess(argv, 0, "", "")
     (tmp_path / "w").mkdir()
     assert team.start("w3", ["claude", "codex"], tmp_path / "w", ["--no-config"], out=said.append, run=run,
                       check=run) == 1
     assert started == [], "no member started before every member's check"
+    assert asked, "what the members lack is looked for before the refusal stands (nothing here: it stands)"
     assert "no member of w3 was started: w3-codex: 2 problems with it:\n- one\n- two" in said[-1]
 
 
@@ -670,3 +675,38 @@ def test_agents_add_on_a_start_that_does_not_run_speaks_of_agents():
                                          {**entry, "state": "running"}, "codex")
     assert "MCP server" not in text and "NAME" not in text and "sandbox-ai agents add web codex --restart" in text
     assert code == "too-old" and restart == ["resume", "web", "--restart", "--with", "codex"]
+
+def test_a_member_of_a_lead_that_is_paused_or_stopped_is_never_less_restricted_either(llm_store, tmp_path, monkeypatch):
+    """Weekly review 2026-12-27, R2-B (B14): with the lead paused (by you or by a canary) or stopped, its run could
+    not be read live (mcp.live_target refuses), and lead_inherited gave [] - the new member started with the team's
+    options alone: without the lead's read-only workspace, --offline, --hide, --rules ... Its kept start's options
+    are carried then."""
+    narrowing = ["--workspace-ro", "--hide", ".env", "--offline"]
+    data = {"name": "t1", "lead": "opencode", "members": ["opencode"], "options": [], "sessions": {"opencode": "web"}}
+
+    def refused(start):
+        raise ValueError("web is paused: resume it first (sandbox-ai resume web), then attach")
+    monkeypatch.setattr(team.mcp_module(), "live_target", refused)
+    monkeypatch.setattr(team.sessions_module(), "load", lambda name: {"options": [*narrowing, "--model", "x"]}
+                        if name == "web" else {})
+    assert team.lead_inherited(data, agent="codex") == narrowing
+
+
+def test_a_member_of_a_lead_a_canary_paused_asks_the_canary_first(tmp_path, monkeypatch):
+    """A new member on the workspace of a lead a canary paused starts a new run with its settings: the canary's
+    question first (transfer_canary.fresh), refused without a terminal - as session new-from --start."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    sessions = team.sessions_module()
+    directory = sessions.session_dir("web")
+    directory.mkdir(parents=True)
+    (directory / "canary-mark").write_text("canary\nthe canary aws-key was read by cat (pid 41)\n")
+    (directory / "session.json").write_text(json.dumps({"name": "web", "agent": "opencode", "options": []}))
+    monkeypatch.setattr(team, "load", lambda name: {"name": "t1", "lead": "opencode", "members": ["opencode"],
+                                                    "options": [], "sessions": {"opencode": "web"},
+                                                    "live_members": True})
+    monkeypatch.setattr(team, "existing_sessions", lambda name, agents: [])
+    started = []
+    with pytest.raises(ValueError) as refused:
+        team.add_member("t1", "codex", run=lambda argv, **kw: started.append(argv), out=lambda line: None)
+    assert getattr(refused.value, "code", None) == "canary-paused" and "canaries resume web" in str(refused.value)
+    assert started == []

@@ -21,14 +21,14 @@ import re
 # The release reviewed and built into localhost/goose-sandbox (Containerfile.goose): the newest one at least 14 days
 # old when it was taken in. The release's Linux tarballs, each checked against its SHA-256 (Containerfile.goose.lock,
 # the digests GitHub's release API gives; the release has no SHA256SUMS file).
-VERSION = "1.57.0"
+VERSION = "1.62.0"
 TAG = "v" + VERSION
-COMMIT = "30bba95105e59bc3e7df624cf6b4d433690cfe12"
+COMMIT = "12226d47d49606fae384e3e212c68f08ef862454"
 REPOSITORY = "https://github.com/aaif-goose/goose"
 ASSETS = {"x86_64": ("goose-x86_64-unknown-linux-gnu.tar.gz",
-                     "10eb96cb6a159b6e1d38eeedbef6ab64cd28168aad91948f1fa5c34eefdf98e3"),
+                     "816785d30921e8aa116e4492461f53af9d4e5719e769ffeb6e031c8bb78148e2"),
           "aarch64": ("goose-aarch64-unknown-linux-gnu.tar.gz",
-                      "c32605acfd560aeb2adbf17ec359cc0217e28022a7e647b35a6af5dcfca91749")}
+                      "8e6a7b25c2ab982db8d6fde91f31f1e2d76ae80fb43ce3cb98f4ee9ecd8fbcd0")}
 MANAGED_DIR = "/etc/goose"
 CONFIG = MANAGED_DIR + "/config.yaml"  # Goose's system configuration (the lowest layer, read-only here)
 LOOP_FILE = MANAGED_DIR + "/sandbox-ai-loop-guard.md"  # the loop guard's text, every turn (GOOSE_MOIM_MESSAGE_FILE)

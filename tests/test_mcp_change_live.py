@@ -937,3 +937,54 @@ def test_ci_a_start_that_ends_while_it_starts_ends_the_wait_at_once(live, monkey
     assert caught.value.code == "not-running", (caught.value.code, str(caught.value))
 
 
+
+
+@pytest.mark.parametrize("site", ["browser_live", "tor_live", "kits_live"])
+def test_ci_every_command_for_a_running_start_waits_for_its_run_while_it_starts(live, monkeypatch, site):
+    """The same window for the other commands that act on a running start (sandbox-ai browser start, tor, kits
+    attach): each waits for the run's registration (starts.registered_run) and then goes on with it - never "its run is
+    not found (has it ended?)" of a start still starting -, and says "is still starting" once the wait is over."""
+    module = load(f"sandbox_{site}_for_change_test", f"{site}.py")
+    module._modules["mcp"] = m
+    target = {"browser_live": lambda: module.target("web", ["--browser"]), "tor_live": lambda: module.target("web"),
+              "kits_live": lambda: module.target("web")}[site]
+    run, _ = live.make()
+    register = starting(live, run)
+    timer = threading.Timer(1.0, register)
+    timer.start()
+    try:
+        try:
+            target()
+            said = ""
+        except ValueError as exc:  # (what it refuses past the run: not behind Tor, ...)
+            said = str(exc)
+    finally:
+        timer.cancel()
+    assert "has it ended" not in said and "still starting" not in said, said
+    monkeypatch.setattr(m.starts_module(), "STARTING_SECONDS", 1)
+    starting(live, run)
+    with pytest.raises(ValueError, match="is still starting") as caught:
+        target()
+    assert getattr(caught.value, "code", "starting") == "starting"
+
+
+def test_r9_a_change_not_kept_is_offered_for_its_later_starts_on_a_terminal(live, monkeypatch):
+    """"its later starts get it with --keep or at its stop (sandbox-ai keep web)" - asked and kept right there
+    (dead-end round 9; the command on a terminal: change(ask=True))."""
+    live.make()
+    fixes = c.module("fixes")
+    monkeypatch.setattr(fixes, "on_terminal", lambda: True)
+    asked = []
+    monkeypatch.setattr(fixes, "answer", lambda question, read=None: asked.append(question) or "y")
+    result = c.change("demo", "web", limits="memory=2g", out=live.out, ask=True)
+    assert result["kept"] and "keep it for its later starts" in asked[0], asked
+    assert "--mcp-limits" in live.sessions.load("web")["options"] and "kept for its later starts" in live.said[-1]
+    assert not any("sandbox-ai keep" in line for line in live.said), live.said
+
+
+def test_r9_a_server_not_attached_says_how_main_attaches_it(live):
+    live.make()
+    with pytest.raises(c.Refused) as caught:
+        c.change("web-search", "web", limits="memory=1g", out=live.out)
+    assert caught.value.code == "not-attached" and caught.value.attach == ["mcp", "attach", "web-search", "web",
+                                                                           "--live"]

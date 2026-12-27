@@ -21,7 +21,6 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtCore import QEvent, QTimer, Qt
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QProgressBar, QVBoxLayout,
 )
@@ -97,6 +96,11 @@ class SearchDialog(QDialog):
         row.addWidget(self.bar)
         row.addWidget(self.state, 1)
         layout.addLayout(row)
+        # A delete from here that is refused for permissions: said in this window, with the page's three fixes for the
+        # hit's own folder below the line (files_denied; dead-end audit r6 F7 - the line stood on the page behind).
+        from . import files_denied
+        self.denied_row = files_denied.DeniedRow(page, self)
+        layout.addWidget(self.denied_row)
         self.table = table([tr(column) for column in COLUMNS], multi=True, stretch=0, many=True, compact=(1, 2, 3))
         self.table.setAccessibleName(tr("Search results"))
         self.table.setMinimumHeight(220)
@@ -366,7 +370,10 @@ class SearchDialog(QDialog):
         if not chosen:
             return None
         text = "\n".join(printable(self.full_path(hit)) for hit in chosen)
-        QGuiApplication.clipboard().setText(text)
+        from .widgets import copy_to_clipboard, not_copied
+        if not copy_to_clipboard(text):
+            self.state.setText(not_copied())
+            return None
         self.state.setText(tr("Copied to the clipboard: {paths}", paths=text if len(chosen) == 1 else
                               tr("{count} paths", count=len(chosen))))
         return text
@@ -410,28 +417,68 @@ class SearchDialog(QDialog):
         if not ask_first(self, "files-delete", tr("Delete?"), delete_question(items), tr("Delete"),
                          details="\n".join(printable(path) for path in full_paths(items))):
             return False
+        return self.delete_now(chosen, items)
+
+    def delete_now(self, chosen, items=None):
+        """The page's delete of the hits CHOSEN (asked about already); their rows go once they are gone, and a
+        refusal for permissions is said here with its fix (refused)."""
+        from .files_page import Chosen
+        if items is None:
+            if not self.same_place() or self.page.task.running:
+                return False
+            items = Chosen(self.root, [(hit.relative, self.root_relative(hit)) for hit in chosen], self.start,
+                           self.base, self.untrusted(chosen), self.pane.mode() == "sandbox",
+                           any(hit.kind == "dir" for hit in chosen), [hit.kind for hit in chosen])
+        self.denied_row.clear()
         started = self.page.delete_items(items)
         if started:
-            root, wanted = self.root, [(hit.relative, self.root_relative(hit)) for hit in chosen]
+            root = self.root
 
             def ended(busy):
                 if busy:
                     return
                 self.page.task.changed.disconnect(ended)
+                if not isValid(self):
+                    return
                 def looked():  # (in a thread: a remote root's LSTATs, a local file system that hangs)
-                    gone = []
-                    for shown, path in wanted:
+                    gone, left = [], []
+                    for hit in chosen:
                         try:
-                            root.lstat(path)
+                            root.lstat(self.root_relative(hit))
+                            left.append(hit)
                         except FileNotFoundError:
-                            gone.append(shown)
+                            gone.append(hit.relative)
                         except (OSError, ValueError):
                             pass  # (not known: the row stays)
-                    return gone
-                if isValid(self):
-                    background(looked, done=lambda gone, error: self.forget(gone or []), owner=self)
+                    return gone, left
+
+                def known(found, error):
+                    gone, left = found if error is None and found else ([], [])
+                    self.forget(gone)
+                    # (the page's line by now: its job's end says it after the task is no longer busy)
+                    self.refused(left, self.page.message.text())
+                background(looked, done=known, owner=self)
             self.page.task.changed.connect(ended)
         return started
+
+    def refused(self, left, said):
+        """The delete ended and the hits LEFT are still there; SAID: the page's line about it. A refusal for
+        permissions: the line here, and Permissions…, Owner…, Take ownership… for the folder the (first) hit left is
+        in - its own, not the one the search began in -, then the delete of what is left again."""
+        import posixpath
+        from . import files_denied
+        if not left or not files_denied.denied(said) or not self.same_place():
+            return
+        self.state.setText(printable_text(said))
+        hit = next((one for one in left if one.relative.rsplit("/", 1)[-1] in said), left[0])
+        folder = posixpath.dirname(self.root_relative(hit))
+        where = files_denied.Where(self.root, folder, self.pane.path_at(folder), self.untrusted([hit]),
+                                   self.pane.mode() == "sandbox")
+
+        def again():
+            self.state.setText("")
+            self.delete_now(left)
+        self.denied_row.offer(where, again, failed=lambda text: self.state.setText(printable_text(text)))
 
     def forget(self, gone):
         """The rows of GONE (deleted) and of what was below them go."""

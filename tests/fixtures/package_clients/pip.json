@@ -1,0 +1,106 @@
+{
+ "client": "pip",
+ "version": "23.0.1",
+ "recorded": "2026-12-25, scripts/record_package_clients.py serve + shapes: the real client behind sandbox-ai's connection proxy with the package guard, the real registry behind that",
+ "where": "Linux x86_64 (Debian 12)",
+ "commands": "pip download --no-deps requests==2.31.0; pip download --no-deps --no-binary :all: six==1.16.0; pip download of listed names and of a file URL",
+ "note": "decision deny: refused by the guard under test (a listed package: nothing was fetched). A status 403 with decision passed came from the recording machine's own sandbox (sandbox-ai 0.2.86), not from the registry.",
+ "requests": [
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/simple/requests/",
+   "status": 200,
+   "type": "application/vnd.pypi.simple.v1+json",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "requests",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "files.pythonhosted.org",
+   "path": "/packages/70/8e/0e2d847013cb52cd35b38c009bb167a1a26b2ce6cd6965bf26b47bc0bf44/requests-2.31.0-py3-none-any.whl",
+   "status": 200,
+   "type": "binary/octet-stream",
+   "ecosystem": "pypi",
+   "kind": "download",
+   "name": "requests",
+   "version": "2.31.0",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/simple/six/",
+   "status": 200,
+   "type": "application/vnd.pypi.simple.v1+json",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "six",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "files.pythonhosted.org",
+   "path": "/packages/71/39/171f1c67cd00715f190ba0b100d606d440a28c93c7714febeca8b79af85e/six-1.16.0.tar.gz",
+   "status": 200,
+   "type": "application/x-tar",
+   "ecosystem": "pypi",
+   "kind": "download",
+   "name": "six",
+   "version": "1.16.0",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/simple/beautifulsop/",
+   "status": 404,
+   "type": "text/plain",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "beautifulsop",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/simple/pongram/",
+   "status": 404,
+   "type": "text/plain",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "pongram",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "pypi.org",
+   "path": "/simple/ultralytics/",
+   "status": 200,
+   "type": "application/vnd.pypi.simple.v1+json",
+   "ecosystem": "pypi",
+   "kind": "metadata",
+   "name": "ultralytics",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "files.pythonhosted.org",
+   "path": "/packages/aa/bb/cc/tppyosintrand-1.0.0.tar.gz",
+   "status": null,
+   "type": null,
+   "ecosystem": "pypi",
+   "kind": "download",
+   "name": "tppyosintrand",
+   "version": "1.0.0",
+   "decision": "deny"
+  }
+ ]
+}

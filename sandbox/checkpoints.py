@@ -1109,9 +1109,10 @@ def run_records():
     return sorted(found, key=lambda r: str(r.get("recorded") or ""), reverse=True)
 
 
-def resolve_run(name):
+def resolve_run(name, create=False):
     """The run record of the start NAME (a running or kept start's name or id - sandbox-ai list -, else the name a
-    start had when its checkpoint was taken); ValueError when none has checkpoints."""
+    start had when its checkpoint was taken); ValueError when none has checkpoints (CREATE: when there is no such
+    start to take one of, as every command says it - class review R2C-10)."""
     records = run_records()
     entry = None
     with contextlib.suppress(ValueError, OSError, ImportError, AttributeError):
@@ -1131,6 +1132,8 @@ def resolve_run(name):
     for record in records:
         if record.get("name") == name or record.get("key") == name or record.get("run") == name:
             return record, None
+    if create:
+        raise ValueError(f"nothing named {printable(name)} runs or is kept (see: sandbox-ai list)")
     raise ValueError(f"no start named {printable(name)} has checkpoints (sandbox-ai checkpoint list)")
 
 
@@ -1318,8 +1321,10 @@ def relative_in(root, path):
     path = str(path)
     if "\0" in path:
         raise ValueError("a path has no NUL")
-    for base in (root.get("sandbox"), root.get("host")):
-        if base and os.path.isabs(path):
+    # The longer of the two first: a host folder below the sandbox path (a checkout in /work/...: its host path) is
+    # named by its host path, never read as a path below /work in the sandbox.
+    for base in sorted((base for base in (root.get("sandbox"), root.get("host")) if base), key=len, reverse=True):
+        if os.path.isabs(path):
             normal = os.path.normpath(path)
             if normal == base:
                 return ""
@@ -2111,7 +2116,7 @@ def meta_row(meta):
 
 
 def create_main(a, out):
-    record, entry = resolve_run(a.run)
+    record, entry = resolve_run(a.run, create=True)
     roots = record["roots"]
     meta = take(record["project"], roots, kind="manual", label=a.label, run=record.get("run"),
                 start=record.get("start"), name=(entry or {}).get("name") or record.get("name"),
@@ -2136,6 +2141,10 @@ def list_main(a, out):
         return 0
     if not rows:
         out("No checkpoints yet (one is taken when a start begins; sandbox-ai checkpoint RUN takes one now).")
+        if a.run and not a.project:  # (one of that start now: asked once on a terminal - dead-end round 9, slice 2)
+            taken = module("fixes").next_offered(f"take a checkpoint of {printable(a.run)}",
+                                                 ["sandbox-ai", "checkpoint", "create", str(a.run)])
+            return 0 if taken is None else taken
         return 0
     out(f"{'ID':<23} {'CREATED':<20} {'KIND':<8} {'START':<24} {'FILES':>7} {'SIZE':>10}  LABEL / FOLDERS")
     for row in rows:
@@ -2200,9 +2209,9 @@ def restore_main(a, out):
     if a.dry_run:
         return 0
     running = running_note(meta)
-    if running and not a.json:
-        out(running)
     if not sum(preview["counts"].values()):
+        if running and not a.json:
+            out(running)
         if a.json:
             print(json.dumps({**trimmed(preview), "restore": meta["id"], "restored": False, "before": None}, indent=2))
         else:
@@ -2212,7 +2221,18 @@ def restore_main(a, out):
                    "first)", a.yes):
         out("Nothing changed.")
         return 1
-    result = restore(meta["id"], a.path)
+    # Its start runs: paused while the restore runs and resumed after it - asked once on a terminal, --fix without
+    # asking (dead-end round 9, slice 2: "sandbox-ai pause NAME first, resume it after" was the note).
+    held = held_for_restore(meta) if running and not a.json else None
+    if running and not a.json and held is None:
+        out(running)
+    try:
+        result = restore(meta["id"], a.path)
+    finally:
+        if held:
+            done = module("fixes").run_one(["sandbox-ai", "resume", held])[0]
+            out(f"{printable(held)} resumed" if done == 0 else f"{printable(held)} stays paused: sandbox-ai resume "
+                f"{printable(held)} did not succeed (exit status {done})")
     if a.json:
         print(json.dumps({**trimmed(result), "restore": meta["id"], "restored": True, "running": running},
                          indent=2))
@@ -2224,14 +2244,35 @@ def restore_main(a, out):
     return 0
 
 
-def running_note(meta):
-    """A note when the start of META runs now: its agent may write while the restore runs (pause it first)."""
+def running_start(meta):
+    """The name of the start of META when it runs now, else None."""
     with contextlib.suppress(Exception):
         entry = module("starts").find(meta.get("name") or meta.get("start") or meta.get("run"))
         if entry and entry.get("state") == "running":
-            return (f"note: {printable(entry['name'])} runs now: its agent may write while this restore runs - "
-                    f"sandbox-ai pause {printable(entry['name'])} first, resume it after")
+            return str(entry["name"])
     return None
+
+
+def running_note(meta):
+    """A note when the start of META runs now: its agent may write while the restore runs (pause it first)."""
+    name = running_start(meta)
+    if name is not None:
+        return (f"note: {printable(name)} runs now: its agent may write while this restore runs - "
+                f"sandbox-ai pause {printable(name)} first, resume it after")
+    return None
+
+
+def held_for_restore(meta, run_command=None):
+    """The running start of META paused for the restore - asked once on a terminal ("pause NAME while the restore
+    runs, resumed after it now?"), with --fix without asking -: its name, which the caller resumes after the
+    restore; None when nobody was asked, it was declined or the pause failed (the note is said then)."""
+    name = running_start(meta)
+    fixes = module("fixes")
+    command = ["sandbox-ai", "pause", name] if name else None
+    if command is None or not fixes.step_asked(f"pause {printable(name)} while the restore runs (resumed after it)",
+                                                command):
+        return None
+    return name if (run_command or fixes.run_one)(command)[0] == 0 else None
 
 
 def delete_main(a, out):

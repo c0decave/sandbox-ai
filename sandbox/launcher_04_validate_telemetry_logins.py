@@ -338,7 +338,7 @@ def validate(a):
     if a.agent == "zcode" or "zcode" in companions(a) or getattr(a, "zcode_enable", None):
         load_zcode_module().check(a, hooks_active(a), companions(a))
     check_telemetry_unproxied(a)
-    for note in audit_tool_notes(a):
+    for note in [*audit_tool_notes(a), *claude_connector_notes(a)]:
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
     a.canary_categories = load_canary_module().categories(a)
     a.log_explicit = bool(a.log_dir)
@@ -1096,6 +1096,81 @@ def without_traceback(lines):
     return kept
 
 
+IMAGE_MISSING = PODMAN_HINTS[0][0]
+
+
+def podman_hint(a, message):
+    """What helps with Podman's MESSAGE (PODMAN_HINTS, formatted: as typed), else None. A missing image names the
+    build of the image Podman named, else of the start's own (A.image: the team's, a variant's, an --image) - never
+    the lead agent's build for another image."""
+    found = next(((pattern, hint) for pattern, hint in PODMAN_HINTS if re.search(pattern, message.lower())), None)
+    if found is None:
+        return None
+    if found[0] == IMAGE_MISSING:
+        named = re.search(r"(?:^|\s)(?!Error:)(\S+): image not known", message)  # (Podman's own "Error:" is no image)
+        image = named.group(1) if named else getattr(a, "image", None) or f"localhost/{a.agent}-sandbox:latest"
+        return f"{IMAGE_HINT}{image_fix(a, a.agent, image)}"
+    return found[1].format(agent=getattr(a, "agent", ""))
+
+
+def podman_fixes(a, message):
+    """The fixes (fixes.py) for the cause Podman's MESSAGE names where a command lifts it (PODMAN_HINTS' own, as the
+    doctor's fixes are built): pasta's package and `modprobe tun` (root's: shown), Podman's migrate and the user
+    session's linger (run when chosen), the doctor for what only it can say. [] for any other failure. The start,
+    the app and the web offer them instead of a hint to read (dead-end audit sweep, S31)."""
+    hint = podman_hint(a, message) or DOCTOR_HINT
+    lacking = "Podman failed before the sandbox started" if hint == DOCTOR_HINT else \
+        hint.split(": ")[0].split(" (")[0] or "Podman failed"
+    if hint.startswith(IMAGE_HINT):  # (an image Podman named that is not there: built or pulled, as a start's own)
+        named = re.search(r"(?:^|\s)(?!Error:)(\S+): image not known", message)
+        image = named.group(1) if named else getattr(a, "image", None) or f"localhost/{a.agent}-sandbox:latest"
+        return [image_fix_item(a, a.agent, image)]
+    if "install the package passt" in hint:
+        return [FIXES.tool_fix(["pasta"], missing="pasta, which Podman's network needs, is not installed")]
+    if "sudo modprobe tun" in hint:
+        return [FIXES.fix("host", "tun", "pasta needs /dev/net/tun, which this system lacks", "load the tun module",
+                          [["sudo", "modprobe", "tun"]],
+                          manual=FIXES.ROOT_WHY)]
+    if "podman system migrate" in hint:
+        return [FIXES.fix("host", "podman-migrate", lacking, "let Podman take it over",
+                          [podman_command(a, "system", "migrate")], duration="seconds")]
+    if "loginctl enable-linger" in hint:
+        return [FIXES.fix("host", "linger", lacking, "keep your user session (systemd) when you log out",
+                          [["loginctl", "enable-linger"]], duration="seconds")]
+    if "sandbox-ai doctor" in hint:
+        return [doctor_fix(lacking)]
+    return []
+
+
+DOCTOR_HINT = "check the host with: sandbox-ai doctor"  # (what helps when Podman's message names no cause it knows)
+IMAGE_HINT = "the image is not built on this host: "  # (podman_hint's words for an image Podman does not have)
+
+
+def doctor_fix(lacking):
+    """The fix for what only the doctor can name (LACKING, in words: Podman did not answer as it should, no DNS where
+    the start looked): `sandbox-ai doctor` on this terminal - it says what this host lacks and offers each fix."""
+    return FIXES.fix("host", "doctor", lacking, "let the doctor say what this host lacks, and fix it",
+                     [["sandbox-ai", "doctor"]], terminal=True)
+
+
+def doctor_refusal(text, lacking):
+    """A ValueError of TEXT whose fix is the doctor's (doctor_fix, LACKING): offered by the start, not a line to copy."""
+    return FIXES.Missing(text, [doctor_fix(lacking)])
+
+
+def podman_refusal(a, exc):
+    """The ValueError of a start whose first Podman command failed (EXC): podman_failure's words, with podman_fixes
+    for the cause it names."""
+    error = ValueError(podman_failure(a, exc))
+    with contextlib.suppress(Exception):
+        lines = [line for line in without_traceback((exc.stderr or exc.stdout or "").strip().splitlines())
+                 if line.strip() and not PODMAN_WARNING.match(line.strip())]
+        fixes = podman_fixes(a, printable("\n".join(lines[-6:])))
+        if fixes:
+            error.fixes = fixes
+    return error
+
+
 def podman_failure(a, exc):
     """What the human reads when the first Podman command of a start failed: who failed (125: Podman itself;
     126, 127: a program, pasta or the image's python3, could not be run or found; else the lookup inside the
@@ -1104,13 +1179,7 @@ def podman_failure(a, exc):
     lines = [line for line in without_traceback((exc.stderr or exc.stdout or "").strip().splitlines())
              if line.strip() and not PODMAN_WARNING.match(line.strip())]
     message = printable("\n".join(lines[-6:]))
-    found = next((hint for pattern, hint in PODMAN_HINTS if re.search(pattern, message.lower())), None)
-    hint = found.format(agent=a.agent) if found else "check the host with: sandbox-ai doctor"
-    missing = re.search(r"(\S+): image not known", message)
-    if missing:
-        # The build of the image Podman named (a team image of --with: sandbox-ai build team --with ...), never the
-        # lead agent's build for another image.
-        hint = f"the image is not built on this host: {image_fix(a, a.agent, missing.group(1))}"
+    hint = podman_hint(a, message) or DOCTOR_HINT
     # 126 and 127: a program Podman needs did not start (pasta for the network, or the image's python3): missing,
     # or failing at once (pasta without /dev/net/tun gives 127 too).
     who = {125: "Podman failed", 126: "Podman could not start a program it needs (pasta, or the image's python3)",
@@ -1142,16 +1211,17 @@ def resolve_pod_hosts(a, hosts, image=None):
     try:
         result = subprocess.run(cmd, check=True, text=True, capture_output=True, timeout=POD_LOOKUP_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise ValueError(f"Podman did not resolve the allowed hosts within {POD_LOOKUP_TIMEOUT} s (the image's first "
-                         "start, or no DNS on the host?); check the host with: sandbox-ai doctor") from None
+        raise doctor_refusal(f"Podman did not resolve the allowed hosts within {POD_LOOKUP_TIMEOUT} s (the image's "
+                             f"first start, or no DNS on the host?); {DOCTOR_HINT}",
+                             "Podman did not resolve the allowed hosts in time") from None
     except subprocess.CalledProcessError as exc:
         # Podman's own message says why (exit status 125: Podman failed, not the program in the container).
-        raise ValueError(podman_failure(a, exc)) from None
+        raise podman_refusal(a, exc) from None
     try:
         answer = json.loads(result.stdout)
     except (ValueError, TypeError, RecursionError):
-        raise ValueError("the lookup in Podman's network gave no answer one can read; check the host with: "
-                         "sandbox-ai doctor") from None
+        raise doctor_refusal(f"the lookup in Podman's network gave no answer one can read; {DOCTOR_HINT}",
+                             "the lookup in Podman's network gave no answer") from None
     return checked_answer(answer, names, "in Podman's network")
 
 
@@ -1229,7 +1299,7 @@ def host_resolves(names, look_up=None):
         return None
 
 
-def no_dns_text(exc, backend="podman", here=None):
+def no_dns_text(exc, backend="podman", here=None, vpn=None):
     """What a start says when not one of its allowed names resolved and the resolver answered none (EXC: Unresolved):
     no DNS where it looked them up, said as that - with whether this host resolves them (HERE: host_resolves'
     answer, None: not asked) and what that means - instead of N single failures."""
@@ -1242,7 +1312,7 @@ def no_dns_text(exc, backend="podman", here=None):
                 "once it does; sandbox-ai doctor checks it")
     if exc.where == "through the VPN":
         return (f"{head}: the VPN's resolvers do not answer through its tunnel. Check the tunnel (sandbox-ai vpn check "
-                "PROFILE) and start again")
+                f"{printable(vpn) if vpn else 'PROFILE'}) and start again")
     if here:
         name, addresses = sorted(here.items())[0]
         return (f"{head}. This host resolves them ({printable(name)}: {', '.join(addresses[:2])}), Podman's network "
@@ -1338,11 +1408,11 @@ def unresolved_names(a, exc, say=None, look_up=None):
     if down and (required or not resolved_later(a)):
         here = host_resolves(sorted(failed), look_up) if a.backend == "podman" and exc.where != "on this host" else None
         LOG.warning("launcher", f"the start is refused: no DNS {exc.where} ({total} names)")
-        raise ValueError(no_dns_text(exc, a.backend, here))
+        raise FIXES.Missing(no_dns_text(exc, a.backend, here, getattr(a, "vpn", None)), dns_fixes(a, exc))
     if required:
         LOG.warning("launcher", f"the start is refused: required names do not resolve {exc.where}: "
                                 + ", ".join(f"{name} ({failed[name].get('error')})" for name in required))
-        raise ValueError(required_refusal(a, exc, required))
+        raise FIXES.Missing(required_refusal(a, exc, required), dns_fixes(a, exc))
     a.unresolved_hosts = {**(getattr(a, "unresolved_hosts", None) or {}), **failed}
     gone = sorted(name for name, value in failed.items() if value.get("error") == "no_name")
     later = sorted(name for name in failed if name not in gone)
@@ -1366,6 +1436,18 @@ def unresolved_names(a, exc, say=None, look_up=None):
     LOG.info("launcher", f"allowed names not resolved {exc.where}: "
                          + ", ".join(f"{name} ({value.get('error')})" for name, value in sorted(failed.items())))
     return dict(exc.found)
+
+
+def dns_fixes(a, exc):
+    """The fix of a start refused for names that do not resolve (EXC: Unresolved): through a VPN its tunnel checked
+    (`sandbox-ai vpn check PROFILE`), else the doctor, which checks this host's and Podman's DNS - each run on this
+    terminal, then the start is tried again (the outage may be over by then)."""
+    vpn = getattr(a, "vpn", None)
+    if exc.where == "through the VPN" and isinstance(vpn, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", vpn):
+        return [FIXES.fix("vpn", vpn, f"the VPN {vpn}'s resolvers do not answer through its tunnel",
+                          "check the tunnel, then start again", [["sandbox-ai", "vpn", "check", vpn]], terminal=True,
+                          duration="seconds", ident=f"vpn-check:{vpn}")]
+    return [doctor_fix(f"names do not resolve {exc.where}")]
 
 
 def refused_loopback(pairs):

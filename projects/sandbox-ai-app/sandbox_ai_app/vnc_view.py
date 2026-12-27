@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButto
                                QVBoxLayout, QWidget)
 
 from . import applog, button_icons, tor_view, widgets
-from .files import printable, printable_text
+from .files import error_words, printable, printable_text
 from .i18n import N_, tr
 from .widgets import ElidedLabel, safe_tooltip, shown_as_text
 
@@ -89,7 +89,7 @@ def socket_problem(path):
     except FileNotFoundError:
         return tr("it is not there (yet)")
     except OSError as exc:
-        return exc.strerror or str(exc)
+        return error_words(exc, named=False)
     if not stat.S_ISSOCK(own.st_mode):
         return tr("not a socket")
     if own.st_uid != os.getuid():
@@ -766,9 +766,11 @@ class BrowserPanel(QWidget):
         # - connecting, waiting, a failure -, never "Connected" beside a display that shows it.
         self.link = GlyphLabel()
         self.link.setObjectName("browserLink")
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.TextFormat.PlainText)  # (it can hold text a container wrote: never markup)
+        # (a status line of the app: what it says of a refusal - a locked store, a too-old sandbox-ai, the lines to
+        # copy, a canary's pause - has its fix beside it, on the start's host; then what failed again - audit r6 F5)
+        self.status = widgets.plain_label("")  # (plain text: it can hold what a container wrote - never markup)
+        self.status.update_then = lambda: self.fixed()
+        self.failed_again = None  # what a fix of the line's words runs: the start again, the size again
         self.status.setObjectName("browserStatus")
         self.link_state, self.reconnecting = LINK_WAIT, False
         self.notice_timer = QTimer(self)
@@ -792,7 +794,8 @@ class BrowserPanel(QWidget):
         self.maximise.clicked.connect(lambda _=False: self.toggle_maximised())
         self.again = QPushButton(tr("Reconnect"))
         self.again.setToolTip(tr("Connect to the browser's display again"))
-        self.again.clicked.connect(lambda _=False: self.reconnect())
+        self.gone = False  # its browser does not run any more: the button starts it again (offer_start_again)
+        self.again.clicked.connect(lambda _=False: self.start_again() if self.gone else self.reconnect())
         # In a window of its own that was a tab: back into the Terminals' tabs (set by browser_tabs.py).
         self.back = QPushButton(tr("Back into the tabs"))
         self.back.setToolTip(tr("Show this browser as a tab of Terminals again, beside its session's terminal"))
@@ -1057,7 +1060,12 @@ class BrowserPanel(QWidget):
     def resizable(self):
         """(True, None) when the display can change its size, else (False, why)."""
         if self.forward is not None:
-            return False, tr("Its browser is on another host: its display keeps its size there (scaled to the view).")
+            # Another host's browser: its display is asked there (`sandbox-ai browser size START WxH`: apply_size) -
+            # audit r4 P21: it said "its display keeps its size there". Its bounds are the display's own there.
+            self.state = None
+            if not self._name:
+                return False, tr("The start of this browser is not known yet.")
+            return True, None
         self.state = display_state(self.folder())
         if self.state is None:
             return False, tr("Its browser was started by an older sandbox-ai, which keeps the display's size (it is "
@@ -1084,15 +1092,43 @@ class BrowserPanel(QWidget):
         image = self.client.image
         if wanted is None or (image.width(), image.height()) == wanted or wanted == self.size_asked:
             return
+        if self.forward is not None:
+            self.size_there(wanted)
+            return
         try:
             request_size(self.folder(), *wanted)
         except (OSError, ValueError) as exc:
-            self.say(tr("The display's size could not be asked for: {why}", why=str(exc)), LINK_INFO)
+            self.say(tr("The display's size could not be asked for: {why}", why=error_words(exc)), LINK_INFO)
             return
         self.size_asked = wanted
         self.size_timer.start()
         applog.log("INFO", "browser", f"the browser of {self.name or '?'}: its display asked for {wanted[0]}x"
                                       f"{wanted[1]}")
+
+    def size_there(self, wanted):
+        """The size WANTED asked of the display of a browser on another host: `sandbox-ai browser size START
+        WIDTHxHEIGHT` there, in the background; what it refuses is said."""
+        sai, host, start = self.forward.sai, self.forward.host, self._name
+        me = __import__("weakref").ref(self)
+        self.size_asked = wanted
+
+        def done(result, error):
+            panel = me()
+            if panel is None:
+                return
+            status, out, err = (1, "", str(error)) if error is not None else result
+            if status != 0:
+                panel.size_asked = None
+                panel.failed_again = lambda: panel.size_there(wanted)
+                # (a notice with a fix stays until it is pressed or another takes its place: settle)
+                panel.say(tr("The display's size could not be asked for: {why}",
+                             why=printable_text((err or out or "").strip())[-1500:]), LINK_INFO)
+                return
+            panel.size_timer.start()
+        applog.log("INFO", "browser", f"the browser of {start} on {host}: its display asked for {wanted[0]}x"
+                                      f"{wanted[1]} there")
+        widgets.background(lambda: sai.host_run(host, "browser", "size", start, f"{wanted[0]}x{wanted[1]}", "--json",
+                                                timeout=60), owner=self, timeout=90, done=done)
 
     def size_shown(self):
         image = self.client.image
@@ -1206,17 +1242,43 @@ class BrowserPanel(QWidget):
     def new_identity(self):
         """Tor Browser of this run started anew (NEW_IDENTITY beside its VNC socket, 0600, replaced at once): its
         container takes it within a second. True when asked."""
-        if self.forward is not None:
-            self.say(tr("No new identity from here for a browser on another host: run it there (sandbox-ai tor "
-                        "new-identity)."), LINK_INFO)
-            return False
+        if self.forward is not None:  # (another host's browser: its tor takes new circuits there - tor new-identity)
+            return self.new_identity_there()
         try:
             write_request(Path(self.path).parent, NEW_IDENTITY, "1\n")
         except OSError as exc:
-            self.say(tr("No new identity: {why}", why=printable_text(exc.strerror or str(exc))), LINK_INFO)
+            self.say(tr("No new identity: {why}", why=error_words(exc, named=False)), LINK_INFO)
             return False
         applog.log("INFO", "browser", f"the browser of {self.name or '?'}: a new identity asked for (Tor Browser)")
         self.say(tr("A new identity: Tor Browser starts again…"), LINK_INFO)
+        return True
+
+    def new_identity_there(self):
+        """The browser on another host: `sandbox-ai tor new-identity START` there (tor's NEWNYM), in the background;
+        its answer said. True when asked."""
+        indicator = self.tor_indicator
+        sai = getattr(indicator, "sai", None) or self.forward.sai
+        host = getattr(indicator, "host", None) or self.forward.host
+        start = getattr(indicator, "start", None) or self._name
+        if not start or sai is None:
+            self.say(tr("No new identity: the start of this browser is not known yet."), LINK_INFO)
+            return False
+        me = __import__("weakref").ref(self)
+
+        def done(result, error):
+            panel = me()
+            if panel is None:
+                return
+            if error is not None:
+                panel.say(tr("No new identity: {why}", why=printable_text(str(error))[-200:]), LINK_INFO)
+                return
+            message = result.get("message") if isinstance(result, dict) else ""
+            panel.say(printable_text(str(message or tr("New circuits on {host}.", host=printable(host))))[:200],
+                      LINK_INFO)
+        applog.log("INFO", "browser", f"the browser of {self.name or '?'} on {host}: a new identity asked for (tor)")
+        self.say(tr("A new identity…"), LINK_INFO)
+        widgets.background(lambda: sai.tor_new_identity(host, start), owner=self, timeout=120, done=done,
+                           what=f"a new Tor identity for {start} on {host}")
         return True
 
     # -- the link to the display: an icon, words only for what needs them --
@@ -1232,7 +1294,7 @@ class BrowserPanel(QWidget):
         self.bar_layout.setStretch(2, 0 if shown else 1)
         waiting = state == LINK_WAIT and self.reconnecting
         self.again.setEnabled(not waiting)
-        self.again.setText(tr("Reconnecting…") if waiting else tr("Reconnect"))
+        self.again.setText(tr("Reconnecting…") if waiting else tr("Start it again") if self.gone else tr("Reconnect"))
         if state == LINK_INFO:
             self.notice_timer.start()
         else:
@@ -1248,6 +1310,8 @@ class BrowserPanel(QWidget):
         """A notice has been shown long enough: back to what the link is."""
         if self.down or not self.client.ready or self.link_state != LINK_INFO:
             return
+        if self.status.fix_entry() is not None:  # (a refusal with its fix beside it: it stays until it is pressed)
+            return
         image = self.client.image
         self.say(tr("Connected: {width}×{height}", width=image.width(), height=image.height()), LINK_OK)
 
@@ -1258,6 +1322,8 @@ class BrowserPanel(QWidget):
         it tries (the button too) and how it went."""
         if self.down:
             return
+        self.gone = self.start_failed = False
+        self.again.setToolTip(tr("Connect to the browser's display again"))
         self.retries, self.reconnecting = 0, True
         applog.log("INFO", "browser", f"the browser of {self.name or '?'}: reconnecting to its display {self.path}")
         self.say(tr("Reconnecting to the browser's display…"), LINK_WAIT)
@@ -1275,7 +1341,7 @@ class BrowserPanel(QWidget):
         self.lost(tr("The browser's display did not answer"))
 
     def connect_now(self):
-        if self.down:
+        if self.down or getattr(self, "start_failed", False):
             return
         self.timer.stop()
         self.handshake.stop()
@@ -1376,7 +1442,7 @@ class BrowserPanel(QWidget):
         """The connection failed or was closed. While its start runs the display may come back (the browser's
         container starts it again when its x11vnc or Xvfb ended, on the same socket): connected again by itself,
         RETRIES times RETRY_MS apart at most; a server that breaks the protocol is not asked again."""
-        if self.down:
+        if self.down or getattr(self, "start_failed", False):
             return
         if self.said_gone(display_state(self.folder()) if self.forward is None else None):
             return
@@ -1398,9 +1464,69 @@ class BrowserPanel(QWidget):
             return False
         applog.log("WARNING", "browser", f"the browser of {self.name or '?'} does not run: {applog.redact(gone)}")
         self.timer.stop()
-        self.on_failed(tr("Its browser does not run: {why}. Stop it and start it again (right click).",
-                          why=printable_text(gone)))
+        self.on_failed(tr("Its browser does not run: {why}.", why=printable_text(gone)))
+        self.offer_start_again()
         return True
+
+    def offer_start_again(self):
+        """Its browser is not started again by its runtime (said_gone): the button beside the line starts it again
+        from here - stopped and started on its host, then connected - instead of "Stop it and start it again (right
+        click)" (audit r3 A5). Reconnect is the button's word again once it is connected."""
+        self.gone = True
+        self.again.setEnabled(True)
+        self.again.setText(tr("Start it again"))
+        self.again.setToolTip(tr("Stop its browser and start it again on its host, then connect"))
+        self.again.setText(tr("Start it again"))
+
+    def fixed(self):
+        """The fix of what the line says is done (the store unlocked, the host updated, its commands run, the start
+        resumed): what failed runs again - the start of its browser, the size asked for -, else connected again."""
+        again, self.failed_again = self.failed_again, None
+        (again or self.reconnect)()
+
+    def start_again(self, asked=False):
+        """offer_start_again's click: `sandbox-ai browser stop` and `browser start` (the same kind and control) for
+        its start, in the background; then Reconnect. What fails is said in the line, with its fix. A start a canary
+        paused: the canary's own question first (canary_pause.instead), and for its refusal (done). ASKED: after a
+        fix - the question was answered."""
+        from . import canary_pause, unlock_offer
+        from .widgets import background
+        sai, name = unlock_offer.sai_of(self), self.name
+        host = getattr(self.forward, "host", None) or "local"
+        if sai is None or not name:
+            return self.reconnect()
+        if not asked and canary_pause.instead(self, sai, host, name, lambda: self.start_again(asked=True)):
+            return None
+        # (its browser ended by itself, and the button said what it does: the click is the answer - asked=True)
+        from .widgets import ask_first
+        if not asked and not ask_first(self, "browser-stop", tr("Browser"), tr(
+                "Stop the browser of {name}? Its open pages go, and with a fresh profile its cookies and history.",
+                name=printable(name)), tr("Stop its browser"), detail={"asked": True}):
+            return None
+        self.gone, self.start_failed = False, False
+        self.again.setEnabled(False)
+        self.say(tr("Starting its browser again… (a minute at most)"), LINK_WAIT)
+
+        def work():
+            try:
+                sai.browser_stop(host, name)
+            except ValueError as exc:  # (it may be gone already: the start says what matters)
+                applog.swallowed("browser", "start_again: its browser was not stopped", exc)
+            return sai.browser_start(host, name, self.kind, self.control)
+
+        def done(_result, error):
+            if error is not None:
+                self.timer.stop()
+                # (the reason stays: nothing looks for a display that was not started - audit r6 F5: "Waiting for
+                # the browser's display (it starts)…" took its place at once)
+                self.start_failed, self.failed_again = True, lambda: self.start_again(asked=True)
+                self.on_failed(tr("Its browser did not start: {why}", why=printable_text(str(error))[:1500]))
+                self.offer_start_again()
+                if canary_pause.said(str(error)) is not None:  # (the canary's own question, on the start's host)
+                    canary_pause.at_once(self, str(error), lambda: self.start_again(asked=True), host)
+                return
+            self.reconnect()
+        background(work, owner=self, work=True, timeout=900, done=done, what=f"browser restart {name}")
 
     def check_ended(self):
         """Every ENDED_CHECK_MS: its browser ended since the last look (its window went, its runtime starts it again):
@@ -1528,8 +1654,8 @@ def why_not(instance):
         return tr("This start has no browser of its own (start it with --browser).")
     if not browser.get("vnc"):
         if getattr(instance, "host", "local") != "local" and browser["control"] != "agent":
-            return tr("The sandbox-ai on {host} does not report its browser's display (an older version): update it "
-                      "(Hosts › Update sandbox-ai), then try again.", host=printable(str(instance.host)))
+            return tr("The sandbox-ai on {host} does not report its browser's display (an older version): update it, "
+                      "then try again.", host=printable(str(instance.host)))
         return tr("Only the agent drives this browser (--browser-control agent): it has no display for you.")
     if getattr(instance, "host", "local") != "local" and forward_problem(browser["vnc"]):
         return tr("The browser's display of {host} is at a path that is not forwarded: {path}",

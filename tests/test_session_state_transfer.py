@@ -20,6 +20,8 @@ import pytest
 
 from test_session_state import Host, crafted, export, isolated, m, make_session, members, put, st  # noqa: F401
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 def progress_lines(buffer):
     return [json.loads(line) for line in buffer.getvalue().splitlines() if line.startswith("{")]
@@ -564,3 +566,233 @@ def test_a_map_of_one_spelling_of_a_folder_holds_for_the_spelling_the_session_re
     plain.mkdir()
     assert st.spelled_maps([f"{plain}=/srv/p"], {"workspace": str(plain)}) == [f"{plain}=/srv/p"]
     assert st.spelled_maps(["nonsense"], data) == ["nonsense"]
+
+
+# --- the state path sends what the config-only path sends (class review round 2, R2A-1 and R2A-3) ----------------
+
+RECEIVED = "/home/other/.config/sandbox-ai/received-rules/ab12.json"
+
+
+class RulesHost(StreamHost):
+    """StreamHost that keeps a ruleset sent to it (`rules receive --json`, the ruleset on standard input) and lists
+    the secrets it keeps (`secrets list`)."""
+
+    def __init__(self, kept="NAME STORE\n", **kwargs):
+        super().__init__(**kwargs)
+        self.received, self.kept = [], kept
+
+    def run(self, host, args, timeout=120, input=None):
+        if args[:2] == ["rules", "receive"]:
+            self.calls.append(list(args))
+            self.received.append(json.loads(input))
+            return 0, json.dumps({"path": RECEIVED}), ""
+        if args[:2] == ["secrets", "list"]:
+            self.calls.append(list(args))
+            return 0, self.kept, ""
+        return super().run(host, args, timeout)
+
+
+RULES = {"version": 1, "http": [{"id": "x", "host": "pastebin.com", "methods": ["*"], "path": "/**",
+                                 "decision": "deny"}]}
+
+
+def start_options(archive):
+    return json.loads(archive["work/manifest.json"])["parts"]["start"]["options"]
+
+
+def test_a_copy_with_its_state_sends_its_rules_file_not_this_machines_path(tmp_path, st):
+    """Class review round 2 (R2A-1): a Board start runs with --no-config --rules FILE (the app's copy of the project's
+    ruleset). The config-only copy sent that ruleset along (R1-1); the copy with its state - the default - still wrote
+    this machine's path into the archive's start plan, which the host cannot read (or reads another file of that
+    path). The ruleset goes along now on this path too, once, and the archive names its path there."""
+    local = tmp_path / "app-rules" / "ab12.json"
+    local.parent.mkdir()
+    local.write_text(json.dumps(RULES))
+    make_session(tmp_path, options=("--rules", str(local), "--no-config"))
+    host, lines = RulesHost(), []
+    assert st.transfer(m, "work", "ct1", run=host.run, run_stream=host.run_stream, out=lines.append) == 0, lines
+    assert host.received == [RULES], "sent once, before the check"
+    for archive in host.archives:
+        options = start_options(archive)
+        assert str(local) not in options and options[options.index("--rules") + 1] == RECEIVED, options
+    assert [c for c in host.calls if c[:2] == ["session", "resume"]]
+    # A ruleset file that is gone here: said, nothing sent or checked there.
+    local.unlink()
+    host, lines = RulesHost(), []
+    assert st.transfer(m, "work", "ct1", run=host.run, run_stream=host.run_stream, out=lines.append) == 1
+    assert not [c for c in host.calls if c[:3] == ["session", "import", "-"]], host.calls
+    assert any(str(local) in line and "ruleset" in line for line in lines), lines
+
+
+def test_a_copy_with_its_state_takes_the_projects_own_ruleset_along(tmp_path, st, monkeypatch):
+    """Class review round 2 (R2A-1): a session whose trusted project file has its own "rules" was refused on the
+    state path ("holds only on this machine") although the config-only path sends it (`rules receive`). Both send
+    it now; an export (no host) still says that it does not go along."""
+    make_session(tmp_path)
+    monkeypatch.setattr(m.launcher(), "load_project_config",
+                        lambda a: ("/srv/w/.sandbox-ai.json", {"version": 1, "agent": "claude", "rules": RULES}))
+    host, lines = RulesHost(), []
+    assert st.transfer(m, "work", "ct1", run=host.run, run_stream=host.run_stream, out=lines.append) == 0, lines
+    assert not any("holds only on this machine" in line for line in lines), lines
+    assert host.received == [RULES]
+    options = start_options(host.archives[-1])
+    assert options[options.index("--rules") + 1] == RECEIVED, options
+    result, out = export(st, tmp_path)
+    assert any("holds only on this machine" in line for line in st.export_lines(result))
+
+
+def test_a_check_with_its_state_sends_the_ruleset_its_dry_run_needs_and_says_so(tmp_path, st):
+    """R2A-1: the check (--check) runs the launcher's dry run there, which reads --rules: the ruleset is sent for it
+    (kept there by its digest, nothing of the session), and the last line says so."""
+    local = tmp_path / "ab12.json"
+    local.write_text(json.dumps(RULES))
+    make_session(tmp_path, options=("--rules", str(local)))
+    host, lines = RulesHost(), []
+    assert st.transfer(m, "work", "ct1", check=True, run=host.run, run_stream=host.run_stream,
+                       out=lines.append) == 0, lines
+    assert host.received == [RULES] and start_options(host.archives[0])[-1] == RECEIVED
+    assert "nothing kept there but its ruleset" in lines[-1], lines
+
+
+def test_a_copy_with_its_state_to_a_host_that_lacks_a_secret_says_which_and_sends_nothing(tmp_path, st,
+                                                                                          monkeypatch):
+    """Class review round 2 (R2A-3): the config-only copy names the secrets the host keeps none of (R1-2); the copy
+    with its state - the default - went on to the import, whose dry run there refused with the launcher's "no secret"
+    and no hint. Now the same lines, before the check: status 1, nothing sent, nothing paused."""
+    make_session(tmp_path, options=("--secret-env", "GH_TOKEN=gh_token_x"))
+    paused = []
+    monkeypatch.setattr(m, "pause", lambda key: paused.append(key))
+    for move in (False, True):
+        host, lines = RulesHost(kept="NAME STORE\nother_secret file\n"), []
+        assert st.transfer(m, "work", "ct1", move=move, run=host.run, run_stream=host.run_stream,
+                           out=lines.append) == 1, lines
+        assert ["secrets", "list"] in host.calls and paused == []
+        assert not [c for c in host.calls if c[:3] == ["session", "import", "-"]], host.calls
+        said = "\n".join(lines)
+        assert "gh_token_x" in said and ("secrets send gh_token_x ct1" in said or "secrets set gh_token_x" in said)
+        assert "nothing was started on ct1" in said, said
+
+
+def test_the_ruleset_a_copy_sent_is_not_asked_about_at_the_import(tmp_path, st, monkeypatch):
+    """R2A-1, seen live on macOS: the copy's check said "received-rules/HASH.json: a folder or file it mounts ...
+    (--map ... to choose another)" - the ruleset the copy itself had just kept there by `rules receive`. A path in
+    this host's received-rules folder is its own ruleset, not one of the archive's folders: not asked about."""
+    received = tmp_path / "config" / "sandbox-ai" / "received-rules" / ("e" * 64 + ".json")
+    received.parent.mkdir(parents=True)
+    received.write_text(json.dumps(RULES))
+    other = tmp_path / "elsewhere.json"
+    asked = st.asked_options(m, ["--workspace", "/srv/w", "--rules", str(received), "--rules", str(other)], [],
+                             workspace="/srv/w")
+    assert not any(str(received) in line for line in asked), asked
+    assert any(str(other) in line for line in asked), "a file the archive names elsewhere is still asked about"
+    mounted = st.asked_options(m, ["--workspace", "/srv/w", f"--mount={received}:/x"], [], workspace="/srv/w")
+    assert any(str(received) in line for line in mounted), "only as --rules: a mount of it is asked about"
+
+
+# --- HOST:NAME: a session of another host, relayed by this machine (remote parity P29) -------------------------------------
+
+def _relay_rig(tmp_path, st, monkeypatch, import_status=0, export_status=0):
+    """Two "hosts" as local commands: far's `session export NAME -` is the real one (run in this test's state), the
+    target's `session import -` a stand-in that keeps what it read; hosts.run's calls are recorded."""
+    import subprocess
+    got, ran = tmp_path / "received.tar.gz", []
+    receiver = tmp_path / "receiver.py"
+    receiver.write_text("import sys, json\ndata = sys.stdin.buffer.read()\n"
+                        f"open({str(got)!r}, 'wb').write(data)\n"
+                        f"open({str(tmp_path / 'import-words')!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+                        + ("print(json.dumps({'imported': True, 'asked': [], 'warnings': ['a note of the host']}))\n"
+                           if import_status == 0 else "print('evil/x is a link', file=sys.stderr)\n")
+                        + f"sys.exit({import_status})\n")
+    hosts = m.hosts()
+    monkeypatch.setattr(hosts, "load", lambda path=None: {"far": {"ssh": "u@far"}, "near": {"ssh": "u@near"}})
+
+    def argv(host, words):
+        if words[:2] == ["session", "export"]:
+            assert host == "far"
+            if export_status:
+                return [sys.executable, "-c", f"import sys; print('no session', file=sys.stderr); sys.exit({export_status})"]
+            return [sys.executable, str(ROOT / "sandbox" / "main.py"), *words]
+        return [sys.executable, str(receiver), host, *words]
+
+    def run(host, words, timeout=120, **kw):
+        if list(words)[:2] in (["session", "plan"], ["session", "status"]):
+            # (asked first: which folders the source names, whether the target has a session of that name - these
+            # say nothing, as an older sandbox-ai; what a relay does with the answers:
+            # test_session_transfer_folders.py, test_session_transfer_name.py)
+            asked.append((host, list(words)))
+            return 0, "", ""
+        if list(words) == ["session", "export", "--help"]:
+            # (review 2, X11: asked of the source before every relay - this version's export: --hold, --json)
+            asked.append((host, list(words)))
+            return 0, "Usage:  sandbox-ai session export [OPTIONS] NAME OUT\n  --hold  --json\n", ""
+        ran.append((host, list(words)))
+        return 0, "", ""
+    asked = []
+    return argv, run, ran, got
+
+
+def test_a_session_of_another_host_is_relayed_to_this_machine_or_a_third_host(tmp_path, st, monkeypatch):
+    home, workspace = make_session(tmp_path)
+    put(home, ".claude/projects/-work/conv.jsonl", '{"type": "user"}\n')
+    argv, run, ran, got = _relay_rig(tmp_path, st, monkeypatch)
+    said = []
+    assert st.relay(m, "far", "work", "local", argv=argv, run=run, out=said.append) == 0
+    names = members(got)
+    assert any(name.endswith("home/.claude/projects/-work/conv.jsonl") for name in names), "far's real export arrived"
+    words = json.loads((tmp_path / "import-words").read_text())
+    assert words == ["local", "session", "import", "-", "--as", "work", "--json", "--yes"]
+    assert ran == [("local", ["session", "resume", "work"])], "started here; a copy leaves far as it was"
+    assert "work of far runs on this machine as work" in said[-1] and any("a note of the host" in line for line in said)
+    # a move to a third host under another name: started there, then stopped on the source
+    ran.clear()
+    assert st.relay(m, "far", "work", "near", "moved", ["/a=/b"], move=True, replace=True, with_workspace=True, argv=argv,
+                    run=run, out=said.append) == 0
+    words = json.loads((tmp_path / "import-words").read_text())
+    assert words == ["near", "session", "import", "-", "--as", "moved", "--json", "--yes", "--map=/a=/b", "--replace"]
+    # (a move asks the source first whether its export holds the session paused until it is stopped: --hold)
+    assert ran == [("near", ["session", "resume", "moved"]),
+                   ("far", ["session", "stop", "work"])]
+    assert "work stopped on far; its HOME stays until" in said[-1]
+    # --check: nothing started, nothing stopped
+    ran.clear()
+    assert st.relay(m, "far", "work", "near", check=True, argv=argv, run=run, out=said.append) == 0
+    assert ran == [] and "--check" in json.loads((tmp_path / "import-words").read_text()) and "checked, nothing kept" in said[-1]
+
+
+def test_a_relay_that_fails_at_either_end_says_where_and_starts_nothing(tmp_path, st, monkeypatch):
+    make_session(tmp_path)
+    said = []
+    argv, run, ran, got = _relay_rig(tmp_path, st, monkeypatch, import_status=1)
+    assert st.relay(m, "far", "work", "near", move=True, argv=argv, run=run, out=said.append) == 1
+    assert "cannot be imported on near" in said[0] and "evil/x is a link" in said[1]
+    assert ran == [], "no start (its help was asked of far: read only)"
+    said.clear()
+    argv, run, ran, got = _relay_rig(tmp_path, st, monkeypatch, export_status=1)
+    assert st.relay(m, "far", "work", "local", argv=argv, run=run, out=said.append) == 1
+    assert "could not be exported on far" in said[0] and "no session" in said[1] and ran == []
+    for source, target, why in (("far", "far", "where the session is"), ("nowhere", "near", "no host nowhere"),
+                                ("local", "near", "no host local"), ("far", "elsewhere", "no host elsewhere")):
+        with pytest.raises(ValueError, match=why):
+            st.relay(m, source, "work", target, argv=argv, run=run, out=said.append)
+    with pytest.raises(ValueError, match="confirm it with --yes"):
+        st.relay(m, "far", "work", "near", include_secrets=True, argv=argv, run=run, out=said.append)
+
+
+def test_the_command_line_takes_host_name_and_refuses_what_a_relay_cannot_do(tmp_path, st, monkeypatch):
+    seen = []
+    monkeypatch.setattr(st, "relay", lambda s, source, name, target, *a, **k: seen.append((source, name, target, a, k)) or 0)
+    assert m.cli(["copy", "far:work", "local", "--as", "mine", "--check"]) == 0
+    assert seen[0][:3] == ("far", "work", "local") and seen[0][3][0] == "mine" and seen[0][4]["check"] is True
+    with pytest.raises(ValueError, match="not with --config-only"):
+        m.cli(["move", "far:work", "near", "--config-only"])
+
+
+def test_export_to_standard_output_is_the_archive_and_nothing_else(tmp_path, st):
+    import subprocess
+    make_session(tmp_path)
+    done = subprocess.run([sys.executable, str(ROOT / "sandbox" / "main.py"), "session", "export", "work", "-", "--json"],
+                          capture_output=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    with tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:
+        assert any(name.endswith("manifest.json") for name in tar.getnames())
+    assert json.loads(done.stderr.decode().strip().splitlines()[-1])["files"] >= 1

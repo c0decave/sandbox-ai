@@ -37,6 +37,12 @@ class Hosts:
         Hosts.asked.append((host, argv))
         return 0, "ok\n", ""
 
+    run_reached = run  # (one named host is reached with the connection's fix offered: hosts.run_reached)
+
+    @staticmethod
+    def run_updated(host, argv, again=None, timeout=None, **kwargs):  # (too old there: its update offered - r9 s5a)
+        return Hosts.run(host, argv, timeout)
+
 
 @pytest.mark.parametrize("spelling", [["--host", "box"], ["--host=box"], ["-H", "box"], ["-Hbox"], ["--hos", "box"],
                                        ["--ho=box"]])
@@ -264,8 +270,12 @@ def test_a_remembered_old_version_of_a_host_is_said_to_be_one_that_can_be_read_a
         LOCAL = "local"
 
         @staticmethod
-        def older_than(name, since, path=None):
+        def older_than(name, since, path=None, verify=False):
             return "0.1.90"
+
+        @staticmethod
+        def update_offered(name, message, again=None, **kwargs):  # (nobody to ask here: the refusal stands - r8 C8-4)
+            return False
     monkeypatch.setattr(mc, "_hosts", Hosts)
     with pytest.raises(mc.TooOld, match=r"as sandbox-ai hosts list last found it.*hosts list --refresh"):
         mc.check_version("box")

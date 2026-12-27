@@ -71,6 +71,7 @@ EXAMPLES = {
     "--ip6": "fd00:89::10", "--vpn": "work", "--vpn-bypass-tcp": "10.0.0.5:22", "--ask-timeout": "120",
     "--allow-http": "api.example.org GET,HEAD /v1/*", "--privacy-rules": "~/privacy", "--no-inspect": "example.org",
     "--upstream-ca": "example.org=~/ca.pem", "--canaries": "credentials,workspace", "--allow-package": "pypi:requests@2.32.3",
+    "--package-registry": "nexus.example.org/repository/npm-all=npm",
     "--dns-lists": "ads", "--decide": "new-packages=ask", "--pentest-profile": "recon-passive",
     "--pentest-scope": "*.example.org", "--pentest-rate": "5", "--pentest-window": "2026-12-01T09:00:00+01:00,2026-12-15T18:00:00+01:00",
     "--allow-send": "token@example.org", "--budget": "5", "--identity": "work",

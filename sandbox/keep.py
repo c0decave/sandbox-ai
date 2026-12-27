@@ -319,7 +319,7 @@ def build(entry, record):
             "project": str(path) if path else None,
             "new_file": bool(path) and why is None and document is None,
             "can_save": why is None, "why": why, "mode": mode.get("name"), "setting": setting(),
-            "items": found, "notes": notes}
+            "items": found, "notes": notes, "asked": result is not None}
 
 
 def listing(name):
@@ -547,19 +547,117 @@ def read_released(key):
 
 
 def write_released(key, items, run=None):
-    """Keep ITEMS for the session KEY (none: the file goes). Never raises."""
+    """Keep ITEMS for the session KEY (none: the file goes). Never raises; False when it could not be written (a full
+    disk: no temporary file is left behind, r1 L1)."""
     path = released_path(key)
+    temporary = path.with_name(f".{RELEASED}.{os.getpid()}")
     try:
         if not items:
             path.unlink(missing_ok=True)
-            return
-        temporary = path.with_name(f".{RELEASED}.{os.getpid()}")
+            return True
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as stream:
             json.dump({"run": run, "items": items[-RELEASED_LIMIT:]}, stream, indent=1)
         os.replace(temporary, path)
+        return True
     except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        return False
+
+
+def session_of(record):
+    """The key of the session the run RECORD (its run.json) belongs to - "start", a kept start's directory with its
+    session.json -, or None (a run without one)."""
+    key = record.get("start") if isinstance(record, dict) else None
+    if not isinstance(key, str) or not key:
+        return None
+    try:
+        directory = module("starts").module("sessions").session_dir(key)
+    except (ValueError, OSError, AttributeError, KeyError, TypeError):
+        return None
+    return key if (directory / "session.json").is_file() else None
+
+
+@contextlib.contextmanager
+def released_lock(key):
+    """The lock of the session KEY's RELEASED: every read-modify-write of it (an answer, a stop, a resume)."""
+    with module("filelock").locked(released_path(key).with_name(f".{RELEASED}")):
+        yield
+
+
+def covered_by(item, kept):
+    """The ids of the KEPT items (address:A:PORT) inside the network ITEM (network:CIDR) taken back: `net revoke
+    --allow A`, as the app revokes an address without a name, takes back what a question kept as A:443 too."""
+    if item.get("kind") != "network":
+        return []
+    try:
+        network = ipaddress.ip_network(str(item.get("value")), strict=False)
+    except ValueError:
+        return []
+    found = []
+    for ident, kept_item in kept.items():
+        if kept_item.get("kind") != "address":
+            continue
+        with contextlib.suppress(ValueError):
+            if ipaddress.ip_address(str(kept_item["value"]).rpartition(":")[0].strip("[]")) in network:
+                found.append(ident)
+    return found
+
+
+def note_released(record, items, drop=False, source=None):
+    """At the moment the human gives it - an approval answered for the run, net allow - (DROP: takes it back -
+    approvals deny or ask-again, net revoke): ITEMS (as a listing has them) kept with the session of the run RECORD
+    at once, in its own directory on disk, not first at its stop. A run that ends any other way (the machine
+    restarts: its run directory is in a tmpfs; its launcher or supervisor is killed; an orphaned stop) keeps them for
+    its next resume all the same (review 2026-12-21 R2-1). SOURCE (with DROP): only items kept from that source go
+    (an ask-again takes back what its question's answer kept, never what net allow gave: r1 M2). Nothing for a run
+    without a session. Never raises; the items kept now ([] for a run without a session), None when they could not be
+    kept (a full disk, the lock not had in time: the caller says so, r1 L1/L3)."""
+    key = session_of(record)
+    if not key:
+        return []
+    try:
+        with released_lock(key):
+            kept = {item["id"]: item for item in read_released(key)}
+            for item in items or []:
+                if drop:
+                    ident = f"{item.get('kind')}:{item.get('value')}"
+                    if source is None or (kept.get(ident) or {}).get("source") == source:
+                        kept.pop(ident, None)
+                    for ident in covered_by(item, kept):  # (a network taken back: its addresses too, r1 M1)
+                        kept.pop(ident, None)
+                    continue
+                made = released_item(item)
+                if made:
+                    kept.pop(made["id"], None)  # (the newest last: RELEASED_LIMIT keeps the newest)
+                    kept[made["id"]] = made
+            now = list(kept.values())
+            return now if write_released(key, now, record.get("run")) else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def remember_left(directory, out=None):
+    """A run that ends without its stop reading it - orphaned (its launcher killed) and stopped, its supervisor lost,
+    found ended (its pod gone too): before its run DIRECTORY goes, what its answered questions released for the run
+    (approvals/*.done, read as a paused run's are: nothing changed them since) and what net allow gave it are kept
+    with its session for its next resume (remember_for_resume), as at a stop. No supervisor is asked. Never raises;
+    the items kept."""
+    try:
+        record = {**json.loads((Path(directory) / "run.json").read_text()), "directory": str(directory)}
+        key = session_of(record)
+        if not key:
+            return []
+        sessions = module("starts").module("sessions")
+        data = sessions.load(key)
+        entry = {"id": key, "name": sessions.display(key, data), "directory": str(sessions.session_dir(key))}
+        items, _ = module("net").run_items(record, None, paused=True)
+        listing = {"items": [{**item, "offered": item["never"] is None and bool(item["option"]), "ticked": True}
+                             for item in items]}
+        return remember_for_resume(entry, record, listing, out)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return []
 
 
 def saved_already(item, options, session):
@@ -582,7 +680,32 @@ def carried_over(entry, record, data):
         made = released_item(item) if item.get("offered") and item.get("ticked") else None
         if made:
             kept[made["id"]] = made
-    return [item for item in kept.values() if not saved_already(item, options, session)]
+    always, _ = project_decisions(record.get("workspace"))
+    return [item for item in kept.values() if not saved_already(item, options, session)
+            and not decided_for_project(item, always)]
+
+
+def not_applied(record):
+    """The ids of what answers of the run RECORD allowed for the run and its sandbox then refused to apply (its .done,
+    written after the answer's wait: "could not be applied"): never kept for the next start (r5 L2)."""
+    found = set()
+    try:
+        approvals = module("net").approvals_module()
+        paths = sorted((Path(record["directory"]) / "approvals").glob("*.done"))[:4096]
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        return found
+    for path in paths:
+        try:
+            result = json.loads(path.read_text()[:1 << 16])
+            if not isinstance(result, dict) or result.get("decision") != "deny" or \
+                    not str(result.get("reason") or "").startswith("could not be applied"):
+                continue
+            question = json.loads(path.with_suffix(".json").read_text()[:1 << 16])
+            for item in approvals.released_items(question, {"scope": "run"}) if isinstance(question, dict) else []:
+                found.add(f"{item['kind']}:{item['value']}")
+        except (OSError, ValueError, RecursionError, KeyError, TypeError):
+            continue
+    return found
 
 
 def remember_for_resume(entry, record, data, out=None):
@@ -593,8 +716,11 @@ def remember_for_resume(entry, record, data, out=None):
     if not key:
         return []
     try:
-        items = carried_over(entry, record, data)
-        write_released(key, items, record.get("run"))
+        with released_lock(key):
+            refused = not_applied(record)
+            items = [item for item in carried_over(entry, record, data)
+                     if not (item["id"] in refused and item["source"] == "approval")]
+            write_released(key, items, record.get("run"))
         if items and out is not None:
             out(f"{printable(entry['name'])}: {len(items)} item{'s' if len(items) != 1 else ''} released for this run "
                 "kept with the session: its next resume asks whether to release them again")
@@ -603,12 +729,16 @@ def remember_for_resume(entry, record, data, out=None):
         return []
 
 
-def remember_running(name, out=None):
-    """remember_for_resume for the running start NAME (a restart: the stop does not ask keep's question). Never
-    raises."""
+def remember_running(name, out=None, asked=None):
+    """remember_for_resume for the running start NAME (a restart: the stop does not ask keep's question). ASKED (a
+    list): True appended when its supervisor was read (what it holds now is the truth: nothing taken back since is
+    read back from the run folder). Never raises."""
     try:
         entry, record = target(name)
-        return remember_for_resume(entry, record, build(entry, record), out)
+        data = build(entry, record)
+        if asked is not None and data.get("asked"):
+            asked.append(True)
+        return remember_for_resume(entry, record, data, out)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
 
@@ -619,9 +749,36 @@ def remember_at_end(directory):
     resume asks), no terminal needed. Never raises."""
     try:
         run = json.loads((Path(directory) / "run.json").read_text()).get("run")
-        return remember_running(run) if isinstance(run, str) else []
+        asked = []
+        kept = remember_running(run, asked=asked) if isinstance(run, str) else []
+        if asked:  # its supervisor said what holds now: a target taken back since is not read back (review r1 H1)
+            return kept
+        # (its supervisor may be gone by now - an abnormal end -: its answered questions are read from the folder)
+        return remember_left(directory) or kept
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return []
+
+
+def project_decisions(workspace):
+    """(always, blocked): what the project WORKSPACE allows and blocks always (approved.json), each {"hosts", "tcp"};
+    empty ones when it cannot be read."""
+    empty = {"hosts": [], "tcp": []}
+    if not workspace:
+        return empty, empty
+    try:
+        approvals = module("net").approvals_module()
+        return approvals.approved_for(workspace), approvals.blocked_for(workspace)
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return empty, empty
+
+
+def decided_for_project(item, decided):
+    """The kept ITEM is a name or TCP target DECIDED ({"hosts", "tcp"}) holds."""
+    if item.get("kind") == "host":
+        return str(item.get("value")).lower() in {h.lower() for h in decided.get("hosts") or []}
+    if item.get("kind") == "address":
+        return str(item.get("value")).lower() in {t.lower() for t in decided.get("tcp") or []}
+    return False
 
 
 def offered_again(key, data, mode=None, agent=None, items=None):
@@ -645,17 +802,27 @@ def offered_again(key, data, mode=None, agent=None, items=None):
         except (OSError, ValueError, RecursionError, AttributeError):
             options = []
     try:
-        forbidden = set(l.load_policy().get("forbid") or [])
+        policy = l.load_policy()
     except (OSError, ValueError, AttributeError):
-        forbidden = set()
+        policy = {}
+    forbidden = set(policy.get("forbid") or [])
     strict = mode if mode in getattr(l.MODES, "STRICT", ()) else None
+    always, blocked = project_decisions(workspace)
+    # Approvals that hold at most once now (the policy, the mode of this start): one kept for the run is not passed
+    # as a start option past that (r1 M5).
+    once = "the administrator's policy approves at most once" if policy.get("max_approval_scope") == "once" else \
+        f"the security mode {mode} approves at most once" if (
+            (getattr(l.MODES, "MODES", {}) or {}).get(mode) or {}).get("approval_scope") == "once" else None
     found, gone = [], []
     for item in read_released(key) if items is None else items:
-        if saved_already(item, options, session):
-            gone.append(item)
+        if saved_already(item, options, session) or decided_for_project(item, always):
+            gone.append(item)  # (allowed always: the project's later starts get it anyway, r1 M3)
             continue
         why = None
-        if item["option"][0] in forbidden:
+        if decided_for_project(item, blocked):
+            # Deny always wins over an older release for the run (r1 H2): never offered, nor its --allow-host passed.
+            why = "blocked always for this project (sandbox-ai approvals forget, the app's Remembered: Forget)"
+        elif item["option"][0] in forbidden:
             why = f"{item['option'][0]} is forbidden by the administrator's policy"
         elif strict:
             try:
@@ -664,9 +831,12 @@ def offered_again(key, data, mode=None, agent=None, items=None):
                 refused = True
             if refused:
                 why = f"the security mode {strict} refuses it at a start"
+        if why is None and once and item.get("source") == "approval":
+            why = once
         found.append({**item, "offered": why is None, "why": why})
     if gone and items is None:
-        write_released(key, [item for item in read_released(key) if item not in gone])
+        with released_lock(key):  # (r1 L2: an answer kept meanwhile is never overwritten)
+            write_released(key, [item for item in read_released(key) if item not in gone])
     return found
 
 
@@ -721,8 +891,12 @@ def again_at_resume(key, data, shown, choice=None, mode=None, out=print, read=No
         else:
             out(f"{shown}: nothing released again (answer y, n or choose); they are kept for the next resume")
             return []
+    # What this resume could not offer (blocked, the policy, a strict mode) is never forgotten by the answer to what it
+    # offered: a later resume may offer it (r1 L4). Under the lock: an answer kept meanwhile stays (r1 L2).
+    unoffered = {item["id"] for item in every if not item["offered"]}
     if chosen is False or chosen == []:
-        write_released(key, [])
+        with released_lock(key):
+            write_released(key, [item for item in read_released(key) if item["id"] in unoffered])
         out(f"{shown}: nothing released again; the last run's releases are forgotten")
         return []
     if chosen in (True, "yes"):
@@ -733,7 +907,13 @@ def again_at_resume(key, data, shown, choice=None, mode=None, out=print, read=No
         unknown = sorted(wanted - {item["id"] for item in items})
         if unknown:
             raise ValueError(f"--again-only: not among what its last run released: {', '.join(printable(i) for i in unknown)}")
-        write_released(key, [item for item in read_released(key) if item["id"] in wanted])
+        with released_lock(key):
+            write_released(key, [item for item in read_released(key) if item["id"] in wanted | unoffered])
+    # The agent's names (from an approval): the start resolves them public only and never follows them as yours
+    # (launcher.again_approved, r4 M2) - handed over with the session's data, never saved.
+    approved = [item["value"] for item in picked if item["kind"] == "host" and item["source"] == "approval"]
+    if approved:
+        data["again_approved"] = approved
     said = ", ".join(again_text(item) for item in picked)
     out(f"{shown}: released again for this run: {said}")
     with contextlib.suppress(AttributeError, OSError, ValueError):
@@ -789,7 +969,7 @@ def at_team_stop(team, decision=None, out=print, read=None, tty=None):
 def decide(found, decision, out, read, tty, command):
     """The question (or the setting) for the lists FOUND [(listing, record)]: what is saved, as at_stop says; the
     results of save."""
-    chosen = setting() if decision is None else "save"
+    chosen = setting() if decision is None else "ask" if decision == "ask" else "save"
     lists = [(data, record) for data, record in found if offered(data)]
     if not lists or (chosen == "save" and not any(i["ticked"] for data, _ in lists for i in offered(data))):
         return []
@@ -939,9 +1119,13 @@ def main(argv, out=print):
                     show(data, out)
             return 0
         if not args.yes:
-            data = listing(args.name)
+            entry, record = target(args.name)
+            data = build(entry, record)
             if args.json:
                 out(json.dumps(data, indent=2))
+            elif offered(data) and data["can_save"] and terminal():
+                # (asked right here, as at its stop: the ticked ones, none, or each one - dead-end round 9, slice 2)
+                decide([(data, record)], "ask", out, None, True, f"sandbox-ai keep {printable(data['start'])}")
             else:
                 show(data, out)
                 if offered(data) and data["can_save"]:

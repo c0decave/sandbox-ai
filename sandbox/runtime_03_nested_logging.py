@@ -475,6 +475,8 @@ def inner_bootstrap():
                             privacy_allowed=cfg.get("ask_privacy_allowed") or (),
                             push_allowed=cfg.get("ask_push_allowed") or ()) \
         if cfg.get("ask") and CONTROL_DIR.is_dir() else None
+    if broker is not None and isinstance(proxy_config.get("claude_connectors"), dict):
+        broker.connectors = ClaudeConnectors(proxy_config["claude_connectors"])  # (G-05: not asked about while off)
     # The names that follow their addresses (NameFollow; this host's lookups only where the launcher watches: a run
     # that asks), before the DNS stub answers its first lookup.
     follow = NameFollow.from_config(cfg, network, mode=mode, lookup=HostLookups(CONTROL_DIR / "approvals")
@@ -500,6 +502,10 @@ def inner_bootstrap():
     # Without the proxy a revoke ends the open TCP flows to what it took back itself (runtime.end_tcp_flows).
     network.end_flows = None if network.proxied else end_tcp_flows
     machine = cfg.get("machine") if isinstance(cfg.get("machine"), dict) else None
+    own = cfg.get("this_host") if isinstance(cfg.get("this_host"), dict) else {}
+    if broker is not None and own:  # the host computer itself: said so in its questions (r4 M4)
+        broker.this_host(own.get("addresses") if isinstance(own.get("addresses"), list) else (),
+                         own.get("web_ports") if isinstance(own.get("web_ports"), list) else ())
     host_relays = []
     if machine:  # macOS (see VM_CONTROL_DIR): the control socket in the VM's own /run, the Mac's ports by its address
         VM_CONTROL_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -567,6 +573,7 @@ def inner_bootstrap():
                 if refused:
                     raise ValueError(refused)
             network.tls_check = no_inspect_checked
+            network.tls_notes = rules.no_inspect_notes  # (a registry among them: said as the start says it)
             run_mode = RunMode(mode, network, broker, rules, policy, cfg.get("ask_max_scope", "always"), CONTROL_DIR,
                                started=(cfg.get("mode_base") or {}).get("mode")
                                if isinstance(cfg.get("mode_base"), dict) else None,
@@ -575,7 +582,10 @@ def inner_bootstrap():
             decisions = RunDecisions(proxy_config.get("decide"), PROXY_RUN, broker, cfg.get("ask_max_scope", "always"),
                                      forbid=policy.get("forbid_decide", []),
                                      profile=proxy_config.get("profile"),
-                                     targets=proxy_config.get("pentest_targets")) if cfg.get("proxy") else None
+                                     targets=proxy_config.get("pentest_targets"),
+                                     models=[*(proxy_config.get("providers") or []),
+                                             *(entry.get("host") for entry in proxy_config.get("llm") or []
+                                               if isinstance(entry, dict))]) if cfg.get("proxy") else None
             if run_mode is not None:
                 run_mode.decisions = decisions  # (a stricter mode takes back the run's own allows: forget_allows)
             if canaries is not None and decisions is not None:  # (a lookup with a token under canaries=report goes on)

@@ -180,7 +180,10 @@ def test_a_browser_that_ended_is_said_and_one_not_started_again_is_said_instead_
         panel.retries = 0
         panel.lost("The browser's display was closed (the run ended?)")
         assert panel.status.text() == ("Its browser does not run: it ended (signal SIGSEGV) 21 times within 10 minutes;"
-                                       " not started again\\x1b. Stop it and start it again (right click).")
+                                       " not started again\\x1b.")
+        # (round 3, A5: "Start it again" beside the line does it - before: "… Stop it and start it again (right
+        # click).")
+        assert panel.gone
         assert panel.link_state == V.LINK_LOST and not panel.timer.isActive()
         panel.connect_now()  # (Reconnect: said again, nothing opened)
         assert opened == [] and panel.status.text().startswith("Its browser does not run:")

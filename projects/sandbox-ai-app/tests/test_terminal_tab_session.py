@@ -160,7 +160,8 @@ def test_the_restart_of_a_tab_asks_what_the_run_released_for_the_run_and_hands_o
         (sorted(found), restart)) or answers.pop(0))
     view = open_tab(page, sai.command("attach", "web"), "web")
     assert page.restart(view)
-    assert wait(lambda: ("local", ("resume", "--again", "--restart", "web")) in sai.asked, 10)
+    # (all ticked: the ids shown, never a bare --again - r5 M1)
+    assert wait(lambda: ("local", ("resume", "--again-only=host:cdn.example.net", "--restart", "web")) in sai.asked, 10)
     assert questions == [([("local", "web")], True)]
     # Cancel: not restarted
     sai.asked.clear()

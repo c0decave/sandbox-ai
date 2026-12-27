@@ -13,6 +13,9 @@ SAMPLED_ROWS = 300  # rows a ModelTable's column widths are measured on
 # Tests set this to True or False: confirm() then answers at once, and messages are collected in SHOWN.
 AUTO_ANSWER = None
 SHOWN = []
+# Tests set this to True beside AUTO_ANSWER: a warning is collected in SHOWN and then goes on as without AUTO_ANSWER -
+# the fix that takes its place (the unlock, a host's SSH fix) or its box with the fix's button (tests give _box).
+AUTO_FIX = None
 # (when, title, text) of the last warning a page showed (inform with warning, warn): a start promised to go on that did
 # not says it in the tab that promised it (prerequisites.promise_tick). QUESTIONS_OPEN: questions waiting for an answer
 # (exec_nonblocking's loops): what a start waits for meanwhile is not taken as stopped.
@@ -90,7 +93,378 @@ def local_time(text, seconds=False):
     return l10n.date_time(moment, seconds=seconds)
 
 
-class LoggedLabel(QLabel):
+def own_refresh(widget):
+    """WIDGET's own read again (`refresh` of the app's code: a method of its class or one set on it), or None - never
+    a Qt class's method of that name (QSplitter.refresh, a C++ method that reads nothing: audit r8 A8-7, 40 status
+    lines on 10 pages read "again" with it, silently)."""
+    found = getattr(widget, "refresh", None)
+    if not callable(found):
+        return None
+    if "refresh" in getattr(widget, "__dict__", {}):
+        return found
+    for klass in type(widget).__mro__:
+        if "refresh" in vars(klass):
+            return None if klass.__module__.startswith(("PySide6", "shiboken")) else found
+    return found
+
+
+def page_read(widget):
+    """The read again (refresh) of the page WIDGET is on, or None: what a status line's fix runs when it is done."""
+    seen = widget.parentWidget() if widget is not None else None
+    while seen is not None:
+        found = own_refresh(seen)
+        if found is not None:
+            return found
+        if seen.isWindow():  # (a dialog's line is the dialog's: never the read of the page behind it - audit r6 F3)
+            return None
+        seen = seen.parentWidget()
+    return None
+
+
+def layout_holding(layout, widget, depth=0):
+    """(layout, index) of the layout that holds WIDGET itself - LAYOUT or one nested in it, however deep - or None."""
+    if layout is None or depth > 12:
+        return None
+    index = layout.indexOf(widget)
+    if index >= 0:
+        return layout, index
+    for at in range(layout.count()):
+        inner = layout.itemAt(at).layout()
+        found = layout_holding(inner, widget, depth + 1) if inner is not None else None
+        if found is not None:
+            return found
+    return None
+
+
+class CornerWatch(QObject):
+    """A fix button in a label's own corner was shown or hidden: the label's words take the room that is left."""
+
+    def eventFilter(self, watched, event):  # noqa: N802 - Qt's name
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            label = self.parent()
+            if label is not None and _alive(label):
+                label.place_corner()
+        return False
+
+
+class NoticeLabel(QLabel):
+    """A label of the app's own (plain_label) that offers the fix of what it says, right beside it (the user
+    2026-12-25: "Wir wollen immer direkt aus der App eine Lösung haben!"): while its text says a host's sandbox-ai is
+    too old (backend.too_old_said: HostTooOld, a text of too_old_texts, or the update's command named), "Update
+    sandbox-ai on HOST" (update_offer.UpdateButton); while it is a host's SSH failure with a fix from here - a changed
+    host key, a refused or locked key, no sandbox-ai there (ssh_offer.said_in) - that fix's button
+    (ssh_offer.FixButton: the question in place). The button is put after the label in its layout; where it has none
+    it can take, a click on the label does it. UPDATE_THEN: what runs after the fix (None: the page's read again -
+    page_read -, else it is said as done)."""
+    update_then = None
+
+    def setText(self, text):  # noqa: N802
+        self.note_host(str(text))
+        text = self.without_canary(self.without_block(str(text)))
+        super().setText(text)
+        self.__dict__["text_then"] = None  # (fix_runs: what the fix of the text before ran after it)
+        hook = self.__dict__.get("on_text")  # (a page that follows what its line says: files_denied)
+        if hook is not None:
+            hook(text)
+        own = self.__dict__.get("own_fix")
+        self.__dict__["own_entry"] = None
+        if own is not None:  # (another text: what the fix was for is not said any more)
+            own.hide()
+        self.follow_too_old(text)
+        self.offer_block()
+        self.offer_own_words(text)
+        self.follow_cursor()
+
+    own_words_fix = True  # (False: the page has its own Unlock… for what this label says)
+
+    def note_host(self, text):
+        """The host the command whose words TEXT holds ran on, kept while the label says them (ran.py: known while
+        its result is handled - ran_on - or as what was said lately - ran_lately): its fix runs there, also on a
+        page that has no host of its own (unlock_offer.host_of)."""
+        from . import ran
+        kept = getattr(self, "noted_for", None)
+        if kept is not None and kept == text:
+            return  # (the same words set again by a poll: whose they are is known since they were first said)
+        self.noted_for = text
+        self.ran_on, self.ran_lately = (ran.handled(text), ran.lately(text)) if text.strip() else (None, None)
+        # (the call whose failure these words say, to run once more after their fix where no page reads again: S7)
+        from . import again
+        self.said_again = again.failed_call() if text.strip() else None
+
+    def offer_own_words(self, text):
+        """What the label's own words name and neither an update nor an SSH fix nor a block of commands reaches
+        (audit r4 P15: 13 status lines said the secrets are locked, none had Unlock…): Unlock… for a locked store
+        (the store the words name, else the page's host), Free space… for a disk that is full - then the page's
+        read again (fix_then). Shown once the label is laid out (showEvent)."""
+        self.own_words = None
+        if text and getattr(self, "said_canary", None) is not None:
+            self.offer_canary()
+            return
+        if not text or not self.own_words_fix or getattr(self, "too_old", None) or \
+                getattr(self, "ssh_problem", None) or getattr(self, "said_block", None) is not None:
+            return
+        from . import unlock_offer
+        if unlock_offer.locked(text):
+            # (a page with its own Unlock… beside its notice - the Board, LLM, a credential tab - shows that one)
+            self.own_words = None if unlock_offer.page_unlocks(self) else "locked"
+        elif no_room(text):
+            self.own_words = "room"
+        if self.own_words is None or unlock_offer.sai_of(self) is None:
+            self.own_words = None
+            return
+        host = unlock_offer.host_of(self)
+        go = lambda: self.fix_then()  # noqa: E731 - read when it runs
+        if self.own_words == "locked":
+            store = unlock_offer.store_host(text, host)
+            self.offer(tr("Unlock…"), lambda: unlock_offer.offer(self, unlock_offer.sai_of(self), store, go))
+        else:
+            self.offer(tr("Free space…") if host == "local" else tr("Free space on {host}…", host=host),
+                       lambda: free_space(self, host, go))
+
+    def without_canary(self, text):
+        """TEXT as it is shown when it holds sandbox-ai's refusal for a start a canary paused: whose pause it is,
+        without the command to type - the canary's own question is the button beside it (offer_own_words; audit r6
+        F16: a line showed "sandbox-ai canaries resume NAME" with nothing to press)."""
+        self.said_canary = None
+        if "canar" not in text:
+            return text
+        from . import canary_pause
+        self.said_canary = canary_pause.said(text)
+        self.said_canary_text = text if self.said_canary is not None else None
+        return canary_pause.shown(text) if self.said_canary is not None else text
+
+    def offer_canary(self):
+        """Resume… beside a line that says a canary paused a start: the canary's question (No first), on yes
+        `canaries resume` on the host that said it, then what the line's fix runs."""
+        from . import canary_pause, unlock_offer
+        sai, text = unlock_offer.sai_of(self), str(self.__dict__.get("said_canary_text") or "")
+        if sai is None:
+            return
+        # (a start that does not run - "was paused": nothing is resumed by the answer, the mark is taken off; and a
+        # refusal relayed from a host names whose answer it is)
+        ask = canary_pause.question(self, text, lambda: self.fix_then(), unlock_offer.host_of(self), sai)
+        if ask is not None:
+            self.offer(tr("Answer the canary…") if canary_pause.WAS.search(text) or canary_pause.host_said(text)
+                       else tr("Resume…"), ask)
+
+    def without_block(self, text):
+        """TEXT as it is shown: the launcher's "What fixes it (copy these lines)" never as it is - its commands are
+        the button beside this label (offer_block; said_fix.py), then what was refused again (again.current: the
+        action that led to it; none: the page's read)."""
+        self.said_block = None
+        if "(copy these lines)" not in text:
+            return text
+        from . import again, said_fix
+        fix = said_fix.found(text)
+        if fix is not None:
+            self.said_block = (fix, text, again.current(self))
+        return said_fix.shown(text)
+
+    def block_entry(self):
+        """(words, what does it) of the button for the block this label's text carried, or None."""
+        block = getattr(self, "said_block", None)
+        if block is None:
+            return None
+        from . import said_fix, unlock_offer
+        fix, said, then = block
+        sai = unlock_offer.sai_of(self)
+        if sai is None:
+            return None
+        return said_fix.label(said_fix.host_for(fix, self)), lambda: said_fix.run(
+            self, sai, said_fix.host_for(fix, self), fix, then or self.fix_then, ask=True, said=said)
+
+    def offer_block(self):
+        entry = self.block_entry()
+        if entry is not None:
+            self.offer(*entry)
+
+    def offer(self, words, run):
+        """A button WORDS beside this label that runs RUN - the fix of what the label says now, where the label's
+        own words do not carry it (notice_about: a locked store, a full disk); gone with the label's next text."""
+        self.__dict__["own_entry"] = (str(words), run)  # (also what a click on the words does: fix_entry)
+        self.follow_cursor()
+        own = self.beside("own_fix", lambda: QPushButton(parent=self.parentWidget()))
+        if own is None:
+            return None
+        own.setObjectName("own_fix_button")
+        own.setText(str(words))
+        with contextlib.suppress(RuntimeError, TypeError):
+            if own.property("wired"):
+                own.clicked.disconnect()
+            own.setProperty("wired", True)
+        own.clicked.connect(lambda _=False: run())
+        own.show()
+        return own
+
+    def fix_then(self):
+        """What runs after the fix of what the label says: what its page gave (update_then), the page's read again
+        (page_read), else the very call whose failure the label says, once more (note_host: a dialog has no refresh
+        of its own - audit r5 S7: Update everything… kept "the secrets are locked" after the unlock)."""
+        then = self.again_target()
+        if then is not None:
+            then()
+
+    def fix_runs(self, then):
+        """THEN() is what the fix of the text this label says NOW runs (a status line many actions write to: the
+        action that just failed, once more) - until its next text."""
+        self.__dict__["text_then"] = then
+        return self
+
+    def again_target(self):
+        """What fix_then runs, or None (nothing reads again: a dead end - the tests' scan allows none): what the
+        page gave (update_then); else the very call whose failure the label says, with its own handler (audit r6 F3:
+        the page's read did not ask the usage limits, a host's defaults or a tab's store again), and the read of the
+        page the label is on (a handler may not take an answer that comes this late: the page's read shows it)."""
+        if self.__dict__.get("text_then") is not None:
+            return self.__dict__["text_then"]
+        if self.update_then is not None:
+            return self.update_then
+        call, read = self.__dict__.get("said_again"), page_read(self)
+        if call is None or read is None:
+            return call or read
+        return lambda: (call(), read())
+
+    def beside(self, name, make):
+        """The button NAME with this label (made by MAKE when it is first needed), wherever the label stands (audit
+        r5 S2: a line inside a row, a form or a grid had none): after it in the box layout that holds it - the
+        parent's own or one nested in it, however deep - else, in a form row, a grid cell or no layout at all, in the
+        label's own corner (its words keep the room beside it: place_corner). None only while the label is not
+        placed yet (no parent, or not laid out: looked at again when it is shown)."""
+        offer = self.__dict__.get(name)
+        if offer is None:
+            parent = self.parentWidget()
+            if parent is None:
+                return None
+            held = layout_holding(parent.layout(), self)
+            others = sum(1 for other in ("update_offer", "ssh_fix", "own_fix")
+                         if other != name and self.__dict__.get(other) is not None)
+            if held is not None and hasattr(held[0], "insertWidget") and not self.__dict__.get("cornered"):
+                offer = self.__dict__[name] = make()
+                held[0].insertWidget(held[1] + 1 + others, offer)
+            elif self.isVisible() or self.__dict__.get("shown_once"):
+                offer = self.__dict__[name] = make()
+                offer.setParent(self)
+                offer.setCursor(Qt.CursorShape.ArrowCursor)
+                watch = self.__dict__.get("corner_watch")
+                if watch is None:
+                    watch = self.__dict__["corner_watch"] = CornerWatch(self)
+                offer.installEventFilter(watch)
+                self.__dict__.setdefault("cornered", []).append(offer)
+        return offer
+
+    def place_corner(self):
+        """The fix buttons that stand in the label's own corner (beside): at its right edge, the words beside them
+        and the label at least as high as they are."""
+        inside = [button for button in self.__dict__.get("cornered") or () if _alive(button)]
+        shown = [button for button in inside if not button.isHidden()]
+        right = self.width()
+        for button in reversed(shown):
+            size = button.sizeHint()
+            right -= size.width()
+            button.setGeometry(max(0, right), 0, min(size.width(), self.width()), size.height())
+            right -= 6
+        room = self.width() - right if shown else 0
+        if self.contentsMargins().right() != room:
+            self.setContentsMargins(0, 0, room, 0)
+        high = max((button.sizeHint().height() for button in shown), default=0)
+        if inside and self.__dict__.get("corner_high", 0) != high:
+            self.__dict__["corner_high"] = high
+            self.setMinimumHeight(max(high, self.__dict__.get("fit_high", 0)))
+            self.updateGeometry()
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        if self.__dict__.get("cornered"):
+            self.place_corner()
+
+    too_old_fix = True  # (False: the label's dialog has its own "Update sandbox-ai on HOST" for what it says)
+
+    def follow_too_old(self, text):
+        found = ssh = None
+        if text:
+            from . import backend
+            found = backend.too_old_said(text) if self.too_old_fix else None
+            if found is None:
+                from . import ssh_offer
+                ssh = ssh_offer.said_in(self, text)
+        if found is None and ssh is None and getattr(self, "too_old", None) is None \
+                and getattr(self, "ssh_problem", None) is None:
+            return
+        from . import ssh_offer, update_offer
+        self.too_old, self.ssh_problem = found, ssh  # (too_old's host None: the page's, read when it is used)
+        then = lambda: self.fix_then()  # noqa: E731 - read when it runs: update_then may be set later
+        offer = self.beside("update_offer", lambda: update_offer.UpdateButton(self, then, parent=self.parentWidget())) \
+            if found else self.__dict__.get("update_offer")
+        if offer is not None:
+            # (a label's words are the app's own: this machine when they name it - unless a command of another host
+            # said them: "… (sandbox-ai update)" of host h1 is h1's update, ran.py)
+            offer.show_found(found, text if self.__dict__.get("ran_on") else None)
+        fix = self.beside("ssh_fix", lambda: ssh_offer.FixButton(self, then, parent=self.parentWidget())) \
+            if ssh else self.__dict__.get("ssh_fix")
+        if fix is not None:
+            fix.show_for(*(ssh or (None, None)))
+        self.follow_cursor()
+
+    def follow_cursor(self):
+        """A hand over words whose click does their fix (words_fix)."""
+        if not (self.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse):
+            self.setCursor(Qt.CursorShape.PointingHandCursor if self.words_fix() else Qt.CursorShape.ArrowCursor)
+
+    def showEvent(self, event):  # noqa: N802 - laid out by now: the button a text set before could not get
+        super().showEvent(event)
+        self.__dict__["shown_once"] = True
+        if getattr(self, "too_old", None) and self.__dict__.get("update_offer") is None or \
+                getattr(self, "ssh_problem", None) and self.__dict__.get("ssh_fix") is None:
+            self.follow_too_old(getattr(self, "whole", None) or self.text())
+        if getattr(self, "said_block", None) is not None and (
+                self.__dict__.get("own_fix") is None or self.__dict__["own_fix"].isHidden()):
+            self.offer_block()
+        elif self.own_words_fix and self.text() and (
+                self.__dict__.get("own_fix") is None or self.__dict__["own_fix"].isHidden()):
+            self.offer_own_words(getattr(self, "whole", None) or self.text())  # (set before it had a layout or a host)
+
+    def fix_entry(self):
+        """(words, what does it) of the fix of what this label says now - the update of a too-old sandbox-ai, a
+        host's SSH fix - or None: its entry in the label's context menu, and what a click on the words does where no
+        button is beside it."""
+        from . import unlock_offer
+        if getattr(self, "said_block", None) is not None:
+            return self.block_entry()
+        if self.__dict__.get("own_entry") is not None:
+            return self.__dict__["own_entry"]
+        found, ssh = getattr(self, "too_old", None), getattr(self, "ssh_problem", None)
+        sai = unlock_offer.sai_of(self) if found or ssh else None
+        if sai is not None and found:
+            from . import update_offer
+            host = update_offer.host_for(found, self, self.text() if self.__dict__.get("ran_on") else None)
+            return update_offer.label(host), lambda: update_offer.run(self, sai, host, self.fix_then, found[1])
+        if sai is not None and ssh:
+            from . import ssh_offer
+            return ssh_offer.fix_label(*ssh), lambda: ssh_offer.offer(self, sai, ssh[0], ssh[1], self.fix_then)
+        return None
+
+    def words_fix(self):
+        """Whether a click on the words does the fix of what they say (fix_entry): always where no button could be
+        put with them; else for words that cannot be marked with the mouse (there a click marks)."""
+        found, ssh = getattr(self, "too_old", None), getattr(self, "ssh_problem", None)
+        if found and self.__dict__.get("update_offer") is None or ssh and self.__dict__.get("ssh_fix") is None \
+                or getattr(self, "said_block", None) is not None and self.__dict__.get("own_fix") is None:
+            return True
+        if not (found or ssh or getattr(self, "said_block", None) is not None
+                or self.__dict__.get("own_entry") is not None):
+            return False
+        return not (self.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def mousePressEvent(self, event):  # noqa: N802 - a click on the words does the fix, as the button with them
+        if event.button() == Qt.MouseButton.LeftButton and self.words_fix():
+            entry = self.fix_entry()
+            if entry is not None:
+                entry[1]()
+                return
+        super().mousePressEvent(event)
+
+
+class LoggedLabel(NoticeLabel):
     """A page's status line whose every new text goes into the log (once per change): at INFO - DEBUG for progress
     (a text ending in "…") or a QUIET one, WARNING while it is coloured as an error - from LOG_WHERE (the page).
     What the human read there ("Select files first.", "Cannot open …: Permission denied") can be followed in the
@@ -115,6 +489,9 @@ class LoggedLabel(QLabel):
         if not self.fits or not self.isVisible() or self.width() < 50:
             return  # (laid out yet: a hidden label's width is not its page's, its height for it far too high)
         need = self.heightForWidth(self.width()) if self.text() and self.wordWrap() else 0
+        if need >= 0:  # (never lower than a fix button in its own corner: NoticeLabel.place_corner)
+            self.__dict__["fit_high"] = need
+            need = max(need, self.__dict__.get("corner_high", 0))
         if need >= 0 and need != self.minimumHeight():
             self.setMinimumHeight(need)
 
@@ -138,7 +515,7 @@ def plain_label(text="", word_wrap=True, role=None, selectable=False, log=None, 
     SELECTABLE: a message, a status or a refusal - its text can be marked and copied (Ctrl+C, its context menu).
     LOG: the page's name in the log - each new text is logged (LoggedLabel). FIT (with LOG): always as high as its
     wrapped text (LoggedLabel.fits) - a status line below a page's part that takes all the room."""
-    label = LoggedLabel() if log else QLabel()
+    label = LoggedLabel() if log else NoticeLabel()
     if log:
         label.log_where = str(log)
         label.fits = bool(fit)
@@ -259,7 +636,7 @@ def log_notice(widget, text, level=None, details=None):
     INFO, any other note at DEBUG."""
     try:
         where = where_of(widget)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - a log line must never fail
         where = "app"
     applog.log(NOTICE_LEVELS.get(level, "DEBUG"), where, f"{level or 'note'}: {said(text)}" +
                (f"\n{applog.tail(details)}" if details else ""))
@@ -285,30 +662,213 @@ def set_notice(label, text, level=None):
     return label
 
 
+NO_ROOM_SAID = re.compile(r"cannot hold the state that is coming|No space left on device|not enough (?:free )?"
+                          r"(?:disk )?space|too little room", re.IGNORECASE)
+
+
+def no_room(text):
+    """Whether TEXT says a disk is full: sandbox-ai's words (NO_ROOM_SAID), or the app's own for ENOSPC in any of its
+    languages (files.error_words: "[Errno 28] No space left on device" is said so - weekly review R2-C)."""
+    text = str(text or "")
+    if NO_ROOM_SAID.search(text):
+        return True
+    from .files import OS_ERRORS
+    import errno as _errno
+    return any(i18n.text_in(code, OS_ERRORS[_errno.ENOSPC]) in text for code in i18n.LANGUAGES)
+
+
+def free_space(label, host, then):
+    """The storage clean-up of HOST opened for what LABEL says (a disk that is full), then THEN."""
+    from . import storage_view, unlock_offer
+    shown = storage_view.open_dialog(label.window(), unlock_offer.sai_of(label), host)
+    finished = getattr(shown, "finished", None)
+    if finished is not None:
+        finished.connect(lambda *_: then())
+
+
+def notice_about(label, said, then=None, host=None, quiet=False):
+    """LABEL (a NoticeLabel: a dialog's status line) offers the fix of what SAID says - the words of a failure
+    shown below it in a text field, which no fix reaches (audit r3 A6: "… see what sandbox-ai said below."): a
+    too-old sandbox-ai's update and a host's SSH fix as beside any notice (follow_too_old), the primary password for
+    a locked store, the storage clean-up for a disk that is full - each a button beside LABEL; THEN runs after the
+    fix (the command again; None: the page's read). HOST: where the command ran. QUIET: LABEL has no words of its
+    own (a text window: it is shown only for its button). True when a fix is offered."""
+    from . import backend, said_fix, ssh_offer, unlock_offer
+    said, host = str(said or ""), host or unlock_offer.host_of(label, str(said or ""))
+    if then is not None:
+        label.update_then = then
+    go = lambda: label.fix_then()  # noqa: E731
+    offered = False
+    from . import canary_pause
+    if canary_pause.said(said) is not None:
+        # (a canary's refusal - of a resume, a copy, a duplicate, an export: its own question, on the right host)
+        ask = canary_pause.question(label, said, go, host)
+        offered = ask is not None and label.offer(tr("Answer the canary…"), ask) is not None
+    elif backend.too_old_said(said) is not None or ssh_offer.problem_of(said, ran_on=host) is not None:
+        found = ssh_offer.problem_of(said, ran_on=host)
+        if backend.too_old_said(said) is None and found is not None:
+            backend.ssh_noted(said, *found)  # (ssh's own words name no host: the command's)
+        label.follow_too_old(f"{label.text()}\n{said}")
+        offered = bool(getattr(label, "too_old", None) or getattr(label, "ssh_problem", None))
+    elif unlock_offer.locked(said):
+        store = unlock_offer.store_host(said, host)
+        offered = label.offer(tr("Unlock…"), lambda: unlock_offer.offer(
+            label, unlock_offer.sai_of(label), store, go)) is not None
+    elif said_fix.found(said, host) is not None:
+        fix = said_fix.found(said, host)
+        where = said_fix.host_for(fix, label, host)
+        offered = label.offer(said_fix.label(where), lambda: said_fix.run(
+            label, unlock_offer.sai_of(label), where, fix, go, ask=True, said=said)) is not None
+    elif no_room(said):
+        offered = label.offer(tr("Free space…") if host == "local" else
+                              tr("Free space on {host}…", host=host), lambda: free_space(label, host, go)) is not None
+    if quiet:
+        label.setVisible(False)
+    return offered
+
+
+def text_fix(pane, said, then=None, host=None):
+    """The fix of what SAID says - a refusal shown in PANE, a text field (a QPlainTextEdit, MessageText), which no
+    fix reaches by itself (audit r8 A8-3, A8-4) - as a button right below PANE (a hidden NoticeLabel's: notice_about):
+    Unlock…, Update…, a host's SSH fix, the canary's question, Run in a terminal…, Free space…; then THEN (None: the
+    call whose failure it is, once more - again.py - and the page's read). HOST: where it ran (None: found from the
+    words, else the page's). Gone with the pane's next text. True when a fix is offered."""
+    fix = pane.__dict__.get("fix_line")
+    if fix is None:
+        # (a row of its own right after PANE - in its layout, or in the splitter it is in: the button stands there)
+        parent = pane.parentWidget()
+        held = layout_holding(parent.layout(), pane) if parent is not None else None
+        if held is not None and not hasattr(held[0], "insertWidget"):
+            held = None
+        from PySide6.QtWidgets import QSplitter
+        if held is None and not isinstance(parent, QSplitter):
+            return False
+        row = QWidget()
+        row.setObjectName("text_fix_row")
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        fix = pane.__dict__["fix_line"] = plain_label("", role="secondary")
+        fix.setObjectName("text_fix_line")
+        fix.hide()
+        line.addWidget(fix)
+        line.addStretch(1)
+        row.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        row.hide()
+        if held is not None:
+            held[0].insertWidget(held[1] + 1, row)
+        else:
+            parent.insertWidget(parent.indexOf(pane) + 1, row)
+            parent.setCollapsible(parent.indexOf(row), False)
+        pane.__dict__["fix_row"] = row
+        changed = getattr(pane, "textChanged", None)
+        if changed is not None:  # (another text in the pane: what the fix was for is not said any more)
+            changed.connect(lambda: pane.__dict__.get("fix_for") not in (None, pane.toPlainText()) and drop_fix(pane))
+    drop_fix(pane)
+    said = str(said or "")
+    if not said.strip():
+        return False
+    if then is None:
+        from . import again
+        call, read = again.failed_call() or again.current(pane), page_read(pane)
+        then = (lambda: (call(), read())) if call is not None and read is not None else call or read
+    pane.__dict__["fix_for"] = pane.toPlainText() if hasattr(pane, "toPlainText") else None
+    row = pane.__dict__["fix_row"]
+    row.show()  # (laid out first: the fix's button is put beside the line in it)
+    offered = notice_about(fix, said, then=then or (lambda: None), host=host, quiet=True)
+    row.setVisible(bool(offered))
+    return offered
+
+
+def drop_fix(pane):
+    """The fix text_fix offered below PANE, gone."""
+    fix = pane.__dict__.get("fix_line")
+    pane.__dict__["fix_for"] = None
+    if fix is not None and _alive(fix):
+        fix.update_then = None
+        fix.setText("")
+        fix.hide()
+        pane.__dict__["fix_row"].hide()
+
+
+def refused_in(pane, text, said=None, then=None, host=None):
+    """TEXT in PANE (a text field): what could not be done and why - with the fix of what SAID (default TEXT) says
+    right below it (text_fix), never only words to read."""
+    pane.setPlainText(str(text))
+    return text_fix(pane, text if said is None else said, then=then, host=host)
+
+
+class TextWindow(QDialog):
+    """A text whole in a window of its own, to read, mark and copy - the one class of every such window (show_text:
+    what a command said; show_text_window: a line cut short). What the text says can be fixed from here - a locked
+    store, a too-old sandbox-ai, a host's SSH failure, a full disk, the launcher's lines to copy: the fix's button
+    stands in a row of its own below the text (notice_about; a text field alone offers nothing - audit r6 F8:
+    "Plugins on HOST: … sandbox-ai secrets unlock" with Close only), on the host the command ran on; then the window
+    closes and THEN runs (what led to it, again). ERROR (one line, bold) and WARNINGS stand above the text."""
+
+    def __init__(self, parent, title_text, text, error=None, warnings=(), then=None, mono=False, copy=False):
+        from PySide6.QtWidgets import QDialogButtonBox, QPlainTextEdit, QVBoxLayout
+        from . import said_fix
+        super().__init__(parent)
+        self.setWindowTitle(str(title_text))
+        self.setObjectName("text_window")
+        self.then = then
+        layout = QVBoxLayout(self)
+        warnings = [str(line) for line in warnings or () if line]
+        said = "\n".join(str(line) for line in (error, text, *warnings) if line)
+        # (the lines to copy: the button below, never the text)
+        error, text = (said_fix.shown(str(error)) or None) if error else None, str(said_fix.shown(str(text)))
+        warnings = [line for line in (said_fix.shown(line) for line in warnings) if line]
+        self.error_label = self.warning_label = None
+        if error:
+            self.error_label = notice_label(str(error), "notice-error", bold=True)
+            self.error_label.own_words_fix = False  # (the fix row below offers it once)
+            layout.addWidget(self.error_label)
+        if warnings:
+            self.warning_label = notice_label("\n".join(warnings), "notice-warn")
+            self.warning_label.own_words_fix = False
+            layout.addWidget(self.warning_label)
+        view = self.view = QPlainTextEdit(text)
+        view.setReadOnly(True)
+        if mono:
+            view.setFont(MONO)
+        else:
+            view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        layout.addWidget(view)
+        fix = self.fix_line = plain_label("", role="secondary")
+        fix.hide()
+        layout.addWidget(fix)
+        self.offers = notice_about(fix, said, then=self.fixed, quiet=True)
+        buttons = QDialogButtonBox()
+        buttons.addButton(tr("Close"), QDialogButtonBox.ButtonRole.RejectRole)
+        if copy:
+            copied = buttons.addButton(tr("Copy all"), QDialogButtonBox.ButtonRole.ActionRole)
+            copied.clicked.connect(lambda: QApplication.clipboard().setText(text))
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def fixed(self):
+        """The fix of what the text says is done: the window goes, and what led to it runs again."""
+        then, self.then = self.then, None
+        self.close()
+        if then is not None:
+            then()
+
+
 def show_text_window(parent, title_text, text):
     """TEXT whole in a window of its own, to mark and copy (a refusal cut short in a status line)."""
-    from PySide6.QtWidgets import QDialog, QDialogButtonBox, QPlainTextEdit, QVBoxLayout
-    dialog = QDialog(parent)
+    dialog = TextWindow(parent, title_text, text, copy=True)
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    dialog.setWindowTitle(title_text)
-    layout = QVBoxLayout(dialog)
-    view = QPlainTextEdit(str(text))
-    view.setReadOnly(True)
-    view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-    layout.addWidget(view)
-    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-    copy = buttons.addButton(tr("Copy all"), QDialogButtonBox.ButtonRole.ActionRole)
-    copy.clicked.connect(lambda: QApplication.clipboard().setText(str(text)))
-    buttons.rejected.connect(dialog.close)
-    layout.addWidget(buttons)
     dialog.resize(640, 260)
     dialog.show()
     return dialog
 
 
-class ElidedLabel(QLabel):
+class ElidedLabel(NoticeLabel):
     """A one-line label that never asks for more room than ABOUT characters: a longer text is cut with "…" where the
-    room ends, whole in its tooltip (a status line under a canvas that does not scroll)."""
+    room ends, whole in its tooltip (a status line under a canvas that does not scroll). As every label of the app's
+    own (NoticeLabel) it offers the fix of what its whole text says - a too-old sandbox-ai's update, a host's SSH
+    fix - beside it and in its context menu (audit r3 A3: the Sessions page's "HOST: no answer", the Board's
+    verdict)."""
 
     def __init__(self, about=40, role=None):
         super().__init__()
@@ -329,9 +889,21 @@ class ElidedLabel(QLabel):
     def setText(self, text, whole=None):  # noqa: N802
         """TEXT on the one line; WHOLE (default TEXT: a message of several lines, its line breaks kept) in the
         tooltip, the copy and the window of the whole text."""
-        super().setText(str(text))
-        self.whole = str(whole) if whole else str(text)
+        self.note_host(str(whole) if whole else str(text))  # (ran.py: the host whose command said it)
+        whole = self.without_block(str(whole) if whole else str(text))  # (said_fix: never the lines to copy)
+        whole = self.without_canary(whole)  # (nor a canary refusal's command: its question is the button)
+        text = str(text) if "(copy these lines)" not in str(text) and self.said_canary is None \
+            else " ".join(whole.split())
+        QLabel.setText(self, text)
+        self.whole = whole
         self.setToolTip(safe_tooltip(self.whole) if text else "")
+        own = self.__dict__.get("own_fix")
+        self.__dict__["own_entry"] = None
+        if own is not None:
+            own.hide()
+        self.follow_too_old(self.whole if text else "")
+        self.offer_block()
+        self.offer_own_words(self.whole if text else "")  # (a locked store, a full disk: r5 S2 - it never looked)
 
     def whole_text(self):
         return getattr(self, "whole", None) or self.text() if self.text() else ""
@@ -356,6 +928,13 @@ class ElidedLabel(QLabel):
                 menu.addAction(tr("Details…"), self.details)
             menu.addAction(tr("Copy"), self.copy_text)
             menu.addAction(tr("Show the whole text…"), self.show_whole)
+            fix = self.fix_entry()
+            if fix is not None:  # (what fixes what it says: first, as the button beside it)
+                first = menu.actions()[0]
+                action = QAction(fix[0], menu)
+                action.triggered.connect(lambda _=False, run=fix[1]: run())
+                menu.insertAction(first, action)
+                menu.insertSeparator(first)
         if callable(extra):  # (every list's commands are on the right click: after the label's own)
             if not menu.isEmpty():
                 menu.addSeparator()
@@ -450,7 +1029,9 @@ def button(text, tooltip, slot=None, role=None, shortcut=None):
     if shortcut:
         widget.setShortcut(shortcut)
     if slot:
-        widget.clicked.connect(lambda _=False: slot())
+        from . import again
+        # (again.run: the slot is what a fix met while it runs does again - no "do it again")
+        widget.clicked.connect(lambda _=False: again.run(slot))
     return widget
 
 
@@ -494,14 +1075,164 @@ def repaint_glyphs(holder, event):
                 paint_glyph(widget)
 
 
-def set_enabled(widget, enabled, why=None, tooltip=None):
-    """Enable WIDGET; when disabled, its tooltip says why."""
-    widget.setEnabled(bool(enabled))
+class ClickFix(QObject):
+    """What a click on a control does while it cannot do its own (set_enabled's FIX): the control stays enabled, its
+    tooltip says why, and a click (the mouse, Space or Enter, its shortcut) runs the fix instead of its action."""
+    KEYS = (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select)
+
+    def __init__(self, widget):
+        super().__init__(widget)
+        self.fix = None
+        widget.installEventFilter(self)
+
+    def run(self):
+        fix = self.fix
+        if fix is not None:
+            QTimer.singleShot(0, fix)  # (after the click's own event: a question's loop never runs inside it)
+
+    def eventFilter(self, watched, event):  # noqa: N802 - Qt's name
+        if self.fix is None:
+            return False
+        kind = event.type()
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseButtonRelease):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            if kind == QEvent.Type.MouseButtonRelease and watched.rect().contains(event.position().toPoint()):
+                self.run()
+            return True
+        if kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() in self.KEYS:
+            if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                self.run()
+            return True
+        if kind == QEvent.Type.Shortcut:
+            self.run()
+            return True
+        return False
+
+
+class DisabledFix(QObject):
+    """What a click on a greyed field (a combo box, a check box, an input: no button) does while what greys it has a
+    fix from here (set_enabled): the field stays disabled - it has nothing to choose yet -, is marked (mark_fix) and
+    says so in its tooltip, and a click on it runs the fix. A disabled widget gets no mouse event: its parent does,
+    so the filter sits there - also where the field was greyed before it had a parent (a form's row made, then
+    added: its ParentChange moves the filter; weekly review R1-B - the Board's greyed fields did nothing on a click).
+    (A button stays enabled instead and takes the keyboard too: ClickFix.)"""
+
+    def __init__(self, widget):
+        super().__init__(widget)
+        self.fix, self.widget, self.holder = None, widget, None
+        widget.installEventFilter(self)  # (its ParentChange)
+        self.hold(widget.parentWidget())
+
+    def hold(self, holder):
+        if holder is self.holder:
+            return
+        if self.holder is not None:
+            try:
+                self.holder.removeEventFilter(self)
+            except RuntimeError:
+                pass
+        self.holder = holder
+        if holder is not None:
+            holder.installEventFilter(self)
+
+    def run(self):
+        fix = self.fix
+        if fix is not None:
+            QTimer.singleShot(0, fix)
+
+    def eventFilter(self, watched, event):  # noqa: N802 - Qt's name
+        if watched is self.widget:
+            if event.type() == QEvent.Type.ParentChange:
+                self.hold(self.widget.parentWidget())
+            return False
+        if self.fix is None or event.type() != QEvent.Type.MouseButtonRelease or \
+                event.button() != Qt.MouseButton.LeftButton:
+            return False
+        try:
+            if self.widget.isEnabled() or self.widget.isHidden():
+                return False
+            hit = watched.childAt(event.position().toPoint())
+        except RuntimeError:  # (the field went with its form)
+            return False
+        if hit is self.widget or hit is not None and self.widget.isAncestorOf(hit):
+            self.run()
+            return True
+        return False
+
+
+def fix_of(widget):
+    """The fix a click on WIDGET runs now instead of its own action (set_enabled), or None."""
+    gate = getattr(widget, "_click_fix", None)
+    return gate.fix if gate is not None else None
+
+
+def FIX_HINT():  # noqa: N802 - a text read when it is shown (the language may change)
+    """What a control that offers a fix says below its reason (tooltip, accessible description)."""
+    return tr("A click offers the fix here, then goes on.")
+
+
+def fix_tip(why):
+    """WHY with what a click does instead, as the tooltip of a control (or menu entry) that offers its fix."""
+    return safe_tooltip(f"{why}\n{FIX_HINT()}")
+
+
+def mark_fix(widget, on):
+    """WIDGET drawn as a control whose click offers a fix first (the property fix="true": theme.fix_mark, a dashed
+    border in the status colour "warn" in every theme), or as any other again. Audit r3 A16: such a button looked
+    exactly like a normal one, and a click brought a question about something else than its label."""
+    if bool(widget.property("fix")) == bool(on):
+        return
+    widget.setProperty("fix", "true" if on else None)
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+
+
+def set_enabled(widget, enabled, why=None, tooltip=None, fix=None):
+    """Enable WIDGET; when disabled, its tooltip says why. FIX: what fixes WHY, done from here - the button then
+    stays enabled and a click runs FIX instead of its action (ClickFix; never a dead "do X first"); it is marked
+    (mark_fix) and its tooltip says that a click offers the fix. A WHY that says a sandbox-ai is too old has its
+    update as FIX by itself (update_offer.click_fix: asked once, updated, then the action), one that names a host's
+    SSH failure with a fix from here that fix (ssh_offer.click_fix), one that carries its fix (live_fixes.reason: a
+    paused start's resume, a restart) that one; FIX False: none, whatever WHY says."""
+    button = isinstance(widget, QAbstractButton)
+    if fix is False:  # (WHY names an update that is no fix of this button: plainly greyed)
+        fix = None
+    elif not enabled and why and not button:
+        # A field, not a button: it stays greyed, and a click on it offers what WHY names (DisabledFix) - then the
+        # page is read again (the field can then be used; there is no action of its own to go on with).
+        if fix is None:
+            from . import ssh_offer, update_offer
+            read = lambda: (page_read(widget) or (lambda: None))()  # noqa: E731
+            fix = update_offer.click_fix(widget, why, again=read) or ssh_offer.click_fix(widget, why, again=read)
+    elif not enabled and why:
+        if fix is None:
+            from . import live_fixes
+            fix = live_fixes.fix_for(widget, why)  # (a reason that carries its fix: live_fixes.reason)
+        if fix is None:
+            from . import update_offer
+            fix = update_offer.click_fix(widget, why)
+        if fix is None:
+            from . import ssh_offer
+            fix = ssh_offer.click_fix(widget, why)
+    else:
+        fix = None
+    gate = getattr(widget, "_click_fix", None)
+    if fix is not None and gate is None:
+        gate = widget._click_fix = (ClickFix if button else DisabledFix)(widget)
+    if gate is not None:
+        gate.fix = fix
+        mark_fix(widget, fix is not None)
+    widget.setEnabled(bool(enabled) or (fix is not None and button))
     if not hasattr(widget, "_tooltip"):
         widget._tooltip = tooltip if tooltip is not None else widget.toolTip()
-    tip = widget._tooltip if enabled or not why else safe_tooltip(why)
+    tip = widget._tooltip if enabled or not why else fix_tip(why) if fix is not None else safe_tooltip(why)
     if widget.toolTip() != tip:  # (set again unchanged, Qt sent the widget a ToolTipChange - every look at the list)
         widget.setToolTip(tip)
+    described = tip if fix is not None else ""
+    if gate is not None and widget.accessibleDescription() != described:
+        widget.setAccessibleDescription(described)
 
 
 # -- dialogs (plain text only) --
@@ -586,9 +1317,52 @@ class MessageText(QPlainTextEdit):
         self.setText(text)
 
     def setText(self, text):  # noqa: N802 - QLabel's name: the pages set it as they set a label
-        self.setPlainText(str(text or ""))
-        self.setHidden(not str(text or "").strip())
+        text, block = str(text or ""), None
+        if "(copy these lines)" in text:  # (the launcher's lines to copy: the button below it - said_fix.py)
+            from . import again, said_fix
+            fix = said_fix.found(text)
+            block = None if fix is None else (fix, text, again.current(self))
+            text = str(said_fix.shown(text))
+        self.setPlainText(text)
+        self.setHidden(not text.strip())
         self.fit()
+        self.offer_block(block)
+        if block is None and self.parentWidget() is not None:
+            # (a locked store, a too-old sandbox-ai, a host's SSH fix, a canary's pause: the same fixes as beside any
+            # notice, below the text - audit r8 A8-4: the Kits page and MCP's Check all had text only)
+            text_fix(self, text)
+        elif self.__dict__.get("fix_line") is not None:
+            drop_fix(self)
+
+    def offer_block(self, block):
+        """"Run in a terminal…" below this text while its words carried the launcher's fix block (BLOCK: said_fix's
+        Fix, the words, what runs again), on the host its page works on; hidden with the next text."""
+        self.said_block = block
+        button = self.__dict__.get("block_button")
+        if block is None:
+            if button is not None:
+                button.hide()
+            return
+        from . import said_fix, unlock_offer
+        if button is None:
+            layout = self.parentWidget().layout() if self.parentWidget() is not None else None
+            index = layout.indexOf(self) if layout is not None and hasattr(layout, "insertWidget") else -1
+            if index < 0:
+                return
+            button = self.__dict__["block_button"] = QPushButton(parent=self.parentWidget())
+            button.setObjectName("own_fix_button")
+            button.clicked.connect(lambda _=False: self.run_block())
+            layout.insertWidget(index + 1, button, 0, Qt.AlignmentFlag.AlignLeft)
+        button.setText(said_fix.label(said_fix.host_for(block[0], self)))
+        button.setVisible(unlock_offer.sai_of(self) is not None)
+
+    def run_block(self):
+        block = getattr(self, "said_block", None)
+        if block is not None:
+            from . import said_fix, unlock_offer
+            fix, said, then = block
+            said_fix.run(self, unlock_offer.sai_of(self), said_fix.host_for(fix, self), fix,
+                         then or page_read(self), ask=True, said=said)
 
     def text(self):
         return self.toPlainText()
@@ -865,6 +1639,14 @@ def log_answer(parent, title_text, text, answer):
                f"{said(answer, 200)}")
 
 
+def refusal_said(text):
+    """Whether TEXT holds a refusal of sandbox-ai's that has a fix from here: a canary's pause, a locked store, the
+    lines to copy, a too-old sandbox-ai."""
+    from . import backend, canary_pause, said_fix, unlock_offer
+    return bool(text) and (canary_pause.said(text) is not None or unlock_offer.locked(text) or said_fix.carries(text)
+                           or backend.too_old_said(text) is not None)
+
+
 def inform(parent, title_text, text, details=None, warning=False, modal=True, details_shown=False, wait=False,
            unlock=None, unlock_host=None, error=None, warnings=()):
     """A message with OK; inform() returns at once - no one waits for an OK (an event loop waiting for it would hold
@@ -874,12 +1656,31 @@ def inform(parent, title_text, text, details=None, warning=False, modal=True, de
     pass on (the words for a team's lead, a command line), open when the dialog comes up - not behind Show details….
     WAIT: it returns once OK is pressed - only where nothing else runs yet (the app's start, before its window: it
     would end at once otherwise). UNLOCK: what to run once the secrets are unlocked (the failure was a locked store: a
-    warning that says so has an Unlock… button, whatever UNLOCK is; unlock_offer). UNLOCK_HOST: the host the command
-    that failed ran on, where that is not the page's (a command of this machine on a page of another host)."""
+    warning that says so is the primary password's question in its place, whatever UNLOCK is - unlock_at_once).
+    UNLOCK_HOST: the host the command that failed ran on, where that is not the page's (a command of this machine on a
+    page of another host). A host's SSH failure with a fix (a changed host key, a refused key, no sandbox-ai there) is
+    that fix's question in its place too, UNLOCK run after it (ssh_at_once). A warning that says a host's sandbox-ai is
+    too old has "Update sandbox-ai on HOST" beside OK (update_offer.box_button): UNLOCK runs again after that update
+    too. A warning without UNLOCK: what led to it is found by itself (again.current: the background call that failed,
+    the button's slot, the click being delivered to PARENT)."""
     from .files import printable_text
+    if warning:
+        from . import again as _again
+        _again.said()  # (a failure shown here is not shown a second time by what follows a resume: again.SAID)
+    if not warning and refusal_said("\n".join(str(part) for part in (error, text, details, *(warnings or ())) if part)):
+        warning = True  # (a refusal said through an information box is a warning with its fix: audit r6 F11)
+    if warning and unlock is None:
+        # What led to this warning, known without the caller saying so (again.py): a fix that takes the warning's
+        # place runs it once it is done.
+        from . import again
+        unlock = again.current(parent)
     # (what sandbox-ai, an agent or a host wrote is in many messages: its control characters shown escaped, whoever
     # put the text together - its line breaks and tabs kept)
     text = printable_text(str(text if text is not None else "").replace("\r\n", "\n").replace("\r", "\n"))
+    # (Python's "[Errno 13] Permission denied: '/x'" - the app's own calls, or what sandbox-ai said -: "/x: permission
+    # denied" in the app's language; the details keep what was said - weekly review R2-C, B7)
+    from .files import errno_said
+    text = errno_said(text)
     if warning and error is None:
         # The output of a start that failed (sandbox-ai's "Session failed to start: CAUSE", the warnings below it): its
         # reason first and bold, the warnings in their colour, everything it said behind Details… - never a wall.
@@ -890,21 +1691,80 @@ def inform(parent, title_text, text, details=None, warning=False, modal=True, de
                 [tr("More warnings in the log: {count}", count=parts["skipped"])] if parts["skipped"] else [])]
             details = details or text
             text = "\n".join(part for part in (parts["lead"], parts["body"]) if part)  # (a caller's lead line on top)
-    error = printable_text(str(error)) if error else None
-    warnings = [printable_text(str(line)) for line in warnings or ()]
+    error = errno_said(printable_text(str(error))) if error else None
+    warnings = [errno_said(printable_text(str(line))) for line in warnings or ()]
+    if warning and unlock_host is None:
+        # Where its fix runs, known without the caller saying so (ran.py): the host the command whose words it shows
+        # ran on, else the one PARENT's page, dialog or window works on (audit r5 S1: 68 warnings of the Sessions
+        # page named none, and a host's locked store was this machine's question).
+        from . import unlock_offer
+        unlock_host = unlock_offer.host_of(parent if _alive(parent) else None, "\n".join(
+            str(part) for part in (error, text, *warnings, details) if part))
+    # The launcher's "What fixes it (copy these lines)" in what is said: never shown as it is - its commands are the
+    # button "Run in a terminal…" beside OK (on the host the command ran on), then what failed again (said_fix.py).
+    from . import said_fix
+    said_block = next((part for part in ("\n".join(line for line in (error, text, *warnings) if line), details)
+                       if part and said_fix.carries(part)), None)
+    block_fix = None
+    if said_block is not None:
+        if unlock is None:
+            from . import again
+            unlock = again.current(parent)
+        block_fix = said_fix.found(said_block, unlock_host)
+        error, text = (said_fix.shown(error) or None) if error else None, said_fix.shown(text)
+        warnings = [line for line in (said_fix.shown(line) for line in warnings) if line]
+        details = (said_fix.shown(details) or None) if details else details
+        if block_fix is not None:
+            text = "\n\n".join(part for part in (text, said_fix.listed(
+                block_fix, said_fix.host_for(block_fix, parent, unlock_host))) if part)
+        said_fix.SEEN.append((str(title_text), block_fix))
+        del said_fix.SEEN[:-64]
     log_message(parent, title_text, "\n".join([line for line in (error, text, *warnings) if line]), details, warning)
     if warning:
         global LAST_WARNING
         LAST_WARNING = (time.monotonic(), str(title_text), "\n".join([line for line in (error, text) if line]))
     if AUTO_ANSWER is not None:
         SHOWN.append((title_text, "\n".join([line for line in (error, text, *warnings) if line]), details))
+        if not (warning and AUTO_FIX):
+            return
+    # sandbox-ai's refusal for a start a canary paused, whatever was asked of it: the canary's own question in its
+    # place (canary_pause.at_once: No first; on yes `canaries resume` there, then what failed again)
+    if warning:
+        from . import canary_pause
+        if canary_pause.at_once(parent if _alive(parent) else None,
+                                "\n".join(str(part) for part in (error, text, *warnings, details) if part),
+                                unlock, unlock_host):
+            return
+        # (a change to a paused sandbox - "the sandbox is paused: resume it first (sandbox-ai resume NAME)": the
+        # resume's question in its place, on the host the command ran on, then what failed again - live audit r6 G4)
+        from . import live_fixes
+        if live_fixes.paused_at_once(parent if _alive(parent) else None,
+                                     "\n".join(str(part) for part in (error, text, *warnings) if part),
+                                     unlock, unlock_host):
+            return
+    # (the whole message: the reason of a failed start, its body and its warnings - the locked store may be any -
+    # and its details where only they carry the refusal: audit r8 A8-5, "Remove your image" refused as locked gave
+    # [Show details…][OK])
+    fixable = offer_text(error, text, warnings, details, unlock_host) if warning else ""
+    if warning and unlock_at_once(parent, fixable, unlock, unlock_host, wait):
+        return
+    # (a host's SSH failure with a fix from here - a changed host key, a refused key, no sandbox-ai there: ssh_offer)
+    if warning and not wait and ssh_at_once(parent, fixable, unlock, unlock_host):
         return
     box = _box(parent, QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information, title_text, text, details,
                error, warnings)
-    box.addButton(tr("OK"), QMessageBox.ButtonRole.AcceptRole)
-    if warning:
-        # (the whole message: the reason of a failed start, its body and its warnings - the locked store may be any)
-        offer_unlock(box, parent, "\n".join(line for line in (error, text, *warnings) if line), unlock, unlock_host)
+    if warning:  # (a host's sandbox-ai too old: its update right here, then what failed again - update_offer)
+        from . import update_offer
+        update_offer.box_button(box, parent, fixable, unlock, ran_on=unlock_host)
+        with contextlib.suppress(Exception):  # (a host's SSH failure whose fix was not asked in the box's place)
+            from . import ssh_offer
+            ssh_offer.box_button(box, parent, fixable, unlock, ran_on=unlock_host)
+    if block_fix is not None:
+        said_fix.box_button(box, parent, block_fix, unlock, ran_on=unlock_host)
+    ok = box.addButton(tr("OK"), QMessageBox.ButtonRole.AcceptRole)
+    # (Escape and the window's close are OK, whatever stands beside it: a QMessageBox with two buttons and none of
+    # them its escape button ignores both - the warning with "Update sandbox-ai on HOST" could not be closed)
+    box.setEscapeButton(ok)
     if wait:
         if details and details_shown and isinstance(box, MessageDialog):
             box.show_details()
@@ -915,6 +1775,22 @@ def inform(parent, title_text, text, details=None, warning=False, modal=True, de
         box.show_details()
 
 
+def offer_text(error, text, warnings, details, host=None):
+    """What the fixes of a warning read (the unlock, the update, a host's SSH fix): its error, text and warnings -
+    and its DETAILS too where only they carry the refusal (a caller that put sandbox-ai's words behind Show details…:
+    audit r8 A8-5)."""
+    said = "\n".join(str(line) for line in (error, text, *(warnings or ())) if line)
+    if not details or refusal_said(said):
+        return said
+    more = str(details)
+    try:
+        from . import ssh_offer
+        ssh = ssh_offer.problem_of(more, ran_on=host) is not None and ssh_offer.problem_of(said, ran_on=host) is None
+    except Exception:  # noqa: BLE001 - no SSH fix read from it then
+        ssh = False
+    return f"{said}\n{more}" if refusal_said(more) or ssh else said
+
+
 def warn(parent, title_text, text, details=None, modal=True, details_shown=False, wait=False, unlock=None,
          unlock_host=None, error=None, warnings=()):
     """A warning box. ERROR (the reason, one line), TEXT (what goes with it), WARNINGS (a list of lines) and DETAILS
@@ -923,25 +1799,40 @@ def warn(parent, title_text, text, details=None, modal=True, details_shown=False
            unlock=unlock, unlock_host=unlock_host, error=error, warnings=warnings)
 
 
-def offer_unlock(box, parent, text, then=None, ran_on=None):
-    """The Unlock… button of a message BOX whose TEXT says the secrets are locked (any warning, wherever it comes from):
-    the primary password is asked after the message is closed, the secrets unlocked on the host whose store TEXT is
-    about - the one its command ran on (RAN_ON; None: the host PARENT's page works on) unless it names another
-    (unlock_offer.store_host) -, and THEN runs (what failed, once; None: the human is told to do it again). Returns
-    the button, or None."""
-    from . import unlock_offer
+def unlock_at_once(parent, text, then=None, ran_on=None, wait=False):
+    """A warning whose TEXT says the secrets are locked (any warning, wherever it comes from) is the primary password's
+    question instead (user 2026-12-25: no message with OK and Unlock… first): asked at once (unlock_offer.offer: the
+    system it unlocks named in it, a wrong password said in the next question, Cancel ends it), the secrets unlocked
+    on the host whose store TEXT is about - the one its command ran on (RAN_ON; None: the host PARENT's page works on)
+    unless it names another (unlock_offer.store_host) -, and THEN runs (what failed, once; None: said as
+    done). True when it is asked; False (not locked, no SandboxAI to unlock with, or that store was unlocked
+    just now and is locked again - a key nothing holds: never a loop of questions): the warning is shown."""
+    from . import backend, unlock_offer
     if not unlock_offer.locked(text):
-        return None
+        return False
     sai = unlock_offer.sai_of(parent)
     if sai is None:
-        return None
+        return False
     host = unlock_offer.store_host(text, ran_on or unlock_offer.host_of(parent))
-    button = box.addButton(tr("Unlock…"), QMessageBox.ButtonRole.AcceptRole)
-    button.setObjectName("unlock_button")
-    button.setToolTip(tr("Type the primary password: the secrets stay unlocked for 8 hours, or until Lock "
-                         "(sandbox-ai secrets unlock)"))
-    button.clicked.connect(lambda *_: QTimer.singleShot(0, lambda: unlock_offer.offer(parent, sai, host, then)))
-    return button
+    if backend.SandboxAI.unlocked_recently(host):
+        return False
+    applog.log("INFO", where_of(parent), f"the secrets on {host} are locked: the primary password is asked")
+    if wait:  # (the app's start, nothing else runs yet: asked now)
+        unlock_offer.offer(parent, sai, host, then)
+    else:  # (inform() returns at once: the question comes up right after)
+        QTimer.singleShot(0, lambda: unlock_offer.offer(parent, sai, host, then))
+    return True
+
+
+def ssh_at_once(parent, text, then=None, ran_on=None):
+    """A warning whose TEXT is a host's SSH failure with a fix from here is that fix's question instead
+    (ssh_offer.at_once: THEN runs once it is fixed). True when it is."""
+    try:
+        from . import ssh_offer
+        return ssh_offer.at_once(parent, text, then, ran_on)
+    except Exception as _exc:  # noqa: BLE001 - the warning is shown as it is
+        applog.swallowed("widgets", "ssh_at_once: the warning is shown as it is", _exc)
+        return False
 
 
 def question_box(parent, title_text, text, accept, destructive=False, reject=None):

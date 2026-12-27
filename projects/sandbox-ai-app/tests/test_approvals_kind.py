@@ -23,7 +23,7 @@ CONNECT = {"kind": "connect", "destination": "192.0.2.7:8443", "address": "192.0
 def answers_to(page, monkeypatch):
     calls = []
 
-    def answer(ident, decision, scope="once", name=False, all_of_kind=False):
+    def answer(ident, decision, scope="once", name=False, all_of_kind=False, open_only=False):
         calls.append((ident, decision, scope, all_of_kind))
         return 0, "done", ""
     monkeypatch.setattr(page.sai, "answer", answer)

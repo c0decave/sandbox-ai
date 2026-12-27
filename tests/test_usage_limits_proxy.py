@@ -505,4 +505,4 @@ def test_end_to_end_from_the_answer_to_the_warning_and_the_command(tmp_path, mon
     lines = []
     assert lim.main([], lines.append) == 0
     text = "\n".join(lines)
-    assert "Anthropic plan login: 5h 0%" in text and "reached" in text  # (nothing left: never less) and "sk-ant" not in text
+    assert "Claude plan login: 5h 0%" in text and "reached" in text  # (nothing left: never less) and "sk-ant" not in text

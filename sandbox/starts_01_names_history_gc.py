@@ -206,9 +206,10 @@ def history(name):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
         return []
+    if not stat.S_ISREG(os.fstat(fd).st_mode):  # (before Python wraps it, which refuses a folder: class review R2C-8)
+        os.close(fd)
+        return []
     with os.fdopen(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            return []
         data = stream.read(HISTORY_LIMIT * 2)
     found = []
     for line in data.splitlines():
@@ -605,6 +606,8 @@ def start_entries(prune=True):
         found[key] = {"name": sessions.display(key, data), "id": key,
                       "kind": "run" if sessions.foreground(data) else "session", "agent": data["agent"],
                       "backend": text(data.get("backend")), "state": state,
+                      # (a canary's pause: said in every list - and on a stopped start until it is answered)
+                      **(paused_by(directory) if state in ("paused", "stopped", "orphaned") else {}),
                       "home": "own" if own else "kept" if keep else "discarded", "keep": keep,
                       **({"own_home": own} if own else {}),  # (a folder of yours: review 2026-12-02 r3-1)
                       "attachable": state in ("running", "orphaned") and not sessions.foreground(data)
@@ -695,6 +698,16 @@ def mcp_names(options):
     return [name for name in dict.fromkeys(names) if re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name)]
 
 
+IMAGE_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}", re.ASCII)
+
+
+def record_image(record_):
+    """The image a running sandbox runs on, as its run.json records it (its name: localhost/claude-sandbox:latest, a
+    team image, an --image of yours); None for a version that did not record it, or a damaged record."""
+    value = record_.get("image") if isinstance(record_, dict) else None
+    return value if isinstance(value, str) and IMAGE_NAME.fullmatch(value) else None
+
+
 def record_mcp(record_):
     """The MCP servers a running sandbox records in its run.json (None for a version that did not record them)."""
     value = record_.get("mcp_servers") if isinstance(record_, dict) else None
@@ -703,7 +716,7 @@ def record_mcp(record_):
 
 def record_services(record_):
     """The services (--service) a running sandbox records in its run.json: [{name, image, reference, ports,
-    container, unchecked}], each checked (a damaged record leaves one out)."""
+    container, unchecked, caps, files}], each checked (a damaged record leaves one out)."""
     value = record_.get("services") if isinstance(record_, dict) else None
     found = []
     for item in value if isinstance(value, list) else []:
@@ -712,8 +725,13 @@ def record_services(record_):
             continue
         ports = [p for p in item.get("ports") or [] if type(p) is int and 0 < p < 65536] \
             if isinstance(item.get("ports"), list) else []
+        # cap=: the capabilities of its container alone; files=: the folder of the run on this host it writes to
+        caps = [cap for cap in item.get("caps") or [] if isinstance(cap, str) and re.fullmatch(r"[A-Z_]{2,32}", cap)] \
+            if isinstance(item.get("caps"), list) else []
+        files = item.get("files") if isinstance(item.get("files"), str) and item["files"].startswith("/") else None
         found.append({"name": item["name"], "image": text(item.get("image")), "reference": text(item.get("reference")),
-                      "ports": ports, "container": text(item.get("container")), "unchecked": True})
+                      "ports": ports, "container": text(item.get("container")), "unchecked": True, "caps": caps,
+                      "files": text(files) if files else None})
     return found
 
 
@@ -767,8 +785,13 @@ def services_text(entry):
     services = entry.get("services") or []
     if not services:
         return ""
+    def state(service):  # (service_state: said when it is not simply ready)
+        found = service.get("state")
+        if found == "exited":
+            return f" exited {service.get('exit') if service.get('exit') is not None else '?'}"
+        return f" {found}" if found in ("starting", "restarting", "gone") else ""
     return "services: " + ", ".join(service["name"] + "".join(f":{port}" for port in service["ports"][:3])
-                                    for service in services) + " (unchecked images)"
+                                    + state(service) for service in services) + " (unchecked images)"
 
 
 def mcp_entries(include_stopped=False):
@@ -974,6 +997,8 @@ def entries(include_all=False, prune=True):
                 session["llm"] = record_llm(record_)
             if text(record_.get("version")):  # the sandbox-ai that started it: its proxy and runtime until a restart
                 session["version"] = text(record_.get("version"))
+            if record_image(record_):  # the image its sandbox runs on (a restart takes the one of that name then)
+                session["image"] = record_image(record_)
             continue
         server = by_pid.get(record_.get("pid"))
         if server is not None or record_.get("kind") == "mcp" or str(run).startswith("mcp-"):
@@ -984,6 +1009,7 @@ def entries(include_all=False, prune=True):
         paused = (Path(str(record_.get("directory"))) / "paused").exists()
         plain.append({"name": name, "id": run, "kind": "run", "agent": text(record_.get("agent")),
                       "backend": text(record_.get("backend")), "state": "paused" if paused else "running",
+                      **(paused_by(record_.get("directory")) if paused else {}),
                       "home": "own" if record_.get("own_home") else "discarded", "keep": False,
                       "mode": mode_of(record_), "mode_started": mode_started_of(record_),
                       "mode_pending": mode_pending_of(record_), "ask": ask_of(record_),
@@ -991,6 +1017,7 @@ def entries(include_all=False, prune=True):
                       "started": text(record_.get("started")), "workspace": text(record_.get("workspace")),
                       "mcp": record_mcp(record_) or [], "llm": record_llm(record_), "directory": None,
                       "run_dir": record_.get("directory"),
+                      **({"image": record_image(record_)} if record_image(record_) else {}),
                       **({"version": text(record_.get("version"))} if text(record_.get("version")) else {})})
     found = list(starts.values()) + plain + list(servers.values())
     for entry in found:
@@ -1021,6 +1048,13 @@ def entries(include_all=False, prune=True):
         entry["vpn_type"] = record_.get("vpn_type") if record_.get("vpn_type") in VPN_TYPES and entry["vpn_profile"] \
             else None
     break_helper_cycles(found)
+    # Each service's state as Podman has its container now (service_state.py: starting, ready, restarting, exited
+    # with its exit status and last lines): one podman call for all, only when a running start has services.
+    with contextlib.suppress(Exception):  # (a listing never fails for it: the services as recorded then)
+        pairs = [(entry["services"], records.get(entry.get("run"))) for entry in found if entry.get("services")
+                 and isinstance(records.get(entry.get("run")), dict)]
+        if pairs:
+            module("service_state").annotate(pairs)
     # Whom each MCP server serves: the starts that reach it, or will at their next start (sandbox-ai mcp attach); the
     # start it was started for (its mcp.json says so) first, if it is one of them. That one is named in "started_for"
     # (None: not recorded, or no longer listed).
@@ -1066,11 +1100,16 @@ def session_workspaces(data, shared=None):
     return [path for path in found if isinstance(path, str) and path]
 
 
+AGENT_HOME = "/root"  # the agent's HOME in its sandbox (agent_sandbox.py: Podman and Bubblewrap alike)
+
+
 def folders(records=None, starts=None):
     """The host folders of the starts on this host: of each running start (not an MCP server's sandbox) its
     workspaces - the start's and those added since (workspaces.listing) - and its HOME; of each start that does not
     run but keeps its options and HOME (a session) its workspaces and HOME. [{"kind": FOLDER_KINDS, "name": the name
-    list shows, "id": the start's id (a running start without one: its run), "path": the folder, links resolved}],
+    list shows, "id": the start's id (a running start without one: its run), "path": the folder, links resolved,
+    "sandbox": where the agent of a running start has it (/work, /workspaces/NAME, its HOME /root) - not for a start that
+    does not run}],
     each folder once and only one that is there (a folder of a stopped start may be gone); a folder several starts
     share (one project of two sessions, a lead and its helper) stays under the first one's name, with the ids of the
     others in "also" - without it the others had no workspace in the app's "Open in the file manager". What the desktop app's
@@ -1082,7 +1121,7 @@ def folders(records=None, starts=None):
     found, seen, covered = [], {}, set()
     shared = {}  # the launcher's parsers, for this listing (session_workspaces)
 
-    def add(kind, name, ident, path):
+    def add(kind, name, ident, path, inside=None):
         if not isinstance(path, str) or not path or "\0" in path:
             return
         try:
@@ -1097,7 +1136,8 @@ def folders(records=None, starts=None):
             if ident != first["id"] and ident not in first.setdefault("also", []):
                 first["also"].append(ident)  # (another start of the same folder: the app finds it there too)
             return
-        seen[real] = {"kind": kind, "name": name, "id": ident, "path": real}
+        seen[real] = {"kind": kind, "name": name, "id": ident, "path": real,
+                      **({"sandbox": inside} if isinstance(inside, str) and inside.startswith("/") else {})}
         found.append(seen[real])
     for run, record_ in records.items():
         if not isinstance(run, str) or not isinstance(record_, dict) or record_.get("kind") == "mcp" or \
@@ -1115,8 +1155,8 @@ def folders(records=None, starts=None):
             listed_ = [{"host": record_.get("workspace"), "kind": "dir"}]
         for workspace in listed_:
             if isinstance(workspace, dict) and workspace.get("kind", "dir") == "dir":
-                add("run", name, ident, workspace.get("host"))
-        add("session-home" if start is not None else "run-home", name, ident, record_.get("agent_home"))
+                add("run", name, ident, workspace.get("host"), workspace.get("sandbox") or "/work")
+        add("session-home" if start is not None else "run-home", name, ident, record_.get("agent_home"), AGENT_HOME)
         if start is not None and start.get("directory"):
             add("session-home", name, ident, str(Path(start["directory"]) / "home"))
     for key, entry in starts.items():
@@ -1248,19 +1288,59 @@ def find(name, found=None):
     raise ValueError(f"nothing named {shown} runs or is kept (see: sandbox-ai list)")
 
 
+AWAKE_SECONDS = 90  # how long a stopped start that was started again for a command may take to run
+
+
+def find_awake(name, about="this command", found=None, stopped=False, wait=None, sleep=time.sleep, **asking):
+    """find(NAME) for a command that needs the sandbox's answer (ABOUT: the command, in words): an agent's start that
+    is paused is offered to be resumed right there - asked once on a terminal, or with the command's --fix
+    (fixes.resume_offered) - and found again as it is then. STOPPED: a stopped kept start is offered so too, for a
+    command whose only way on is that it runs (kits attach), and waited for (WAIT seconds). Declined or nobody to
+    ask: the entry as it is - the caller's refusal says the line (dead-end audit r4, Q6, Q7: every command for a
+    running sandbox finds it so; tests/test_cli_direct_fix_r4.py scans for the sites). ASKING: resume_offered's
+    own (tests)."""
+    entry = find(name, found)
+    state = entry.get("state")
+    if entry.get("kind") == "mcp" or not isinstance(entry.get("name"), str) or not (
+            state == "paused" or stopped and state == "stopped" and entry.get("directory")):
+        return entry
+    if not module("fixes").resume_offered(entry["name"], state, f"go on with {about}",
+                                          directory=entry.get("directory"), **asking):
+        return entry
+    deadline = time.monotonic() + (AWAKE_SECONDS if wait is None else wait)
+    while True:
+        entry = find(entry["name"])
+        if entry.get("state") == "running" or state == "paused" or time.monotonic() >= deadline:
+            return entry
+        sleep(0.5)
+
+
+def rename_trail(name, found=None):
+    """(the name a start that was called NAME has now, whether it is kept or runs under it) when NAME's history ends
+    in a rename, else None. The chain is followed for that start only (its id): another start that took one of its
+    names is never it (class review R2C-6)."""
+    events = history(name) if valid_name(name) else []
+    if not events or events[-1].get("event") != "rename" or not isinstance(events[-1].get("to"), str):
+        return None
+    ident, seen = events[-1].get("id"), {name}
+    found = entries(True) if found is None else found
+    while True:
+        name = events[-1]["to"] if events else name
+        if any(entry.get("name") == name and entry.get("id") == ident for entry in found):
+            return name, True
+        if name in seen or not valid_name(name):
+            return name, False
+        seen.add(name)
+        events = [event for event in history(name) if event.get("event") == "rename" and event.get("id") == ident
+                  and isinstance(event.get("to"), str)]
+        if not events:
+            return name, False
+
+
 def renamed_since(name, found=None):
     """The name a start that was called NAME has now (renamed once or more, its history says), else None."""
-    seen = set()
-    while valid_name(name) and name not in seen:
-        seen.add(name)
-        events = history(name)
-        if not events or events[-1].get("event") != "rename" or not isinstance(events[-1].get("to"), str):
-            return None
-        name = events[-1]["to"]
-        found = entries(True) if found is None else found
-        if any(entry.get("name") == name for entry in found):
-            return name
-    return None
+    trail = rename_trail(name, found)
+    return trail[0] if trail and trail[1] else None
 
 
 def rename(old, new=None, out=print):
@@ -1298,8 +1378,9 @@ def rename(old, new=None, out=print):
 
 def act(command, name, out=print, wait=None, yes=False, review=False, as_json=False, workspaces=(), mounts=(),
         restart=False, mcp=(), options=(), dropped=(), restore=False, paths=(), again=None, last_config=False,
-        take_kept=None, artex_data=None):
-    """attach, pause, resume, stop or delete the start NAME, whatever kind it is. REVIEW (resume): show what
+        take_kept=None, artex_data=None, damaged=False):
+    """attach, pause, resume, stop or delete the start NAME, whatever kind it is. DAMAGED (delete --damaged): a
+    start whose session.json cannot be read is removed with its directory (sessions.delete_damaged). REVIEW (resume): show what
     changed in its kept HOME instead, AS_JSON for programs; RESTORE: put back what the HOME's manifest kept of the
     changed files (PATHS: only these; YES: without asking). WORKSPACES, MOUNTS, MCP servers (resume): added at its
     start, OPTIONS (launcher options) and DROPPED (--drop-option) change its saved options; RESTART: a running one is
@@ -1315,10 +1396,18 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
         pod = stray_pod(name) if command == "stop" else None
         if pod is not None:
             return stop_stray_pod(pod, module("net").STOP_WAIT if wait is None else wait, out)
-        current = renamed_since(name)
-        if current is not None:
-            raise ValueError(f"{printable(name)} was renamed to {printable(current)}: sandbox-ai {command} "
-                             f"{printable(current)}") from None
+        trail = rename_trail(name)
+        if trail is not None and trail[1]:
+            if not as_json and renamed_asked(printable(name), printable(trail[0]), command):
+                return act(command, trail[0], out=out, wait=wait, yes=yes, review=review, as_json=as_json,
+                           workspaces=workspaces, mounts=mounts, restart=restart, mcp=mcp, options=options,
+                           dropped=dropped, restore=restore, paths=paths, again=again, last_config=last_config,
+                           take_kept=take_kept, artex_data=artex_data, damaged=damaged)
+            raise ValueError(f"{printable(name)} was renamed to {printable(trail[0])}: sandbox-ai {command} "
+                             f"{printable(trail[0])}") from None
+        if trail is not None:
+            raise ValueError(f"{printable(name)} was renamed to {printable(trail[0])}, which is no longer kept (see: "
+                             f"sandbox-ai list --history {printable(trail[0])})") from None
         if command == "resume" and valid_name(name) and history(name):
             raise ValueError(f"{printable(name)} has ended and its HOME was discarded; see: sandbox-ai list "
                              f"--history {printable(name)}") from None
@@ -1333,7 +1422,15 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
         raise ValueError(f"{shown} is an MCP server sandbox: it starts with the agents that use it (--mcp) and "
                          f"ends with: sandbox-ai stop {shown}")
     if entry["state"] == "damaged":
-        raise ValueError(f"{shown} is damaged (see {entry['directory']}/session.json); remove that directory")
+        if command == "delete" and damaged:
+            return module("sessions").delete_damaged(entry["id"], yes)
+        if not as_json and damaged_end_asked(shown, entry["directory"], command):
+            return module("sessions").delete_damaged(entry["id"], True)
+        raise ValueError(f"{shown} is damaged (see {entry['directory']}/session.json); remove that directory with: "
+                         f"sandbox-ai delete {shown} --damaged --yes")
+    if damaged:
+        raise ValueError(f"{shown} is not damaged: --damaged is for a start whose session.json cannot be read "
+                         f"(sandbox-ai delete {shown} --yes removes this one)")
     if entry.get("directory"):  # a session: its start directory
         sessions = module("sessions")
         key = entry["id"]
@@ -1350,6 +1447,8 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
                 # Its new start checked before it is stopped (options, MCP servers and their images, room on the
                 # disks): a start that would fail leaves it running as it was.
                 once = {"last_config": True} if last_config else {}  # (resume --last-config: this start only)
+                # (one a canary paused: asked first, with the canary named - never --fix's yes; fixes.canary_gate)
+                canary = sessions.canary_gate(key, "stop it and start it again")
                 # what you kept 'always' that its start does not read: asked now, while it still runs
                 take_kept = sessions.kept_answer(key, sessions.load(key), take_kept, last_config, out=out)
                 sessions.check_restart(key, list(workspaces), list(mounts), list(mcp), list(options), list(dropped),
@@ -1359,10 +1458,10 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
                 out(f"{shown}: stopping it {why}")
                 # (what it released for the run: kept with the session, offered again at the start below)
                 keep_module().remember_running(entry["name"])
-                sessions.stop(key, by=f"sandbox-ai resume {entry['name']} --restart ({why})")
+                sessions.stop(key, by=f"sandbox-ai resume {entry['name']} --restart ({why})", canary=canary)
                 try:
                     return sessions.resume(key, list(workspaces), list(mounts), list(mcp), list(options),
-                                           list(dropped), again, checked=True, **once,
+                                           list(dropped), again, checked=True, **once, **({"canary": True} if canary else {}),
                                            **({"take_kept": take_kept} if take_kept is not None else {}))
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     LOG.warning("starts", f"resume {entry['name']} --restart: stopped, and its new start failed", exc)
@@ -1375,7 +1474,7 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
                                    **({"take_kept": take_kept} if take_kept is not None else {}))
         return {"attach": sessions.attach, "pause": sessions.pause}[command](key)
     if entry["state"] == "orphaned":
-        if command == "stop":
+        if command == "stop" or orphan_end_asked(shown, command):
             return stop_orphaned_run(entry, module("net").STOP_WAIT if wait is None else wait, out)
         raise ValueError(f"{shown} runs without its launcher (that ended unexpectedly; its Podman pod runs on): end it "
                          f"with: sandbox-ai stop {shown}")
@@ -1395,11 +1494,52 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
         raise ValueError(f"{shown} keeps nothing to delete; its HOME goes when it ends (sandbox-ai stop {shown})")
     if command == "stop":
         if (Path(record_["directory"]) / "paused").exists():
-            pause_run(entry, record_, False)  # frozen processes could not end
+            pause_run(entry, record_, False, ending=True)  # frozen processes could not end
         result = module("net").stop(record_, module("net").STOP_WAIT if wait is None else wait, out)
         record(entry["name"], "stop", entry["id"], entry["run"])
         return result
     return pause_run(entry, record_, command == "pause")
+
+
+RENAMED_UNASKED = ("resume", "attach", "shell")  # (a yes by default, and --fix's: they change nothing that runs)
+
+
+def renamed_asked(shown, new, command, read=None, terminal=None):
+    """A COMMAND for the start SHOWN, which was renamed to NEW (kept under it): on a terminal asked once - "COMMAND NEW
+    now? [Y/n]", No first for one that ends or changes what runs (stop, pause, delete ...) - and done on NEW right
+    there, instead of only the line to copy; with --fix (resume, attach, shell: fixes.assumed) without asking. True:
+    do it on NEW."""
+    fixes = module("fixes")
+    if command in RENAMED_UNASKED and fixes.assumed():
+        fixes.say(f"{shown} was renamed to {new}: {command} {new} (--fix)")
+        return True
+    if not (fixes.on_terminal() if terminal is None else terminal):
+        return False
+    if command in RENAMED_UNASKED:
+        return fixes.answer(f"{shown} was renamed to {new}: {command} {new} now? [Y/n]", read) in fixes.YES[:5]
+    return fixes.answer(f"{shown} was renamed to {new}: {command} {new} now? [y/N]", read) in fixes.YES[1:5]
+
+
+def damaged_end_asked(shown, directory, command, read=None, terminal=None):
+    """A COMMAND for the start SHOWN whose session.json cannot be read (in DIRECTORY): nothing can start or reach it,
+    only its removal is left - on a terminal asked once (No first: its HOME goes with it), instead of only the line to
+    copy. True: remove it now (sessions.delete_damaged)."""
+    fixes = module("fixes")
+    if not (fixes.on_terminal() if terminal is None else terminal):
+        return False
+    return fixes.answer(f"{shown} is damaged ({launcher_printable(str(directory))}/session.json cannot be read): "
+                        f"{command} cannot use it. Remove it with its directory now? [y/N]", read) in fixes.YES[1:5]
+
+
+def orphan_end_asked(shown, command, read=None, terminal=None):
+    """A COMMAND (attach, pause, shell, resume) for the orphaned run SHOWN, which keeps no start to begin again: its
+    launcher is gone, so nothing but ending it is left - on a terminal asked once (No first: its pod and what runs
+    in it end), instead of only the line to copy. True: end it now (dead-end audit r2, C22)."""
+    fixes = module("fixes")
+    if not (fixes.on_terminal() if terminal is None else terminal):
+        return False
+    return fixes.answer(f"{shown} runs without its launcher (that ended unexpectedly; its Podman pod runs on): "
+                        f"{command} cannot reach it. End it now (its pod is stopped)? [y/N]", read) in fixes.YES[1:5]
 
 
 def shell(name, command=(), tty=None, out=print):
@@ -1412,6 +1552,8 @@ def shell(name, command=(), tty=None, out=print):
     except ValueError:
         current = renamed_since(name)
         if current is not None:
+            if renamed_asked(printable(name), printable(current), "shell"):
+                return shell(current, command, tty, out)
             raise ValueError(f"{printable(name)} was renamed to {printable(current)}: sandbox-ai shell "
                              f"{printable(current)}") from None
         raise
@@ -1424,6 +1566,8 @@ def shell(name, command=(), tty=None, out=print):
     if entry.get("directory"):
         return module("sessions").shell(entry["id"], list(command), tty)
     if entry["state"] == "orphaned":
+        if orphan_end_asked(shown, "shell"):
+            return stop_orphaned_run(entry, module("net").STOP_WAIT, out)
         raise ValueError(f"{shown} runs without its launcher (that ended unexpectedly; its Podman pod runs on): end it "
                          f"with: sandbox-ai stop {shown}")
     raise ValueError(f"{shown} runs without tmux (a task, no terminal, or --no-tmux): it has no shell relay to open a "
@@ -1509,7 +1653,7 @@ def stop_stray_pod(pod, wait, out=print):
           "Podman pod as you asked", file=sys.stderr)
     stopped, said = module("liveness").stop_pod(pod, None, wait)
     if not stopped:
-        raise ValueError(f"the pod {printable(pod)} could not be stopped ({printable(said) or 'it still runs'})")
+        raise ValueError(module("liveness").stop_refused(printable(pod), printable(pod), said))
     out(f"{printable(pod)}: stopped")
     return 0
 
@@ -1542,23 +1686,28 @@ def stop_orphaned_run(entry, wait, out=print):
     out(f"{shown}: its launcher is gone; stopping its pod {pod} (up to {wait:g} s)")
     stopped, said = liveness.stop_pod(pod, url, wait)
     if not stopped:
-        raise ValueError(f"{shown}: its pod {pod} could not be stopped ({launcher_printable(said) or 'it still runs'});"
-                         f" try: podman pod stop {pod} && podman pod rm {pod}")
+        raise ValueError(liveness.stop_refused(shown, pod, said))
     module("net").running()  # ended now: its end is recorded and its directory goes (net.forget_ended)
     end_unused_servers(entry["run"])  # (its launcher is gone: its cleanup did not end its servers)
     out(f"{shown}: stopped")
     return 0
 
 
-def pause_run(entry, record_, freeze):
+def pause_run(entry, record_, freeze, ending=False, canary=False):
     """Freeze (FREEZE) or thaw a run that has no start directory: its pod with Podman, the processes below its
-    launcher with bwrap (the launcher stays: it may hold a terminal). The launcher is checked first."""
+    launcher with bwrap (the launcher stays: it may hold a terminal). The launcher is checked first. A thaw of a
+    run a canary paused is the human's answer alone (fixes.canary_gate; CANARY: given already) - but for ENDING,
+    the thaw of a stop."""
     shown = launcher_printable(entry["name"])
     pid, _ = module("net").launcher_process(record_)
     marker = Path(record_["directory"]) / "paused"
     if freeze == marker.exists():
         print(f"sandbox-ai: {shown} is {'paused' if freeze else 'running'} already", file=sys.stderr)
         return 0
+    if not freeze and not ending:
+        module("fixes").canary_gate(record_["directory"], shown, answered=canary)
+    elif not freeze:
+        module("fixes").canary_keep(record_["directory"])  # (its end is no answer to a canary)
     if record_.get("backend") == "podman":
         pod = record_.get("pod")
         if not isinstance(pod, str) or not re.fullmatch(r"agent-[A-Za-z0-9_.-]{1,80}", pod):
@@ -1572,11 +1721,66 @@ def pause_run(entry, record_, freeze):
         marker.touch()
     else:
         marker.unlink(missing_ok=True)
+        if not ending:
+            module("fixes").canary_clear(record_["directory"])  # (the gate let it through: the human answered)
         # The kill switch asked for while it was paused: set now, before this returns (sandbox-ai net cut).
         module("net").apply_pending_cut(record_["directory"])
     record(entry["name"], "pause" if freeze else "resume", entry["id"], entry["run"])
     print(f"sandbox-ai: {shown} {'paused' if freeze else 'resumed'}", file=sys.stderr)
     return 0
+
+
+def paused_by(directory):
+    """Who paused the start whose paused file is in DIRECTORY, for its row in every listing (list --json, the web
+    interface, the app): {"paused_by": "canary", "canary": what it met} when a canary did (resuming it is the
+    human's explicit answer: fixes.canary_gate), {} for the human's own pause."""
+    fixes = module("fixes")
+    if not fixes.paused_by_canary(directory):
+        return {}
+    return {"paused_by": "canary", "canary": fixes.canary_said(directory)}
+
+
+def canary_resume(record_):
+    """`sandbox-ai canaries resume RUN`, the human's explicit answer to a canary's pause: the run of RECORD_ (net's
+    record) runs on right now when a canary paused it - its kept start's thaw (sessions.resume) or its own
+    (pause_run), each through fixes.canary_gate with the answer given. True: thawed here. False: no canary's pause
+    is on it (a question may still wait: the supervisor is asked to continue, as ever)."""
+    fixes, sessions = module("fixes"), module("sessions")
+    start = record_.get("start") if isinstance(record_.get("start"), str) else None
+    if start:
+        with contextlib.suppress(ValueError, OSError):
+            if fixes.paused_by_canary(sessions.session_dir(start)):
+                with sessions.session_lock(start):
+                    if sessions.status(start, sessions.load(start)) != "paused":
+                        return False  # (ended meanwhile: nothing to continue, and nothing is started)
+                    sessions.resume_locked(start, canary=True)
+                return True
+    if fixes.paused_by_canary(record_.get("directory")):
+        entry = find(str(record_.get("run")))
+        pause_run(entry, record_, False, canary=True)
+        return True
+    return False
+
+
+def canary_ended(name):
+    """`sandbox-ai canaries resume NAME` for a kept start that ended while a canary's pause was on it (its
+    supervisor was killed; the marker stays, and fixes.canary_gate refuses its next start): the human's explicit
+    answer takes the pause off it - through the gate, with the answer given. True: taken off (its resume starts it
+    again). False: no such start, it runs, or no canary's pause is on it."""
+    try:
+        entry = find(name)
+    except ValueError:
+        return False
+    directory = entry.get("directory")
+    if entry.get("kind") == "mcp" or entry.get("state") != "stopped" or not directory:
+        return False
+    if not module("fixes").canary_gate(directory, launcher_printable(entry["name"]), answered=True):
+        return False
+    with module("sessions").session_lock(entry["id"]):
+        (Path(directory) / "paused").unlink(missing_ok=True)
+        module("fixes").canary_clear(directory)
+    record(entry["name"], "resume", entry["id"], None, note="a canary's pause taken off after it ended")
+    return True
 
 
 def log_projects():
@@ -1747,6 +1951,7 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
         result["compacted"] = compact_logs(dry_run)
         result["mcp_logs"] = module("statedirs").compact_mcp(dry_run=dry_run)
         result["log_days"] = expire_logs(dry_run)
+        result["mcp_archives"] = module("statedirs").prune_build_archives(dry_run)
     return result
 
 

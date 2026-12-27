@@ -29,6 +29,8 @@ decisions, what it changed, timings, its own answers; `sandbox-ai logs --connect
 default; it applies from the next start), tcp_capture_limit (KiB of each direction of a connection that is no HTTP -
 databases, mail, LDAP, SMB, raw TCP - the proxy keeps in the run's capture file, 0 to 65536, default 256; 0: none;
 from the next start),
+pcap_limit (MiB of one run's captures of a pcap service - --service pcap: tcpdump beside the agent -, in 10 files, the
+oldest overwritten; 1 to 1048576, default 100; from the next start of the service),
 redact_activity (true: the records of a start - the connection log, the LLM traffic log, the MCP calls, the processes,
 the Activity timeline - are redacted: token shapes, values under key names such as api_key, session_id or signature,
 login headers, the credentials the proxy adds, the secrets of the start and the canary tokens; false, the default:
@@ -56,6 +58,9 @@ upstream_ca (the CA files of servers whose certificate the system does not trust
 {"lab.example.test": "/home/me/ca.pem"}: every start verifies HOST (or *.DOMAIN) against that CA as well as the
 system's - --upstream-ca HOST=FILE; the files are read at each start; without one such a server is shown to programs
 with a certificate nothing trusts: curl fails like on the server, curl -k works),
+package_registries (mirrors and registries of your own the package guard reads as an ecosystem's, an object
+{"HOST[/PREFIX]": ECOSYSTEM} such as {"nexus.example.org/repository/npm-all": "npm"}; every start's
+--package-registry comes after it; the public registries and their common mirrors are known without it),
 dns_lists (the DNS blocklists a start enforces without --dns-lists: false - none -, or a list of list ids, instead
 of the lists you ticked; without it the ticked ones; `sandbox-ai dns-lists`),
 agent_intro (false: no start tells its agent what its sandbox has - no /sandbox/session/INTRO.md, no line in its
@@ -125,7 +130,10 @@ decrypted; false, the default; `sandbox-ai mcp set NAME --tls-check on|off` is o
 packages_sync (the package guard's copy of the known malicious packages: daily - the default - builds it at the
 installation and refreshes it once a day by the update timer, whatever the update mode is - the signed copy when the
 release source publishes a newer one, else OSV's dumps built here; off: the installation builds none and the timer
-refreshes none - sandbox-ai packages update builds it when you say; with the update mode off too, no timer is made).
+refreshes none - sandbox-ai packages update builds it when you say; with the update mode off too, no timer is made),
+images_refresh (the images in use - named by a start that runs or is kept - that a rebuild is advised for: daily -
+the default - rebuilds each by the update timer at most once a day, at the reviewed release, and removes the image it
+replaced once no container uses it; off: only sandbox-ai build, outdated --update and update --all rebuild them).
 A value is checked by the launcher itself before the file is replaced
 (atomically, mode 0600); the other keys stay as they are. An option given at a start wins over the file.
 The web interface and the desktop app change other hosts' defaults through this command.
@@ -160,7 +168,8 @@ BUILTIN = {
     "fix_questions": "all", "hide_secrets": False, "instructions": None, "keep_at_stop": "ask", "keep_days": 90,
     "llm_traffic": "llm", "llm_traffic_limit": 4, "log_days": 30, "loop_guard": None, "mcp_auto_update": True,
     "mcp_egress_default": "session", "mcp_tls_check": False, "mcp_update_mode": "notify", "mode": "medium",
-    "monitor_interval": 10, "name_style": "codename", "package_min_age_days": 14, "packages_sync": "daily",
+    "monitor_interval": 10, "name_style": "codename", "package_min_age_days": 14, "package_registries": {}, "pcap_limit": 100,
+    "packages_sync": "daily", "images_refresh": "daily",
     "pentest_profile": None, "preset_dirs": [], "privacy_rules": None, "privacy_writes": "every",
     "prune_caches": True, "redact_activity": False, "response_body_limit": 512, "response_media": False,
     "safeguard_mute": [], "storage_caches_days": None, "storage_check": "weekly", "storage_compact_days": None,
@@ -341,6 +350,7 @@ def describe():
             "address_by_name": list(getattr(L, "ADDRESS_BY_NAME", ())),
             "mcp_egress_default": list(getattr(L, "MCP_EGRESS_DEFAULTS", ())),
             "packages_sync": list(getattr(L, "PACKAGES_SYNC", ())),
+            "images_refresh": list(getattr(L, "IMAGES_REFRESH", ())),
             **loop_layers(L),
             **({"safeguard_kinds": [{"kind": k, "level": v[0], "title": v[1]}
                                     for k, v in L.load_safeguards_module().KINDS.items()]}
@@ -398,6 +408,11 @@ def cli(argv, out=print):
         return 0
     if a.key not in keys():
         raise ValueError(f"no key {a.key!r}; the keys are {', '.join(keys())}")
+    mode = parse_value(a.value) if a.key == "update_mode" and a.command == "set" else None
+    if isinstance(mode, str) and launcher().FIXES.step_asked("set it as update mode does (its timer too)",
+                                                             ["sandbox-ai", "update", "mode", mode]):
+        # (dead-end r9 s5a: the update mode was a line to type)
+        return launcher().FIXES.run_one(["sandbox-ai", "update", "mode", mode], True)[0]
     if a.key in getattr(launcher(), "UPDATE_KEYS", ()):
         raise ValueError(f"{a.key} is set by sandbox-ai update mode (it makes or removes the update timer too): "
                          "sandbox-ai update mode MODE [--at HH:MM-HH:MM] [--source URL]")
@@ -424,14 +439,15 @@ def cli(argv, out=print):
         out("  WARNING: an egress-all MCP server now reaches the whole public internet, whatever its session's allow-list "
             "says (a server set to --network session keeps to its session); running servers follow at their next "
             "connection")
-    if a.key == "packages_sync":
+    if a.key in ("packages_sync", "images_refresh"):
         keep_update_timer(out)
     return 0
 
 
 def keep_update_timer(out=print):
-    """The daily refresh of the known malicious packages runs in the update timer: packages_sync daily makes sure
-    there is one, packages_sync off with the update mode off takes it away (updates.keep_timer). Never a failure of
+    """The daily refresh of the known malicious packages and of the images in use run in the update timer:
+    packages_sync or images_refresh daily makes sure there is one, both off with the update mode off takes it away
+    (updates.keep_timer). Never a failure of
     the setting that was saved."""
     spec = importlib.util.spec_from_file_location("sandbox_ai_updates_for_defaults", HERE / "updates.py")
     try:

@@ -168,8 +168,8 @@ def test_change_folder_on_a_host_does_not_start_at_this_machines_project_folder(
 def test_after_a_hosts_preparation_the_start_goes_on_and_the_tab_says_where(board, lab, host, monkeypatch, wait):
     """The second part of the report: the tab Preparing the start said "the start goes on" and ended with exit status
     0. A Start whose preparation on lab added binwalk goes on once the tab ends (its start opens a tab of its own,
-    which the tab's last line says); a preparation no start waits for (a preset loaded) says that nothing starts by
-    itself."""
+    which the tab's last line says); a preset loaded is prepared and then started by itself (user 2026-12-21: one click
+    prepares and starts) - its tab says so too."""
     shown_project(lab, monkeypatch, error="no such file")
     driven(monkeypatch, wait, lambda dialog: select(dialog, "proj/") and dialog.chosen())
     open_button(board).click()
@@ -178,15 +178,30 @@ def test_after_a_hosts_preparation_the_start_goes_on_and_the_tab_says_where(boar
     tabs = []
     board.prerequisite_terminal = lambda: (lambda argv, title, ended: tabs.append((argv, title, ended)) or True)
     monkeypatch.setattr(widgets, "AUTO_CHOICE", "workspace")
-    board.new_from_preset(binwalk_preset(lab))  # (preparing for a preset: no start waits)
+    continued = []
+
+    def continuation():
+        go_on = lambda: continued.append(True)  # noqa: E731 - the page's Start, recorded
+        go_on.preset = True
+        return go_on
+    monkeypatch.setattr(board, "preset_continuation", continuation)
+
+    def accepted():  # (the launcher's check of the board, which the preset's start waits for: it accepts it)
+        board.checking_state = board.board.state()
+        board.check_token += 1
+        board.checked(board.check_token, ({"agent": "claude"}, ""), None, "lab")
+    board.check = accepted
+    board.new_from_preset(binwalk_preset(lab))  # (preparing for a preset: its start goes on once it is made)
     (argv, title, ended), = tabs
     assert title == "Preparing the start"
     end = next(word for word in argv if word.startswith("--end="))
-    assert "the start goes on" not in end and "Start starts it" in end, end
+    assert "the start goes on in a tab of its own" in end and "Start starts it" not in end, end
     steps = json.loads(argv[-1])
     assert steps[0][1][:2] == ["ssh", "-tt"] and "LogLevel=ERROR" in steps[0][1], \
         "no 'Connection to HOST closed.' in the tab"
+    lab.lab_servers.append("binwalk")  # (what the tab adds is there at its end)
     ended(0)
+    assert continued == [True], "the preset's start goes on by itself, once"
     # A Start: binwalk is missing again on lab (removed there meanwhile), made, and the start goes on at the tab's end.
     started = []
     lab.host_mcp_servers = lambda name: []
@@ -334,10 +349,13 @@ def test_a_host_that_does_not_say_its_servers_is_not_asked_without_end(on_lab, l
                         real_notice(text, role))
     board.start()
     assert board.started == [] and len(reads) <= 2 and len(board.checks) <= 3, (reads, board.checks)
-    said = [text for title, text, _ in widgets.SHOWN if title == "Not started"]
-    assert said and "lab did not say which MCP servers it has (lab did not answer), so playwright could not be " \
-        "added there" in said[-1], widgets.SHOWN
+    # (round 3: the panel alone says it, with its buttons - before, a "Not started" box on top of the panel)
+    assert not [text for title, text, _ in widgets.SHOWN if title == "Not started"], widgets.SHOWN
     panel = board.preparing_panel
+    from PySide6.QtWidgets import QLabel
+    said = " ".join(label.text() for label in panel.findChildren(QLabel))
+    assert "lab did not say which MCP servers it has (lab did not answer), so playwright could not be " \
+        "added there" in said, said
     assert [button.text() for button in panel.buttons] == ["Start again", "Open the MCP servers page"]
     assert "lab did not say what it has of MCP server playwright (lab did not answer): the launcher checks it at " \
         "the start." in notes, notes

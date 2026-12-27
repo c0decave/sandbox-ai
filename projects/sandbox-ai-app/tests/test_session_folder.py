@@ -74,7 +74,17 @@ def test_a_session_on_a_host_shows_its_folder_and_copies_it(window, monkeypatch)
         {"kind": "run-dir", "path": None, "why": "run-dir-host"}], None)
     found = page.folders_group(instance).entries
     shown = next(e for e in found if e[0].startswith("Session folder:"))
-    assert shown[0] == "Session folder: /h/state/sessions/s-1" and shown[1] is False and "Files page" in shown[2]
+    # (audit r3 A15: it was greyed - "On a host the Files page opens the folders it lists there" - though its path is
+    # known: it opens on that host, as a log folder there does)
+    assert shown[0] == "Session folder: /h/state/sessions/s-1" and shown[1] is True and shown[2] is None
+    opened = []
+    monkeypatch.setattr(page, "folder_request", lambda *a: opened.append(a))
+    shown[3]()
+    assert opened == [("/h/state/sessions/s-1", "lab", True)], "that host's folder, though no sandbox's own"
+    run = backend.Instance("run", "host:lab:r-1", "r", run="r", state="running", host="lab", ident="r-1")
+    page.folders_known[run.key] = (backend.time.monotonic(), [{"kind": "run-dir", "path": None, "why": "run-dir-host"}],
+                                   None)
+    assert [(e[0], e[1]) for e in page.folders_group(run).entries] == [("Run folder", False)]
     assert not [e for e in found if e[0] == "Copy session folder path"]  # (it is a path on THAT host: it says so)
     copy = next(e for e in found if e[0] == "Copy session folder path (on lab)")
     assert copy[1] is True

@@ -1,0 +1,94 @@
+{
+ "client": "gem",
+ "version": "3.0.3.1",
+ "recorded": "2026-12-25, scripts/record_package_clients.py serve + shapes: the real client behind sandbox-ai's connection proxy with the package guard, the real registry behind that",
+ "where": "macOS 26 (arm64), the system's Ruby 2.6.10, through an SSH tunnel to the recorder",
+ "commands": "gem fetch rake -v 13.0.6; gem fetch rack -v 2.2.8; gem fetch of listed names",
+ "note": "decision deny: refused by the guard under test (a listed package: nothing was fetched). A status 403 with decision passed came from the recording machine's own sandbox (sandbox-ai 0.2.86), not from the registry.",
+ "requests": [
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/specs.4.8.gz",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": null,
+   "name": null,
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/quick/Marshal.4.8/rake-13.0.6.gemspec.rz",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": "metadata",
+   "name": "rake",
+   "version": "13.0.6",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/gems/rake-13.0.6.gem",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": "download",
+   "name": "rake",
+   "version": "13.0.6",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/quick/Marshal.4.8/rack-2.2.8.gemspec.rz",
+   "status": 200,
+   "type": "binary/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": "metadata",
+   "name": "rack",
+   "version": "2.2.8",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/gems/rack-2.2.8.gem",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": "download",
+   "name": "rack",
+   "version": "2.2.8",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/latest_specs.4.8.gz",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": null,
+   "name": null,
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/prerelease_specs.4.8.gz",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": null,
+   "name": null,
+   "version": null,
+   "decision": "passed"
+  }
+ ]
+}

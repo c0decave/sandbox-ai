@@ -234,11 +234,16 @@ def test_an_own_containerfiles_service_starts_without_the_hosts_catatonit(monkey
 
 # --- MCP: an image that is gone ------------------------------------------------------------------------------------
 
+def PULL(image, name="jadx"):
+    """The fix's command: sandbox-ai's own (mcp pull), which the app runs as a button (0.2.87; podman pull before)."""
+    return ["sandbox-ai", "mcp", "pull", name, "--image", image]
+
+
 def test_a_gone_mcp_image_pinned_by_digest_is_pulled_again_by_that_digest():
     mcp = load("mcp")
     image = "ghcr.io/x/jadx@sha256:" + "d" * 64
     item = mcp.gone_image_fix("jadx", image, signed=True)
-    assert item["verdict"] == "offered" and item["commands"] == [["podman", "pull", image]] and not item["unsigned"]
+    assert item["verdict"] == "offered" and item["commands"] == [PULL(image)] and not item["unsigned"]
     assert "its signature was checked then" in item["title"]
     built = mcp.gone_image_fix("smali", "localhost/sandbox-ai-mcp-smali:latest")
     assert built["verdict"] == "manual" and built["commands"][1] == ["sandbox-ai", "mcp", "add", "smali"]
@@ -252,15 +257,15 @@ def test_a_gone_unsigned_or_project_image_is_said_unsigned(origin):
     mcp = load("mcp")
     image = "ghcr.io/x/jadx@sha256:" + "d" * 64
     item = mcp.gone_image_fix("jadx", image, signed=False, project=origin == "project")
-    assert item["unsigned"] and item["verdict"] == "offered" and item["commands"] == [["podman", "pull", image]]
+    assert item["unsigned"] and item["verdict"] == "offered" and item["commands"] == [PULL(image)]
     assert "signature" not in item["title"] and "UNSIGNED" in fixes.what(item)
     assert ("a project file names it" if origin == "project" else "added unsigned") in item["title"]
     for mode in fixes.STRICT:  # only shown, with its command: never pulled by an offer or --fix there
         strict = mcp.gone_image_fix("jadx", image, signed=False, project=origin == "project", mode=mode)
-        assert strict["verdict"] == "manual" and strict["commands"] == [["podman", "pull", image]]
+        assert strict["verdict"] == "manual" and strict["commands"] == [PULL(image)]
         assert f"not offered in the security mode {mode}" in strict["why"] and strict["unsigned"]
         listed = "\n".join(fixes.listing(fixes.judge([strict], mode)))
-        assert f"podman pull {image}" in listed and "not done for you" in listed
+        assert f"sandbox-ai mcp pull jadx --image {image}" in listed and "not done for you" in listed
     assert mcp.gone_image_fix("jadx", image, signed=True, mode="paranoid")["verdict"] == "offered"
 
 
@@ -268,6 +273,7 @@ def test_a_gone_image_built_here_is_built_again_not_pulled():
     mcp = load("mcp")
     item = mcp.gone_image_fix("smali", "localhost/sandbox-ai-mcp-smali@sha256:" + "e" * 64, built=True)
     assert item["verdict"] == "manual" and ["podman", "pull"] not in [c[:2] for c in item["commands"]]
+    assert ["sandbox-ai", "mcp", "pull"] not in [c[:3] for c in item["commands"]]
 
 
 SIGNED_JADX = {"image": "ghcr.io/x/jadx@sha256:" + "d" * 64, "network": "none",
@@ -295,7 +301,7 @@ def test_a_gone_image_in_the_starts_plan_says_where_it_comes_from(host):
     unsigned = gone_image_plan(host, {"jadx": {**SIGNED_JADX, "signed_by": None}})
     assert unsigned["verdict"] == "offered" and unsigned["unsigned"] and "signature" not in unsigned["title"]
     strict = gone_image_plan(host, {"jadx": {**SIGNED_JADX, "signed_by": None}}, "--mode", "high")
-    assert strict["verdict"] == "manual" and strict["commands"] == [["podman", "pull", SIGNED_JADX["image"]]]
+    assert strict["verdict"] == "manual" and strict["commands"] == [PULL(SIGNED_JADX["image"])]
     assert "not offered in the security mode high" in strict["why"]
     claimed = gone_image_plan(host, {"jadx": SIGNED_JADX}, project={"jadx": SIGNED_JADX})
     assert claimed["unsigned"] and "a project file names it" in claimed["title"]
@@ -392,6 +398,8 @@ def test_resume_asks_about_what_the_sessions_start_lacks(monkeypatch):
 def test_toolchain_attach_offers_to_add_what_the_store_lacks_then_attaches(monkeypatch):
     toolchains = load("toolchains")
     monkeypatch.setattr(toolchains, "missing", lambda values, found=None: ["go@1.24"])
+    monkeypatch.setattr(toolchains, "read_catalog", lambda *a, **k: (  # (the signed catalog has it: nothing fetched)
+        [{"name": "go", "version": "1.24.9", "arch": toolchains.machine()}], {"state": "good"}, []))
     offered, attached = [], []
     launcher = argparse.Namespace(toolchain_fix=load("agent_sandbox").toolchain_fix,
                                   offer_fixes=lambda error, **kw: offered.append(error.fixes) or ["toolchain:go@1.24"])

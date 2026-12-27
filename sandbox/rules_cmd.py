@@ -166,6 +166,10 @@ def show_check(results, out, as_json):
             out(f"ok     {printable(entry['name'])}{where}: {entry['summary']}{trust}")
         else:
             out(f"error  {printable(entry['name'])}{where}: {printable(entry['error'])}")
+    for entry in [] if as_json else results:  # (shown and trusted right here when you trust it - dead-end r9)
+        if entry["ok"] and not entry.get("trusted", True) and entry.get("path") and \
+                launcher().FIXES.trust_offered(entry["path"]):
+            out(f"ok     {printable(entry['name'])} ({printable(entry['path'])}): trusted now")
     return 0 if all(entry["ok"] for entry in results) else 1
 
 
@@ -291,7 +295,12 @@ def trusted_document(path):
     is missing, changed since it was trusted, or not trusted."""
     l = launcher()
     data = l.read_config_bytes(path)
-    if l.trusted_configs(note=lambda text: None).get(str(l.config_key(path))) != hashlib.sha256(data).hexdigest():
+
+    def trusted():
+        return l.trusted_configs(note=lambda text: None).get(str(l.config_key(path))) == hashlib.sha256(data).hexdigest()
+    if not trusted() and l.FIXES.trust_offered(l.config_key(path)):
+        data = l.read_config_bytes(path)  # (shown and trusted here, then the reload goes on: audit r4, Q10)
+    if not trusted():
         raise ValueError(f"the project file {printable(path)} changed since it was trusted (or is not): review it, "
                          f"trust it (sandbox-ai wizard trust {printable(path)}), then reload")
     try:

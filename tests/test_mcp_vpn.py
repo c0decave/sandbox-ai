@@ -1193,7 +1193,7 @@ def test_on_macos_a_server_behind_the_starts_vpn_runs_in_its_pod_and_is_proven_t
     m.ensure_running("srv", a, vpn=m.vpn_for_servers(a, ["srv"])["srv"])
     assert seen[0][0] == ["podman", "--remote", "--url", a.podman_url]
     before = len(world.started)
-    with pytest.raises(ValueError, match="on macOS such servers are not supported yet"):
+    with pytest.raises(ValueError, match="behind the VPN"):  # (0.2.89: in podman machine's VM, without a VPN yet)
         bring_up("start", "img", a, None)
     assert len(world.started) == before
 

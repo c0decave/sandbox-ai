@@ -1757,3 +1757,32 @@ def guard_refusal(server, client, refused, entry, headers=None, status=403):
     more = {key: value for key, value in refused.more.items() if key not in entry and key != "status"}
     server.log({**entry, **more, "event": "denied", "reason": refused.reason, "rule": refused.rule,
                 "ruleset": URL_GUARD_RULESET, "decision": "deny", **({"request": {"headers": record_headers(headers)}} if headers else {})})
+
+
+def untrusted_named(key, host):
+    """KEY (the decision guard_scope found for untrusted-certs) names HOST itself - untrusted-certs@HOST, not the run's
+    value and not one of a domain above it: the only kind of decision that lets the untrusted certificate of the model
+    provider or an --llm server pass (user 2026-12-25: named explicitly)."""
+    return isinstance(key, str) and isinstance(host, str) and bool(host) and \
+        key == "untrusted-certs@" + host.strip().lower().rstrip(".").strip("[]")
+
+
+def untrusted_warning(key, value, models=()):
+    """The one warning line the decision KEY=VALUE of untrusted-certs is said with (at the start, on a change during the
+    run), or None: what now goes to a server whose certificate nobody verified - the model provider's traffic where KEY
+    names one of MODELS (the provider's and --llm's hosts) itself, and logins and keys (allow-logins)."""
+    try:
+        kind, host = decide_split(key)
+    except ValueError:
+        return None
+    if kind != "untrusted-certs" or value not in UNTRUSTED_ALLOWS:
+        return None
+    logins = value == UNTRUSTED_LOGINS
+    if host and any(untrusted_named(key, model) for model in models or () if isinstance(model, str)):
+        return (f"{key}={value}: the model provider {host} is reached without a verified certificate - prompts, code "
+                "and answers go to whoever answers there" + (", and its key with them" if logins else ""))
+    if logins:
+        return (f"{key}={value}: the proxy adds logins and keys (Git logins, --api-key) to "
+                + (f"{host} and the names below it" if host else "every host")
+                + " though nobody verified the server's certificate - whoever answers there gets them")
+    return None

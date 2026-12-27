@@ -63,9 +63,14 @@ shared with the agent - is not used: Xvfb has no MIT-SHM, x11vnc runs with -nosh
 in /tmp (--disable-dev-shm-usage). The pod's /dev/shm is the agent's too: the browser's container has one of its own
 (a tmpfs, SHM_OPTIONS), where Firefox - which has no such switch - keeps the POSIX shared memory it makes there.
 
-Linux: the app reaches the socket directly. macOS (podman machine): the socket lives in the machine's VM, which
-macOS cannot connect to through a shared folder, so the live view is Linux-only for now; --browser-control agent
-works there. Bubblewrap has no pod and no container engine: --browser needs the Podman backend.
+Linux: the app reaches the socket directly. macOS (podman machine): the socket lives in the machine's VM - its file
+shows in the shared folder, but a Unix socket does not cross the share (a connect from macOS is refused). So the host
+serves a socket of its own there, beside the run's directory (RUN.browser-view/vnc.sock, in a folder only you can
+open; view_socket, run.json's "vnc"), and carries each connection to the socket in the browser's container through
+`podman exec` (serve_view: one small process of yours per run, started with the browser, gone with its display's
+folder; VIEW_CLIENT is all that runs in the container for it). The app connects to it as on Linux, also over its
+`ssh -N -L` for a Mac that is another host. Bubblewrap has no pod and no container engine: --browser needs the Podman
+backend.
 
 Tor Browser (--browser torbrowser): the Tor Project's own build (localhost/sandbox-ai-torbrowser, `sandbox-ai build
 torbrowser`: its version, SHA-256 and signing key pinned in torbrowser_fetch.py, its own tor removed), only with a Tor
@@ -98,6 +103,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import urllib.parse
 
@@ -362,10 +368,6 @@ def check(a, l=None):
                          f"(--browser {a.browser} --browser-control {control}); name yours otherwise")
     if is_tor_browser(a):
         check_tor_browser(a, l, control)
-    if human_sees(a) and l.on_machine(a):
-        raise ValueError(f"--browser-control {control} on macOS: the browser's display socket lives in podman "
-                         "machine's VM, which macOS cannot connect to, so the live view is Linux-only for now; "
-                         "--browser-control agent works (the agent drives it)")
     kind, path = parse_profile(getattr(a, "browser_profile", None))
     if kind == "session" and not keeps_profile(a):
         raise ValueError("--browser-profile session keeps the profile with the session, but this start keeps none (its "
@@ -411,7 +413,7 @@ def check_tor_browser(a, l, control):
                          "sandbox's firewall with a tor of its own")
     if l.on_machine(a):  # (vpn.tor_browser_wanted: no Tor start on a Mac opens its SocksPort - as browser start says)
         raise ValueError("--browser torbrowser does not run on macOS yet: no Tor start there opens its SocksPort (Tor "
-                         "Browser would reach nothing), and its view is Linux-only for now; Chromium or Firefox the "
+                         "Browser would reach nothing); Chromium or Firefox the "
                          "agent drives: --browser chromium --browser-control agent")
     if getattr(a, "cairn", False) or getattr(a, "cairn_container", None):
         raise ValueError("--browser torbrowser with --cairn: Cairn's board is a page of the pod's loopback, and Tor "
@@ -574,6 +576,173 @@ def vnc_dir(a, l=None):
     return l.runs_dir() / f"{a.run_id}.browser-vnc"
 
 
+# --- macOS: the display's socket is in podman machine's VM; the host serves one of its own (see the module's text) ---
+
+VIEW_LOG = "relay.log"  # in the view's folder: what the relay had to say (a `podman exec` that did not run)
+VIEW_POLL = 1.0  # seconds between two looks at the folders the relay lives with
+# All that runs in the browser's container for a viewer: its standard input and output joined to the VNC socket
+# (argv[1]). Ends with either side; status 3 when nothing listens there (the display is not up).
+VIEW_CLIENT = r'''
+import os, socket, sys, threading
+link = socket.socket(socket.AF_UNIX)
+try:
+    link.connect(sys.argv[1])
+except OSError:
+    sys.exit(3)
+
+def up():
+    try:
+        while True:
+            data = os.read(0, 65536)
+            if not data:
+                break
+            link.sendall(data)
+    except OSError:
+        pass
+    os._exit(0)
+
+threading.Thread(target=up, daemon=True).start()
+try:
+    while True:
+        data = link.recv(65536)
+        if not data:
+            break
+        view = memoryview(data)
+        while view:
+            view = view[os.write(1, view):]
+except OSError:
+    pass
+os._exit(0)
+'''
+
+
+def view_dir(a, l=None):
+    """macOS: the folder of the host's own socket to the browser's display, beside the run's directory (only you can
+    open it); the display's folder (vnc_dir) is shared with the VM, this one is not."""
+    folder = vnc_dir(a, l)
+    return folder.with_name(folder.name[:-len(".browser-vnc")] + ".browser-view")
+
+
+def view_socket(a, l=None):
+    """The socket a viewer on this host connects to: the browser's own VNC socket, or on macOS (podman machine) the
+    one the host serves for it (view_dir)."""
+    l = l or launcher()
+    return (view_dir(a, l) if l.on_machine(a) else vnc_dir(a, l)) / VNC_SOCKET
+
+
+def view_command(a, l=None, pod=None):
+    """macOS: the `podman exec` that joins one viewer to the VNC socket in the browser's container (VIEW_CLIENT, as
+    the pod's root: the socket's folder is its own)."""
+    l = l or launcher()
+    pod = pod or l.pod_name(a, getattr(a, "run_id", None))
+    return l.podman_command(a, "exec", "--interactive", "--user=0:0", f"{pod}-service-{NAME}", "python3", "-I", "-S",
+                            "-c", VIEW_CLIENT, f"{MOUNT}/vnc/{VNC_SOCKET}")
+
+
+def view_served(folder):
+    """Something answers on the view's socket in FOLDER (a relay of this run serves it already)."""
+    import socket
+    back = os.open(".", os.O_RDONLY)
+    try:
+        os.chdir(folder)  # (by its name from its folder: a socket's path is short - 104 bytes on macOS)
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(2)
+            probe.connect(VNC_SOCKET)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.fchdir(back)
+        os.close(back)
+
+
+def start_view_relay(folder, watched, command, popen=subprocess.Popen):
+    """macOS: the process of yours that serves FOLDER/vnc.sock (0700, made here) and carries each connection through
+    COMMAND (view_command) - serve_view, in a session of its own so that it outlives the command that started the
+    browser (`sandbox-ai browser start`); it ends by itself once one of the folders WATCHED is gone (the display's:
+    `browser stop`, the end of the run; the run's directory). None when one serves it already."""
+    folder = Path(folder)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    if view_served(folder):
+        return None
+    with open(folder / VIEW_LOG, "ab") as log:
+        return popen([sys.executable, "-I", str(Path(__file__).resolve()), "--view-relay", str(folder),
+                      json.dumps([str(path) for path in watched]), "--", *command], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=log, start_new_session=True, close_fds=True)
+
+
+def serve_view(folder, watched, command, popen=subprocess.Popen, poll=VIEW_POLL):
+    """The relay itself (start_view_relay): listens on FOLDER/vnc.sock (0600), one COMMAND per connection with the
+    connection as its standard input and output, until FOLDER or one of WATCHED is gone; then its socket and folder
+    go too. 0."""
+    import select
+    import socket
+    import threading
+    folder, running = Path(folder), []
+    os.chdir(folder)
+    with contextlib.suppress(OSError):
+        os.unlink(VNC_SOCKET)
+    listener = socket.socket(socket.AF_UNIX)
+    old = os.umask(0o177)
+    try:
+        listener.bind(VNC_SOCKET)
+    finally:
+        os.umask(old)
+    listener.listen(4)
+
+    def carry(connection):
+        process = None
+        try:
+            process = popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr, bufsize=0)
+            running.append(process)
+
+            def up():
+                try:
+                    while True:
+                        data = connection.recv(65536)
+                        if not data:
+                            break
+                        process.stdin.write(data)
+                except (OSError, ValueError):
+                    pass
+                with contextlib.suppress(OSError, ValueError):
+                    process.stdin.close()
+            threading.Thread(target=up, daemon=True).start()
+            while True:
+                data = process.stdout.read(65536)
+                if not data:
+                    break
+                connection.sendall(data)
+        except (OSError, ValueError) as exc:
+            print(f"sandbox-ai browser view: {exc}", file=sys.stderr, flush=True)
+        finally:
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)  # (wakes the thread that reads it: a close alone would not)
+            with contextlib.suppress(OSError):
+                connection.close()
+            if process is not None:
+                with contextlib.suppress(OSError):
+                    process.kill()
+                process.wait()
+                if process in running:
+                    running.remove(process)
+
+    try:
+        while folder.is_dir() and all(Path(path).exists() for path in watched):
+            if select.select([listener], [], [], poll)[0]:
+                connection, _ = listener.accept()
+                threading.Thread(target=carry, args=(connection,), daemon=True).start()
+    finally:
+        listener.close()
+        for process in list(running):
+            with contextlib.suppress(OSError):
+                process.kill()
+        os.chdir("/")
+        shutil.rmtree(folder, ignore_errors=True)
+    return 0
+
+
 def profile_dir(a, l=None):
     """The host folder of the profile, or None (fresh: a tmpfs in its container)."""
     kind, path = parse_profile(getattr(a, "browser_profile", None))
@@ -632,10 +801,11 @@ def _module(name):
     return module
 
 
-def prepare_folders(a, l=None):
+def prepare_folders(a, l=None, pod=None):
     """At a real start: the VNC folder (0700, removed with the run by the caller) and the profile's folder, both
     yours alone (a folder of yours made with a plain mkdir is 0755: Firefox's databases in it, 0644, would be every
-    user's to read). Returns the VNC folder."""
+    user's to read). On macOS, for a browser you can see, the host's own socket to its display is served from now on
+    (start_view_relay; POD: the run's pod when the caller knows it). Returns the VNC folder."""
     folder = vnc_dir(a, l)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.chmod(0o700)
@@ -645,6 +815,10 @@ def prepare_folders(a, l=None):
         if not profile.is_symlink():  # (a link at its end: the folder it names keeps its mode - review 2026-12-02 r4-7)
             profile.chmod(0o700)
     a.browser_vnc_dir = folder
+    l = l or launcher()
+    if human_sees(a) and l.on_machine(a):
+        start_view_relay(view_dir(a, l), [folder, *([Path(a.control_dir)] if getattr(a, "control_dir", None) else [])],
+                         view_command(a, l, pod))
     return folder
 
 
@@ -683,6 +857,13 @@ def image_of(a):
     return IMAGES.get(getattr(a, "browser", None) or "chromium", IMAGES["chromium"])
 
 
+def tools_missing(l, tools):
+    """The refusal for host TOOLS that are not installed, with the package fix of the launcher's fix plan
+    (fixes.tools_missing: asked about with everything else the start lacks)."""
+    fixes = getattr(l, "FIXES", None)
+    return fixes.tools_missing(tools) if fixes else ValueError(f"Required tool missing: {tools[0]}")
+
+
 def image_id(a, l=None, run=None):
     """The ID of sandbox-ai's browser image (Tor Browser's for torbrowser) in this machine's Podman, or None when it is
     not there (or is not sandbox-ai's: its label sandbox-ai.role must be browser, or torbrowser)."""
@@ -694,7 +875,7 @@ def image_id(a, l=None, run=None):
                                     '{{.Id}} {{index .Labels "sandbox-ai.role"}}', image),
                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
-        raise ValueError("Required tool missing: podman") from None
+        raise tools_missing(l, ["podman"]) from None
     words = (done.stdout or "").split()
     if done.returncode != 0 or len(words) != 2 or words[1] != role or \
             not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", words[0]):
@@ -908,7 +1089,7 @@ def plan(a, l=None):
             "display": {"xvfb": f"{DISPLAY} {SCREEN}, without TCP and without an abstract socket; its size can be "
                                 f"changed while it runs up to {MAX_SCREEN[0]}x{MAX_SCREEN[1]} (sandbox-ai browser size,"
                                 " the app's Display size)",
-                        "vnc_socket": str(vnc / VNC_SOCKET), "tcp": False},
+                        "vnc_socket": str(view_socket(a, l)), "tcp": False},
             "tcp_ports": [CDP_PORT] if agent_drives(a) else [],
             "cdp": CDP_URL if agent_drives(a) and a.browser not in BIDI_KINDS else None,
             "bidi": BIDI_URL if agent_drives(a) and a.browser in BIDI_KINDS else None,
@@ -949,7 +1130,7 @@ def record(a, pod):
     kind, _ = parse_profile(getattr(a, "browser_profile", None))
     mounted = workspace_mounts(a)
     found = {"kind": a.browser, "control": control_of(a), "profile": kind,
-             "vnc": str(vnc_dir(a) / VNC_SOCKET) if human_sees(a) else None,
+             "vnc": str(view_socket(a)) if human_sees(a) else None,
              "cdp": CDP_URL if agent_drives(a) and a.browser not in BIDI_KINDS else None,
              "bidi": BIDI_URL if agent_drives(a) and a.browser in BIDI_KINDS else None,
              "container": f"{pod}-service-{NAME}",
@@ -1043,7 +1224,9 @@ def open_file_url(text, pairs, cwd=None, realpath=os.path.realpath):
             found = (inside + real[len(host):]) if real != host else inside
             break
     if found is None:
-        for host, inside in hosts:  # (the agent's own path: its host side must stay in a workspace, links followed)
+        # (the agent's own path: its host side must stay in a workspace, links followed - an absolute path only: a
+        # relative one is this machine's, relative to CWD, even where CWD lies below /work)
+        for host, inside in hosts if from_url or text.startswith("/") else []:
             if below(lexical, inside):
                 there = realpath(host + lexical[len(inside):])
                 if not any(below(there, other) for other, _ in hosts):
@@ -1173,4 +1356,15 @@ def request_new_identity(folder):
 
 
 def remove_vnc_dir(folder):
+    """The display's folder FOLDER gone - and with it, on macOS, the host's own socket to it (its relay ends by
+    itself once the folder is gone: serve_view)."""
     shutil.rmtree(folder, ignore_errors=True)
+    folder = Path(folder)
+    if folder.name.endswith(".browser-vnc"):
+        shutil.rmtree(folder.with_name(folder.name[:-len(".browser-vnc")] + ".browser-view"), ignore_errors=True)
+
+
+if __name__ == "__main__":  # the view's relay on macOS (start_view_relay): --view-relay FOLDER WATCHED-JSON -- COMMAND
+    if len(sys.argv) > 5 and sys.argv[1] == "--view-relay" and sys.argv[4] == "--":
+        sys.exit(serve_view(sys.argv[2], json.loads(sys.argv[3]), sys.argv[5:]))
+    sys.exit(2)

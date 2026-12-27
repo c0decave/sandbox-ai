@@ -642,7 +642,7 @@ def smb_credentials(run_folder, spec, secret=None):
         return None
     value = (secret or (lambda key: module("secret_store").get(key)))(name)
     if value is None:
-        raise ValueError(f"{printable(spec['source'])}: the secret {name} is not set (sandbox-ai secrets set {name})")
+        raise ValueError(f"{printable(spec['source'])}: no secret {name}; keep one with: sandbox-ai secrets set {name}")
     if any(c in str(value) for c in "\n\r\0"):
         raise ValueError(f"the secret {name}: a password of one line")
     path = Path(run_folder) / f".credentials-{os.getpid()}-{os.urandom(4).hex()}"

@@ -292,7 +292,7 @@ class SessionInspectDialog(QDialog):
         if not alive(self) or file != self.current:
             return
         if error is not None:
-            self.text.setPlainText(tr("Not read: {error}", error=printable_text(error)))
+            widgets.refused_in(self.text, tr("Not read: {error}", error=printable_text(error)))
             return
         if self.kind == "memory":
             entry = next((item for item in result.get("files") or [] if isinstance(item, dict)), {})
@@ -329,12 +329,13 @@ class SessionInspectDialog(QDialog):
     def export(self):
         if not self.exportable:
             return
-        from .state import choose_save
-        path = choose_save(self, tr("Export"), f"{self.name}.tar.gz", tr("Archives (*.tar.gz)"), "session-export")
+        from .session_state_dialogs import archive_place
+        local = self.host in (None, "local")
+        path = archive_place(self, self.sai, self.host, self.name)   # (a host's start: a folder chosen there)
         if not path:
             return
-        path = os.path.abspath(os.path.expanduser(path))
-        if os.path.lexists(path):
+        path = os.path.abspath(os.path.expanduser(path)) if local else path
+        if local and os.path.lexists(path):
             self.status.setText(tr("{path} is there already: choose a new file (nothing is overwritten).",
                                    path=printable(path)))
             return
@@ -356,7 +357,8 @@ class SessionInspectDialog(QDialog):
                                       + (" with its logins and keys" if include else ""))
         self.started(tr("Writing {path}…", path=printable(path)))
         name = self.name
-        background(lambda: self.sai.session_export(name, path, include_secrets=include), owner=self.owner, work=True,
+        on = {} if local else {"host": self.host}
+        background(lambda: self.sai.session_export(name, path, include_secrets=include, **on), owner=self.owner, work=True,
                    what="sandbox-ai session export", done=self.exported)
 
     def exported(self, result, error):

@@ -84,7 +84,8 @@ def test_the_answer_of_the_copy_and_an_older_host(sai, monkeypatch):
     with pytest.raises(backend.HostTooOld) as refused:
         sai.host_mcp_copy("lab1", "ct1", ["web"], dry_run=False)
     assert refused.value.host == "ct1" and refused.value.command == ("mcp", "import")
-    assert "sandbox-ai hosts update ct1 --from-here" in str(refused.value) and "0.1.98" in str(refused.value)
+    assert "0.1.98" in str(refused.value) and "sandbox-ai hosts update" not in str(refused.value)
+    assert backend.too_old_said(str(refused.value)) == ("ct1", True)  # (the box's update button, from here)
 
 
 def test_the_servers_of_the_other_hosts(sai, monkeypatch):

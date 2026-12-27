@@ -154,6 +154,8 @@ def test_the_settings_hold_the_sandboxs_defaults():
     assert config["channels"]["telegram"] == {"enabled": False, "token": ""}
     assert config["tools"]["web"]["fetch"]["useJinaReader"] is False
     assert config["tools"]["webuiAllowRemotePackageInstall"] is False
+    # (0.5.0's own Langfuse switch: off in the settings too, beside the empty LANGFUSE_* variables)
+    assert config["agents"]["defaults"]["langfuseEnabled"] is False
     files = nanobot.files(ns(), config)
     assert set(files) == {"nanobot/sandbox-ai.json", "nanobot/pin_config.py"}
     assert json.loads(files["nanobot/sandbox-ai.json"]) == config and files["nanobot/pin_config.py"] == nanobot.PIN_SCRIPT
@@ -390,7 +392,7 @@ def test_the_lock_holds_the_reviewed_wheels_and_hashes_everything():
 def test_the_lock_script_takes_the_reviewed_release_and_the_14_day_rule():
     script = load("nanobot_lock_tests", "scripts/nanobot_lock.py")
     assert script.VERSION == nanobot.VERSION and script.PYTHON == "3.12"
-    assert script.CUTOFF <= "2026-10-31T00:00:00Z" and "--exclude-newer" in (ROOT / "scripts/nanobot_lock.py").read_text()
+    assert script.CUTOFF <= "2026-12-13T00:00:00Z" and "--exclude-newer" in (ROOT / "scripts/nanobot_lock.py").read_text()
     assert script.HEADER.splitlines()[0] in LOCK.read_text()
 
 

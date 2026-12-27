@@ -73,7 +73,7 @@ def test_e2e_add_device_on_another_host_offers_that_hosts_devices(window, monkey
     asked = []
     answers = {("devices", "scan", "--json"): (0, json.dumps(CT1), ""),
                ("devices", "list", "web", "--json"): (0, json.dumps(LISTING), ""),
-               ("devices", "add", "web", "/dev/kvm"): (0, "added /dev/kvm to web", "")}
+               ("devices", "add", "web", "/dev/kvm", "--json"): (0, "added /dev/kvm to web", "")}
 
     def host_run(name, *args, timeout=120, input=None):
         asked.append((name, args))
@@ -87,7 +87,7 @@ def test_e2e_add_device_on_another_host_offers_that_hosts_devices(window, monkey
         return QtWidgets.QDialog.DialogCode.Accepted
     monkeypatch.setattr(ui.DeviceDialog, "exec", exec_)
     page.add_device()
-    assert wait(lambda: ("ct1", ("devices", "add", "web", "/dev/kvm")) in asked and not widgets.busy(page), 15)
+    assert wait(lambda: ("ct1", ("devices", "add", "web", "/dev/kvm", "--json")) in asked and not widgets.busy(page), 15)
     assert ("ct1", ("devices", "scan", "--json")) in asked
     assert not [entry for entry in asked if entry[0] == "local" and entry[1][:2] == ("devices", "scan")], \
         "never this computer's devices for a start on ct1"

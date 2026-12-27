@@ -102,7 +102,10 @@ CGROUPS = [] if user_bus() else ["--cgroup-manager=cgroupfs"]
 def fake_podman(tmp_path, monkeypatch):
     executable = tmp_path / "podman"
     log = tmp_path / "build.json"
-    executable.write_text("#!/usr/bin/python3\nimport json,os,sys\nfrom pathlib import Path\nPath(os.environ['BUILD_LOG']).write_text(json.dumps(sys.argv[1:]))\n")
+    # (its builds only: a build also asks for the images there - the version it replaces, a team image - and this
+    #  Podman has none: it answers nothing)
+    executable.write_text("#!/usr/bin/python3\nimport json,os,sys\nfrom pathlib import Path\n"
+                          "if 'build' in sys.argv[1:5]: Path(os.environ['BUILD_LOG']).write_text(json.dumps(sys.argv[1:]))\n")
     executable.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path) + ":/usr/bin:/bin")
     monkeypatch.setenv("BUILD_LOG", str(log))
@@ -130,7 +133,8 @@ def test_builder_selects_one_recipe_and_image(agent, remote, fake_podman):
             assert package not in recipe
             assert f"{other.upper()}_VERSION" not in recipe
     assert "build-essential" not in recipe
-    assert "ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim" in recipe
+    # (pinned by digest, a release at least 14 days old: review 0.2.87 R3-3)
+    assert re.search(r"ARG NODE_IMAGE=docker\.io/library/node:\d+\.\d+\.\d+-bookworm-slim@sha256:[0-9a-f]{64}\n", recipe)
     assert "FROM ${NODE_IMAGE}" in recipe and "node:22" not in recipe
     assert "python3-pip python3-venv" in recipe
     for package in ("xvfb", "x11vnc", "x11-utils", "fonts-liberation", "libnss3", "libgbm1", "libgtk-3-0", "libasound2"):
@@ -170,11 +174,20 @@ def fake_npm(tmp_path):
     executable.chmod(0o700)
 
 
+def reviewed(agent):
+    """The release sandbox-ai reviewed for AGENT: its Containerfile's ARG."""
+    text = (ROOT / "sandbox" / f"Containerfile.{agent}").read_text()
+    return re.search(rf"^ARG {agent.upper()}_VERSION=(\S+)$", text, re.M).group(1)
+
+
+@pytest.mark.parametrize("newest", [False, True])
 @pytest.mark.parametrize("agent", HOSTS)
-def test_builder_pins_latest_release_and_refreshes_base(agent, fake_podman, fake_npm):
-    result = subprocess.run([str(ROOT / "sandbox-ai"), "build", agent], capture_output=True, text=True)
+def test_builder_pins_latest_release_and_refreshes_base(agent, newest, fake_podman, fake_npm):
+    """The reviewed release by default (no lookup); --newest: the newest npm release."""
+    result = subprocess.run([str(ROOT / "sandbox-ai"), "build", *(["--newest"] if newest else []), agent],
+                            capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    version = {"codex": "9.1.0", "claude": "9.2.0", "opencode": "9.3.0"}[agent]
+    version = {"codex": "9.1.0", "claude": "9.2.0", "opencode": "9.3.0"}[agent] if newest else reviewed(agent)
     assert json.loads(fake_podman.read_text()) == [
         *CGROUPS, "build", "--tag", f"localhost/{agent}-sandbox:latest", "--tag", f"localhost/{agent}-sandbox:base",
         "--file", str(ROOT / "sandbox" / f"Containerfile.{agent}"), "--pull=newer",
@@ -197,7 +210,7 @@ def test_builder_all_builds_every_image(tmp_path, fake_npm, monkeypatch):
     assert [line.split()[2 + len(CGROUPS)] for line in lines][:len(agents)] == [
         f"localhost/{a}-sandbox:latest" for a in agents]
     assert all(line.split()[:len(CGROUPS)] == CGROUPS for line in lines[:len(agents)])
-    assert "CLAUDE_VERSION=9.2.0" in lines[1]
+    assert f"CLAUDE_VERSION={reviewed('claude')}" in lines[1]
     for label in ("team", "cairn", "browser", "vpn", "tor"):
         assert f": {label}\n" in result.stderr + "\n", result.stderr
     assert "built" in result.stderr.splitlines()[-1]
@@ -205,7 +218,8 @@ def test_builder_all_builds_every_image(tmp_path, fake_npm, monkeypatch):
 
 def test_builder_without_npm_queries_registry_with_python(tmp_path, monkeypatch):
     log = tmp_path / "build.json"
-    (tmp_path / "podman").write_text("#!/usr/bin/python3\nimport json,os,sys\nopen(os.environ['BUILD_LOG'],'w').write(json.dumps(sys.argv[1:]))\n")
+    (tmp_path / "podman").write_text("#!/usr/bin/python3\nimport json,os,sys\n"
+                                     "if 'build' in sys.argv[1:5]: open(os.environ['BUILD_LOG'],'w').write(json.dumps(sys.argv[1:]))\n")
     # Stand-in python3: answers only for the exact unencoded registry URL.
     (tmp_path / "python3").write_text("#!/bin/sh\n[ \"$4\" = https://registry.npmjs.org/@anthropic-ai/claude-code/latest ] && echo 7.7.7\n")
     for name in ("podman", "python3"):
@@ -221,7 +235,8 @@ def test_builder_without_npm_queries_registry_with_python(tmp_path, monkeypatch)
     monkeypatch.setenv("SANDBOX_AI_PYTHON", sys.executable)  # images.py checks the extensions, not the stand-in
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     # build_image.sh itself (what sandbox-ai build runs): python3 on PATH is the stand-in, it could not run main.py
-    result = subprocess.run(["/bin/bash", str(ROOT / "sandbox/build_image.sh"), "claude"], capture_output=True, text=True)
+    result = subprocess.run(["/bin/bash", str(ROOT / "sandbox/build_image.sh"), "--newest", "claude"], capture_output=True,
+                            text=True)
     assert result.returncode == 0, result.stderr
     assert "CLAUDE_VERSION=7.7.7" in json.loads(log.read_text())
 
@@ -229,7 +244,7 @@ def test_builder_without_npm_queries_registry_with_python(tmp_path, monkeypatch)
 def test_builder_rejects_unexpected_version_before_building(tmp_path, monkeypatch, fake_podman):
     (tmp_path / "npm").write_text("#!/bin/sh\necho '1.0.0; rm -rf /'\n")
     (tmp_path / "npm").chmod(0o700)
-    result = subprocess.run([str(ROOT / "sandbox-ai"), "build", "codex"], capture_output=True, text=True)
+    result = subprocess.run([str(ROOT / "sandbox-ai"), "build", "--newest", "codex"], capture_output=True, text=True)
     assert result.returncode != 0
     assert "unexpected version" in result.stderr
     assert not fake_podman.exists()
@@ -240,7 +255,7 @@ def test_builder_all_goes_on_when_one_version_lookup_fails(tmp_path, fake_podman
     of it is made), the others are built, and the end says which failed."""
     (tmp_path / "npm").write_text("#!/bin/sh\n[ \"$2\" = @anthropic-ai/claude-code ] && exit 1\necho 1.2.3\n")
     (tmp_path / "npm").chmod(0o700)
-    result = subprocess.run([str(ROOT / "sandbox-ai"), "build", "all"], capture_output=True, text=True)
+    result = subprocess.run([str(ROOT / "sandbox-ai"), "build", "--newest", "all"], capture_output=True, text=True)
     assert result.returncode != 0
     assert "failed: " in result.stderr and "claude" in result.stderr.splitlines()[-1]
 
@@ -273,17 +288,19 @@ def test_builder_help_after_a_target_is_builds_own_help(args, fake_podman):
     assert not fake_podman.exists()
 
 
-@pytest.mark.parametrize("scenario", ["latest", "pinned", "bases"])
-def test_builder_defaults_to_newest_and_pins_on_request(scenario, fake_podman, fake_npm):
-    """Without flags every build resolves the newest agent; --pin/--uv/--node fix versions."""
-    options = {"latest": ["claude"], "pinned": ["--pin", "1.0.42", "claude"],
+@pytest.mark.parametrize("scenario", ["reviewed", "newest", "pinned", "bases"])
+def test_builder_defaults_to_the_reviewed_release_and_pins_on_request(scenario, fake_podman, fake_npm):
+    """Without flags every build takes the release sandbox-ai reviewed (review 0.2.87 R3-3: "latest" was whatever npm
+    had that morning); --newest the newest, --pin/--uv/--node fix versions."""
+    options = {"reviewed": ["claude"], "newest": ["--newest", "claude"], "pinned": ["--pin", "1.0.42", "claude"],
                "bases": ["--uv", "0.5.11", "--node", "docker.io/library/node@sha256:abc", "claude"]}[scenario]
     result = subprocess.run([str(ROOT / "sandbox-ai"), "build", *options], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     args = json.loads(fake_podman.read_text())
-    version = "1.0.42" if scenario == "pinned" else "9.2.0"
+    version = {"pinned": "1.0.42", "newest": "9.2.0"}.get(scenario, reviewed("claude"))
     assert f"CLAUDE_VERSION={version}" in args and f"sandbox-ai.agent-version={version}" in args
     assert ("(pinned)" in result.stderr) == (scenario == "pinned")
+    assert ("(reviewed)" in result.stderr) == (scenario in ("reviewed", "bases"))
     if scenario == "bases":
         assert "UV_VERSION=0.5.11" in args and "NODE_IMAGE=docker.io/library/node@sha256:abc" in args
 

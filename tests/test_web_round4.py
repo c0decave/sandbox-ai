@@ -368,6 +368,7 @@ const reset = () => { vm.runInContext("clear(__main); terminalsOpened.length = 0
   byId("team-name").value = "duo"; byId("team-lead").value = "opencode"; byId("team-agent-codex").checked = true;
   byId("team-workspace").value = "/srv/x"; byId("team-options").value = "--mode high";
   buttonIn(main, "Start the team in a terminal").fire("click");
+  await settle();  // (what its members' starts lack is asked first: POST .../fix-plan - nothing here)
   result.teamStart = vm.runInContext("terminalsOpened.slice()", context);
   // 7. images: the variants in the build list (their "target"), a host file asked first, a removal asked first
   reset();
@@ -460,14 +461,14 @@ def test_round_four_of_the_page(tmp_path):
     assert result["groupsCodex"] == [["Local models", ["ollama"]], ["Analysis", ["software-analysis"]], ["Privacy", ["tor"]]]
     assert result["torChoices"][:2] == ["", "anon"] and "home" not in result["torChoices"], "a Tor value: Tor profiles only"
     opened, text = result["notReady"]
-    assert opened == 0 and "not ready on ct1: nothing was started" in text and "no VPN profile anon" in text
+    assert opened == 0 and "is not ready on ct1." in text and "Install what it needs and start" in text and "no VPN profile anon" in text
     assert result["checked"] == [["/api/hosts/ct1/presets/tor/check", {"values": {"tor": "anon"}, "agent": "codex"}]] * 2
     assert result["started"] == [["ct1", "codex", ["--preset", "tor", "--preset-value", "tor=anon", "--mode", "high"]]]
     assert result["askLabels"] == ["Ask me (default)", "Refuse without asking", "⚠ Always allow everything"]
     assert result["askHint"].startswith("⚠ Nothing is asked: every question is allowed at once")
     assert result["startedAllow"] == ["--preset", "tor", "--preset-value", "tor=anon", "--ask", "allow", "--mode", "high"]
     assert result["mcp"] == [["status-ok", "hub:capa added on ct1"],
-                             ["status-warn", "hub:yara not added on ct1 yet: sandbox-ai mcp add hub:yaraOpen MCP servers"]]
+                             ["status-warn", "hub:yara not added on ct1 yetAdd it here"]]
     assert result["samples"] and result["ollama"] == ["ollama", True], "the preset names the LLM server: no model"
     assert result["onlyWithServer"] == [True, False]
     heading, asked = result["otherHost"]
@@ -485,8 +486,9 @@ def test_round_four_of_the_page(tmp_path):
     assert "Replace the VPN profile anon on ct1?" in ask and before == 0
     assert result["notice"] == [None, "it failed"]
     english, german, plain, unknown = result["codes"]
-    assert english == "There is no host ct9 (any more): choose another one, or add it on the page Hosts.no such host"
-    assert german.startswith("Den Host ct9 gibt es (nicht mehr)") and german.endswith("no such host")
+    # (r9: with the button to the page Hosts right there)
+    assert english == "There is no host ct9 (any more): choose another one, or add it on the page Hosts.no such hostOpen Hosts"
+    assert german.startswith("Den Host ct9 gibt es (nicht mehr)") and german.endswith("no such hostHosts öffnen")
     assert plain == "boom" and unknown == "x"
     assert result["guard"] == ["LLM servers on ct1"], "the doctor's late answer drew nothing"
     in_slot, board, attach = result["teamCard"]
@@ -672,7 +674,7 @@ const posts = () => calls.filter(c => c.method !== "GET").map(c => [c.path, JSON
     __code: "host-too-old", __params: { host: "ct1", version: "0.1.77", what: "wizard trust --list, --show and --digest" } } : path.endsWith("/mcp") ? [] : {});
   vm.runInContext('state.page = "projects"', context);
   await vm.runInContext("pages.projects(__main)", context); await settle();
-  result.projects = [Boolean(byId("project-path")), main.textContent.includes("sandbox-ai 0.1.77 on ct1 does not know wizard trust --list, --show and --digest yet: update it on the page Hosts")];
+  result.projects = [Boolean(byId("project-path")), main.textContent.includes("sandbox-ai 0.1.77 on ct1 does not know wizard trust --list, --show and --digest yet.") && main.textContent.includes("Update ct1 now")];
   console.log(JSON.stringify(result));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
@@ -780,16 +782,20 @@ def test_more_resumes_a_paused_start_with_a_restart_and_reviews_a_stopped_ones_h
     assert result["pausedForm"] == [True, True, True, True]
     shown, before, asked = result["noRestart"]
     assert shown and before == 0 and asked is None, "added without the restart: said in the card, nothing asked or sent"
-    assert result["pausedPost"] == [["/api/hosts/ct1/starts/web/resume", {"workspaces": ["/srv/lib"], "mcp": [], "mounts": [],
-                                                                          "restart": True, "confirm": True}]]
+    more = {"workspaces": ["/srv/lib"], "mcp": [], "mounts": [], "restart": True}
+    assert result["pausedPost"] == [  # (what the restart lacks there is asked first: audit 4 F11, test_web_resume_fix_plan)
+        ["/api/hosts/ct1/starts/web/fix-plan", more],
+        ["/api/hosts/ct1/starts/web/resume", {**more, "confirm": True}]]
     assert result["stoppedForm"] == [False, True, False]
     reviewed, before, card = result["reviewed"]
     assert reviewed == ["/api/hosts/ct1/starts/kept/review"] and before == 0 and card, "the review first, nothing resumed"
-    assert result["stoppedPost"] == [["/api/hosts/ct1/starts/kept/resume", {"workspaces": [], "mcp": ["files"], "mounts": [],
-                                                                            "confirm": True}]]
+    more = {"workspaces": [], "mcp": ["files"], "mounts": []}
+    assert result["stoppedPost"] == [["/api/hosts/ct1/starts/kept/fix-plan", more],
+                                     ["/api/hosts/ct1/starts/kept/resume", {**more, "confirm": True}]]
     assert result["closed"] == [False, False]
-    assert result["cleanPost"] == [["/api/hosts/ct1/starts/kept/resume", {"workspaces": ["/srv/lib"], "mcp": [], "mounts": [],
-                                                                          "confirm": True}]]
+    more = {"workspaces": ["/srv/lib"], "mcp": [], "mounts": []}
+    assert result["cleanPost"] == [["/api/hosts/ct1/starts/kept/fix-plan", more],
+                                   ["/api/hosts/ct1/starts/kept/resume", {**more, "confirm": True}]]
     assert result["plain"] == [False, False, True, True]
     assert result["rows"] == [True, True, True, False]
     assert result["renamed"] == "More for web2 on ct1"

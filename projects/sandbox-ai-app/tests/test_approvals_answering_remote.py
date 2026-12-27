@@ -50,8 +50,10 @@ def sent(page, monkeypatch):
     reads = (["approvals", "watch"], ["approvals", "list"], ["list", "--json"])
 
     def host_run(host, *a, **k):
-        if list(a[:2]) in reads or list(a[:1]) == ["list"]:
-            return 0, "[]", ""  # (the page's own reads of the host's questions: nothing changes)
+        if list(a[:2]) in reads or list(a[:1]) in (["list"], ["activity"]):
+            # (the page's own reads of the host's questions, and of what the asking run did with the address before -
+            # a connection question's Details, r3 A14: nothing changes)
+            return 0, "[]", ""
         calls.append((host, list(a)))
         return 0, "", ""
     monkeypatch.setattr(page.sai, "host_run", host_run)
@@ -222,7 +224,8 @@ def test_an_older_host_is_told_to_update_not_sent_an_option_it_does_not_know(env
     monkeypatch.setattr(sai, "host_run", host_run)
     monkeypatch.setattr(sai, "host_statuses", lambda refresh=False, cached=True: {"ct1": {"version": "0.1.77"}})
     status, _, err = sai.host_answer("ct1", ["approvals", "allow", "1-2-3", "--scope", "run", *options])
-    assert status == 2 and "too old" in err and options[0] in err and "Hosts › Update" in err, (status, err)
+    assert status == 2 and "too old" in err and options[0] in err and backend.too_old_said(err) == ("ct1", False), \
+        (status, err)  # (its box: Update sandbox-ai on ct1)
     assert not asked, "nothing sent"
     assert sai.host_answer("ct1", ["approvals", "allow", "1-2-3", "--scope", "run"])[0] == 0
 

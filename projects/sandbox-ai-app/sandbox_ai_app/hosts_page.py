@@ -30,16 +30,18 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import re
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit,
     QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import applog
-from . import backend, button_icons, host_places, theme, widgets
-from .files import printable, printable_text
+from . import said_fix
+from . import backend, button_icons, go_to, host_places, theme, widgets
+from .files import error_words, printable, printable_text
 from .host_choice import on_host
 from .i18n import tr
 from .widgets import (
@@ -658,7 +660,7 @@ class WebPanel(QWidget):
             # as if they were current (review 6).
             self.loaded_for = None
             fill(self.users, [])
-            self.status.setText(tr("{host}: no answer", host=self.label()) + f" ({printable_text(str(error))[:300]})")
+            self.status.setText(tr("{host}: no answer", host=self.label()) + said_fix.bracketed(error, 300))
             self.update_buttons()
             return
         fill(self.users, [[name, since] for name, since in result])
@@ -683,7 +685,7 @@ class WebPanel(QWidget):
         try:
             argv = argv_of()
         except (OSError, ValueError) as exc:
-            warn(self, title, printable_text(str(exc)))
+            warn(self, title, error_words(exc))
             return
         self.in_terminal(argv, f"{printable(self.host)}: {title}")
         self.loaded_for = None  # what the terminal changes is read again with Refresh
@@ -794,7 +796,7 @@ class WebPanel(QWidget):
             self.show_service(None, tr("It listens on {listen} of {host}: only {host} itself reaches it. Forward it "
                                        "with: ssh -N -L 127.0.0.1:8443:{listen} {host} - then open "
                                        "https://127.0.0.1:8443/. (No tunnel from here: {error})",
-                                       listen=printable(listen), host=printable(host), error=printable_text(str(exc))))
+                                       listen=printable(listen), host=printable(host), error=error_words(exc)))
             return
         self.terminal(lambda: argv, tr("web tunnel"))
         url = f"https://127.0.0.1:{port}/"  # the tunnel's own address: [::1]:PORT may be another user's
@@ -848,6 +850,16 @@ def local_ssh_text():
     """The SSH column of this machine's row (user 2026-12-10: it was empty): localhost, with its address."""
     address = local_address()
     return f"localhost ({address})" if address else "localhost"
+
+
+# hosts.update's words for a host without sandbox-ai and for one whose sandbox-ai is a checkout (not_updatable).
+NOT_THERE = re.compile(r"no sandbox-ai there to update")
+CHECKOUT = re.compile(r"sandbox-ai there is a checkout \(([^)\n]{1,300})\)")
+
+
+def ssh_offer_of():
+    from . import ssh_offer
+    return ssh_offer
 
 
 class HostsPage(QWidget):
@@ -915,6 +927,10 @@ class HostsPage(QWidget):
             "system's): for a host that cannot reach the release server, or before a release is published (sandbox-ai "
             "hosts update --from-here)"),
             self.update_from_here, tr("Update the host from this machine's copy"))
+        # sandbox-ai update --rollback on the host: the version it kept before its last update (asked first)
+        self.rollback_button = button(tr("Roll back…"), tr(
+            "Go back to the sandbox-ai version this host kept before its last update, in a terminal tab (sandbox-ai "
+            "update --rollback there)"), self.roll_back, tr("Roll back the host's sandbox-ai"))
         self.install_button = button(tr("Install…"), tr("Install sandbox-ai on this host: for the SSH user or every "
                                                         "user, as root, with sudo or without, from this machine's copy "
                                                         "or the signed release (sandbox-ai hosts install)"),
@@ -934,18 +950,28 @@ class HostsPage(QWidget):
             self.update_sudo.addItem(text, value)
         self.versions_button = button(tr("Check versions"), tr("Ask every host for its sandbox-ai version now"),
                                       lambda: self.load_versions(refresh=True))
+        # sandbox-ai version --verbose on the host chosen (the System page's Details… is this machine's)
+        self.details_button = button(tr("Details…"), tr(
+            "Show where this sandbox-ai is installed, the keys its updates must be signed by and whether the policy "
+            "demands it (sandbox-ai version --verbose)"), self.version_details)
         # sandbox-ai hosts update NAME --mode MODE: the host's own update mode (asked first: update-mode)
         self.update_mode_button = button(tr("Update mode…"), tr(
             "What the host's sandbox-ai does by itself: off, notify (announce a newer signed release), download "
             "(also fetch and check it), auto (also install it in its window while nothing runs) - sandbox-ai update "
             "mode there"), self.set_update_mode, tr("Set the host's update mode"))
+        # What runs on the host and has an update (its "outdated: N"): updates_view.OutdatedDialog for it
+        self.outdated_button = button(tr("Update what runs there…"), tr(
+            "What runs on this host and has an update - MCP servers, toolchains, images - read there, then taken "
+            "with one question (sandbox-ai outdated --update there)"), self.update_outdated)
         compact_combo(self.update_sudo, 24)  # (18 cut "sudo wie für den Host eingestellt" short)
         # Rows that wrap when the window is narrow: the page never makes the window wider than the screen.
         for group in ((self.starts_button, self.questions_button, self.refresh_button),
                       (self.add_button, self.edit_button, self.remove_button, self.test_button,
                        self.optimize_button),
-                      (self.update_button, self.from_here_button, self.update_sudo, self.update_mode_button),
-                      (self.install_button, self.uninstall_button, self.update_all_button, self.versions_button)):
+                      (self.update_button, self.from_here_button, self.update_sudo, self.update_mode_button,
+                       self.rollback_button, self.outdated_button),
+                      (self.install_button, self.uninstall_button, self.update_all_button, self.versions_button,
+                       self.details_button)):
             left_layout.addWidget(flow(*group))
         # The app's storage check of the host (storage_hosts.py): on or off for it, and what its last one said
         self.storage_box = QCheckBox(tr("Check its storage in the background"))
@@ -962,11 +988,12 @@ class HostsPage(QWidget):
         self.storage_checked, self.storage_used = {}, lambda: []
         widgets.list_menu(self.table, lambda: [
             self.starts_button, self.questions_button, None, self.edit_button, self.test_button, self.optimize_button,
-            self.update_button, self.from_here_button, self.update_mode_button, self.install_button,
-            self.uninstall_button, None,
+            self.update_button, self.from_here_button, self.update_mode_button, self.rollback_button,
+            self.outdated_button, self.install_button, self.uninstall_button, None,
             (tr("Stop all starts on this host…"), self.host() not in (None, "local"), tr("Choose a host first"),
              self.stop_all), self.remove_button, None,
-            self.add_button, self.update_all_button, self.versions_button, self.refresh_button])
+            self.add_button, self.update_all_button, self.versions_button, self.details_button,
+            self.refresh_button])
         split.addWidget(left)
         right = self.right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -978,7 +1005,8 @@ class HostsPage(QWidget):
         right_layout.addWidget(self.tabs, 1)
         # doctor
         from .doctor_view import DoctorView
-        self.doctor = DoctorView()  # sandbox-ai doctor --json of the host, by area, the fix commands copyable
+        self.doctor = DoctorView()  # sandbox-ai doctor --json of the host, by area, Fix does it there
+        self.doctor.recheck = self.check_host
         doctor_tab = QWidget()
         doctor_layout = QVBoxLayout(doctor_tab)
         doctor_layout.setContentsMargins(0, 0, 0, 0)
@@ -1105,6 +1133,13 @@ class HostsPage(QWidget):
         from .storage_view import open_dialog
         open_dialog(self, self.sai, name, owner=self)
 
+    def update_outdated(self):
+        """Update what runs there…: what runs on the host chosen and has an update, read there, taken asked once."""
+        name = self.host()
+        if name is not None:
+            from . import updates_view
+            updates_view.open_outdated(self, self.sai, name)
+
     def host(self):
         rows = selected_rows(self.table)
         return row_key(self.table, rows[0]) if rows else None
@@ -1118,15 +1153,24 @@ class HostsPage(QWidget):
 
     def load_hosts(self, select=None, announce=True):
         if not self.sai.hosts_supported():
-            self.status.setText(tr("This sandbox-ai has no hosts yet: update it."))
-            for widget in (self.add_button, self.remove_button, self.test_button, self.edit_button, self.tabs,
+            why = backend.too_old(tr("This sandbox-ai has no hosts yet: update it."), "local")
+            self.status.setText(why)
+            self.tabs.setEnabled(False)
+            for widget in (self.add_button, self.remove_button, self.test_button, self.edit_button,
                            self.update_button, self.from_here_button, self.update_all_button, self.versions_button):
-                widget.setEnabled(False)
+                set_enabled(widget, False, why)  # (each says it, and a click offers the update - audit r6 F14)
+            self.was_unsupported = True
             return
+        if getattr(self, "was_unsupported", False):  # (updated since: the buttons are their own again)
+            self.was_unsupported = False
+            self.tabs.setEnabled(True)
+            for widget in (self.add_button, self.remove_button, self.test_button, self.edit_button,
+                           self.update_button, self.from_here_button, self.update_all_button, self.versions_button):
+                set_enabled(widget, True)
         if not self.sai.host_update_supported():
             for widget in (self.update_button, self.from_here_button, self.update_all_button, self.versions_button):
-                widget.setEnabled(False)
-                widget.setToolTip(tr("This sandbox-ai cannot update hosts yet: update it."))
+                # (a click offers this machine's update: widgets.set_enabled)
+                set_enabled(widget, False, tr("This sandbox-ai cannot update hosts yet: update it."))
         else:
             try:
                 self.versions = self.sai.host_statuses(cached=True)  # what is kept: no SSH here
@@ -1136,7 +1180,7 @@ class HostsPage(QWidget):
         try:
             self.entries = self.sai.host_entries()
         except (OSError, ValueError) as exc:
-            self.status.setText(printable_text(str(exc)))
+            self.status.setText(error_words(exc))
             self.entries = []
         after = [(e.get("name"), e.get("ssh")) for e in self.entries if isinstance(e, dict)]
         if announce and getattr(self, "hosts_read", False) and after != before:
@@ -1217,8 +1261,9 @@ class HostsPage(QWidget):
             self.storage_box.setChecked(bool(remote and self.storage_on(name)))
         finally:
             self.storage_box.blockSignals(False)
+        # (this machine's: the setting it names opens on a click - audit r3 A9: a pointer with nothing to press)
         set_enabled(self.storage_box, remote, tr("This machine's storage check is set in Settings › Storage.")
-                    if name == "local" else None)
+                    if name == "local" else None, fix=self.settings_fix(tab=tr("Storage")) if name == "local" else None)
         self.storage_note.setText(tr("Storage check: {what}", what=storage_words(self.storage_checked.get(name)))
                                   if remote else "")
 
@@ -1267,19 +1312,30 @@ class HostsPage(QWidget):
                        self.optimize_button):
             widget.setEnabled(name is not None)
         # Install… stands out where the host has no sandbox-ai that answers (missing, or not reachable).
+        # (this machine's own install and update are on the System page: a click there - audit r8 A8-24)
+        system = (lambda: go_to.open(self, "system")) if name == "local" else None
         set_enabled(self.install_button, remote and self.sai.host_install_supported(),
-                    tr("This machine installs with install.sh (or: sandbox-ai update).") if name == "local" else
-                    tr("This sandbox-ai cannot install on hosts yet: update it.") if remote else None)
-        set_enabled(self.uninstall_button, remote and self.sai.host_uninstall_supported(),
-                    tr("This machine's sandbox-ai is the one the app runs from: remove it in a terminal with "
-                       "sandbox-ai uninstall.") if name == "local" else
+                    tr("This machine is updated on the System page: a click goes there.") if name == "local" else
+                    tr("This sandbox-ai cannot install on hosts yet: update it.") if remote else None,
+                    fix=system)
+        set_enabled(self.rollback_button, remote, tr("This machine: Settings › Updates › Roll back…") if
+                    name == "local" else None, fix=self.settings_fix(updates=True) if name == "local" else None)
+        # (this machine's own: `sandbox-ai uninstall` in a terminal tab of the app, uninstall_here)
+        set_enabled(self.uninstall_button, name == "local" or (remote and self.sai.host_uninstall_supported()),
                     tr("This sandbox-ai cannot uninstall on hosts yet: update it.") if remote else None)
         set_enabled(self.from_here_button, remote and self.sai.host_update_supported()
                     and self.sai.host_update_from_here_supported(),
-                    tr("This machine updates on the page System (or: sandbox-ai update).") if name == "local" else
-                    tr("This sandbox-ai cannot update hosts from its own copy yet: update it.") if remote else None)
+                    tr("This machine is updated on the System page: a click goes there.") if name == "local" else
+                    tr("This sandbox-ai cannot update hosts from its own copy yet: update it.") if remote else None,
+                    fix=system)
         info = (getattr(self, "versions", None) or {}).get(name) if remote else None
         missing = remote and isinstance(info, dict) and not info.get("version")
+        set_enabled(self.outdated_button, name is not None and getattr(self.sai, "has_outdated", lambda: False)(),
+                    tr("This sandbox-ai cannot list what runs and has an update yet: update it.") if name else None)
+        count = info.get("outdated") if isinstance(info, dict) else None
+        self.outdated_button.setProperty("role", "primary" if isinstance(count, int) and count > 0 else "")
+        self.outdated_button.style().unpolish(self.outdated_button)
+        self.outdated_button.style().polish(self.outdated_button)
         self.install_button.setProperty("role", "primary" if missing else "")
         self.install_button.style().unpolish(self.install_button)
         self.install_button.style().polish(self.install_button)
@@ -1300,7 +1356,8 @@ class HostsPage(QWidget):
             why = tr("Acts on one host: {count} are selected.", count=len(names))
             for widget in (self.edit_button, self.starts_button, self.questions_button, self.test_button,
                            self.doctor_button, self.install_button, self.from_here_button, self.update_button,
-                           self.update_mode_button, self.uninstall_button):
+                           self.update_mode_button, self.uninstall_button, self.rollback_button,
+                           self.outdated_button):
                 set_enabled(widget, False, why)
             set_enabled(self.remove_button, any(n != "local" for n in names), tr("This machine is always in the list."))
 
@@ -1327,24 +1384,18 @@ class HostsPage(QWidget):
         if self.host() is not None and self.defaults_host != self.host() and not event.spontaneous():
             self.load_defaults()
 
-    def add(self):
-        from . import drafts
-        key = ("host-add",)  # what was typed and not added (Cancel, a refusal): filled in again (drafts.py)
-        dialog = AddHostDialog(self, draft=key)
-        if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
-            return
-        name, ssh, port, identity, description = dialog.values()
-        extra = dialog.extra()
-        if extra["command"] and not backend.valid_directory(extra["command"]):
-            warn(self, tr("Add a host"), tr("sandbox-ai's path there is an absolute path, e.g. "
-                                            "/opt/sandbox-ai/bin/sandbox-ai."))
-            return
+    def settings_fix(self, **where):
+        """A click fix that opens the Settings at WHERE (open_settings' words); None without the app's window."""
+        # (the window asked at the click: a page whose buttons are set before it is in its window has none yet -
+        # its greyed Roll back… had no click then; audit r8, the tightened scan of test_r7_greyed_window)
+        def run():
+            opener = getattr(self.window(), "open_settings", None)
+            if callable(opener):
+                opener(**where)
+        return run
 
-        def done(result, error):
-            if error:
-                warn(self, tr("Add a host"), printable_text(str(error)))
-                return
-            drafts.drop(key)
+    def add(self):
+        def added(name, result):
             self.load_hosts(name)
             self.refresh_requested.emit()
             # A key ssh would refuse (others could read it) was made private, and the connection tried: said here.
@@ -1352,8 +1403,7 @@ class HostsPage(QWidget):
                                                                                                     "connection:"))]
             if said:
                 self.status.setText(printable_text("\n".join([name, *said])))
-        background(lambda: self.sai.host_add(name, ssh, port, identity, description, **extra), owner=self, work=True,
-                   source=self.add_button, timeout=60, done=done)
+        add_host_from(self, self.sai, added, source=self.add_button)
 
     def edit(self):
         name = self.host()
@@ -1488,6 +1538,13 @@ class HostsPage(QWidget):
             keys = key_lines(result)
             if result.get("error"):
                 self.status.setText(printable_text("\n".join([f"{name}: {result['error']}", *keys])))
+                if result.get("problem") in ("host-key-changed", "key-refused", "not-installed"):
+                    # its fix right here (the key reviewed and trusted, the key unlocked or set up there, sandbox-ai
+                    # installed), then the Test again - never ssh's text with a command to copy (audit 5 F8-F10)
+                    from . import ssh_offer
+                    if not ssh_offer.fixed_recently(name, result["problem"]):
+                        ssh_offer.offer(self, self.sai, name, result["problem"], then=self.test)
+                    return
             else:
                 self.status.setText(printable_text("\n".join([f"{name}: {result.get('version')}", *keys])))
             self.show_doctor(result.get("doctor") or [], name)
@@ -1535,7 +1592,7 @@ class HostsPage(QWidget):
         if token != self.defaults_token or name != self.host():
             return  # another host was chosen meanwhile: only its own answer counts
         if error is not None or not isinstance(result, dict):
-            self.defaults_note.setText(tr("{host}: no answer", host=printable(name)) + f" ({printable_text(error)})")
+            self.defaults_note.setText(tr("{host}: no answer", host=printable(name)) + said_fix.bracketed(error))
             return
         values = result.get("values") if isinstance(result.get("values"), dict) else {}
         self.defaults, self.defaults_host = dict(values), name
@@ -1644,8 +1701,9 @@ class HostsPage(QWidget):
                     warn(self, tr("Defaults"), tr(
                         "Saved on {host}: {applied}. Refused: {refused} ({reason}). Not tried: {rest}.",
                         host=self.label(name), applied=", ".join(default_step(*s) for s in applied) or tr("nothing"),
-                        refused=default_step(*refused), reason=printable_text(said)[-500:] or "?",
-                        rest=", ".join(default_step(*s) for s in steps[len(applied) + 1:]) or tr("nothing")),
+                        refused=default_step(*refused), reason=said_fix.inside(said, -500) or "?",
+                        rest=", ".join(default_step(*s) for s in steps[len(applied) + 1:]) or tr("nothing"))
+                        + said_fix.block_after(said),
                         modal=False)
             self.defaults_host = None
             self.load_defaults()
@@ -1683,8 +1741,9 @@ class HostsPage(QWidget):
         name = self.host()
         if name is None or self.busy_updating():
             return
-        if name == "local":
-            warn(self, tr("Update"), tr("This machine updates on the page System (or: sandbox-ai update)."))
+        if name == "local":  # (this machine's own update: in a terminal tab, as the window's Update now…)
+            from . import update_offer
+            update_offer.run_here(self, self.sai)
             return
         which = self.which_installation(name)
         if which is False:
@@ -1695,6 +1754,34 @@ class HostsPage(QWidget):
         self.tabs.setCurrentWidget(self.updates)
         self.queue_sudo, self.queue_from_here = self.update_sudo.currentData(), False
         self.next_update()
+
+    def version_details(self):
+        """`sandbox-ai version --verbose` on the host chosen, in the background; shown as text."""
+        name = self.host()
+        if name is None:
+            return
+
+        def read(result, error):
+            status, out, err = result if error is None else (1, "", str(error))
+            widgets.show_text(self, on_host(name, tr("sandbox-ai version")),
+                              printable_text("\n".join((out, err)).strip()), modal=False)
+        background(self.sai.version_details, name, owner=self, source=self.details_button, timeout=90, done=read)
+
+    def roll_back(self):
+        """`sandbox-ai update --rollback` on the host chosen, in a terminal tab (what it asks - what runs there, sudo
+        for a system installation - it asks there), after the question; then its version is read again."""
+        name = self.host()
+        if name in (None, "local") or self.busy_updating():
+            return
+        if not ask_first(self, "update-rollback", tr("Roll back"), on_host(name, tr(
+                "Go back to the sandbox-ai version kept before the last update? From then on, the update modes "
+                "download and auto skip the version you leave.")), tr("Roll back")):
+            return
+        try:
+            self.in_terminal(self.sai.host_terminal(name, "update", "--rollback"),
+                             tr("{host}: roll back", host=name))
+        except (OSError, ValueError) as exc:
+            warn(self, tr("Roll back"), printable_text(exc))
 
     def which_installation(self, name):
         """Which installation of host NAME Update takes when it has several (its status: the user's own and a system
@@ -1792,8 +1879,9 @@ class HostsPage(QWidget):
         name = self.host()
         if name is None or self.busy_updating():
             return
-        if name == "local":
-            warn(self, tr("Update"), tr("This machine updates on the page System (or: sandbox-ai update)."))
+        if name == "local":  # (this machine's own update: in a terminal tab, as the window's Update now…)
+            from . import update_offer
+            update_offer.run_here(self, self.sai)
             return
         if not self.sai.host_update_from_here_supported() or not self.ask_from_here(name):
             return
@@ -1831,7 +1919,8 @@ class HostsPage(QWidget):
             return self.updates_done()
         if error:
             result = {"name": name, "error": str(error)}
-        if result.get("needs_sudo") and len(self.results) + len(self.queue) == 1 and confirm(
+        asked = bool(result.get("needs_sudo")) and len(self.results) + len(self.queue) == 1
+        if asked and confirm(
                 self, tr("Update"), tr("The installation on {host} belongs to root. Update it with sudo?", host=name),
                 tr("Update with sudo")):
             return self.next_update(sudo=True)
@@ -1845,13 +1934,40 @@ class HostsPage(QWidget):
                                            host=self.label(name))):
                 self.queue_from_here = True
                 return self.next_update()
+        alone = len(self.results) + len(self.queue) == 1
+        said = str(result.get("error") or "")
+        follow = None
+        if not alone and not from_here and "no published release" in said and \
+                self.sai.host_update_from_here_supported():
+            # (several hosts: what this machine's copy fixes is collected and asked once at the end - audit r3 A17)
+            self.from_here_wanted = [*getattr(self, "from_here_wanted", []), name]
+        if NOT_THERE.search(said):
+            # No sandbox-ai on that host: its install from here, asked at once (ssh_offer) - never "install it
+            # (sandbox-ai hosts install NAME)" in the pane (live audit 2026-12-25, R18).
+            result = {**result, "error": tr("sandbox-ai is not installed on {host}.", host=printable(name))}
+            follow = lambda: ssh_offer_of().offer(self, self.sai, name, "not-installed", self.load_hosts)  # noqa: E731
+        elif CHECKOUT.search(said) and self.sai.host_install_supported():
+            # Its sandbox-ai is a checkout, which no update replaces: an installation of its own from here, asked
+            # (R17) - never "update it with git there (git pull), or install it there with install.sh ...".
+            where = CHECKOUT.search(said)[1]
+            result = {**result, "error": tr("sandbox-ai on {host} is a checkout ({path}), which is not updated from "
+                                            "here.", host=printable(name), path=printable(where))}
+            follow = lambda: (alone or self.select_host(name)) and self.host() == name and confirm(  # noqa: E731
+                self, tr("Update"), result["error"] + "\n\n" + tr(
+                    "Install sandbox-ai on {host} from this machine's copy instead? The checkout stays as it is.",
+                    host=self.label(name)), tr("Install…")) and self.install()
         self.queue.pop(0)
         self.results.append(result)
         if not shown:
             self.updates.appendPlainText(printable(update_text(name, result)))
-        if result.get("needs_password"):
+        if follow is not None and alone:
+            QTimer.singleShot(0, follow)  # (after the queue's summary: its question comes up on its own)
+        elif follow is not None:
+            self.follow_ups = [*getattr(self, "follow_ups", []), follow]  # (several hosts: asked at the end)
+        if result.get("needs_password") or (result.get("needs_sudo") and not asked):
             # sudo there wants a password: the host's update in a terminal tab, where sudo asks for it (this machine's
-            # copy: its install, as the kind of installation the host has).
+            # copy: its install, as the kind of installation the host has). Update all: a root installation there
+            # too (no question per host in a queue) - never only a line in the log.
             try:
                 # the kind and prefix the update itself found there (hosts.update: "mode", "prefix"), as the web
                 # takes them; the cache only when it said none (review 6: no cache, a second copy in /usr/local)
@@ -1867,7 +1983,7 @@ class HostsPage(QWidget):
                 self.updates.appendPlainText(printable(tr("  {host}: the update runs in a terminal tab, where sudo "
                                                           "asks for the password", host=name)))
             except (OSError, ValueError) as exc:
-                self.updates.appendPlainText(printable_text(f"  {exc}"))
+                self.updates.appendPlainText(f"  {error_words(exc)}")
         self.next_update()
 
     def updates_done(self):
@@ -1884,6 +2000,32 @@ class HostsPage(QWidget):
         except (OSError, ValueError):
             pass
         self.load_hosts()
+        QTimer.singleShot(0, self.offer_collected)
+
+    def select_host(self, name):
+        """The row of host NAME selected (a question about it acts on the host chosen); True when it is there."""
+        row = self.row_of(name)
+        if row is None or row < 0:
+            return False
+        self.table.selectRow(row)
+        return self.host() == name
+
+    def offer_collected(self):
+        """After an update of several hosts: what can be fixed from here, asked once - the hosts no release is
+        published for get this machine's copy (one question for all of them, then their queue), then for each host
+        without sandbox-ai or with a checkout its own question (audit r3 A17: only "{host}: not updated: …")."""
+        wanted, self.from_here_wanted = list(getattr(self, "from_here_wanted", [])), []
+        follow_ups, self.follow_ups = list(getattr(self, "follow_ups", [])), []
+        if wanted and ask_first(self, "host-install", tr("Update from this machine's copy"), tr(
+                "No release of sandbox-ai is published for {hosts} to download.\n\nPut this machine's sandbox-ai on "
+                "them, as the installation each has there? It runs there with the rights of that installation.",
+                hosts=", ".join(self.label(name) for name in wanted)), tr("Update from here")):
+            self.follow_ups = follow_ups  # (asked after this queue)
+            self.results, self.queue, self.queue_installations = [], wanted, []
+            self.queue_from_here = True
+            return self.next_update()
+        for follow in follow_ups:
+            follow()
 
     # -- removing sandbox-ai on a host --
 
@@ -1895,8 +2037,7 @@ class HostsPage(QWidget):
         if name is None or self.busy_updating():
             return
         if name == "local":
-            warn(self, tr("Uninstall"), tr("This machine's sandbox-ai is the one the app runs from: remove it in a "
-                                           "terminal with sandbox-ai uninstall (--purge: also its data)."))
+            self.uninstall_here()
             return
         if not self.sai.host_uninstall_supported():
             return
@@ -1936,6 +2077,30 @@ class HostsPage(QWidget):
                                source=[self.uninstall_button, self.install_button, self.update_button,
                                        self.from_here_button, self.update_all_button], errors_only=True)
 
+    def uninstall_here(self):
+        """This machine's sandbox-ai, the one the app runs from: asked once (with or without its data), then
+        `sandbox-ai uninstall [--purge]` in a terminal tab of the app - its table of what goes and its own y/N are
+        there; a system installation's with sudo (or su), which asks there. No "remove it in a terminal with
+        sandbox-ai uninstall" (dead-end audit r2, A17)."""
+        import shlex
+        import shutil
+        from pathlib import Path
+        chosen = widgets.choose(self, tr("Uninstall"), tr(
+            "Remove this machine's sandbox-ai? It is the one the app runs from: the app ends working once it is "
+            "gone. The terminal shows what goes and asks once more."),
+            [("plain", tr("Uninstall")), ("purge", tr("Uninstall with its data"))], destructive=("plain", "purge"))
+        if chosen is None:
+            return False
+        words = ["uninstall", *(["--purge"] if chosen == "purge" else [])]
+        argv = self.sai.command(*words)
+        if backend.update_route(self.sai.directory)[0] == "root":  # (root's files: its own command, as root)
+            launcher = Path(self.sai.directory).parent / "sandbox-ai"
+            command = [str(launcher), *words] if launcher.is_file() else argv
+            sudo, su = shutil.which("sudo"), shutil.which("su")
+            argv = [sudo, "--", *command] if sudo else [su, "root", "-c", shlex.join(command)] if su else command
+        applog.log("INFO", "hosts_page", f"this machine's sandbox-ai is uninstalled (asked): {shlex.join(argv)}")
+        return self.in_terminal(argv, tr("Uninstall sandbox-ai"))
+
     def uninstalled(self, name, values, result, error):
         if self.task.cancelled:
             self.updates.appendPlainText(printable(tr("{host}: cancelled", host=name)))
@@ -1955,7 +2120,7 @@ class HostsPage(QWidget):
                 self.updates.appendPlainText(printable(tr("  {host}: the uninstall runs in a terminal tab, where "
                                                           "sudo asks for the password", host=name)))
             except (OSError, ValueError) as exc:
-                self.updates.appendPlainText(printable_text(f"  {exc}"))
+                self.updates.appendPlainText(f"  {error_words(exc)}")
             return
         if result.get("removed_from_list"):
             self.fleet.pop(name, None)
@@ -1994,12 +2159,16 @@ class HostsPage(QWidget):
         except ValueError as exc:
             warn(self, tr("Install"), printable_text(str(exc)))
             return
+        self.run_install(name, values, dialog.words())
+
+    def run_install(self, name, values, how):
+        """`hosts install` of NAME with VALUES (InstallDialog.values; HOW: its words) in the background, once asked."""
         if not ask_first(self, "host-install", tr("Install sandbox-ai on {host}", host=name), tr(
                 "Install sandbox-ai on {host} {how}? An installation there is replaced.", host=self.label(name),
-                how=dialog.words()), tr("Install")):
+                how=how), tr("Install")):
             return
         self.tabs.setCurrentWidget(self.updates)
-        self.updates.appendPlainText(printable(tr("{host}: installing {how}…", host=name, how=dialog.words())))
+        self.updates.appendPlainText(printable(tr("{host}: installing {how}…", host=name, how=how)))
         self.status.setText(tr("Installing sandbox-ai on {host}…", host=name))
         self.task.call_watched(self.sai, lambda: self.sai.host_install(name, **values),
                                lambda result, error: self.installed(name, values, result, error),
@@ -2026,7 +2195,15 @@ class HostsPage(QWidget):
                 self.updates.appendPlainText(printable(tr("  {host}: the installation runs in a terminal tab, where "
                                                           "sudo asks for the password", host=name)))
             except (OSError, ValueError) as exc:
-                self.updates.appendPlainText(printable_text(f"  {exc}"))
+                self.updates.appendPlainText(f"  {error_words(exc)}")
+        elif result.get("error") and values.get("mode") == "system" and "may not use sudo" in str(result["error"]):
+            # (no sudo for this user there: the installation for the SSH user, which needs none, offered in the same
+            # box - audit r8 A8-23)
+            if widgets.choose(self, tr("Install sandbox-ai on {host}", host=name), text,
+                              [("user", tr("Install for the SSH user instead"))]) == "user":
+                self.run_install(name, {**values, "mode": "user", "prefix": None, "sudo": None},
+                                 tr("for the SSH user"))
+                return
         else:
             (warn if result.get("error") else inform)(self, tr("Install sandbox-ai on {host}", host=name), text,
                                                        details=result.get("output") or None,
@@ -2042,3 +2219,31 @@ class HostsPage(QWidget):
         else:
             self.doctor.set_results([r for r in results if isinstance(r, dict)], host=name, known=known)
         self.tabs.setCurrentWidget(self.doctor_tab)
+
+
+def add_host_from(parent, sai, then=None, source=None):
+    """Add host… from wherever a host is missing (the Hosts page's own dialog and command: sandbox-ai hosts add):
+    what was typed and not added is filled in again (drafts.py); THEN(name, what the command said) once it is added.
+    Audit r3 A9: "No host yet: add one on the Hosts page" with nothing to press."""
+    from . import drafts
+    key = ("host-add",)
+    dialog = AddHostDialog(parent, draft=key)
+    if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
+        return False
+    name, ssh, port, identity, description = dialog.values()
+    extra = dialog.extra()
+    if extra["command"] and not backend.valid_directory(extra["command"]):
+        warn(parent, tr("Add a host"), tr("sandbox-ai's path there is an absolute path, e.g. "
+                                          "/opt/sandbox-ai/bin/sandbox-ai."))
+        return False
+
+    def done(result, error):
+        if error:
+            warn(parent, tr("Add a host"), printable_text(str(error)))
+            return
+        drafts.drop(key)
+        if then is not None:
+            then(name, result)
+    background(lambda: sai.host_add(name, ssh, port, identity, description, **extra), owner=parent, work=True,
+               source=source, timeout=60, done=done)
+    return True

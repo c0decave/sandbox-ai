@@ -4,7 +4,9 @@ login reads no ~/.bashrc): quoting and the fallback to ~/.local/bin are tested f
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -32,6 +34,7 @@ def remote(tmp_path, monkeypatch):
     bin_dir, home = tmp_path / "bin", tmp_path / "remote-home"
     (home / ".local/bin").mkdir(parents=True)
     (home / "rbin").mkdir()
+    (tmp_path / "remote-tmp").mkdir()
     bin_dir.mkdir()
     log = tmp_path / "ssh.json"
     (bin_dir / "ssh").write_text(f"""#!{sys.executable}
@@ -52,7 +55,8 @@ if "-i" in args:
         print("user@ct1: Permission denied (publickey).", file=sys.stderr)
         sys.exit(255)
 command = args[args.index("--") + 2]
-env = {{"HOME": {str(home)!r}, "PATH": {str(home / "rbin")!r} + ":/usr/bin:/bin"}}
+env = {{"HOME": {str(home)!r}, "PATH": {str(home / "rbin")!r} + ":/usr/bin:/bin",
+       "TMPDIR": {str(tmp_path / "remote-tmp")!r}}}  # (the host's own: never this machine's /tmp, which other runs share)
 shell = os.path.join({str(home)!r}, "login-shell")
 shell = open(shell).read().strip() if os.path.exists(shell) else "sh"
 if shell != "sh":  # a login shell that is not POSIX (fish, csh): as it reads the line (tests/login_shells.py)
@@ -136,6 +140,11 @@ elif args == ["update", "--check"]:
         sys.exit(1)
     print("installed: " + (version if kind == "user" or os.environ.get("FAKE_ROOT") else "none") + " (somewhere)")
     print("available: " + read("available", "0.1.66") + " (https://github.com/c0decave/sandbox-ai)")
+elif args[:1] == ["update"] and kind == "checkout" and ("--yes" not in args or read("checkout_old", "")):
+    # (a checkout asks on a terminal, or does both with --yes; one before that only says its two lines)
+    print("sandbox-ai update: this copy was not installed by install.sh: it is a git checkout; update it with "
+          "git (git pull), then install it: ./install.sh --from .", file=sys.stderr)
+    sys.exit(1)
 elif args[:1] == ["update"]:
     open(os.path.join(home, "update.log"), "a").write(json.dumps({{"args": args, "root": bool(os.environ.get("FAKE_ROOT"))}}) + "\\n")
     if "--system" in args and not os.environ.get("FAKE_ROOT"):
@@ -492,13 +501,71 @@ def test_sudo_that_wants_a_password_is_named_and_asked_in_a_terminal(remote, mon
 
 
 def test_what_is_not_updated_over_ssh(remote):
-    for kind, words in (("checkout", "git pull"), ("pip", "pip install -U sandbox-ai-app")):
+    for kind, words in (("pip", "pip install -U sandbox-ai-app"),):
         setup(remote, kind=kind)
         result = h.update("ct1")
         assert words in result["error"] and "install.sh" in result["error"] and not result["changed"]
     assert updates(remote) == []
     setup(remote, kind="old")  # a version before version --verbose: its own update, as it would run it
     assert h.update("ct1")["after"] == "0.1.66" and updates(remote)[-1]["args"] == ["update"]
+
+
+def test_a_checkout_on_a_host_is_updated_by_its_own_update(remote):
+    """Live audit r6, G10: the offer for a host that is too old ran `hosts update`, which for a checkout ended in
+    "update it with git there (git pull), or install it there with install.sh (curl ...)" - a line to copy, and the
+    copy or move was never repeated. A checkout's own `sandbox-ai update --yes` does both (git pull --ff-only, then
+    ./install.sh --from .): that is what runs there."""
+    setup(remote, kind="checkout")
+    result = h.update("ct1")
+    assert result["error"] is None and result["changed"] and result["after"] == "0.1.66", result
+    assert updates(remote)[-1]["args"] == ["update", "--yes"]
+    assert "update --yes" in h.update_terminal("ct1")[-1] and "sudo" not in h.update_terminal("ct1")[-1]
+    # a release is not what a checkout takes: said, with nothing run there
+    setup(remote, kind="checkout")
+    before = len(updates(remote))
+    with pytest.raises(ValueError, match="a checkout follows its branch"):
+        h.update("ct1", version="0.1.60")
+    assert len(updates(remote)) == before
+    # one whose sandbox-ai is older than that (it only says its two lines): what it said, and why - never "git pull"
+    # as the thing to type on this machine
+    setup(remote, kind="checkout")
+    (remote["home"] / "checkout_old").write_text("yes")
+    result = h.update("ct1")
+    assert not result["changed"] and "too old to update its checkout by itself" in result["error"], result
+    assert "curl" not in result["error"] and "git pull" not in result["error"], result
+    assert result["fix"] == "checkout", result
+
+
+def test_a_checkout_too_old_to_pull_itself_is_pulled_and_installed_from_here(remote, monkeypatch):
+    """r8 C8-3/L8-8: "in that folder there: git pull --ff-only, then ./install.sh --from ." was a line to type on that
+    machine, and hosts update --fix was refused. With --fix (or a yes on a terminal) it runs there over SSH, then the
+    version is read again; without either, the question is not asked and nothing runs."""
+    setup(remote, kind="checkout")
+    (remote["home"] / "checkout_old").write_text("yes")
+    ran, real = [], h.remote_shell
+
+    def shell(entry, script, *a, **kw):
+        if not script.startswith("git "):
+            return real(entry, script, *a, **kw)
+        ran.append(script)
+        (remote["home"] / "version").write_text("0.1.66")
+        return 0, b"", ""
+    monkeypatch.setattr(h, "remote_shell", shell)
+    lines = []
+    monkeypatch.setattr(h.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(h.FIXES(), "on_terminal", lambda: False)
+    assert h.cli(["update", "ct1"], lines.append) == 1 and ran == []
+    assert h.cli(["update", "ct1", "--fix"], lines.append) == 0
+    assert ran == ["git -C /srv/sandbox-ai pull --ff-only && bash /srv/sandbox-ai/install.sh --from /srv/sandbox-ai"]
+    assert "ct1: 0.1.30 -> 0.1.66" in lines, lines
+    # on a terminal: asked once, then done
+    (remote["home"] / "version").write_text("0.1.30")
+    monkeypatch.setattr(h.FIXES(), "on_terminal", lambda: True)
+    monkeypatch.setattr(h.FIXES(), "answer", lambda question, read=None: "y" if "checkout" in question else "n")
+    lines.clear()
+    assert h.cli(["update", "ct1"], lines.append) == 0 and len(ran) == 2
+    assert any("not updated" in line for line in lines) and "ct1: 0.1.30 -> 0.1.66" in lines, lines
+    assert lines[-1] == "1 host: 1 updated, 0 up to date, 0 not updated", lines
 
 
 @pytest.mark.parametrize("kind", ["pip", "package"])
@@ -904,7 +971,12 @@ def test_install_needs_root_for_a_system_installation(remote):
     (remote["home"] / "sudo").write_text("password")
     result = h.install("ct1", mode="system")
     assert result["needs_password"] and "wants a password" in result["error"]
-    assert not list(Path("/tmp").glob("sandbox-ai-install.*")), "the copy is removed when nothing is installed"
+    # (the host's temporary folder, where the copies went - both installs' are named by the log; it was all of /tmp,
+    # where another run of this test had its own folder at that moment)
+    sent = [h.neutral_script(json.loads(line)[-1]) or "" for line in remote["log"].read_text().splitlines()]
+    assert sum("sandbox-ai-install.XXXXXX" in command for command in sent) >= 1, sent
+    assert not list((remote["tmp"] / "remote-tmp").glob("sandbox-ai-install.*")), \
+        "the copy is removed when nothing is installed"
 
 
 def test_install_bundle_and_arguments(tmp_path):
@@ -1038,12 +1110,15 @@ def test_install_removes_the_copy_also_when_sudo_fails(remote):
     h.save({"ct1": h.check("ct1", {"ssh": "user@ct1"})})
     not_root(remote)
     (remote["home"] / "sudo").write_text("refused")
-    before = set(Path("/tmp").glob("sandbox-ai-install.*"))
     result = h.install("ct1", mode="system")
     assert result["error"] and "sudo" in result["error"]
     sent = [h.neutral_script(json.loads(line)[-1]) or "" for line in remote["log"].read_text().splitlines()]
-    assert any("rm -rf --" in command and "case $d in" in command for command in sent), "cleaned up after"
-    assert set(Path("/tmp").glob("sandbox-ai-install.*")) <= before
+    cleanups = [command for command in sent if "rm -rf --" in command and "case $d in" in command]
+    assert cleanups, "cleaned up after"
+    # The folder this install made is gone (named by its cleanup; not a look at all of /tmp, where another test
+    # run's install may have a folder of its own at the same moment).
+    folders = [shlex.split(re.match(r"d=(\S+);", command)[1])[0] for command in cleanups]
+    assert folders and all("/sandbox-ai-install." in folder and not Path(folder).exists() for folder in folders), folders
 
 
 def test_update_from_here_installs_this_machines_copy_as_the_same_kind(remote):
@@ -1106,7 +1181,13 @@ def test_an_update_with_no_release_points_to_from_here(remote, monkeypatch):
     monkeypatch.setattr(h, "run", run)
     (remote["home"] / "kind").write_text("user")
     result = h.update("ct1")
-    assert "sandbox-ai hosts update ct1 --from-here" in result["error"]
+    assert "--from-here" in result["error"] and result["fix"] == "from-here", result
+    # (r8 C8-3: done with --fix, as hosts update --from-here)
+    done = []
+    monkeypatch.setattr(h, "install", lambda name, mode, *a, **k: done.append((name, mode, a[2])) or
+                        {"after": "0.1.66", "notes": []})
+    result = h.update("ct1", fix=True)
+    assert done == [("ct1", "user", "here")] and result["after"] == "0.1.66" and result["from_here"], result
 
 
 def test_an_old_installers_refusal_of_the_new_layout_points_to_from_here_in_one_readable_line(remote, monkeypatch):

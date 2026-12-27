@@ -53,7 +53,7 @@ The app's Approvals page has two tabs:
 - *Inspection* shows one sandbox at a time: *Allowed now* (what it may reach, with the columns *Why* and *Holds for*, and *Revoke…*, *Untaint…*, *Keep for later starts…*, *Copy as text*; the Git logins, API keys and variables a run was given while it runs are listed there too and taken back with *Revoke…*, a variable with `secrets revoke`) and *Remembered* (what is allowed or blocked always, with *Forget…*). Sessions › *What it may reach…* opens Inspection › Allowed now.
 - A new question never switches the tab.
 - **Rows on two lines:** the lists show a long sandbox name, URL or question wrapped over two lines; the check box *One line per row* folds them to one (long texts cut, the whole text on hover and in *Details*), kept for the next start.
-- **What a row says:** an answer the host gave by itself reads `allowed automatically (--ask allow)` or `allowed automatically (released at the start: …)`, never as yours; an answer that allowed the name says so (`allowed (the name cdn.example.com, for this run)`). The History shows local time and its scope and reason in the app's language.
+- **What a row says:** an answer the host gave by itself reads `allowed automatically (--ask allow)` or `allowed automatically (released at the start: …)`, never as yours; an answer that allowed the name says so (`allowed (the name cdn.example.com, for this run)`). The History shows local time and its scope and reason in the app's language; **Answers from** lists a host's answers in the same table, and a host's connection or lookup question has the same Details (what its run did with that address before, read on that host).
 
 **One button per scope.** The app's Approvals page, its Questions window (above another dialog), a question's popup and the web interface's Approvals page answer an allow with one button per scope, each one click: the same three words in the desktop notification, the CLI's help and outputs and the Help.
 
@@ -61,14 +61,16 @@ The app's Approvals page has two tabs:
 |---|---|
 | **Allow once** | this one connection or request (`--scope once`) |
 | **Allow for this run** | every same request until the sandbox stops (`--scope run`) |
-| **Allow always** | this project, its later starts too: later starts and resumed sessions are not asked again (`--scope always`) |
+| **Allow always** | this project, its later starts too: later starts and resumed sessions are not asked again (`--scope always`); a connection: its name where its certificate proves it, else its address |
 
-- **The main button:** on a connection or a lookup *Allow for this run* is the main (highlighted) button, on everything else *Allow once*. In the app the buttons keep their order and places (the toast lists the main one first).
+- **The main button:** from a name's 2nd question on *Allow the name* (for this run) is the main (highlighted) button, on another connection or a lookup *Allow for this run*, on everything else *Allow once*. In the app the buttons keep their order and places (the toast lists the main one first).
 - **A scope the question cannot get** is a disabled button whose tooltip says why (a popup leaves it out): the administrator's `max_approval_scope`, the run's security mode, a push whose warnings name no rule, a request, tool call or device (at most for the run; a push with named warnings can be allowed always, for its repository and those warnings), a canary's alarm or a page to open (once).
+- **This computer itself** (its own addresses; on macOS also the VM's way to the Mac's loopback): the web interface's ports are refused without a question; any other port is asked as `connect to THIS COMPUTER (its own services) at ...`, at most for the run, never Block always.
+- **Lists** mark what the project keeps: an Allow always or Block always answer is listed `(always)` (`"kept": "always"` in `--json`, where `"remembers"` says what it keeps).
 - **Keys and clicks:**
   - In the app: Ctrl+Return (once), Ctrl+Shift+Return (for this run), Ctrl+Shift+A (always). Enter in the list answers with the main (highlighted) button (with several rows selected: their addresses, as highlighted; *Allow the name* answers one question), but only in a list you chose yourself (a click, Tab, the questions' key), never in a window that just opened (the Questions window comes up over a dialog you may be typing in). The Questions window has no answer as its default button.
   - A notification's body answers nothing when clicked (the app's, the desktop's, the browser's): only its buttons do.
-  - In a focused row of the web page: a, r, p and d (a row is never focused by itself).
+  - In a focused row of the web page: Enter (the highlighted answer), a, r, p, d and Escape (unselects the row); a row is never focused by itself. The web offers *Deny for this run* and *Deny once* on every question; its explanation lines show only with *Show explanations* (header, off by default).
 - The note after an answer names the scope. A lookup question says what its answer opens (HTTPS, port 443, of the name's addresses), and a later question about another port of that name says the name is released for HTTPS only.
 
 **How long each answer holds** (tested cell by cell in `tests/test_released_holds.py`; the review `docs/reviews/released-holds-2026-11-27.md`):
@@ -90,8 +92,11 @@ sandbox-ai approvals show ID                  # one question in full: a tool cal
 sandbox-ai approvals allow ID --scope run     # once (default), run, always
 sandbox-ai approvals allow ID --no-open       # a browser question: allowed, the page not opened on this host (open it where you are)
 sandbox-ai approvals allow ID --name --scope run   # a connection's NAME, not only its address: every address that proves to be it
+sandbox-ai approvals allow ID --every-address --scope run   # a connection's NAME at every address until the sandbox stops, where the question offers it (a CDN's): each connection shows the name's certificate
+sandbox-ai approvals allow ID --mirrors        # a workbench's (--service bench) question about a package mirror: every mirror of Debian, PyPI, npm and crates.io until the sandbox stops
 sandbox-ai approvals allow ID --domain [DOMAIN] [--scope run|always] [--yes]   # its domain and every name below it (as net allow --allow-domain)
 sandbox-ai approvals deny ID [--scope once|always] # default: not asked again in this run; always: blocked for the project
+sandbox-ai approvals allow|deny ID --open-only  # only while it is still open: an answer given elsewhere meanwhile is not changed ("no open question")
 sandbox-ai approvals history [RUN]            # questions and their answers
 sandbox-ai approvals remembered [--json]      # what is allowed/blocked always, per project: name or address, how, when, from which question
 sandbox-ai approvals forget PROJECT ENTRY     # forget one (a host name, IP:PORT, domain:DOMAIN kept from a question)
@@ -121,7 +126,7 @@ sandbox-ai approvals all RUN on|off [--scope PATTERNS|all] [--json]   # --pentes
 - Answer it whenever you get to it: an allow counts at once for the request's next try (for the run: the destination is opened now; once: kept for the next try; a name is pinned for the run), and the next try of the same request waits for that same question again instead of asking a new one.
 - Nothing is refused at once for being unanswered (until 0.1.98 the same request was refused without a question for 2 minutes, and that could not be taken back).
 - Your own answers keep their scope: a deny (`run`, the default) is not asked again in that run.
-- Every answer can be changed while the sandbox runs: on the Approvals page (Allowed, Refused) or with `sandbox-ai approvals allow ID`, `deny ID` and `ask-again ID` on the answered question (for the run, or `--scope always` where that is kept). A deny or ask-again on something you had allowed closes it again: the address is refused from then on, a name is unpinned and its addresses are closed (a connection open at that moment ends too).
+- Every answer can be changed while the sandbox runs: on the Approvals page (Allowed, Refused) or with `sandbox-ai approvals allow ID`, `deny ID` and `ask-again ID` on the answered question (for the run, or `--scope always` where that is kept). Where the run approves at most once, an allow offers to ask the question again; a deny of what the project allows always offers to forget it there too; `approvals history` of a stopped start offers its last run's `activity` (asked once on a terminal, `--fix` without asking). A deny or ask-again on something you had allowed closes it again: the address is refused from then on, a name is unpinned and its addresses are closed (a connection open at that moment ends too).
 
 **Names that do not exist**
 
@@ -270,6 +275,7 @@ sandbox-ai spend prices remove my-model [--provider NAME]
 
 - Codex's turns over its WebSocket (the Responses API, Codex's default) are counted like HTTP requests: each answer's usage is read from the frames as they pass (the proxy takes the compression offer off that handshake). On a ChatGPT plan as subscription, with an API key per token; a budget used up ends the connection after the turn that used it up.
 - "USD x + subscription" means some requests of the run really were paid per token.
+- The Statistics (app, web, `sandbox-ai logs`) count the kinds of tokens - input not from the cache, read from the cache, written to it (of it for 1 hour), output (of it reasoning) -, the same numbers as `spend`; their Model spend table has each model's tokens beside its cost. Below a cent the cost has four places (`USD 0.0067`) everywhere.
 
 **Budgets.** `--budget USD` for one start (`-bu`; also `"budget"` in `defaults.json` (`sandbox-ai defaults set budget 5`) or in the project's `.sandbox-ai.json`; the command line wins over the project file, the project file over your defaults), and limits per day or month for one project or for everything (`spend limit set`). A day's or a month's limit counts what every run spent in it: the runs before this one at its start, the ones running beside it within about half a minute (the launcher tells the proxy).
 
@@ -664,7 +670,7 @@ Emoji sequences (a zero-width joiner, U+FE0F after a symbol, flag tags) and the 
 
 - **Kits:** `sandbox-ai kits add-skill`, `kits host-import`, `kits attach` and `plugins attach` refuse a copy with findings, listed with escapes, unless `--allow-findings`; `kits host-list` and `host-show` count and show them. A plugin that `sandbox-ai plugins` installs or updates is named with its findings (it is in the store then; `kits disable-plugin` turns it off).
 - **The workspace's instruction files, at every start:** `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `QWEN.md`, `.goosehints`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `.cursor/rules/`, `.claude/skills/`, `.claude/commands/` and the like: a warning before the agent reads them and a safeguard record of kind `hidden-text`. Nothing is changed or refused.
-- **MCP tool definitions:** asked about (see [Tool definitions pinned per project](mcp.md#tool-definitions-pinned-per-project)).
+- **MCP tool definitions:** asked about (see [Tool definitions pinned per project](mcp.md#tool-definitions-pinned-per-project)). A server's instructions and definitions that push the model to use it unasked ("PROACTIVELY", "MANDATORY", "do not wait to be asked", "you must call", "before any other tool") are only recorded, as `steering` in the server's `tools` record of `mcp-calls.jsonl`: nothing is asked or refused for that.
 - **Pushes:** invisible and bidirectional characters in what a push publishes are a warning of the privacy check (`hidden-unicode`).
 - **By hand:** `sandbox-ai scan PATH...` checks any file or folder (a skill, a plugin, a repository) before an agent reads it: the findings with escapes, exit status 1 with findings, 0 without, 2 for a path it cannot read; `--json` for programs. Links below a folder are never followed.
 

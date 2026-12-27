@@ -76,7 +76,8 @@ def test_move_over_ssh_in_one_command(two):
     assert (there.home / ".local/state/sandbox-ai/sessions/s1/home/.claude/projects/-work/abc.jsonl").exists()
     assert sessions(here)["s1"]["state"] == "stopped"
     again = here.run("session", "copy", "s1", "ct1", f"--map={here.workspace}={there.workspace}", timeout=600)
-    assert again.returncode == 1 and "there is a session s1 here already" in again.stdout + again.stderr
+    # (asked of the host before anything is sent: transfer_folders.settle_name, 0.2.87)
+    assert again.returncode == 1 and "ct1 has a session s1 already" in again.stdout + again.stderr
     assert "--replace" in again.stdout + again.stderr
     only = here.run("session", "copy", "s1", "ct1", "--config-only", "--with-workspace")
     assert only.returncode != 0 and "--config-only copies no state" in only.stderr

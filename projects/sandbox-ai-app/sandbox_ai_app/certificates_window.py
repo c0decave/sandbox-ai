@@ -7,7 +7,9 @@ the command a person could type (`sandbox-ai ...`, on the run's host):
 
 - Untrusted certificates: per host (or the whole run), what the proxy does with a server whose certificate the system does not
   trust - Deny (the default: the program is shown a certificate nothing trusts, so it fails as on the server itself, and curl -k
-  goes on, inspected), Ask, or Allow (a certificate of the session CA: programs without -k work too):
+  goes on, inspected), Ask, Allow (a certificate of the session CA: programs without -k work too), or Allow, with logins and
+  keys (allow-logins: the proxy also adds the host's logins and keys - asked first, the run's warning shown; the model
+  provider or an --llm server only where its very host is named):
   `sandbox-ai approvals kinds RUN untrusted-certs@HOST=VALUE` (--keep: also into the project file as --decide);
 - Trust a CA: a CA file of yours for a host, so that its certificate is verified for real: `sandbox-ai net allow RUN --upstream-ca
   HOST=FILE` (taken back by `net revoke RUN --upstream-ca HOST`; --keep: into the project file);
@@ -26,7 +28,7 @@ import json
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLineEdit, QPushButton, QTabWidget, QTreeWidget,
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLineEdit, QPushButton, QTabWidget, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -44,15 +46,17 @@ REVOCATION = "revocation"  # the same: the kind of the revocation check
 REVOCATION_VALUES = (("soft", N_("Soft (unknown passes, recorded)")), ("hard", N_("Hard (unknown fails)")),
                      ("off", N_("Off (the CA is not asked)")))
 REVOCATION_LAX = ("off",)  # runtime.GUARD_LAX
-VALUES = (("deny", N_("Deny (mirror the failure)")), ("ask", N_("Ask")), ("allow", N_("Allow")))
-LAX = ("ask", "allow")  # the values that loosen the default (runtime.GUARD_LAX)
+VALUES = (("deny", N_("Deny (mirror the failure)")), ("ask", N_("Ask")), ("allow", N_("Allow")),
+          ("allow-logins", N_("Allow, with logins and keys")))
+LAX = ("ask", "allow", "allow-logins")  # the values that loosen the default (runtime.GUARD_LAX)
+LOGINS = "allow-logins"  # runtime.UNTRUSTED_LOGINS: the proxy also adds the host's logins and keys
 TABS = ("certificates", "ca", "unopened", "revocation")  # the preselect's "tab" (in the order of the tabs)
 POLICY_FORBIDS = N_("The administrator's policy forbids loosening this (forbid_decide).")
 POLICY_ONCE = N_("The administrator's policy approves at most once: nothing is allowed for the rest of the run.")
 EXPLAIN_CERTIFICATES = N_(
-    "A server whose certificate the system does not trust (self-signed, expired, a private CA) is not reset. Deny: a "
-    "program that checks fails as on the server itself, curl -k works. Allow: it is shown a certificate of the "
-    "session CA and works without -k. Not for the model provider or an --llm server.")
+    "A server with an untrusted certificate (self-signed, expired, private CA) is not reset. Deny: checking "
+    "programs fail as on the server, curl -k works. Allow: a session CA certificate, no -k. Allow, with logins "
+    "and keys: plus the host's. Model provider, --llm server: only where its own host is named.")
 EXPLAIN_REVOCATION = N_(
     "A trusted certificate can still be revoked by its CA, and most programs never check. The proxy asks the CA "
     "(OCSP, else the CRL) and shows a revoked one like an untrusted one. Soft: where nobody can say, the connection "
@@ -165,7 +169,8 @@ class CertificatesWindow(QDialog):
         self.ca_host.setAccessibleName(tr("Host"))
         self.ca_host.textChanged.connect(lambda _=None: self.update_buttons())
         self.ca_file = QLineEdit()
-        self.ca_file.setPlaceholderText(tr("The CA's PEM file"))
+        self.ca_file.setPlaceholderText(tr("The CA's PEM file") if self.host == LOCAL else
+                                        tr("The CA's PEM file on {host}", host=printable(self.host)))
         self.ca_file.setAccessibleName(tr("CA file"))
         self.ca_file.textChanged.connect(lambda _=None: self.update_buttons())
         browse = QPushButton(tr("Browse…"))
@@ -245,7 +250,12 @@ class CertificatesWindow(QDialog):
         return page
 
     def browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, tr("The CA's PEM file"), "", tr("Certificates (*.pem *.crt *.cer);;All files (*)"))
+        """The CA's file on the run's host: the proxy there reads it (--upstream-ca HOST=PATH) - this machine's file
+        dialog only for a run here, that host's folders (remote_chooser) for one elsewhere (class review round 2,
+        R2A-2: this machine's path went to the host)."""
+        from . import remote_chooser as RC
+        path = RC.choose_file(self, self.host, self.ca_file.placeholderText(), "ca", start=self.ca_file.text().strip(),
+                              sai=self.sai, name_filter=tr("Certificates (*.pem *.crt *.cer);;All files (*)"))
         if path:
             self.ca_file.setText(path)
 
@@ -424,13 +434,20 @@ class CertificatesWindow(QDialog):
             if status != 0:
                 self.message.setText(tr("Not done: {error}", error=printable_text((err or out).strip()[-400:])))
             else:
-                self.message.setText(done_text)
+                self.message.setText("\n".join([done_text, *(tr("Warning: {text}", text=printable_text(line))
+                                                             for line in said_warnings(out))]))
                 self.read()
         self.update_buttons()
 
     def apply_certificate(self):
         key, value = self.cert_key(), self.cert_value.currentData()
         keep = self.cert_keep.isChecked() and self.cert_keep.isEnabled()
+        host = key.partition("@")[2]
+        if value == LOGINS and not ask_first(self, "net-allow", tr("Send logins and keys to an unverified server?"), tr(
+                "The proxy adds the logins and keys it holds for {hosts} though nobody verified the server's "
+                "certificate: whoever answers there gets them.",
+                hosts=printable(host) if host else tr("every host of this run")), tr("Send them")):
+            return
         self.send(["approvals", "kinds", self.run_name, f"{key}={value}", *(["--keep"] if keep else []), "--json"],
                   tr("Done: the running sandbox decides it now.") + (" " + tr("It is kept in the project file for later "
                                                                               "starts.") if keep else ""))
@@ -509,6 +526,16 @@ class CertificatesWindow(QDialog):
     def closeEvent(self, event):  # noqa: N802
         self.timer.stop()
         super().closeEvent(event)
+
+
+def said_warnings(out):
+    """The warnings `approvals kinds ... --json` gave in OUT (what now goes to a server nobody verified), [] for none."""
+    try:
+        document = json.loads(out or "")
+    except (ValueError, RecursionError):
+        return []
+    found = document.get("warnings") if isinstance(document, dict) else None
+    return [str(line) for line in found if isinstance(line, str)][:5] if isinstance(found, list) else []
 
 
 def open_window(parent, sai, host, run, **kwargs):

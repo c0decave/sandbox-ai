@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n
-from . import applog
+from . import applog, backend, said_fix
 from . import widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
@@ -62,9 +62,11 @@ def changes_text(found):
 class CheckpointsDialog(QDialog):
     """The checkpoints of start NAME on HOST: listed, compared, restored after a preview, taken, deleted."""
 
-    def __init__(self, parent, sai, name, host="local", running=False, owner=None):
+    def __init__(self, parent, sai, name, host="local", running=False, owner=None, state=None):
         super().__init__(parent)
-        self.sai, self.name, self.host, self.running_start = sai, name, host or "local", running
+        # STATE: "running" or "paused" (RUNNING without it: a caller that only knows it is not stopped - running)
+        self.state = state if state in ("running", "paused") else "running" if running else None
+        self.sai, self.name, self.host, self.running_start = sai, name, host or "local", self.state == "running"
         self.owner, self.busy, self.rows = owner, False, {}
         self.note = None  # what the last restore or take said (how to undo it): kept above the list's count
         where = "" if self.host == "local" else " " + tr("on {host}", host=printable(self.host))
@@ -160,6 +162,7 @@ class CheckpointsDialog(QDialog):
     def started(self, text, keep_note=False):
         if not keep_note:
             self.note = None
+            self.status.update_then = None  # (what the line's fix runs after it: the call that failed - widgets)
         self.busy = True
         self.status.setText(text)
         self.update_buttons()
@@ -247,7 +250,13 @@ class CheckpointsDialog(QDialog):
                   name=printable(self.name), time=when(chosen.get("created")),
                   changed=counts.get("changed", 0), added=counts.get("added", 0), deleted=counts.get("deleted", 0))
         if self.running_start:
-            text += "\n\n" + tr("{name} runs: its agent may write while the restore runs - pause it first.",
+            # (never "pause it first": it is paused for the restore and resumed after it, on its host)
+            text += "\n\n" + tr("{name} runs: it is paused while the restore runs (its agent would write meanwhile) "
+                                "and resumed after it.", name=printable(self.name))
+        elif self.state == "paused":
+            # (audit r6 F4: "it runs … and resumed after it" for a start that is paused - by a canary, too: nothing
+            # here resumes it)
+            text += "\n\n" + tr("{name} is paused: it stays paused, the restore runs as it is.",
                                 name=printable(self.name))
         if not ask_first(self, "checkpoint-restore", tr("Restore {id}", id=chosen["id"]), text, tr("Restore")):
             self.status.setText(tr("Nothing changed."))
@@ -255,21 +264,99 @@ class CheckpointsDialog(QDialog):
         applog.log("INFO", "checkpoints", f"restore {chosen['id']} of {printable(self.name)}"
                    + (f" on {printable(self.host)}" if self.host != "local" else ""))
         self.started(tr("Restoring…"))
-        background(self.sai.checkpoint_restore, chosen["id"], self.host, paths, owner=self.owner, work=True,
-                   what="sandbox-ai checkpoint restore", timeout=None,
+        pause = bool(self.running_start) and backend.valid_run(self.name)
+
+        self.around = {}  # what the pause before and the resume after the restore said, when they failed
+
+        def work():
+            """The restore, between a pause and a resume of the start that runs (PAUSE); a start that could not be
+            paused (an older sandbox-ai) is restored as it is. What `pause` and `resume` said when they failed is
+            kept (around) and shown (restored): never only logged - audit r6 F4."""
+            paused = False
+            if pause:
+                result = self.sai.host_run(self.host, "pause", self.name, timeout=120)
+                paused = result[0] == 0
+                if not paused:
+                    self.around["pause"] = result
+                applog.log("INFO" if paused else "WARNING", "checkpoints", f"pause of {printable(self.name)} for the "
+                           f"restore: exit {result[0]} {applog.redact((result[2] or result[1] or '').strip())[-300:]}")
+            try:
+                return self.sai.checkpoint_restore(chosen["id"], self.host, paths)
+            finally:
+                if paused:
+                    self.around["resume"] = self.plain_resume()
+        background(work, owner=self.owner, work=True, what="sandbox-ai checkpoint restore", timeout=None,
                    done=lambda result, error: self.restored(chosen, result, error))
+
+    def plain_resume(self):
+        """The start this dialog paused for its restore goes on (`sandbox-ai resume NAME` on its host; a worker
+        thread): (status, out, err). What sandbox-ai refuses - a canary paused it meanwhile - is asked about in
+        after_resume, never lifted here."""
+        result = self.sai.host_run(self.host, "resume", self.name, timeout=180)
+        applog.log("INFO" if result[0] == 0 else "ERROR", "checkpoints", f"resume of {printable(self.name)} after "
+                   f"the restore: exit {result[0]} {applog.redact((result[2] or result[1] or '').strip())[-300:]}")
+        return result
 
     def restored(self, chosen, result, error):
         if not alive(self):
             return
         self.ended()
+        around, self.around = getattr(self, "around", {}), {}
         if error is not None:
             self.status.setText(tr("Not restored: {error}", error=printable_text(error)))
+            self.restore_note = self.status.text()  # (what a resume that failed too is said below)
+        else:
+            self.restore_note = None
+            self.note = tr("{id} restored; undo it by restoring {before}.", id=chosen["id"],
+                           before=printable(str(result.get("before") or "?")))
+            if around.get("pause") is not None:
+                said = around["pause"][2] or around["pause"][1]
+                self.note += "\n" + tr("{name} could not be paused for it: {error}", name=printable(self.name),
+                                       error=said_fix.inside(said, -300)) + said_fix.block_after(said)
+            self.status.setText(self.note)
+            self.load()
+        if around.get("resume") is not None:
+            self.after_resume(around["resume"])
+
+    def after_resume(self, result):
+        """What the resume after the restore said: a start that does not go on is said with its fix - a canary's
+        pause is the canary's own question (Yes: `canaries resume` on its host), anything else the line with its
+        button, then the resume again. It is a part of the note above the list's count."""
+        from . import canary_pause
+        name, base = printable(self.name), getattr(self, "restore_note", None) or self.note
+
+        def say(line):
+            if alive(self):
+                self.restore_note, self.note = base, "\n".join(part for part in (base, line) if part)
+                if not self.busy:  # (the list is being read: its count comes below the note - loaded)
+                    self.status.setText(self.note)
+        if result[0] == 0:
+            failed, self.resume_failed = getattr(self, "resume_failed", False), False
+            self.status.update_then = None
+            say(tr("{name} runs again.", name=name) if failed else None)
             return
-        self.note = tr("{id} restored; undo it by restoring {before}.", id=chosen["id"],
-                       before=printable(str(result.get("before") or "?")))
-        self.status.setText(self.note)
-        self.load()
+        self.resume_failed = True
+        if canary_pause.refused(result):
+            say(tr("{name} stays paused.", name=name))
+            canary_pause.answer(self, self.sai, self.host, self.name, then=lambda: self.after_resume((0, "", "")),
+                                what=(canary_pause.said("\n".join(str(part or "") for part in result[1:])) or ("", ""))[1],
+                                run=canary_pause.run_in(result, None, None))
+            return
+        self.status.update_then = self.resume_again
+        say(tr("{name} was not resumed: {error}", name=name, error=printable_text(said_fix.ending(
+            result[2] or result[1], f"exit status {result[0]}"))))
+
+    def resume_again(self):
+        """After the fix of why the resume failed: the resume once more."""
+        if self.busy:
+            return
+        self.started(tr("Resuming…"), keep_note=True)
+
+        def done(result, error):
+            if alive(self):
+                self.ended()
+                self.after_resume(result if error is None else (1, "", printable_text(error)))
+        background(self.plain_resume, owner=self.owner, work=True, what="sandbox-ai resume", timeout=300, done=done)
 
     def delete(self):
         chosen = self.selected()

@@ -11,7 +11,7 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not inst
 from PySide6.QtWidgets import QDialog, QPushButton  # noqa: E402
 
 from sandbox_ai_app import (backend, board_live_parts as BLP, credentials_page, kits_live_view,  # noqa: E402
-                            live_parts as LP, restart_question, ui, widgets)
+                            live_parts as LP, restart_question, team_build, ui, widgets)
 from test_remote_parity import MADE, SESSION, answer, asked, cleaned, env, sai, sandboxes, synchronous  # noqa: E402,F401
 from test_board_devices import board, no_cache  # noqa: E402,F401 - the fixtures
 
@@ -55,7 +55,7 @@ def live(board, sandboxes, sai, monkeypatch):
         if hasattr(module, "ask_first"):
             monkeypatch.setattr(module, "ask_first", ask_first)
     monkeypatch.setattr(ui, "confirm", lambda *a, **k: True, raising=False)
-    for module in (BLP, kits_live_view, credentials_page, ui):
+    for module in (BLP, kits_live_view, credentials_page, ui, team_build):
         monkeypatch.setattr(module, "background", synchronous)
     answer(sai, ["list", "--json"], [SESSION])
     board.add_node("workspace", path=PROJECT)
@@ -165,7 +165,7 @@ def test_add_now_of_a_toolchain_sends_what_the_sessions_page_sends(live, sai, mo
     board.board.first("toolchains").props["--toolchain"] = ["rust"]
     look(board, "toolchains", parts())
     button(board, "Add now: --toolchain rust").click()
-    assert by_page == sent(sai, "toolchain", "attach") == [("toolchain", "attach", RUN, "rust")]
+    assert by_page == sent(sai, "toolchain", "attach") == [("toolchain", "attach", RUN, "rust", "--json")]
     assert [q for q in live["questions"] if q[0] == "toolchain-add"], "asked as the Sessions page asks"
 
 
@@ -344,3 +344,33 @@ def test_the_boards_browser_part_has_open_reconnect_other_and_stop_while_it_runs
     answer(sai, ["browser", "stop", "--json", "--", RUN], {"ok": True, "message": "stopped"})
     button(board, "Stop its browser").click()
     assert sent(sai, "browser", "stop"), asked(sai)
+
+
+def test_add_now_of_an_ssh_key_gives_it_to_the_running_sandbox_after_one_question(live, sai):
+    """Audit G1 A7: --ssh-key while it runs was a line to copy (sandbox-ai ssh-keys attach ...): now a button,
+    asked as an MCP attach is, sent to the board's host."""
+    board = live["board"]
+    assert board.give_ssh_key("ct1", RUN, "deploy") is True
+    assert sent(sai, "ssh-keys", "attach") == [("ssh-keys", "attach", RUN, "deploy")]
+    assert [q for q in live["questions"] if q[0] == "mcp-attach" and "deploy" in q[1]]
+    assert board.give_ssh_key("ct1", RUN, "../x") is False and len(sent(sai, "ssh-keys", "attach")) == 1
+
+
+def test_the_boards_service_part_says_its_state_and_offers_logs_restart_and_captures(live, sai, monkeypatch):
+    """A service of the running start (sandbox-ai 0.2.88): its state as sandbox-ai list says it - an ended one with its
+    exit code and last lines -, then Logs…, Restart service and Captures…, the Sessions page's own (service_tools)."""
+    from sandbox_ai_app import service_tools
+    board = live["board"]
+    monkeypatch.setattr(service_tools, "background", synchronous)
+    data = parts(["--service", "pcap"])
+    data["components"] = [{"kind": "service", "name": "pcap", "state": "not running",
+                           "why": "it ended (exit 1): tcpdump: socket: Operation not permitted",
+                           "detail": {"image": "pcap", "caps": ["NET_RAW"], "files": "/pcap",
+                                      "service_state": "exited", "exit": 1}}]
+    look(board, "service", data, name="pcap", image="pcap")
+    assert any("it ended (exit 1): tcpdump: socket" in text for text in texts(board)), texts(board)
+    names = [b.text() for b in board.inspector_holder.findChildren(QPushButton) if b.objectName().startswith("liveService")]
+    assert names == ["Logs…", "Restart service", "Captures…"], names
+    answer(sai, ["service", "restart", "--json", "--", RUN, "pcap"], {"ok": True, "message": "restarted"})
+    button(board, "Restart service").click()
+    assert sent(sai, "service", "restart"), asked(sai)

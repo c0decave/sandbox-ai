@@ -28,7 +28,7 @@ SPLIT = {"starts": ("STARTS_PARTS", "StartsParts", "HERE"), "approvals": ("APPRO
          "sessions": ("SESSIONS_PARTS", "SessionsParts", "HERE"),
          "net": ("NET_PARTS", "NetParts", "HERE"), "vpn": ("VPN_PARTS", "VpnParts", "HERE"),
          "activity": ("ACTIVITY_PARTS", "ActivityParts", "HERE"),
-         "bridge": ("BRIDGE_PARTS", "BridgeParts", "HERE")}
+         "bridge": ("BRIDGE_PARTS", "BridgeParts", "HERE"), "hosts": ("HOSTS_PARTS", "HostsParts", "HERE")}
 # Run in a container: its parts are mounted beside it (the mount lists are held by tests/test_vpn_runtime_parts.py).
 IN_CONTAINER = {"vpn_runtime"}
 LOADED = {}
@@ -75,7 +75,9 @@ def test_no_container_mounts_or_copies_the_module(name):
     every part beside it too: this fails until the parts are named there as runtime.py's are."""
     for path in SANDBOX.glob("*.py"):
         for number, line in enumerate(path.read_text().splitlines(), 1):
-            if f'"{name}.py"' in line and any(word in line for word in ("bind", "volume", "mount", "copy", "dst=")):
+            # (a load by path, spec_from_file_location, finds the parts beside it: no mount, whatever its name says)
+            if f'"{name}.py"' in line and "spec_from_file_location" not in line and any(
+                    word in line for word in ("bind", "volume", "mount", "copy", "dst=")):
                 pytest.fail(f"{path.name}:{number} binds or copies {name}.py: {line.strip()}")
     for file in ("Containerfile.codex", "Containerfile.browser", "build_image.sh"):
         text = (SANDBOX / file).read_text()

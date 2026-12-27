@@ -1323,11 +1323,11 @@ HOOK_EVENTS = {
                "Notification", "Stop", "SubagentStart", "SubagentStop", "PreCompact", "SessionStart", "SessionEnd"),
     "codex": ("PreToolUse", "PostToolUse", "PermissionRequest", "UserPromptSubmit", "SessionStart", "SessionEnd",
               "Stop", "SubagentStart", "SubagentStop", "PreCompact", "PostCompact"),
-    # Qwen Code 0.26.4: packages/core/src/hooks/types.ts, HookEventName.
+    # Qwen Code 0.29.5: packages/core/src/hooks/types.ts, HookEventName (FileChanged since 0.27.0).
     "qwen": ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Notification", "UserPromptSubmit",
              "UserPromptExpansion", "SessionStart", "Stop", "MessageDisplay", "SubagentStart", "SubagentStop",
              "PreCompact", "PostCompact", "SessionEnd", "SessionDelete", "PermissionRequest", "PermissionDenied",
-             "StopFailure", "TodoCreated"),
+             "StopFailure", "TodoCreated", "FileChanged"),
     # Letta Code 0.34.36: src/hooks/types.ts.
     "letta": ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "UserPromptSubmit",
               "Notification", "Stop", "SubagentStop", "PreCompact", "SessionStart", "SessionEnd"),
@@ -1356,7 +1356,7 @@ NO_HOOKS = {
                  "start can install",
     "nanobot": "nanobot 0.4.0 has hooks only for Python programs that use its SDK (AgentHook), none a configuration "
                "or a start can install",
-    "vibe": "Mistral Vibe 3.1.5 reads hooks only from hooks.toml files of the user's home and of the project (the "
+    "vibe": "Mistral Vibe 3.2.1 reads hooks only from hooks.toml files of the user's home and of the project (the "
             "agent can change both) and from plugins; there is no layer a start can install",
     "zcode": "ZCode 4.0.0 reads hooks only from its configuration files of the user's home and of the project (the "
              "agent can change both; a project's need a trust step) and from plugins; there is no layer a start can "

@@ -46,11 +46,15 @@ scripts/release.py X.Y.Z               # run or continue (the work branch: --fro
 scripts/release.py X.Y.Z --status      # read-only audit, also of a release published before
 scripts/release.py X.Y.Z --dry-run     # the plan: done / would run
 scripts/release.py X.Y.Z --retag       # after a red CI and the fixes merged on main (refused once PyPI has X.Y.Z)
+scripts/release.py X.Y.Z --gitea-only  # Gitea any day: a partial Gitea release of the files built here
 scripts/release.py X.Y.Z --ci-from-main  # X.Y.Z on PyPI, its tag's ci.yml red: main's snapshot's green ci.yml instead
 ```
 
 - **prepare:** on the work branch's worktree (clean, the right branch): `bump_version.py --set X.Y.Z`, commit
-  `Release X.Y.Z` (the version files only), `gen_skills.py --check`, `docs/releases/vX.Y.Z.md`, `release_notes.py`.
+  `Release X.Y.Z` (the version files only), `gen_skills.py --check`, `pin_age.py --check` (no reviewed agent pin more
+  than 14 days behind the newest release that is 14 days old), `docs/releases/vX.Y.Z.md`, `release_notes.py`.
+  Stops first when a merge on the work branch is newer than the note's last commit (each one named): update the
+  note on every merge.
 - **merge, tag, gitea-push:** the main checkout (clean tracked files, on `main`; untracked files are never touched)
   merges the branch, tags `vX.Y.Z` (annotated), pushes main and the tag to the Gitea remote.
 - **github-push:** a snapshot commit of the tag's tree on top of GitHub's main (public identity, never the private
@@ -80,8 +84,12 @@ scripts/release.py X.Y.Z --ci-from-main  # X.Y.Z on PyPI, its tag's ci.yml red: 
   always deleted at the end (also on an error or Ctrl-C).
 - **pypi, verify:** release.yml's job `pypi` and PyPI's page of X.Y.Z; `release_check.py` of both sources and a
   table of every file × Gitea/GitHub, osv-malicious, PyPI and CI. Exit 0 only when all of it is there.
-- **Guardrails:** GitHub only on Saturday and Sunday (`--any-day` with the human's go: exit 3 until then, Gitea is
-  done meanwhile); refuses a dirty tree, the wrong branch, a missing token, credentials file, key, videos or file,
+- **--gitea-only** (any day): prepare, merge, tag, gitea-push, then `make_dist.py --videos --sign` in a clean clone
+  of the tag (every file but the AppImages and disk images, which only GitHub's CI builds), gitea-osv,
+  `publish_release.py --partial` and `release_check.py` of Gitea (only those files may be missing); exit 3, naming
+  what is done and what is left. `--status` shows the release as PARTIAL; the weekend run completes it.
+- **Guardrails:** GitHub and PyPI only on Saturday and Sunday (`--any-day` with the human's go: exit 3 until then,
+  naming what is done and what is left); refuses a dirty tree, the wrong branch, a missing token, credentials file, key, videos or file,
   red CI, a privacy finding; never `--no-verify`, no force push except the tags `--retag` moves (on GitHub it
   deletes the tag of a red CI, the stage ci pushes the new one).
 - **State and log:** `~/.local/state/sandbox-ai-release/X.Y.Z.json` and `.log` (hints only; secrets masked).
@@ -145,7 +153,11 @@ python3 scripts/publish_release.py --source "$SANDBOX_AI_SOURCE" --partial dist/
 # 4. Right after the version's files: the signed copy of the known malicious packages, as the release `osv-malicious`
 #    (a rolling data release - a pre-release, never "Latest"; the signed path every client tries first: `packages
 #    update` takes it from SOURCE/releases/download/osv-malicious). Downloads OSV's dumps, builds, signs and checks
-#    the copy as a client does, and uploads it; the same token.
+#    the copy as a client does, and uploads it; the same token. Two sets go up: `osv-malicious-2.json` (format 2:
+#    ranges, eight ecosystems, Datadog's dataset mixed into npm and PyPI) and `osv-malicious.json` (format 1, for
+#    sandbox-ai up to 0.2.86). `--dry-run` does everything but the upload, `--no-datadog` leaves the dataset out,
+#    `--from`/`--datadog` take dumps you fetched. An implausibly small list or one much smaller than the published
+#    one stops the run (`--allow-shrink` after you looked).
 python3 scripts/publish_osv.py --source "$SANDBOX_AI_SOURCE" --sign ~/.config/sandbox-ai/release-key
 ```
 
@@ -189,7 +201,7 @@ sandbox-ai update --check                                          # 9. an insta
       `sandbox-ai privacy-check`, `docs/releases/vX.Y.Z.md` written, the videos rendered (below).
 - [ ] 1: `build`, `e2e-pyz` (3.9, 3.13), `build-appimage` and `e2e-appimage` (x86_64, aarch64; ubuntu:22.04,
       debian:12), `build-macos` and `e2e-macos` (arm64, x86_64), `release` (its step "Every file CI builds is there,
-      listed in SHA256SUMS and works"), `pypi` - all green. A red job: fix, tag again; never publish around it.
+      listed in SHA256SUMS and works"), `ci-green` (ci.yml of the commit green), `pypi` - all green. A red job: fix, tag again; never publish around it.
 - [ ] 4 and 6 end with `sandbox-ai X.Y.Z: READY` and list twelve files: `install.sh`, `sandbox-ai-x86_64.AppImage`,
       `sandbox-ai-aarch64.AppImage`, `sandbox-ai-arm64.dmg`, `sandbox-ai-x86_64.dmg`, `sandbox-ai.pyz`,
       `sandbox_ai_app-X.Y.Z-py3-none-any.whl`, `sandbox_ai_app-X.Y.Z.tar.gz`, `sandbox-ai-bundle-X.Y.Z.tar.gz`,
@@ -509,7 +521,9 @@ The repository runs `.github/workflows/`:
   creates the GitHub release with all files (only while `sandbox/release-signers`
   lists no key: a signed release is published by the maintainer, see the checklist) and
   uploads wheel and sdist (`sandbox_ai_app-X.Y.Z*`, nothing else) to PyPI by
-  trusted publishing. On Gitea/Forgejo Actions the same workflow publishes with
+  trusted publishing - the last, once the job `release` (its release check) and
+  ci.yml of the same commit with every job, the app's tests among them, are green
+  (job `ci-green`, `scripts/wait_ci.py`): a version on PyPI is final. On Gitea/Forgejo Actions the same workflow publishes with
   `publish_release.py` and the secret `RELEASE_TOKEN`; PyPI is skipped there.
 
 PyPI: the project is **`sandbox-ai-app`** (the name `sandbox-ai` there is not

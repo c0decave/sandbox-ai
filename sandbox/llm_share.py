@@ -267,10 +267,16 @@ class Sync:
             error = ValueError(f"{host} did not answer over SSH ({printable((err or '').strip()[-200:]) or status})")
             error.offline = True
             raise error
-        if status == 2 and "invalid choice" in (err or ""):
-            error = ValueError(f"the sandbox-ai of {host} is too old for shared LLM servers: update it there (sandbox-ai "
-                               f"hosts update {host})")
-            error.too_old = True
+        text = (f"the sandbox-ai of {host} is too old for shared LLM servers: update it there (sandbox-ai hosts update "
+                f"{host})")
+        offered = getattr(self.hosts, "update_offered", None)
+        older = getattr(self.hosts, "too_old_there", None)  # (its version, never the words alone: weekly review B2)
+        too_old = (lambda: older(host, status, said, err)) if older else (lambda: False)
+        if "--remove" not in args and offered is not None and too_old() and offered(host, text, again="share it"):
+            status, said, err = self.run(host, args, input)  # (updated there: r8 C8-4, it was only the line above)
+        if too_old():
+            error = ValueError(text)
+            error.too_old, error.code, error.params = True, "host-too-old", {"host": host}
             raise error
         try:
             found = json.loads(said)
@@ -331,7 +337,11 @@ class Sync:
                 continue  # the host's own secret of that name: used as it is, never replaced
             if ours and there.get(secret) == "there" and not self.force:
                 continue
-            if self.secrets.get(secret) is None:
+            if self.secrets.get(secret) is None and not (
+                    # (an explicit share or sync: kept here when asked, then sent - dead-end r9 s5a; the rounds at
+                    # other commands never ask)
+                    self.force and llm().fixes_module().secret_offered(secret, f"the key of {name} for {host}")
+                    and self.secrets.get(secret) is not None):
                 raise ValueError(f"no secret {secret} on this machine to send to {host} (sandbox-ai secrets set "
                                  f"{secret})")
             self.secrets.send(secret, host, lambda line: None, replace=ours or there.get(secret) == "there",
@@ -560,6 +570,8 @@ def share(name, key_to=None, no_key=False, out=print):
     report(done, out)
     for line in host_lines(name, endpoint, document["shares"][name]):
         out(line)
+    if key_to is None and not no_key:  # (a key named for no host yet: sent where it is missing, when asked)
+        keys_offered(name, endpoint, document["shares"][name], out)
     return 0 if all(error is None for *_, error in done) else 1
 
 
@@ -609,6 +621,7 @@ def sync_now(name=None, out=print, only=None):
         with contextlib.suppress(ValueError):
             for line in host_lines(shared, llm().check_record(shared, store[shared]), entry):
                 out(line)
+            keys_offered(shared, llm().check_record(shared, store[shared]), entry, out)
     if not document["shares"]:
         out("no shared LLM servers (sandbox-ai llm share NAME)")
     return 0 if all(error is None for *_, error in done) else 1
@@ -779,6 +792,29 @@ def host_text(found, names, name="NAME", key_to=()):
         if tunnel:
             parts.append(tunnel)
     return f"{host}: " + ", ".join(parts)
+
+
+def keys_offered(name, endpoint, entry, out=print, fixes=None):
+    """After the lines of the shared server NAME (host_lines): on a terminal each host whose copy lacks its key is
+    asked about once - send it there (llm share NAME --key-to: No first, a key leaves this machine) - and a host whose
+    secret store is locked gets its unlock there (hosts run HOST -- secrets unlock: its password typed on this
+    terminal). Dead-end r9 s5a: both were lines to type. The hosts it was sent to."""
+    fixes = fixes or llm().fixes_module()
+    shown = view(endpoint, document={"shares": {name: entry}})
+    if shown is None or not fixes.on_terminal():
+        return []
+    sent = []
+    for found in shown["hosts"]:
+        host = found["host"]
+        if found.get("key") == "locked":
+            fixes.next_offered(f"unlock the secret store of {host}", ["sandbox-ai", "hosts", "run", host, "--",
+                                                                      "secrets", "unlock"])
+        elif found.get("copied") and found.get("key") == "missing" and key_names(endpoint) and \
+                fixes.choice_asked(f"send the key of {name} ({', '.join(key_names(endpoint))}) to {host}"):
+            sent.append(host)
+    if sent:
+        share(name, key_to=sorted(set(shown["key_to"]) | set(sent)), out=out)
+    return sent
 
 
 def host_lines(name, endpoint, entry, document=None):

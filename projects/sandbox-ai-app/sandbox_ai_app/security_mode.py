@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QMenu
 from . import backend, stop_keep, widgets
 from .files import printable
 from .i18n import N_, tr
+from .short_notices import short_notice
 
 LOCAL = "local"
 MODES = backend.MODE_NAMES
@@ -195,7 +196,9 @@ def why_not(instance):
     if not backend.valid_run(run or ""):
         return tr("It does not run.")
     if getattr(instance, "state", "") == "paused":
-        return tr("It is paused: resume it first.")
+        from . import live_fixes  # (its resume is the fix: asked once, resumed on its host, then the mode)
+        return live_fixes.reason(tr("It is paused: resume it first."), getattr(instance, "host", None),
+                                 getattr(instance, "name", None))
     return None
 
 
@@ -227,28 +230,48 @@ def menu_for(parent, instance, choose):
             else:
                 tip += " " + tr("Kept in the start's options and started again: everything of the mode holds then "
                                 "(the agent continues its conversation).")
-            action.setEnabled(why is None and (restart or mode != now or bool(pending)))
-            action.setToolTip(widgets.safe_tooltip(why if why is not None else tip))
+            # (paused: the entry stays enabled - change() resumes it after one question, then changes the mode)
+            fixable = why is not None and getattr(why, "maker", None) is not None
+            action.setEnabled((why is None or fixable) and (restart or mode != now or bool(pending)))
+            action.setToolTip(widgets.fix_tip(why) if fixable else widgets.safe_tooltip(why if why is not None else tip))
             action.triggered.connect(lambda _=False, m=mode, r=restart: choose(m, r))
             menu.addAction(action)
     return menu
 
 
-def change(page, sai, instance, mode, restart=False, done=None):
+def change(page, sai, instance, mode, restart=False, done=None, resumed=False):
     """The whole change for INSTANCE to MODE, as the menus start it: the plan read in the background (`sandbox-ai
     mode RUN MODE --dry-run --json` on its host), the confirmation with both parts (plan_text; nothing happens
     without it), then the change (sai.mode_set) in the background, its outcome said (PAGE.notice where the page has
-    one) and the lists read again. DONE(result or None) when it is over (also when nothing was done)."""
+    one) and the lists read again. DONE(result or None) when it is over (also when nothing was done). A paused
+    sandbox - as the list shows it, or as sandbox-ai there answers (code "paused") - is resumed after one question
+    and the change goes on (RESUMED: that was done just now; never "resume it first")."""
+    from . import live_fixes
     finish = done or (lambda result: None)
     why = why_not(instance)
     title = tr("Security mode: {mode}", mode=mode)
+    go_on = lambda: change(page, sai, instance, mode, restart, done, resumed=True)  # noqa: E731
+    if why is not None and resumed and getattr(why, "maker", None) is not None:
+        why = None  # (resumed just now: the list still shows it paused)
     if why is not None:
+        fix = live_fixes.fix_for(page, why, go_on)
+        if fix is not None:
+            fix()
+            return None
         widgets.inform(page, title, why, modal=False)
         return finish(None)
     run, host = run_of(instance)
     name = printable(str(getattr(instance, "name", "") or run))
 
+    def paused(error):
+        """Whether ERROR is sandbox-ai's "it is paused" (code paused) and its resume was offered instead."""
+        refused = live_fixes.refusal(error=error)
+        return not resumed and refused is not None and refused.code == "paused" and \
+            live_fixes.handled(page, sai, host, refused, go_on, title, start=run)
+
     def planned(plan, error):
+        if error is not None and paused(error):
+            return None
         if error is not None or not isinstance(plan, dict):
             widgets.warn(page, title, problem_text(error if error is not None else "no answer", host), modal=False)
             return finish(None)
@@ -259,7 +282,10 @@ def change(page, sai, instance, mode, restart=False, done=None):
         offered = choices(plan, restart)
         text = plan_text(plan, restart)
         if not offered:
-            widgets.inform(page, heading, text or tr("It is in this mode already."), modal=False)
+            if text:  # (what the plan says: read in a box)
+                widgets.inform(page, heading, text, modal=False)
+            else:
+                short_notice(page, heading, tr("It is in this mode already."))
             return finish(None)
         # The change asked for (choices puts it first; the menu's "… and restart" is the other one), confirmed with
         # both parts shown: a restart and a laxer mode through the app's one confirmation policy (ask_first, the
@@ -277,6 +303,8 @@ def change(page, sai, instance, mode, restart=False, done=None):
         again = chosen == "restart"
 
         def changed(result, problem):
+            if problem is not None and paused(problem):
+                return None
             if problem is not None or not isinstance(result, dict):
                 widgets.warn(page, heading, problem_text(problem if problem is not None else "no answer", host),
                              modal=False)
@@ -322,8 +350,9 @@ def change(page, sai, instance, mode, restart=False, done=None):
                                owner=page, work=True,
                                timeout=(backend.MODE_RESTART_WAIT if again else backend.MODE_WAIT) + 30,
                                done=changed, what=f"security mode {mode} for {name}" + (" (restart)" if again else ""))
-        if again:  # (a restart without a terminal to ask on: what the run released for the run is asked about first)
-            stop_keep.again_before(page, sai, host, run, apply)
+        if again:  # (a restart without a terminal to ask on: what the run released for the run is asked about first,
+            # then what you kept 'always' that its start does not read - review 2026-12-21 R2-7)
+            stop_keep.again_before(page, sai, host, run, apply, kept=True, command="mode")
         else:
             apply()
 

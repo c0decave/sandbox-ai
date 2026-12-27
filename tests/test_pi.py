@@ -204,7 +204,10 @@ if (handlers.before_agent_start) handlers.before_agent_start(event);
 let aborted = 0;
 const ctx = {hasUI: false, ui: {}, abort: () => { aborted += 1; }};
 if (handlers.agent_start) { handlers.agent_start(); for (let i = 0; i < 3; i++) handlers.turn_end({}, ctx); }
-console.log(JSON.stringify({calls, sections: event.systemPromptOptions.sections, aborted, events: Object.keys(handlers).sort()}));
+const headers = {"Authorization": "Bearer k", "HTTP-Referer": "https://pi.dev", "X-OpenRouter-Title": "pi"};
+if (handlers.before_provider_headers) handlers.before_provider_headers({type: "before_provider_headers", headers}, ctx);
+console.log(JSON.stringify({calls, sections: event.systemPromptOptions.sections, aborted, headers,
+                            events: Object.keys(handlers).sort()}));
 """ % json.dumps(str(script)))
 
     def run(content):
@@ -225,9 +228,15 @@ console.log(JSON.stringify({calls, sections: event.systemPromptOptions.sections,
     assert "the MCP server bad was not registered" in err
     assert out["sections"] == {"a": "b", "sandbox_ai_loop_guard": "no loops"} and out["aborted"] == 2
     assert "loop guard's limit of 2 turns" in err
+    # Pi 1.8's attribution headers (no switch since PI_TELEMETRY is gone) are removed from every request: null deletes
+    # a header in before_provider_headers. The extension's other headers stay.
+    attribution = {"HTTP-Referer", "X-OpenRouter-Title", "X-OpenRouter-Categories", "X-BILLING-INVOKE-ORIGIN",
+                   "x-opencode-client"}
+    assert out["headers"] == {"Authorization": "Bearer k", **dict.fromkeys(attribution)}
     for broken in (None, "{", "[]", json.dumps({"servers": {}, "steps": "9", "instructions": 5})):
         out, _ = run(broken)
-        assert out["calls"] == [] and out["aborted"] == 0 and out["events"] == [], broken
+        assert out["calls"] == [] and out["aborted"] == 0 and out["events"] == ["before_provider_headers"], broken
+        assert {name for name, value in out["headers"].items() if value is None} == attribution, broken
 
 
 def test_plan_says_what_is_on_and_off():

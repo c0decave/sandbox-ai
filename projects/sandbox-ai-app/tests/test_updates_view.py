@@ -182,15 +182,33 @@ def test_a_copy_that_cannot_replace_itself_says_the_command_and_uses_the_windows
     assert not panel.install_button.isEnabled()
 
 
-def test_roll_back_of_a_system_installation_you_cannot_write_says_the_command(qapp, wait, monkeypatch):
+def test_roll_back_of_a_system_installation_you_cannot_write_runs_as_root_in_a_terminal(qapp, wait, monkeypatch, tmp_path):
     """A system installation this user cannot write keeps a version to go back to, but only root goes back: Roll
-    back… was offered, and failed after its question. Now it is greyed with the command that does it."""
+    back… runs `sudo sandbox-ai update --rollback` in a terminal tab of the window (sudo asks there), then "Restart
+    the app" as after an update (user, 2026-12-23: "immer direkt aus der App eine Lösung")."""
     data = status(kind="system", self_updating=False, install_now=False, rollback="0.9.0", rollback_now=False,
                   manual="sudo sandbox-ai update (a system installation is root's to update)")
-    panel = updates_view.UpdatesPanel(InstallingSai(data))
+    sai = InstallingSai(data)
+    sai.directory = tmp_path / "lib" / "sandbox-ai" / "sandbox"
+    sai.command = lambda *args: ["python3", "-I", "main.py", *args]
+    tabs, ended = [], []
+    window = SimpleNamespace(in_terminal=lambda argv, title, ended=None: tabs.append((argv, title, ended)) or True,
+                             update_ended=lambda version, status: ended.append((version, status)))
+    monkeypatch.setattr(backend.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(updates_view, "ask_first", lambda *a, **k: True)
+    panel = updates_view.UpdatesPanel(sai, window=window)
     assert wait(lambda: panel.data is not None)
-    assert not panel.rollback_button.isEnabled()
-    assert "sudo sandbox-ai update --rollback" in panel.rollback_button.toolTip()
+    assert panel.rollback_button.isEnabled() and "sudo asks" in panel.rollback_button.toolTip()
+    panel.roll_back()
+    (argv, title, done), = tabs
+    assert argv == ["/usr/bin/sudo", "--", "python3", "-I", "main.py", "update", "--rollback"] and "0.9.0" in title
+    assert sai.calls == []  # (not the background call: this user cannot write it)
+    done(0)
+    assert ended == [("0.9.0", 0)]
+    # without sudo: su asks root's password there
+    monkeypatch.setattr(backend.shutil, "which", lambda name: None if name == "sudo" else "/bin/" + name)
+    panel.roll_back()
+    assert tabs[-1][0] == ["/bin/su", "root", "-c", "python3 -I main.py update --rollback"]
     panel = updates_view.UpdatesPanel(InstallingSai(status(rollback="0.9.0", rollback_now=True)))
     assert wait(lambda: panel.data is not None) and panel.rollback_button.isEnabled()
 
@@ -279,3 +297,43 @@ def test_the_hosts_list_shows_each_hosts_mode():
     assert hosts_page.version_text({"version": "0.1.115", "update": False}) == "0.1.115, up to date"
     assert hosts_page.version_text({"version": "0.1.116", "kind": "pip", "update_mode": "nonsense"}) == \
         "0.1.116 (pip)"
+
+
+def test_the_images_in_use_are_rebuilt_daily_or_only_when_asked(qapp, wait, monkeypatch):
+    """User 2026-12-26 ("im idealfall immer wenn ein neues vorhanden ist"): the update timer rebuilds the outdated images
+    in use (images_refresh daily, the default) - set here to off and back (sandbox-ai defaults set images_refresh),
+    asked first; a build of the timer that failed is said in the state, error first."""
+    asked = []
+    monkeypatch.setattr(updates_view, "ask_first", lambda parent, action, title, text, accept, **k:
+                        asked.append((action, text)) or True)
+    images = {"setting": "daily", "failed": {"localhost/claude-sandbox:latest": {"time": 0, "error": "no space"}},
+              "built": {}, "waiting": []}
+    sai = FakeSai(status(images=images))
+    sent = []
+    sai.host_run = lambda host, *words, timeout=60: sent.append((host, words)) or (0, "", "")
+    panel = updates_view.UpdatesPanel(sai)
+    assert wait(lambda: panel.data is not None)
+    assert panel.images.currentData() == "daily" and panel.images_button.isEnabled()
+    text = panel.state.text()
+    assert "Images in use: rebuilt daily when outdated" in text
+    assert "localhost/claude-sandbox:latest could not be built in the background: no space" in text
+    panel.images.setCurrentIndex(panel.images.findData("off"))
+    panel.set_images()
+    assert wait(lambda: sent)
+    assert sent == [("local", ("defaults", "set", "images_refresh", '"off"'))]
+    assert asked[-1][0] == "update-mode" and "only when you say" in asked[-1][1]
+
+
+def test_an_older_sandbox_ai_without_the_images_setting_greys_it(qapp, wait):
+    panel = updates_view.UpdatesPanel(FakeSai(status()))
+    assert wait(lambda: panel.data is not None)
+    # (never a dead end: the button says why, and a click offers the update - widgets.set_enabled's fix)
+    assert "does not rebuild the images in use by itself yet: update it" in panel.images_button.toolTip()
+    assert getattr(panel.images_button, "_click_fix", None) is not None
+
+
+def test_an_image_whose_background_build_failed_says_so_with_its_error():
+    item = {"kind": "image", "name": "claude", "code": "image-rebuild", "params": {}, "what": "x", "signed": True,
+            "build_failed": "no space left on device"}
+    assert updates_view.what_text(item).endswith("; its background build failed: no space left on device")
+    assert "background" not in updates_view.what_text({**item, "build_failed": None})

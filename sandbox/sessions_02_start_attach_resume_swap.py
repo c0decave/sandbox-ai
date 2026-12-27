@@ -86,23 +86,33 @@ def discard_unready(key):
     return True
 
 
-def check_start_folder(name, data):
+def check_start_folder(name, data, read=None, terminal=None):
     """The folder the kept start NAME was started in (its cwd: its relative paths and project file are read from
     there) is there: else a ValueError that says which and what to do - not "[Errno 2] No such file or directory"."""
     folder = data.get("cwd")
     if not isinstance(folder, str) or Path(folder).is_dir():
         return
     shown, path = launcher().printable(display(name, data)), launcher().printable(folder)
+    fixes = launcher().FIXES
+    if (fixes.on_terminal() if terminal is None else terminal) and fixes.answer(
+            f"{shown} was started in {path}, which is not there any more (moved or deleted?): make it again, empty, "
+            "and go on? [y/N]", read) in fixes.YES[1:5]:
+        # (asked once, No first - an empty folder is not the project it was; dead-end audit sweep, S33)
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        return
     raise ValueError(f"{shown} was started in {path}, which is not there any more (moved or deleted?): put it back "
                      f"(or make it again, empty: mkdir -p {shlex.quote(path)}), then: sandbox-ai resume {shown}; or "
                      f"remove the start: sandbox-ai delete {shown} --yes")
 
 
-def check_servers(name, data, last_config=False):
+def check_servers(name, data, last_config=False, read=None, terminal=None, run_command=None):
     """The MCP servers the session's saved options name (--mcp) are defined here, as its next start will look for
     them (its project file included - as its last start read it with LAST_CONFIG): else a ValueError that names the
     missing ones and how to resume without them - before anything starts, instead of a supervisor that fails with
-    "Unknown MCP server" in its log."""
+    "Unknown MCP server" in its log. On a terminal it is not left at that (dead-end round 9, slice 2): what adds them
+    from the catalogs (the start's own fixes, launcher.mcp_fixes) is asked about and done, else - No first, it starts
+    without a tool it had - whether to resume it without them: they are dropped from DATA's options, which its start
+    keeps (resume --drop-option). READ, TERMINAL, RUN_COMMAND: for tests."""
     a, document = effective(data, name) if last_config else effective(data)
     if a is None or not a.mcp:
         return  # the launcher reports what cannot be read
@@ -114,9 +124,26 @@ def check_servers(name, data, last_config=False):
     a.project_document = document
     shown = l.printable(display(name, data))
     drops = " ".join(f"--drop-option mcp={l.printable(server)}" for server in missing)
-    raise ValueError(f"{shown} cannot start: its saved options name MCP servers that are not defined on this machine. "
-                     f"{l.unknown_mcp_message(a, missing, servers)}. Resume it without them: sandbox-ai resume "
-                     f"{shown} {drops}")
+    message = (f"{shown} cannot start: its saved options name MCP servers that are not defined on this machine. "
+               f"{l.unknown_mcp_message(a, missing, servers)}")
+    fixes = l.FIXES
+    if fixes.on_terminal() if terminal is None else terminal:
+        items = [item for item in l.mcp_fixes(a, l.load_mcp_module(), missing) if item.get("commands")]
+        if items:
+            with contextlib.suppress(ValueError):  # (declined or failed: the choice below, then the refusal)
+                fixes.resolve(message, items, terminal=True, read=read, printable=l.printable,
+                              about=f"the session {shown}", again="resume it", flag=None,
+                              **({"run_command": run_command} if run_command else {}))
+            servers = l.load_mcp_module().definitions(document)
+            missing = [server for server in missing if server not in servers]
+            if not missing:
+                return
+        if fixes.choice_asked(f"{shown}: resume it without {', '.join(map(l.printable, missing))} (dropped from its "
+                              "saved options)", read=read, terminal=True):
+            data["options"], _ = changed_options({**data, "name": display(name, data)}, (),
+                                                 [f"mcp={server}" for server in missing])
+            return
+    raise ValueError(f"{message}. Resume it without them: sandbox-ai resume {shown} {drops}")
 
 
 def start_locked(a, argv, key=None):
@@ -153,6 +180,20 @@ def start_locked(a, argv, key=None):
             print(f"agent-sandbox: session {shown} runs already: attaching to it (it keeps the options it was "
                   "started with)", file=sys.stderr)
             return 0
+        if state == "paused" and data.get("agent") == a.agent and not foreground(data) and \
+                resume_asked(f"Session {shown} is paused", "attach", directory=session_dir(name)):
+            # (a start under the name of its own paused session: continued after one question - start() attaches; a
+            # canary's pause: that question named it, No first - fixes.canary_gate)
+            return resume_locked(name, canary=True)[0]
+        if data.get("agent") == a.agent and not foreground(data) and (
+                state == "orphaned" or state == "running" and terminal[0] == "missing") and stop_asked(
+                f"Session {shown} is " + ("orphaned (its supervisor is gone while its pod still runs)"
+                                          if state == "orphaned" else "running without a terminal to attach to")):
+            # (only a stop and a new start give it a terminal again: asked once, done here - audit r3, C8)
+            stop_locked(name, 30, f"a new start of {display(name, data)} (it was {state} without a terminal)")
+            data = load(name)
+            state = status(name, data)
+            terminal = terminal_state(name, data) if state == "running" else (None, "")
         if state != "stopped":
             raise ValueError(busy_text(name, data, state, a.agent, terminal))
         if data["agent"] != a.agent:
@@ -166,10 +207,14 @@ def start_locked(a, argv, key=None):
                   f"({launcher().printable(shlex.join(data['options'])) or 'none'}); ignored now: {given or 'none'}. "
                   f"Use a new session name for other options, or change its own: sandbox-ai resume {shown} "
                   "OPTIONS (it continues its conversation with them).", file=sys.stderr)
+        # (it ended or was stopped with a canary's pause on it: as resume_locked asks)
+        answered_canary = canary_gate(name, "start it again")
         print(f"agent-sandbox: resuming stopped session {shown} with its saved options", file=sys.stderr)
         check_start_folder(name, data)
         check_servers(name, data)
         review_home(name, data)
+        if answered_canary:
+            canary_answered(name)
         document = getattr(a, "project_document", None) or {}
         return launch(name, data, restart_args(data, document.get("agent_args", []), bool(a.binary)), a)
     options, agent_args = split_argv(argv)
@@ -363,6 +408,25 @@ def session_options(name, drop=(), dry_run=False, as_json=False, out=print):
     return 0
 
 
+def resume_asked(said, then, read=None, terminal=None, directory=None):
+    """A command that needs a running session met one that is stopped or paused (SAID: "Session NAME is stopped
+    (why)"): on a terminal asked once (fixes.resume_asked; with --fix not asked). True: resume it and go on. False without
+    a terminal or declined: the refusal with `sandbox-ai resume NAME` stands (dead-end audit r2, C9)."""
+    return launcher().FIXES.resume_asked(said, then, read=read, terminal=terminal,  # (the one question: fixes.py)
+                                          directory=directory)
+
+
+def stop_asked(said, read=None, terminal=None):
+    """A start met its own session in a state only a stop and a new start leave (SAID: "Session NAME is orphaned",
+    "... running without a terminal to attach to"): on a terminal asked once - "... stop it and start it again?
+    [y/N]" (No first: a stop ends what still runs in it). False without a terminal or declined: the refusal with
+    `sandbox-ai stop NAME` stands."""
+    fixes = launcher().FIXES
+    if not (fixes.on_terminal() if terminal is None else terminal):
+        return False
+    return fixes.answer(f"{said}: stop it and start it again? [y/N]", read) in fixes.YES[1:5]
+
+
 def attach(name):
     data = load(name)
     state = status(name, data)
@@ -375,10 +439,19 @@ def attach(name):
               f"and workspace add are not; {liveness().orphan_text(shown, orphan_end(name, data))}", file=sys.stderr)
     elif state != "running":
         ended = tmux_ended(name) if state == "stopped" else None  # why its last run ended, when its guard said so
-        raise ValueError(f"Session {shown} is {state}" + (f" ({ended_why(ended)})" if ended else "")
-                         + f"; run: sandbox-ai resume {shown}")
+        said = f"Session {shown} is {state}" + (f" ({ended_why(ended)})" if ended else "")
+        if state in ("stopped", "paused") and resume_asked(said, "attach", directory=session_dir(name)):
+            # (asked once on this terminal: a stopped one starts again and is attached by its resume, a paused one
+            # is thawed and attached here)
+            result = resume(name, canary=True)  # (a canary's pause: resume_asked named it, and got a yes)
+            return result if result or state == "stopped" else attach(name)
+        if state == "paused":  # (the human's pause or a canary's: fixes.paused_refusal)
+            raise launcher().FIXES.paused_refusal(session_dir(name), shown, "attach")
+        raise ValueError(f"{said}; resume it with: sandbox-ai resume {shown}")
     ended = tmux_ended(name)
     if ended is not None and state == "running":  # its tmux session is gone: nothing to attach to
+        if agentless_asked(name, data, ended, "attach"):  # (stopped and started again: its resume attaches)
+            return resume(name, canary=True)
         raise ValueError(no_agent(name, data, ended))
     # Only terminal bytes cross: the tmux client runs inside the sandbox, so
     # nothing the agent's tmux server requests can execute on the host.
@@ -400,13 +473,27 @@ def attach(name):
                 # its start too - while its supervisor still cleans up, listed as running. Said, never the errno.
                 if getattr(exc, "relay_errno", None) not in (errno.ECONNREFUSED, errno.ENOENT) or again:
                     raise
-                relay_gone(name, data, shown)  # (returns once its relay answers again: attached once more)
+                gone = relay_gone(name, data, shown)  # (None once its relay answers again: attached once more)
+                if gone is not None:
+                    return gone  # (started again when asked: its resume attached)
     finally:
         activity_event(name, "detach")
     return after_attach(name, bytes(said))
 
 
 RELAY_GONE_WAIT = ENDING_WAIT  # seconds an attach waits for the end of a session whose relay refused it
+
+
+def agentless_asked(name, data, ended, then, said=None):
+    """The running session NAME has no agent any more (its tmux session ENDED, its sandbox runs on): on a terminal
+    asked once - Yes first, nothing of the agent runs any more; with --fix without asking - and stopped (its state
+    kept), so that its resume starts it again and THEN goes on, as a start of that name does unasked. False without a
+    terminal or declined: the refusal with its lines stands (dead-end round 9, slice 2)."""
+    said = said or f"{launcher().printable(display(name, data))} has no agent any more ({ended_why(ended)})"
+    if not launcher().FIXES.resume_asked(said, then, verb="stop it and start it again", directory=session_dir(name)):
+        return False
+    stop(name, 30, f"a new start of {display(name, data)} (it ran without an agent)", canary=True)
+    return status(name, load(name)) == "stopped"
 
 
 def relay_gone(name, data, shown, wait=None, clock=time.monotonic, sleep=time.sleep, kind="attach"):
@@ -428,6 +515,10 @@ def relay_gone(name, data, shown, wait=None, clock=time.monotonic, sleep=time.sl
         seen = log_tail(session_dir(name)) or seen
         if clock() >= deadline:
             tail = log_tail(session_dir(name))
+            # (stopped and started again when asked - its resume attaches; dead-end round 9, slice 2)
+            if kind == "attach" and agentless_asked(name, data, None, "attach", said=f"{shown} has no terminal ("
+                                                    "its sandbox has ended or hangs, its supervisor still runs)"):
+                return resume(name, canary=True)
             raise ValueError(f"{shown} has no terminal: its sandbox has ended or hangs, its supervisor still runs"
                              + (f". Its last words:\n{tail}\n" if tail else ". ")
                              + f"End it: sandbox-ai stop {shown}; then: sandbox-ai resume {shown}")
@@ -438,10 +529,15 @@ def relay_gone(name, data, shown, wait=None, clock=time.monotonic, sleep=time.sl
         sleep(READY_PROBE_POLL)
     ended = tmux_ended(name)
     if ended is not None and alive(name, data):
+        if kind == "attach" and agentless_asked(name, data, ended, "attach"):
+            return resume(name, canary=True)
         raise ValueError(no_agent(name, data, ended))
     result = exit_status(name, data)
     tail = log_tail(session_dir(name)) or seen
     why = ended_why(ended) if ended else (f"exit status {result}" if result is not None else "")
+    if kind == "attach" and resume_asked(f"{shown} has ended" + (f" ({why})" if why else ""), "attach",
+                                         directory=session_dir(name)):
+        return resume(name, canary=True)
     raise ValueError(f"{shown} has ended" + (f" ({why})" if why else "")
                      + (f". Its last words:\n{tail}\n" if tail else ". ")
                      + f"Start it again: sandbox-ai resume {shown}")
@@ -458,6 +554,11 @@ def wait_for_terminal(name, data, socket_path, shown, timeout=READY_TIMEOUT, clo
     ready = ready or socket_path.exists
     if ready():
         return
+    if socket_path is not None and (session_dir(name) / START_DONE).exists():
+        # Its start is over (its terminal was ready once): a relay gone now is no start to wait for - its sandbox
+        # ends, or its relay went (relay_gone says which), never "still starting" for READY_TIMEOUT (weekly review
+        # 2026-12-27, B22; a Mac's wait_for_machine_terminal knew START_DONE, this machine's did not).
+        raise launcher().RUNTIME.RelayUnreachable(f"the terminal relay of {shown} is gone", errno.ENOENT)
     print(f"agent-sandbox: {shown} is still starting; waiting for its terminal (as long as its start goes on)…",
           file=sys.stderr, flush=True)
     deadline = clock() + timeout
@@ -618,7 +719,18 @@ def shell(name, command=(), tty=None):
               f"workspace add are not reached; {liveness().orphan_text(shown, orphan_end(name, data))}",
               file=sys.stderr)
     elif state != "running":
-        raise ValueError(f"Session {shown} is {state}; run: sandbox-ai resume {shown}")
+        if state in ("stopped", "paused") and resume_asked(f"Session {shown} is {state}", "open the shell",
+                                                                directory=session_dir(name)):
+            with session_lock(name):  # (resumed without attaching: the shell is what was asked for)
+                result, _ = resume_locked(name, canary=True)  # (a canary's pause: named in the question above)
+            if result:
+                return result
+            data = load(name)
+            state = status(name, data)
+        if state == "paused":  # (the human's pause or a canary's: fixes.paused_refusal)
+            raise l.FIXES.paused_refusal(session_dir(name), shown, "open the shell")
+        if state != "running":
+            raise ValueError(f"Session {shown} is {state}; resume it with: sandbox-ai resume {shown}")
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if tty is None else bool(tty)
     command = [str(word) for word in command]
     machine = l.machine_record(data)
@@ -694,7 +806,7 @@ def pod_freeze(engine, pod, freeze):
     lines = [line.strip() for line in said.splitlines()
              if line.strip() and not launcher().PODMAN_WARNING.match(line.strip())]
     reason = launcher().printable(lines[-1]) if lines else ""
-    hint = next((text for pattern, text in launcher().PODMAN_HINTS if re.search(pattern, reason.lower())), None)
+    hint = launcher().podman_hint(engine, reason) if reason else None
     raise ValueError(f"Podman did not {verb} the pod {pod} (exit status {done.returncode})"
                      + (f": {reason}" if reason else "") + (f"\n  -> {hint}" if hint else "")
                      + f"\n  ({'it runs on, not paused' if freeze else 'it stays paused'})")
@@ -727,12 +839,38 @@ def current_run(name, data):
     return data.get("run") if isinstance(data.get("run"), str) else f"session-{name}"
 
 
-def thaw(name, data):
+def canary_gate(name, action=None, answered=False, read=None, terminal=None):
+    """fixes.canary_gate for the session NAME: False when no canary paused it, True after the human's answer (ANSWERED:
+    given already), else its refusal (code canary-paused). Asked before the session's lock is taken. ACTION: what
+    is asked for ("resume it" of a paused one, "start it again" of one that stopped with the canary's mark on it)."""
+    action = action or ("resume it" if (session_dir(name) / "paused").exists() else "start it again")
+    return launcher().FIXES.canary_gate(session_dir(name), launcher().printable(display(name, load(name))), action,
+                                        read=read, terminal=terminal, answered=answered)
+
+
+def canary_answered(name):
+    """The human's answer to the canary let the stopped session NAME start again: its mark and what a killed
+    supervisor left of its pause go, right before its launch."""
+    launcher().FIXES.canary_clear(session_dir(name))
+    (session_dir(name) / "paused").unlink(missing_ok=True)
+
+
+def thaw(name, data, ending=False, canary=False):
+    """The paused session NAME runs on - the one place a session is thawed. A pause a canary made is the human's
+    answer alone (fixes.canary_gate; CANARY: answered - asked before, or `sandbox-ai canaries resume`): refused
+    otherwise. ENDING: thawed only to end (stop: frozen processes cannot end), which is always allowed."""
+    fixes = launcher().FIXES
+    if not ending:
+        fixes.canary_gate(session_dir(name), launcher().printable(display(name, data)), answered=canary)
+    else:
+        fixes.canary_keep(session_dir(name))  # (its end is no answer: the mark stays on the kept start)
     if parsed(data).backend == "podman":
         pod_freeze(parsed(data), data["pod"], False)
     else:
         signal_tree(data["pid"], signal.SIGCONT, include_root=not foreground(data))
     (session_dir(name) / "paused").unlink(missing_ok=True)
+    if not ending:
+        fixes.canary_clear(session_dir(name))  # (the gate let it through: the human answered)
     # The kill switch asked for while it was paused (sandbox-ai net cut): set now, before the resume returns.
     net = starts().module("net")
     record = net.running().get(current_run(name, data))
@@ -808,11 +946,9 @@ def added_options(data, workspaces=(), mounts=(), mcp=()):
 # new start decides (its backend and Podman service, its project file), what starts nothing, and the workspaces,
 # mounts and MCP servers resume adds with options of its own (--workspace, --mount, --mcp).
 REBIRTH_FIXED = ("--session", "--name", "--project-name", "--name-style", "--keep", "--no-keep", "--state-dir",
-                 "--start-id", "--tmux-socket-dir", "--pod-name", "--mcp-socket-dir", "--helper-of",
-                 "--mcp-approvals-dir", "--workspace-name", "--workspaces-as-given", "--tmux", "--no-tmux",
+                 "--workspace-name", "--tmux", "--no-tmux",
                  "--dry-run", "--probe", "--version", "--help", "--backend", "--podman-url", "--config", "--no-config",
-                 "--last-config",
-                 "--workspace", "--mount", "--mcp")
+                 "--workspace", "--mount", "--mcp") + tuple(hidden_options().INTERNAL_OPTIONS)  # (R1-3)
 # ... of which --drop-option may take back these (a mount or an MCP server added earlier).
 DROPPABLE = ("--mount", "--mcp")
 
@@ -944,20 +1080,104 @@ def plan_of(name, data):
     """What a start of the session NAME with its options as they are now lacks, as the launcher says it (`AGENT
     OPTIONS --fix-plan`: fixes.plan_json - a dry run, nothing made), or None when it says none (a refusal without a
     fix, an older answer: the start itself says what is wrong)."""
-    directory = session_dir(name)
+    try:
+        return read_plan(name, data)
+    except ValueError as exc:
+        LOG.info("session", f"{display(name, data)}: its fix plan was not read: {exc}")
+        return None
+
+
+def read_plan(name, data, last_config=False):
+    """plan_of's plan (fixes.plan_json); ValueError with what the launcher said when it gives none (a refusal no fix
+    lifts: its last message, whole), or when it could not be asked."""
     cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data),
-           *state_dir_args(name, data), "--start-id", name, "--fix-plan"]
+           *(["--last-config"] if last_config else []), *state_dir_args(name, data), "--fix-plan"]
+    # (no --start-id: it goes with a --tmux-socket-dir, which makes the start its supervisor's - one that is refused
+    # with the commands, never a plan; with --start-id alone it was "Invalid --start-id": fix_first asked nothing)
     try:
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=data["cwd"],
                                 timeout=READY_TIMEOUT)
-        plan = json.loads(result.stdout) if result.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
-        LOG.info("session", f"{display(name, data)}: its fix plan was not read: {exc}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"the launcher was not asked: {exc}") from None
+    if result.returncode != 0:
+        said = [line for line in launcher().without_traceback(result.stderr.splitlines()) if line.strip()]
+        first = max((index for index, line in enumerate(said) if line.startswith("agent-sandbox: ")), default=0)
+        item = overlap_fix(name, data, said[first:])
+        if item is not None:  # (a folder kept for this start that lies in another: dropped after a yes - r4, Q9)
+            return launcher().FIXES.plan_json([item], launcher().MODES.NAMES[2], launcher().FIXES.QUESTIONS[0])
+        raise ValueError("\n  ".join(launcher().printable(line) for line in said[first:][-12:])
+                         or f"the launcher ended with exit status {result.returncode}")
+    try:
+        plan = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        plan = None
+    if not isinstance(plan, dict) or not isinstance(plan.get("fixes"), list):
+        raise ValueError("the launcher gave no fix plan")
+    return plan
+
+
+OVERLAP_SAID = "Workspaces must not overlap: "  # (the launcher's refusal: validate)
+
+
+def overlap_fix(name, data, said):
+    """The fix (fixes.py) for a start of the session NAME that the launcher refuses (SAID: its lines) because two of
+    its workspaces overlap, where one of them is a folder kept for it later (`workspace add` on the stopped start,
+    resume --workspace: a --workspace DIR after its first): the start without that folder - `sandbox-ai workspace
+    remove NAME DIR`, which takes it out of the saved options. None for any other refusal, or when both are the
+    folders it was started with (dead-end audit r4, Q9: every resume failed, and nothing named the way out)."""
+    line = next((line for line in said if OVERLAP_SAID in line), None)
+    if line is None:
         return None
-    return plan if isinstance(plan, dict) and isinstance(plan.get("fixes"), list) else None
+    options = list(data.get("options") or [])
+    given = [index for index, option in enumerate(options) if option in ("-w", "--workspace")
+             or option.startswith("--workspace=") or (option.startswith("-w") and not option.startswith("--"))]
+    named = line.split(OVERLAP_SAID, 1)[1]
+    for index in reversed(given[1:]):  # (the one added last first)
+        if options[index] != "--workspace" or index + 1 >= len(options):
+            continue
+        folder = str(Path(os.path.expanduser(options[index + 1])).absolute().resolve(strict=False))
+        if named.startswith(f"{folder} and ") or named.endswith(f" and {folder}"):
+            shown, printable = display(name, data), launcher().printable
+            other = named.removeprefix(f"{folder} and ") if named.startswith(f"{folder} and ") else \
+                named.removesuffix(f" and {folder}")
+            return launcher().FIXES.fix(
+                "workspace", folder, f"{printable(folder)}, a folder kept for {printable(shown)}, overlaps its "
+                f"workspace {printable(other)} (one lies in the other)", "start without that folder (it is taken out "
+                "of the session's kept workspaces; the folder itself stays)",
+                [["sandbox-ai", "workspace", "remove", shown, folder]], duration="seconds")
+    return None
 
 
-def fix_first(name, data, terminal=None, read=None, run_command=None):
+def resume_fix_plan(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), last_config=False,
+                    restart=False):
+    """`sandbox-ai resume NAME --fix-plan [OPTIONS]`: what a resume of the session NAME lacks (fixes.plan_json, as
+    `AGENT ... --fix-plan` prints it of a new start), with the resume's WORKSPACES, MOUNTS, MCP servers, OPTIONS and
+    DROPPED (--drop-option) taken as the resume would take them - nothing saved, made or started. A paused or running
+    session (without RESTART) starts nothing: an empty plan. ValueError: a refusal no fix lifts, as the start says
+    it (the app shows it; the human changes the options)."""
+    data = load(name)
+    if status(name, data) in ("paused", "running") and not restart:
+        return {"fixes": [], "questions": launcher().FIXES.QUESTIONS[0], "mode": launcher().MODES.NAMES[2]}
+    if not keeps_home(data):
+        raise ValueError(f"{launcher().printable(display(name, data))} has ended and its HOME was discarded (it was "
+                         "started with --no-keep); start anew")
+    fixes = launcher().FIXES
+    folder = data.get("cwd")
+    if isinstance(folder, str) and not Path(folder).is_dir():
+        # (the folder it was started in, gone: made again, empty - then its plan is read anew; or the start deleted)
+        shown = launcher().printable(display(name, data))
+        item = fixes.fix("folder", folder, f"{shown} was started in {launcher().printable(folder)}, which is not "
+                         "there any more (moved or deleted?)", f"make {launcher().printable(folder)} again, empty",
+                         [["sandbox-ai", "folder", "create", "--", folder]])
+        return fixes.plan_json([item], launcher().MODES.NAMES[2], fixes.QUESTIONS[0])
+    if workspaces or mounts or mcp:
+        data["options"] = added_options(data, workspaces, mounts, mcp)
+    if options or dropped:
+        data["options"], _ = changed_options({**data, "name": display(name, data)}, options, dropped)
+    return read_plan(name, data, last_config)
+
+
+def fix_first(name, data, terminal=None, read=None, run_command=None, again=False):
     """Before the stopped session NAME starts again (resume): what its start lacks - its image removed, an MCP
     server or a toolchain gone since - asked about on this terminal and made (fixes.py: your fix_questions), as a new
     start does: its supervisor has no terminal and could only refuse it with the commands. Declined: ValueError with
@@ -972,11 +1192,43 @@ def fix_first(name, data, terminal=None, read=None, run_command=None):
     if not any(item.get("needed") for item in items):
         return []
     shown = launcher().printable(display(name, data))
-    return fixes.resolve(f"{shown} lacks what its start needs; nothing was started", items,
+
+    def run_here(command, on_terminal_):
+        # (a kept folder dropped: done here - this resume holds the session's lock, `workspace remove` would wait)
+        if command[:3] == ["sandbox-ai", "workspace", "remove"] and len(command) == 5:
+            return (0, []) if drop_kept_workspace(name, data, command[4]) else (1, ["no such kept workspace"])
+        return (run_command or fixes.run_one)(command, on_terminal_)
+    done = fixes.resolve(f"{shown} lacks what its start needs; nothing was started", items,
                          mode=plan.get("mode") or "medium", questions=plan.get("questions") or "all", terminal=True,
                          read=read, printable=launcher().printable, about=f"the session {shown}",
-                         again=f"resume it again (sandbox-ai resume {shown})", flag=None,
-                         **({"run_command": run_command} if run_command else {}))
+                         again=f"resume it again (sandbox-ai resume {shown})", flag=None, run_command=run_here)
+    if any(str(ident).startswith("workspace:") for ident in done) and not again:
+        # (the session's options are as that left them: its plan is read once more for what else it lacks)
+        done += fix_first(name, data, terminal=terminal, read=read, run_command=run_command, again=True)
+    return done
+
+
+def drop_kept_workspace(name, data, folder):
+    """The folder FOLDER (resolved), kept for the session NAME's later starts (a --workspace DIR after its first), out
+    of its saved options DATA with its --workspace-name, and saved - what `sandbox-ai workspace remove NAME DIR`
+    does, for a resume that holds the session's lock. False: no such kept folder."""
+    options = list(data.get("options") or [])
+    given = [index for index, option in enumerate(options) if option in ("-w", "--workspace")
+             or option.startswith("--workspace=") or (option.startswith("-w") and not option.startswith("--"))]
+
+    def real(value):
+        return str(Path(os.path.expanduser(value)).absolute().resolve(strict=False))
+    for index in reversed(given[1:]):
+        if options[index] == "--workspace" and index + 1 < len(options) and real(options[index + 1]) == folder:
+            del options[index:index + 2]
+            for at in reversed([i for i in range(len(options) - 1) if options[i] == "--workspace-name"
+                                and real(options[i + 1].partition("=")[2]) == folder
+                                or options[i] == "--workspace-read-only" and real(options[i + 1]) == folder]):
+                del options[at:at + 2]
+            data["options"] = options
+            save(name, data)
+            return True
+    return False
 
 
 def check_start(name, data, lookup=False, last_config=False, take_kept=None):
@@ -1146,7 +1398,7 @@ def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
         later = concurrently(lambda: plan.update(check_start(name, changed, lookup=True, **starting) or {}),
                              lambda: space_problem_for_restart(name, data))  # (and the names it cannot work without,
         try:                                                                 # looked up now)
-            check_servers(name, changed, **once)
+            check_servers(name, changed, terminal=False, **once)  # (refused before it is stopped)
         finally:
             finished = later()  # (joined also when the servers are refused: nothing is left running)
         for problem in finished:
@@ -1244,16 +1496,19 @@ def kept_answer(name, data, choice=None, last_config=False, out=print, read=None
 
 
 def resume(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
-           checked=False, take_kept=None):
+           checked=False, take_kept=None, canary=False):
     """Thaw or restart the session NAME; with WORKSPACES, MOUNTS or MCP servers a stopped session starts with them
     added, with OPTIONS (launcher options) and DROPPED (--drop-option) its saved options changed (changed_options);
     kept for its later starts. AGAIN: what its last run released for the run, released again for this run (True,
     False, a list of ids, None: your again_at_resume - keep.again_at_resume). LAST_CONFIG: this start with the project
     file as its last start read it (a file changed since - by its agent? - is not read; launch). CHECKED: the checks
     of this very start (check_restart) were made a moment ago, before the running one was stopped: its dry run is not
-    made again (the supervisor makes every check of its start itself)."""
+    made again (the supervisor makes every check of its start itself). A session a canary paused: asked here
+    (canary_gate; CANARY: the human answered already), refused without a terminal."""
+    canary = canary or canary_gate(name)  # (asked before the lock; thaw asks the gate again with this answer)
     with session_lock(name):
         result, restarted = resume_locked(name, workspaces, mounts, mcp, options, dropped, again,
+                                          **({"canary": True} if canary else {}),
                                           **({"last_config": True} if last_config else {}),
                                           **({"checked": True} if checked else {}),
                                           **({"take_kept": take_kept} if take_kept is not None else {}))
@@ -1271,7 +1526,7 @@ def add_mcp(name, servers):
 
 
 def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
-                  checked=False, take_kept=None):
+                  checked=False, take_kept=None, canary=False):
     data = load(name)
     state = status(name, data)
     shown = launcher().printable(display(name, data))
@@ -1282,8 +1537,17 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
     if last_config and state in ("paused", "running"):
         raise ValueError(f"{shown} is {state}: it runs with the project file its start read; --last-config is for its "
                          "next start - add --restart to start it again with it now")
+    if state in ("stopped", "orphaned"):
+        # (ended or stopped while a canary's pause was on it - its mark stays, fixes.CANARY_MARK: starting it again
+        # lets it run on all the same, so it is the same answer; only the answer takes the mark off)
+        fixes = launcher().FIXES
+        if fixes.canary_gate(session_dir(name), shown, "start it again", answered=canary):
+            fixes.canary_keep(session_dir(name))  # (a killed supervisor's paused file: launch takes it away)
+            answered_canary = True
+        else:
+            answered_canary = False
     if state == "paused":
-        thaw(name, data)
+        thaw(name, data, canary=canary)
         activity_event(name, "resume")
         starts().record(display(name, data), "resume", name, current_run(name, data))
         print(f"agent-sandbox: session {shown} resumed", file=sys.stderr)
@@ -1320,7 +1584,8 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
         data["options"] = before
         raise
     review_home(name, data)
-    fix_first(name, data)
+    if any(str(ident).startswith("workspace:") for ident in fix_first(name, data) or []):
+        before = list(data["options"])  # (a kept folder you dropped stays dropped, whatever becomes of this start)
     if data.get("ready") is False and isinstance(data.get("agent"), str):  # (its agent never ran here: agents swap)
         print(f"agent-sandbox: starting stopped session {shown} with {data['agent']} for the first time",
               file=sys.stderr)
@@ -1347,6 +1612,8 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
         out=lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
     kept = kept_words(kept_answer(name, data, take_kept, last_config,
                                   out=lambda line: print(line, file=sys.stderr)))  # (what you kept 'always': asked)
+    if answered_canary:
+        canary_answered(name)  # (the human's answer: the mark goes as it starts again)
     try:
         return launch(name, data, args, a, extra=extra, **({"kept": kept} if kept else {}), **once), True
     except BaseException:
@@ -1508,7 +1775,7 @@ def swap_checks(name, agent, plan=None):
     shown = launcher().printable(display(name, data))
     changed = {**data, "agent": agent, "options": plan["options"], "agent_args": plan["agent_args"]}
     try:
-        check_servers(name, changed)
+        check_servers(name, changed, terminal=False)
         check_start(name, changed, lookup=True)
         space_problem_for_restart(name, data)
     except ValueError as exc:
@@ -1551,18 +1818,21 @@ def restore_parked_home(name, agent, old, back):
                             f"{parked_old}", exc)
 
 
-def swap(name, agent, out=None):
+def swap(name, agent, out=None, again=None, take_kept=None):
     """`sandbox-ai agents swap NAME AGENT` (asked first by the caller): the session's agent replaced by AGENT (the
     comment above). Its new start is checked before anything is stopped or moved (a refusal leaves it as it was);
-    a running one is stopped, the HOMEs swapped, and it starts with AGENT. The result of its start (resume)."""
+    a running one is stopped, the HOMEs swapped, and it starts with AGENT. The result of its start (resume, with
+    AGAIN and TAKE_KEPT: its answers to what its last run released for the run and to what you kept 'always')."""
     say = out or (lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
     plan = swap_checks(name, agent)
     data = load(name)
     shown = launcher().printable(display(name, data))
+    # (one a canary paused, or stopped with its mark: asked once, with the canary named - fixes.canary_gate)
+    canary = canary_gate(name, "start it again with another agent")
     if plan["state"] in ("running", "paused", "orphaned"):
         say(f"{shown}: stopping it to start it again with {agent}")
         starts().keep_module().remember_running(display(name, data))
-        stop(name, by=f"sandbox-ai agents swap {display(name, data)} {agent} (its agent replaced)")
+        stop(name, by=f"sandbox-ai agents swap {display(name, data)} {agent} (its agent replaced)", canary=canary)
     with session_lock(name):
         data = load(name)
         old = data["agent"]
@@ -1586,7 +1856,8 @@ def swap(name, agent, out=None):
     say(f"{shown}: {old} is parked with its HOME; {agent} starts" + (" with the HOME and conversation it had" if
                                                                        plan["back"] else " with a HOME of its own"))
     try:
-        return resume(name)
+        return resume(name, again=again, canary=canary,
+                      **({"take_kept": take_kept} if take_kept is not None else {}))
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"{shown} now has {agent} as its agent, but its start failed: {launcher().printable(str(exc))}"
                          f"\nStart it again: sandbox-ai resume {shown}; or swap back: sandbox-ai agents swap {shown} "

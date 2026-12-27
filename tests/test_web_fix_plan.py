@@ -134,8 +134,12 @@ const PLAN = __PLAN__;
   button(main, "Do the ticked ones and start").fire("click");
   result.each = await asked;
   // nothing the start needs is offered (only what needs root), nothing missing, no plan at all: no question
+  // (since 0.2.87 it is shown all the same: what needs root runs in a terminal, then Start - test_web_direct_fix)
   plan = { fixes: PLAN.fixes.filter(f => f.verdict !== "offered"), questions: "all" };
-  result.onlyManual = await ask();
+  asked = ask(); await settle();
+  result.onlyManualButtons = buttons();
+  button(main, "Start").fire("click");
+  result.onlyManual = await asked;
   plan = { fixes: [], questions: "all" };
   result.nothing = await ask();
   plan = null;
@@ -169,15 +173,17 @@ def test_the_page_asks_once_or_each_and_gives_the_terminal_what_was_chosen(tmp_p
     assert len(lines) == 3  # (the login in a terminal of its own is no part of the page's question)
     assert lines[0].strip() == "the image of claude is not built → build it: sandbox-ai build claude (~5 min)"
     assert "UNSIGNED" in lines[1] and "security: nobody signed it" in lines[1] and result["marked"] == 1
-    assert "not done for you: it needs root — sudo apt install -y catatonit" in lines[2]
-    assert result["buttons"] == ["Fix all and start", "Choose…", "Cancel"]
+    # (root's command is run by the button beside it, in a terminal of this page: no line to copy - round 2, W3)
+    assert "catatonit is not installed — it needs root" in lines[2] and "sudo apt" not in lines[2]
+    assert result["buttons"] == ["Run it in a terminal", "Fix all and start", "Choose…", "Cancel"]
     assert result["all"] == ["image:localhost/claude-sandbox:latest", "mcp:jadx"] and result["closed"] == 0
-    assert result["chooseButtons"] == ["Fix all and start", "Do the ticked ones and start", "Cancel"]
+    assert result["chooseButtons"] == ["Run it in a terminal", "Fix all and start", "Do the ticked ones and start", "Cancel"]
     assert result["ticks"] == [[True, False], [True, False], [False, True]]  # (what is not offered cannot be ticked)
     assert result["chosen"] == ["image:localhost/claude-sandbox:latest"]
     assert result["cancelled"] is None
-    assert result["eachButtons"] == ["Do the ticked ones and start", "Cancel"]
+    assert result["eachButtons"] == ["Run it in a terminal", "Do the ticked ones and start", "Cancel"]
     assert result["each"] == ["image:localhost/claude-sandbox:latest", "mcp:jadx"]
+    assert result["onlyManualButtons"] == ["Run it in a terminal", "Start", "Cancel"]
     assert result["onlyManual"] == [] and result["nothing"] == [] and result["noPlan"] == []
     assert result["german"] == ["Alles beheben und starten", "Wählen…", "Was dem Start fehlt"]
 
@@ -305,5 +311,5 @@ def test_a_host_too_old_is_offered_its_update_right_in_the_refusal(tmp_path):
     assert result["buttons"] == ["Update ct1 now"]
     assert result["sent"] == [["/api/hosts/ct1/update", {}]]
     assert "ct1: 0.1.200 → 0.1.218" in result["text"] and "Then do it again: the host knows it now." in result["text"]
-    assert result["others"] == [0, 0]  # (this machine updates itself; another refusal has no update to offer)
+    assert result["others"] == [1, 0]  # (this machine: sandbox-ai update; another refusal has no update to offer)
     assert result["german"] == "ct1 jetzt aktualisieren"

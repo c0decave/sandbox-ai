@@ -6,18 +6,18 @@
 # built here).
 # uv ships as a static binary in its official image; COPY --from takes only it. Pinned: it also decides the CPython
 # build (the newest uv release at least 14 days old when Hermes was taken in).
-ARG UV_VERSION=0.13.5
-# Floating tag: the current Active LTS line with its newest patch release (the agents' common base: Node.js runs MCP
+ARG UV_VERSION=0.13.13
+# Pinned by digest: Node.js 26.14.0, the Active LTS line, a release at least 14 days old (the agents' common base: Node.js runs MCP
 # servers and the browser tools' helpers).
-# Pin with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim.
-ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim
+# Another with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim (or sandbox-ai build --node).
+ARG NODE_IMAGE=docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 FROM ${NODE_IMAGE}
 
 # The reviewed release; another one fails the commit check below (and its dependencies would not match the lock).
-ARG HERMES_VERSION=0.22.5
-ARG HERMES_COMMIT=bf0203a794a07aac3ff764972ab9087baa4e4f4e
+ARG HERMES_VERSION=0.23.6
+ARG HERMES_COMMIT=a6d60eda2aa6d0bf59189a79647ca8e35600a141
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates bash git python3 python3-pip python3-venv firejail nftables ripgrep util-linux \
     vim netcat-traditional bind9-dnsutils iputils-ping iproute2 traceroute curl wget tmux \
@@ -53,6 +53,9 @@ RUN python3 -m pip --version && uv --version
 RUN git clone --quiet --depth 1 --branch "v${HERMES_VERSION}" https://github.com/NousResearch/hermes-agent.git \
        /opt/hermes/src \
     && test "$(git -C /opt/hermes/src rev-parse HEAD)" = "${HERMES_COMMIT}" \
+    && python3 -I /opt/hermes/src/scripts/write_install_stamp.py --output /opt/hermes/src/install-stamp.json \
+       --commit "${HERMES_COMMIT}" --base-version "${HERMES_VERSION}" --distance 0 --source sandbox-ai \
+       --update-mechanism external \
     && rm -rf /opt/hermes/src/.git /opt/hermes/src/tests /opt/hermes/src/tests-js /opt/hermes/src/website \
        /opt/hermes/src/apps /opt/hermes/src/evals /opt/hermes/src/contributors
 COPY Containerfile.hermes.lock /opt/hermes/requirements.lock
@@ -72,6 +75,8 @@ RUN uv python install --no-bin 3.14 \
 # with the source.
 ENV HERMES_BUNDLED_SKILLS=/opt/hermes/src/skills HERMES_OPTIONAL_SKILLS=/opt/hermes/src/optional-skills \
     HERMES_OPTIONAL_MCPS=/opt/hermes/src/optional-mcps
-RUN mkdir -p -m 755 /etc/hermes && HERMES_HOME=/tmp/hermes-check hermes --version && rm -rf /tmp/hermes-check
+RUN mkdir -p -m 755 /etc/hermes \
+    && HERMES_HOME=/tmp/hermes-check hermes --version | grep -q "^Hermes Agent v${HERMES_VERSION} " \
+    && rm -rf /tmp/hermes-check
 ENV HOME=/root
 WORKDIR /work

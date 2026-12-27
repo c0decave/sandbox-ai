@@ -214,8 +214,8 @@ def check_newuidmap(which=shutil.which):
         if info.st_mode & stat.S_ISUID and info.st_uid == 0:
             continue
         try:
-            os.getxattr(found, "security.capability")
-        except OSError:
+            getattr(os, "getxattr")(found, "security.capability")  # (Linux: this check is the Linux host's)
+        except (OSError, AttributeError):
             return ("fail", "newuidmap, newgidmap", f"{found}: neither setuid root nor file capabilities",
                     "sudo apt install --reinstall uidmap (or: sudo setcap cap_setuid,cap_setgid+ep on both)")
     return "ok", "newuidmap, newgidmap", "setuid or file capabilities", ""
@@ -330,6 +330,19 @@ def check_init(podman_url=None, found=None, manager=None):
             shlex.join(command) if command else f"install the package {h.INIT_NAME}")
 
 
+def sudo_podman(argv):
+    """ARGV, a podman command, as SUDO_USER's under sudo (allusers.sudo_podman), else ARGV."""
+    if os.geteuid() != 0 or not os.environ.get("SUDO_USER"):
+        return list(argv)
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_allusers_for_doctor", HERE / "allusers.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        return loaded.sudo_podman(argv)
+    except Exception:  # noqa: BLE001 - root's own then, as before
+        return list(argv)
+
+
 def check_image(agent, podman_url=None):
     image = f"localhost/{agent}-sandbox:latest"
     title = f"Image {agent}"
@@ -337,8 +350,10 @@ def check_image(agent, podman_url=None):
         return "skip", title, "no podman", ""
     if not podman_answers(podman_url):
         return "skip", title, "Podman does not answer", ""
-    code, labels = run([*podman_base(podman_url), "image", "inspect", image, "--format",
-                        '{{index .Labels "sandbox-ai.agent-version"}}|{{index .Labels "sandbox-ai.build-hash"}}'])
+    # (under sudo: the user's own store - what their sandboxes see -, never root's: allusers.sudo_podman)
+    code, labels = run(sudo_podman([*podman_base(podman_url), "image", "inspect", image, "--format",
+                                    '{{index .Labels "sandbox-ai.agent-version"}}|'
+                                    '{{index .Labels "sandbox-ai.build-hash"}}']))
     if code != 0:
         return "skip" if agent in OPTIONAL else "warn", title, f"{image} missing", f"sandbox-ai build {agent}"
     version, _, built_from = labels.partition("|")
@@ -350,7 +365,8 @@ def check_image(agent, podman_url=None):
         with contextlib.suppress(Exception):
             if built_from != images_module().build_hash(agent):
                 return ("warn", title, f"{image}, {agent} {version}: built from another Containerfile of sandbox-ai "
-                        "than this version's (its base, pinned tools or guards changed)", f"sandbox-ai build {agent}")
+                        "than this version's (its base, pinned tools or guards changed)" + refresh_failure(image),
+                        f"sandbox-ai build {agent}")
     return "ok", title, f"{image}, {agent} {version}", ""
 
 
@@ -436,6 +452,17 @@ def artex_module():
     return loaded
 
 
+def refresh_failure(image):
+    """image_refresh.failure_text of IMAGE: its last background build failed (when, why), else ""."""
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_image_refresh_for_doctor", HERE / "image_refresh.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        return loaded.failure_text(image)
+    except Exception:  # noqa: BLE001 - the check never fails for it
+        return ""
+
+
 def images_module():
     spec = importlib.util.spec_from_file_location("sandbox_ai_images_for_doctor", HERE / "images.py")
     loaded = importlib.util.module_from_spec(spec)
@@ -510,7 +537,7 @@ def check_landlock(supported=None):
     except (OSError, AttributeError) as exc:
         return ("warn", title, f"not available ({getattr(exc, 'strerror', None) or exc})",
                 "a command of a sandbox cannot be kept from the agent's login and state (--untrusted refuses to run "
-                "it): boot a kernel of 5.13 or later with Landlock among its security modules (cat "
+                "it), and the agent can reach the shell window (tmux) beside it: boot a kernel of 5.13 or later with Landlock among its security modules (cat "
                 "/sys/kernel/security/lsm; else add lsm=landlock,... to GRUB_CMDLINE_LINUX in /etc/default/grub, "
                 "sudo update-grub, reboot)")
     parts = ["files and other processes' memory"] + (["signals"] if found["scope"] else []) + \
@@ -518,7 +545,8 @@ def check_landlock(supported=None):
     if found["unix"] and found["scope"]:
         return "ok", title, f"ABI {found['abi']}: {', '.join(parts)}", ""
     missing = ([] if found["scope"] else ["signals to the agent's processes (Linux 6.12)"]) + \
-        ([] if found["unix"] else ["the Unix sockets of its terminal, hooks and MCP relays (a newer kernel)"])
+        ([] if found["unix"] else ["the Unix sockets of its terminal, hooks and MCP relays (a newer kernel; until "
+                                   "then the agent can reach the shell window beside it)"])
     return ("warn", title, f"ABI {found['abi']}: {', '.join(parts)}",
             f"--untrusted keeps a command from the agent's files and memory, not from {' nor from '.join(missing)}: "
             "a newer kernel closes that")
@@ -1438,7 +1466,7 @@ def fix_of(status, title, detail, hint):
                      "first), then let Podman take them",
                      [["sudo", "usermod", "--add-subuids", "100000-165535", "--add-subgids", "100000-165535", user],
                       ["podman", "system", "migrate"]],
-                     manual="it needs root: sandbox-ai never runs sudo for you (podman system reset too, if images "
+                     manual=f.ROOT_WHY + " (podman system reset too, if images "
                             "were pulled or built before: it removes this user's images and containers)")
     if title == "Delegated UID/GID ranges":
         return f.fix("host", "subids", lacking, "give this system more IDs from its host",
@@ -1450,19 +1478,115 @@ def fix_of(status, title, detail, hint):
         return f.fix("host", "user-session", lacking, "let your user's systemd session run, then log in again (by "
                      "ssh or on the desktop, not with su or sudo)",
                      [["sudo", "loginctl", "enable-linger", user], *([package] if package else [])], needed=False,
-                     manual="it needs root: sandbox-ai never runs sudo for you")
+                     manual=f.ROOT_WHY)
     if title.startswith("Remote folders") and "not installed" in detail:
         return remote_fixes()[0] if remote_fixes() else None
+    if title == "Git identity":
+        # Its hint names no value ("git config --global user.name ..."): the two commands, whose values the doctor on
+        # a terminal - and the app's and the web's Fix - ask first (fixed; live audit r3, R9: it carried no fix).
+        return f.fix(GIT_IDENTITY_KIND, title, lacking, "set your Git name and e-mail address (asked first)",
+                     [["git", "config", "--global", "user.name"], ["git", "config", "--global", "user.email"]],
+                     needed=False, terminal=True)
+    if title == "podman machine" and "set --memory" in (hint or ""):
+        # (R9) More memory for the VM: its three commands, after a question that says what a stop of the machine
+        # ends. Never by --fix alone (not needed: `--memory 4g` at a start is the other way).
+        name = detail.split(",", 1)[0].strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", name):
+            return None
+        runs = running_names()
+        return f.fix("host", "machine-memory", lacking, f"give podman machine {MACHINE_MEMORY // 1024} GiB (it is "
+                     "stopped, changed and started again)",
+                     [["podman", "machine", "stop", name], ["podman", "machine", "set", "--memory",
+                                                            str(MACHINE_MEMORY), name],
+                      ["podman", "machine", "start", name]], needed=False, duration="~1 min",
+                     security="stops podman machine: every sandbox on this Mac ends ("
+                              + (f"running now: {', '.join(runs[:8])}" if runs else "none runs now") + ")")
+    if title == "podman machine" and status == "fail":
+        return machine_fix(lacking, hint)
+    if title == "Project configuration" and (hint or "").startswith("sandbox-ai wizard trust "):
+        # (its path is no placeholder, whatever it holds: AI, LLM ... in capitals read as one in hint_fix)
+        with contextlib.suppress(ValueError):
+            words = shlex.split(hint)
+            if len(words) == 4:
+                return f.fix("host", title, lacking, "look at it and trust it", [words], needed=False, terminal=True)
+    if title == VERSION_CHECK and "install.sh --from" in (hint or ""):
+        # A checkout that runs as it is (audit r3, W6: its hint carried no fix): installed from itself for your user,
+        # asked about on a terminal and by the app's and the web's Fix - never by --fix alone.
+        root = HERE.parent
+        if (root / "install.sh").is_file() and str(root).isprintable():
+            return f.fix("install", "checkout", lacking, "install this checkout for your user",
+                         [["sh", str(root / "install.sh"), "--from", str(root)]], needed=False, terminal=True,
+                         duration="~1 min")
+        return None
     match = OWN_COMMAND.fullmatch(hint or "")
     if match:
         words = match[1].split()
         kind = {"build": "image", "login": "login", "plugins": "plugin"}[words[1]]
+        # An image that is there and works - built from another Containerfile than this version's - is no fix a
+        # start needs: `doctor --fix` builds what is missing, never a present image unasked (live round 7: three
+        # images of another version's were rebuilt by it, without a terminal). Rebuilding is `sandbox-ai update`'s
+        # and `sandbox-ai build`'s; here it is named, and asked about on a terminal, No first.
+        there = kind == "image" and not detail.endswith(" missing")
         return f.fix(kind, " ".join(words[2:]), lacking,
-                     {"image": "build it", "login": "log in inside a sandbox, in this terminal",
+                     {"image": "build it again (it is there and works)" if there else "build it",
+                      "login": "log in inside a sandbox, in this terminal",
                       "plugin": "install them (the plugin installer's sandbox, in this terminal)"}[kind], [words],
                      duration="~5 min" if kind == "image" else "", terminal=kind != "image",
-                     needed=kind == "image")
-    return None
+                     needed=kind == "image" and not there)
+    return hint_fix(title, lacking, hint)
+
+
+# The commands check_machine's hint names (podman machine init/start/stop/set ...): its fix in this terminal too, as the
+# web's doctor runs them (dead-end round 9: only the web had them - `doctor` on the Mac named them to copy).
+MACHINE_COMMAND = re.compile(r"podman machine (?:init|start|stop|set)(?: (?:--?[A-Za-z][A-Za-z-]*(?:=[A-Za-z0-9_.:/-]+)?|"
+                             r"[A-Za-z0-9_.:/-]+))*")
+
+
+def machine_fix(lacking, hint):
+    """The fix of a failed "podman machine" check (LACKING: what it found) from the commands its HINT names - a
+    machine that is stopped started, a rootful one made rootless (stopped, changed, started again), none made - or
+    None: no such command, or a share (-v) the hint names only as an example."""
+    commands = [found.group().split() for found in MACHINE_COMMAND.finditer(re.sub(r"\([^)]*\)", "", hint or ""))]
+    if not commands or any("-v" in command or "--volume" in command for command in commands):
+        return None
+    if commands[0][2] == "stop" and commands[-1][2] != "start":
+        commands.append(["podman", "machine", "start", *commands[0][3:4]])
+    f = fixes()
+    stops = any(command[2] == "stop" for command in commands)
+    runs = running_names() if stops else []
+    return f.fix("host", "podman-machine", lacking, "make podman machine ready (" + "; ".join(
+        " ".join(command[2:3]) for command in commands) + ")", commands, needed=False,
+        duration="some minutes" if any(command[2] == "init" for command in commands) else "~1 min",
+        network=any(command[2] == "init" for command in commands),
+        security="stops podman machine: every sandbox on this Mac ends (" + (
+            f"running now: {', '.join(runs[:8])}" if runs else "none runs now") + ")" if stops else "")
+
+
+# A hint that names one whole command - sandbox-ai's own ("build it now: sandbox-ai packages update", "sandbox-ai
+# secrets unlock", "turn it on again: sandbox-ai update mode notify (or ...)") or root's ("sudo modprobe tun", "sudo
+# sysctl user.max_user_namespaces=15000") - is that check's fix too (dead-end audit r2, C7: --json carried none).
+HINT_COMMAND = re.compile(r"(?:^|: )((?:sandbox-ai|sudo) [^;()|,]+?)(?= \(|;|,| or |$)")
+QUIET_COMMANDS = (["packages", "update"], ["update", "mode"])  # (they ask nothing: run without this terminal)
+
+
+def hint_fix(title, lacking, hint):
+    """The fix for a check whose HINT names a command to run (HINT_COMMAND), or None - a hint with a placeholder
+    (NAME, ...) names none. sandbox-ai's own: offered, optional (run when chosen, never by --fix alone: the doctor
+    cannot know every hint), in this terminal unless it asks nothing; root's: shown as every command that needs
+    root."""
+    match = HINT_COMMAND.search(hint or "")
+    if not match or re.search(r"\.\.\.|[<>]|\b[A-Z]{3,}\b", match[1]):
+        return None
+    try:
+        words = shlex.split(match[1])
+    except ValueError:
+        return None
+    f = fixes()
+    if words[0] == "sudo":
+        return f.fix("host", title, lacking, "run it as root", [words], needed=False,
+                     manual=f.ROOT_WHY)
+    return f.fix("host", title, lacking, "run it", [words], needed=False, duration="",
+                 terminal=words[1:3] not in QUIET_COMMANDS)
 
 
 def remote_fixes():
@@ -1477,22 +1601,106 @@ def fix_plan(results):
     return fixes().unique([item for item in found if item is not None])
 
 
-def fix_lines(plan):
+GIT_IDENTITY_KIND = "git-identity"  # the fix whose two commands take a value each, asked first
+MACHINE_MEMORY = 12288  # MiB the fix gives podman machine (check_machine's hint)
+
+
+def running_names():
+    """The names of the starts that run on this host now ([] when that cannot be told)."""
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_net_for_doctor", HERE / "net.py")
+        net = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(net)
+        return sorted(str(record.get("name") or record.get("start") or run) for run, record in net.running().items())
+    except Exception:  # noqa: BLE001 - the question then says nothing of them
+        return []
+
+
+def with_identity(chosen, read=None):
+    """CHOSEN with the Git identity's fix given its values - your name and e-mail address, asked here (READ: for
+    tests) -, or without that fix when one of them is left empty."""
+    def typed(question):
+        if read is not None:
+            return str(read(question)).strip()
+        print(f"sandbox-ai doctor: {question} ", end="", file=sys.stderr, flush=True)
+        try:
+            return input().strip()
+        except EOFError:
+            return ""
+    found = []
+    for item in chosen:
+        if item.get("kind") != GIT_IDENTITY_KIND:
+            found.append(item)
+            continue
+        name = typed("Your name for Git commits (user.name):")
+        email = typed("Your e-mail address for Git commits (user.email):") if name else ""
+        if not name or not email or any(c in name + email for c in "\0\n\r"):
+            print("sandbox-ai doctor: Git identity: left as it is (no name or address given)", file=sys.stderr)
+            continue
+        found.append({**item, "commands": [[*item["commands"][0][:4], name], [*item["commands"][1][:4], email]]})
+    return found
+
+
+def fixed(plan, fix_all, asking, read=None, run_command=None):
+    """What the doctor does about its fix plan PLAN (dead-end audit r2, C6): FIX_ALL (--fix) runs what a start needs
+    and sandbox-ai can make (the builds) without asking; ASKING (a terminal): asked first as a start asks (fixes.ask:
+    one question for what is needed; what is optional - a login, the plugin installer, a hint's own command - each
+    with its own, No first), with --fix only about the optional ones. The ids done ([]: none chosen); None when
+    nothing here is sandbox-ai's to do. ValueError: a fix failed. READ, RUN_COMMAND: the answers, the runner (tests)."""
+    f = fixes()
+    # (what needs root: asked about on a terminal like the rest, then run with sudo - never by --fix alone)
+    judged = f.with_root(f.judge(plan, "medium"), asking, fix_all)
+    offered = [item for item in judged if item["verdict"] == "offered"]
+    own = [item for item in offered if item["needed"]]
+    chosen = list(own) if fix_all else []
+    if asking:
+        optional = [item for item in offered if not item["needed"]]
+        todo = optional if fix_all else offered
+        if todo:
+            picked = f.ask(todo if fix_all else judged, "all" if own and not fix_all else "each", read=read,
+                           about="this host")
+            chosen += [item for item in picked if item not in chosen]
+    elif not own:
+        return None
+    if asking:
+        chosen = with_identity(chosen, read)
+    else:
+        chosen = [item for item in chosen if item.get("kind") != GIT_IDENTITY_KIND]  # (its values are asked)
+    if not chosen:
+        return [] if asking else None
+    return f.run(chosen, out=lambda text: print(f"sandbox-ai doctor: {text}", file=sys.stderr),
+                 printable=launcher().printable, again="run sandbox-ai doctor again",
+                 **({"run_command": run_command} if run_command else {}))
+
+
+def fix_lines(plan, asked=False):
     """What the report says after its table when checks have fixes: the commands, one per line, to copy - and that
-    `sandbox-ai doctor --fix` runs those that are sandbox-ai's own."""
+    `sandbox-ai doctor --fix` runs those that are sandbox-ai's own. ASKED: on a terminal, after its question - "on a
+    terminal sandbox-ai doctor asks" is not said to someone who sits at one (dead-end audit r4, Q13)."""
     f = fixes()
     commands = [f.command_text(command) for item in plan for command in item["commands"]]
     if not commands:
         return []
     own = [item for item in plan if item["verdict"] == "offered" and item["needed"]]
     lines = ["What fixes it (copy these lines):", *(f"  {command}" for command in commands)]
+    talking = any(item["verdict"] == "offered" and not item["needed"] for item in plan)
     if own:
         lines.append(f"sandbox-ai doctor --fix runs {'the build' if len(own) == 1 else f'the {len(own)} builds'} "
                      "among them, without asking"
-                     + ("; a login, the plugin installer and what needs root are yours to run"
-                        if len(own) < len(plan) else ""))
+                     + ("; on a terminal sandbox-ai doctor asks about the others (a login, the plugin installer); "
+                        "what needs root it asks about too, then runs with sudo" if len(own) < len(plan) else ""))
+    elif talking:
+        lines.append("On a terminal sandbox-ai doctor asks about each and runs it; what needs root with sudo, "
+                     "which asks for the password itself.")
     else:
-        lines.append("They need root: sandbox-ai never runs sudo for you.")
+        lines.append("They need root: on a terminal sandbox-ai doctor asks, then runs them with sudo (it asks for "
+                     "the password itself).")
+    if asked:  # (this is a terminal: it asks again at its next run)
+        lines[-1] = lines[-1].replace("on a terminal sandbox-ai doctor asks about the others",
+                                      "sandbox-ai doctor asks about the others again when it runs again") \
+            .replace("On a terminal sandbox-ai doctor asks about each and runs it",
+                     "sandbox-ai doctor asks about each again when it runs again, and runs it") \
+            .replace("on a terminal sandbox-ai doctor asks, then", "sandbox-ai doctor asks again when it runs again, then")
     return lines
 
 
@@ -1593,31 +1801,45 @@ def cli(argv):
     colour = False if a.no_color else None
     status = report(results, colour=colour, plain=a.plain)
     plan = fix_plan(results)
-    if plan:
+    f = fixes()
+    # (what a terminal is asked about: also the fixes that need root, which with_root offers there - when only they
+    # were left the doctor said "asks, then runs them with sudo" and asked nothing; audit r3, C6)
+    asking = f.on_terminal() and any(item["verdict"] == "offered"
+                                     for item in f.with_root(f.judge(plan, "medium"), True))
+    if plan and not (asking and not a.fix):  # (on a terminal they are asked about below: no block to copy first)
         print("")
         for line in fix_lines(plan):
             print(launcher().printable(line))
-    if a.fix:
-        f = fixes()
-        # (the builds; a login or the plugin installer talks to you: its command is in the block, yours to run)
-        own = [item for item in plan if item["verdict"] == "offered" and item["needed"]]
+    if a.fix or asking:
         print("")
-        fetched = launcher().load_quic_module().fetch_for_command(  # (the proxy's HTTP/3 gateway: sandbox/quic.lock)
-            lambda text: print(f"sandbox-ai doctor: {launcher().printable(text)}", file=sys.stderr))
-        if not own and fetched is not None:
-            print("sandbox-ai doctor --fix: nothing else here is sandbox-ai's own to fix")
-            return status
-        if not own:
-            print("sandbox-ai doctor --fix: nothing here is sandbox-ai's own to fix")
-            return status
+        fetched = None
+        if a.fix:
+            fetched = launcher().load_quic_module().fetch_for_command(  # (the proxy's HTTP/3 gateway: sandbox/quic.lock)
+                lambda text: print(f"sandbox-ai doctor: {launcher().printable(text)}", file=sys.stderr))
         try:
-            f.run(own, out=lambda text: print(f"sandbox-ai doctor: {text}", file=sys.stderr),
-                  printable=launcher().printable, again="run sandbox-ai doctor again")
+            done = fixed(plan, a.fix, asking)
         except ValueError as exc:
             print(f"sandbox-ai doctor: {launcher().printable(str(exc))}", file=sys.stderr)
             return 1
-        print("sandbox-ai doctor: done; run it again to see the host as it is now", file=sys.stderr)
-        return status
+        if done is None and a.fix:
+            print("sandbox-ai doctor --fix: nothing " + ("else " if fetched is not None else "")
+                  + "here is sandbox-ai's own to fix")
+            return status
+        if done:  # (the host as it is now, not "run it again")
+            print("sandbox-ai doctor: done; the host as it is now:", file=sys.stderr)
+            results = checks(a.backend, a.podman_url)
+            status = report(results, colour=colour, plain=a.plain)
+            left = fix_plan(results)
+            if left:
+                print("")
+                for line in fix_lines(left, asked=asking):
+                    print(launcher().printable(line))
+            return status
+        if asking and not a.fix:  # (declined: the lines to copy, as without a terminal)
+            for line in fix_lines(plan, asked=True):
+                print(launcher().printable(line))
+        if a.fix:
+            return status
     t = textout()
     print("")
     t.section("Security modes", colour=t.colour_enabled() if colour is None else colour,

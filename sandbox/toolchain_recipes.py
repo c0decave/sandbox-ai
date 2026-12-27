@@ -310,7 +310,7 @@ def fetch(step, url, target, opener=None, progress=None, seconds=None):
     hashes = {key: hashlib.new(key) for key in ("sha256", "sha1") if key in step}
     size = 0
     if url.startswith("https://"):
-        source = (opener or open_download)(url)
+        source = rootfs_module().again(opener or open_download, url)  # (a busy server's 503: asked again)
         final = getattr(source, "geturl", lambda: url)()
         if not str(final).startswith("https://"):
             raise ValueError(f"{url}: redirected to {shown(final)}, which is not https: not downloaded")

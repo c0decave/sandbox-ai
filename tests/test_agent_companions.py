@@ -186,7 +186,13 @@ def test_build_the_team_image(tmp_path):
         assert argv[0] == "--cgroup-manager=cgroupfs" and "no systemd user session" in result.stderr
         argv = argv[1:]
     assert argv[:4] == ["build", "--tag", "localhost/team-sandbox:latest", "--label"]
-    assert "sandbox-ai.codex-version=1.2.3" in argv and "sandbox-ai.claude-version=9.8.7" in argv
+    # (the releases sandbox-ai reviewed by default - Containerfile.team's ARGs, no lookup; --newest: npm's newest)
+    assert "sandbox-ai.codex-version=1.2.3" in argv and "sandbox-ai.claude-version=2.1.346" in argv
+    assert not [word for word in argv if word.startswith("CLAUDE_VERSION=")], "the Containerfile's own"
+    newest = subprocess.run([str(ROOT / "sandbox-ai"), "build", "--newest", "team", "--build-arg", "CODEX_VERSION=1.2.3"],
+                            capture_output=True, text=True, env=environment)
+    assert newest.returncode == 0, newest.stderr
+    argv = next(json.loads(line) for line in reversed(log.read_text().splitlines()) if "build" in json.loads(line)[:2])
     assert "CLAUDE_VERSION=9.8.7" in argv and "CODEX_VERSION=9.8.7" not in argv, "the pinned one stays"
     assert argv[argv.index("--file") + 1] == str(ROOT / "sandbox" / "Containerfile.team")
     recipe = (ROOT / "sandbox" / "Containerfile.team").read_text()

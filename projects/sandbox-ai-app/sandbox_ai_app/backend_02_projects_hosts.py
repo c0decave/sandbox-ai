@@ -2,6 +2,37 @@
 projects, kits, secrets, settings, remote hosts, checkpoints, storage, defaults, profiles."""
 from __future__ import annotations
 
+# What a host's sandbox-ai answers to a command or an option it does not know yet: argparse's usage errors, and its own
+# main's "unknown command 'toolchain'" (direct-fix audit 5 F4: an older host's answer to a newer top-level command was
+# shown raw) and "unknown option".
+TOO_OLD_WORDS = re.compile(r"invalid choice|unrecognized arguments|the following arguments are required|"
+                           r"unknown command|unknown option")
+# The words host_run and host_test said lately for an SSH failure that has a fix from here ({words: (host, problem)},
+# the newest last; hosts.ssh_failure: host-key-changed, key-refused, not-installed): a warning that holds them is the
+# fix's question instead (ssh_offer) - in any language, whoever put the message together around them.
+SSH_SAID = {}
+SSH_SAID_KEPT = 64
+
+
+def ssh_noted(text, host, problem):
+    """TEXT (what host_run, host_test said: HOST's SSH failure PROBLEM) noted for ssh_said. Returns TEXT."""
+    text = str(text)
+    if text.strip() and problem and isinstance(host, str) and host and host != "local":
+        SSH_SAID.pop(text, None)
+        SSH_SAID[text] = (host, problem)
+        while len(SSH_SAID) > SSH_SAID_KEPT:
+            SSH_SAID.pop(next(iter(SSH_SAID)))
+    return text
+
+
+def ssh_said(text):
+    """(host, problem) when TEXT holds words ssh_noted noted (the newest first), else None."""
+    said = str(text or "")
+    for words, found in reversed(list(SSH_SAID.items())):
+        if words in said:
+            return found
+    return None
+
 
 class SandboxAIProjects:
     """Projects, kits, secrets, settings, remote hosts, checkpoints, storage, defaults and profiles of SandboxAI."""
@@ -244,33 +275,51 @@ class SandboxAIProjects:
             raise ValueError((err or out).strip() or f"sandbox-ai report: exit status {status}")
         return str(path)
 
-    REMOTE_REPORT_FORMATS = ("html", "md")  # what a host's report comes back as (text on its standard output)
+    # What a host's report comes back as: text on its standard output; a PDF is rendered here from the data it gathered
+    # (`report --json` there, sandbox-ai's own report.render on this machine).
+    REMOTE_REPORT_FORMATS = ("pdf", "html", "md")
 
-    def host_report(self, host, path, kind, names, parts=True, since=None, traffic=False):
-        """report() of the starts NAMES of HOST: `sandbox-ai report -f KIND -- NAME...` there, its output written to
-        PATH here (created new or replaced, 0600). ValueError: not made (an older sandbox-ai there: the update)."""
+    def host_report(self, host, path, kind, names, parts=True, since=None, traffic=False, log_dir=None, project=None):
+        """report() of the starts NAMES of HOST: `sandbox-ai report -f KIND -- NAME...` there (or --log-dir DIR /
+        --project DIR: every run of a log folder or project there), its output written to PATH here (created new or
+        replaced, 0600); a PDF: its data (`report --json`) rendered here. ValueError: not made (an older sandbox-ai
+        there: the update)."""
         if kind not in self.REMOTE_REPORT_FORMATS:
-            raise ValueError(f"a report of another host comes as HTML or Markdown, not {kind!r}")
+            raise ValueError(f"a report of another host comes as PDF, HTML or Markdown, not {kind!r}")
         if not valid_directory(path):
             raise ValueError("not an absolute path for the report")
         names = list(names or [])
-        if not names or any(not valid_run(name) for name in names):
+        where = [("--log-dir", log_dir), ("--project", project)]
+        where = [word for flag, folder in where if folder for word in (flag, str(folder))]
+        if any(not valid_directory(folder) for folder in where[1::2]) or len(where) > 2:
+            raise ValueError("not an absolute path on that host")
+        if names and where or not names and not where or any(not valid_run(name) for name in names):
             raise ValueError("invalid start")
-        args = ["report", "--format", kind, *([] if parts else ["--no-parts"]), *(["--llm-traffic"] if traffic else [])]
+        args = ["report", *(["--json"] if kind == "pdf" else ["--format", kind]), *([] if parts else ["--no-parts"]),
+                *(["--llm-traffic"] if traffic else [])]
         if since:
             if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z:.+ -]{0,39}", str(since)):
                 raise ValueError("not a time")
             args += ["--since", str(since)]
-        result = self.host_run(host, *args, "--", *names, timeout=600)
+        result = self.host_run(host, *args, *where, *(["--", *names] if names else []), timeout=600, limit=256 << 20)
         status, out, err = result
         if status != 0:
             raise ValueError(self.too_old_text(host, result, ("report",)) or (err or out).strip()[-800:]
                              or f"sandbox-ai report: exit status {status}")
         if not out.strip():
             raise ValueError("the report came back empty")
+        content = out.encode("utf-8")
+        if kind == "pdf":
+            try:
+                data = json.loads(out)
+            except (ValueError, RecursionError):
+                raise ValueError("the report's data came back damaged") from None
+            if not isinstance(data, dict) or not isinstance(data.get("title"), str):
+                raise ValueError("not the data of a report")
+            content = self.module("report").render(data, "pdf")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as handle:
-            handle.write(out)
+        with os.fdopen(os.open(path, flags, 0o600), "wb") as handle:
+            handle.write(content)
         return str(path)
 
     # -- safeguards (sandbox-ai safeguards): what refused or ended something in a run, why, and the fix --
@@ -669,19 +718,21 @@ class SandboxAIProjects:
                         found.setdefault(name, []).append(futures[future])
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
-        return found
+        # (by name: the hosts came in the order they answered - another order, another default, at every ask)
+        return {name: sorted(found[name]) for name in found}
 
-    def start_secret_check(self, host, options, saved=None):
+    def start_secret_check(self, host, options, saved=None, saved_on=None):
         """What a start with OPTIONS on HOST names that HOST keeps no secret of: {"host", "names": [(name, what)],
         "missing": [(name, what)] of those HOST lacks, "here": [names of the missing this machine keeps] (a start on
         HOST from this machine: `secrets send` copies them), "elsewhere": {name: [other hosts that keep it]} for the
         missing that this machine lacks too}. Names only. ValueError: HOST did not say what it keeps (its launcher then
         says what is missing at the start). SAVED: the name of a kept start of HOST that is resumed or restarted: its
-        saved options (`session options`) count too. Over SSH: never on the GUI thread."""
+        saved options (`session options`) count too - read on SAVED_ON when it is kept elsewhere (a copy or move of a
+        session of this machine to HOST). Over SSH: never on the GUI thread."""
         found = {"host": host, "names": [], "missing": [], "here": [], "elsewhere": {}}
         options = [str(word) for word in options]
         if saved is not None:
-            kept = self.session_saved_options(host, saved)
+            kept = self.session_saved_options(saved_on or host, saved)
             options = [*((kept or {}).get("options") or []), *options]
         names = self.start_secret_names(host, options)
         found["names"] = names
@@ -714,21 +765,24 @@ class SandboxAIProjects:
             found["elsewhere"] = self.secrets_on_hosts(rest, skip=(host,))
         return found
 
-    def send_secret(self, name, host, plain=False, unlocked=False, replace=False):
+    def send_secret(self, name, host, plain=False, unlocked=False, replace=False, source=None):
         """This machine's secret NAME kept on HOST as well (`sandbox-ai secrets send NAME HOST --yes`: its value goes over
         SSH on standard input into `secrets set` there, never an argument or a log; the human said yes before this is
         called): (status, out, err). HOST's private files without a primary password, or locked: the human is asked
         as for any secret kept there (secret_asker: set one, keep it unencrypted - PLAIN -, or unlock), and it is sent
-        again, once. REPLACE: a secret of that name kept there already gets this value (--replace; asked before)."""
-        if not self.valid_secret(name):
+        again, once. REPLACE: a secret of that name kept there already gets this value (--replace; asked before).
+        SOURCE: the host that keeps it (--from SOURCE: sent from there; HOST may then be "local")."""
+        far, named = source not in (None, "local"), r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
+        if not self.valid_secret(name) or (far and not (isinstance(source, str) and re.fullmatch(named, source))):
             return 2, "", "invalid name"
-        if not (isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", host)) or host == "local":
+        if not (isinstance(host, str) and re.fullmatch(named, host)) or host == (source if far else "local"):
             return 2, "", "a secret is sent to a host of sandbox-ai hosts"
         result = self.call("secrets", "send", name, host, "--yes", *(["--replace"] if replace else []),
-                           *(["--plain"] if plain else []), timeout=180)
+                           *(["--plain"] if plain else []), *(["--from", source] if far else []), timeout=180)
         status, out, err = result
         if status == 2 and re.search(r"invalid choice|unrecognized arguments", err or ""):
-            return 2, "", "this sandbox-ai cannot send a secret to a host yet (sandbox-ai secrets send): update it"
+            from .i18n import tr  # (noted as too old by tr itself: the warning offers the update - too_old_texts)
+            return 2, "", tr("This sandbox-ai cannot send a secret to a host yet: update it.")
         if status == 0:
             return result
         said = f"{err or ''}{out or ''}"
@@ -740,14 +794,14 @@ class SandboxAIProjects:
         if self.secret_asker is None:
             return result
         if self.secrets_locked(result) and not unlocked and not plain:
-            where = host if f"{host} did not keep it" in said else "local"
+            where = host if f"{host} did not keep it" in said else source if far else "local"
             answer = self.secret_asker(where, name, unlock=self.unlock_for_store(where))
             if not answer:
                 return 1, "", (f"the secrets are locked on {where if where != 'local' else 'this machine'}: {name} was "
                                "not sent")
             if answer[0] == "failed":
                 return 2, "", answer[1]
-            return self.send_secret(name, host, unlocked=True, replace=replace)
+            return self.send_secret(name, host, unlocked=True, replace=replace, source=source)
         if self.no_primary_password(result) and not plain:
             answer = self.secret_asker(host, name)
             if not answer:
@@ -755,11 +809,11 @@ class SandboxAIProjects:
                                               "not sent (nothing was chosen)")
             kind, password = answer
             if kind == "plain":
-                return self.send_secret(name, host, plain=True, unlocked=True, replace=replace)
+                return self.send_secret(name, host, plain=True, unlocked=True, replace=replace, source=source)
             made = self.secrets_new_password(password, host)
             if made[0] != 0 and "already set" not in f"{made[2]}{made[1]}":
                 return made
-            return self.send_secret(name, host, unlocked=True, replace=replace)
+            return self.send_secret(name, host, unlocked=True, replace=replace, source=source)
         return result
 
     def copy_secrets(self, names, host):
@@ -775,6 +829,17 @@ class SandboxAIProjects:
             words = re.sub(r"^sandbox-ai secrets:\s*", "", lines[-1] if lines else f"exit status {status}")
             outcome.append((name, words[:400]))
         return outcome
+
+    def relay_secret(self, source, name, target):
+        """The secret NAME kept on host SOURCE sent from there to TARGET (`sandbox-ai secrets send NAME TARGET --yes`
+        run on SOURCE: TARGET as SOURCE names it) - the start on TARGET lacks it and this machine does not keep it
+        (secret_copy). SOURCE locked: its unlock is asked (host_run_unlocking). (status, out, err); never a value."""
+        if not self.valid_secret(name):
+            return 2, "", "invalid name"
+        if "local" in (source, target) or not all(
+                isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", host) for host in (source, target)):
+            return 2, "", "a secret is sent from a host of sandbox-ai hosts to another"
+        return self.host_run_unlocking(source, "secrets", "send", name, target, "--yes", timeout=180)
 
     def secret_exists(self, name, host="local"):
         """Whether a secret NAME is kept on HOST (names only are read)."""
@@ -1045,10 +1110,11 @@ class SandboxAIProjects:
         try:
             data = json.loads(out)
         except (ValueError, RecursionError):
-            raise ValueError(printable_text((err or out).strip()[-300:]) or f"exit status {status}") from None
+            raise ValueError(printable_text((err or out).strip()[-1500:]) or f"exit status {status}") from None
         if not isinstance(data, list):
             raise ValueError("not a list of folders")
         found, seen = [], set()
+        inside = self.__dict__.setdefault("_host_inside", {})[name] = {}  # (host_sandbox_paths)
         for entry in data:
             if not isinstance(entry, dict) or entry.get("kind") not in HOST_FOLDER_KINDS:
                 continue
@@ -1063,7 +1129,18 @@ class SandboxAIProjects:
                 continue
             seen.add(path)
             found.append((entry["kind"], printable(label)[:100] if isinstance(label, str) else "", path))
+            there = entry.get("sandbox")
+            if isinstance(there, str) and there.startswith("/") and len(there) <= 4096 and \
+                    not any(c in there for c in "\0\n\r") and len(inside) < HOST_FOLDERS_LIMIT:
+                inside[path] = (posixpath.normpath(there), label if entry["kind"] == "run" and valid_run(label)
+                                else None)
         return found[:HOST_FOLDERS_LIMIT]
+
+    def host_sandbox_paths(self, name):
+        """{folder on host NAME: (its path in the sandbox, the running start whose workspace it is or None)} as that
+        host's `list --folders --json` said it last (host_file_roots; sandbox-ai 0.2.87 there): what "Copy path in the
+        sandbox" and "Open in the session's browser" need for a host's file. {} before it was read."""
+        return dict(self.__dict__.get("_host_inside", {}).get(name) or {})
 
     def sandbox_paths(self):
         """{host folder (resolved): its path in the sandbox} for the workspaces and HOME of every running sandbox and
@@ -1228,18 +1305,100 @@ class SandboxAIProjects:
         return self.checked("hosts", "remove", name, timeout=30)
 
     def host_test(self, name):
-        """{"ssh", "version", "doctor", "error"} of `sandbox-ai hosts test NAME`."""
+        """{"ssh", "version", "doctor", "error", "problem"} of `sandbox-ai hosts test NAME` ("problem": an SSH failure
+        with a fix from here, hosts.ssh_failure)."""
         status, out, err = self.call("hosts", "test", name, "--json", timeout=150)
         try:
-            return json.loads(out)
+            result = json.loads(out)
         except (ValueError, RecursionError):
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}") from None
+        if isinstance(result, dict) and result.get("problem") and isinstance(result.get("error"), str):
+            ssh_noted(result["error"], name, result["problem"])  # (its fix is offered: ssh_offer)
+        return result
+
+    # -- the fixes of an SSH failure from here (ssh_offer; hosts.ssh_failure): this machine's side of the connection --
+
+    def host_key_review(self, name):
+        """What host NAME shows now against the keys known for it (hosts.review_host_key: {"name", "host", "old",
+        "new", "known"}), for the human to decide on. ValueError: not read."""
+        return self.module("hosts").review_host_key(name)
+
+    def host_key_trust(self, name, seen):
+        """Trust what host NAME shows now, for that host only, when it is still what the human saw (SEEN: the
+        fingerprints of host_key_review's "new"); its shared connection is closed (hosts.trust_host_key)."""
+        result = self.module("hosts").trust_host_key(name, list(seen))
+        with self._masters_lock:
+            self._masters.clear()
+        return result
+
+    def host_key_state(self, name):
+        """{"identity", "locked", "public"} of host NAME's key here (hosts.key_state)."""
+        return self.module("hosts").key_state(name)
+
+    def host_key_unlock(self, key, passphrase):
+        """The key file KEY into the ssh-agent with its PASSPHRASE (asked, never kept; an agent for this app and what
+        it starts when none answers: hosts.add_to_agent)."""
+        return self.module("hosts").add_to_agent(key, passphrase)
+
+    def host_key_install(self, name, password, create=False):
+        """Key login on host NAME: this machine's key put into its authorized_keys over one login with the user's
+        PASSWORD there (asked, used for that login only, never kept: hosts.install_key; CREATE: ~/.ssh/id_ed25519
+        made first, there is no key yet). Returns the key file."""
+        return self.module("hosts").install_key(name, password, create=create)
 
     def host_run(self, name, *args, timeout=120, input=None, limit=None):
         """(status, out, err) of `sandbox-ai ARGS` on host NAME (this machine for "local"). INPUT, if given, is its
         standard input (a secret's value: never an argument); `sandbox-ai hosts run` hands its own on to ssh. LIMIT: the
         most bytes of output it may print (call()). Through the host's shared SSH connection, as `sandbox-ai hosts run`
-        does it (shared_connection)."""
+        does it (shared_connection). What ssh said when it failed comes clean (ssh_clean)."""
+        return self.usage_clean(name, self.ssh_clean(name, self.host_run_raw(
+            name, *args, timeout=timeout, input=input, limit=limit)), args)
+
+    def usage_clean(self, name, result, args):
+        """RESULT ((status, out, err) of `sandbox-ai ARGS` on host NAME) with the answer of a sandbox-ai that does not
+        know the command or an option - argparse's usage and "invalid choice: 'team' (choose from …)", main's
+        "unknown command" - as what it means (too_old_error: "The sandbox-ai on NAME does not know `sandbox-ai team
+        list` yet …", noted: whatever shows it offers "Update sandbox-ai on NAME"), then what it said in one short
+        line (the callers that read "invalid choice", "unrecognized arguments: …" still find it). For every caller
+        of host_run: audit r4 P4 - the Teams page, the VPN box and the Secrets backend line showed the usage."""
+        status, out, err = result
+        if name in (None, "local") or status != 2 or not TOO_OLD_WORDS.search(str(err or "")):
+            return result
+        try:
+            found = self.too_old_error(name, (status, out, err), [str(word) for word in args[:2]
+                                                                  if not str(word).startswith("-")] or ["…"])
+        except Exception as _exc:  # noqa: BLE001 - said as it came
+            applog.swallowed("backend", "SandboxAI.usage_clean: said as it came", _exc)
+            found = None
+        if found is None:
+            return result
+        said = next((line.strip() for line in reversed(str(err).splitlines()) if TOO_OLD_WORDS.search(line)), "")
+        said = re.sub(r" \(choose from .*$|; see sandbox-ai --help$", "", said)[:200]
+        return status, out, f"{found} ({said})"  # (ONE line: a caller that keeps the last line shows it - r5 S5)
+
+    def ssh_clean(self, name, result):
+        """RESULT ((status, out, err) of a command on host NAME) with what ssh or the remote shell said, when it failed,
+        in a few clean words (hosts.ssh_failure): a changed host key, a refused key, no sandbox-ai there - noted, so
+        the warning that shows them offers the fix (ssh_offer); no carriage returns, never cut mid-word (callers keep
+        its last 500 characters: ssh's banner was cut mid-word)."""
+        status, out, err = result
+        if name == "local" or status not in (126, 127, 255):
+            return result
+        failure = getattr(self.module("hosts"), "ssh_failure", None)
+        if callable(failure):
+            try:
+                problem, text = failure(name, status, out, err)
+            except Exception as _exc:  # noqa: BLE001 - said as it came
+                applog.swallowed("backend", "SandboxAI.ssh_clean: said as it came", _exc)
+                problem, text = None, None
+            if problem:
+                return status, out, ssh_noted(text, name, problem)
+        # (what it printed before it failed too: a page that shows it - Images, Monitor - showed "\x0d": r4 P13)
+        return (status, str(out or "").replace("\r\n", "\n").replace("\r", "\n"),
+                str(err or "").replace("\r\n", "\n").replace("\r", "\n"))
+
+    def host_run_raw(self, name, *args, timeout=120, input=None, limit=None):
+        """host_run, with what ssh said as it said it."""
         no_empty_command(args)
         extra = {**({} if input is None else {"input": input}), **({} if limit is None else {"limit": limit})}
         if name == "local":
@@ -1353,7 +1512,7 @@ class SandboxAIProjects:
         socket path short enough for macOS). ValueError: no such folder, or an older sandbox-ai without forwards."""
         hosts = self.module("hosts")
         if not callable(getattr(hosts, "forward_folder", None)):
-            raise ValueError("this sandbox-ai cannot forward a socket of another host (update it)")
+            raise ValueError(local_cannot_forward())
         return hosts.forward_folder()
 
     def forward_argv(self, host, local, remote):
@@ -1362,7 +1521,7 @@ class SandboxAIProjects:
         a path ssh would read differently, an older sandbox-ai."""
         hosts = self.module("hosts")
         if not callable(getattr(hosts, "forward_argv", None)):
-            raise ValueError("this sandbox-ai cannot forward a socket of another host (update it)")
+            raise ValueError(local_cannot_forward())
         return [str(word) for word in hosts.forward_argv(host, str(local), str(remote))]
 
     def host_instances(self, name, timeout=60, watch=False, wait=False):
@@ -1474,7 +1633,7 @@ class SandboxAIProjects:
             text = (err or out).strip()
             if "has checkpoints" in text:  # (no start of that name has any yet)
                 return []
-            raise ValueError(printable(text.splitlines()[-1] if text else f"exit status {status}")[:500])
+            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
         data = json.loads(out or "[]")
         return [entry for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str)
                 and CHECKPOINT_ID.fullmatch(entry["id"])] if isinstance(data, list) else []
@@ -1511,7 +1670,7 @@ class SandboxAIProjects:
         status, out, err = self.host_run(host, "checkpoint", "delete", checkpoint_id(ident), "--yes", timeout=300)
         if status != 0:
             text = (err or out).strip()
-            raise ValueError(printable(text.splitlines()[-1] if text else f"exit status {status}")[:500])
+            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
         return True
 
     def checkpoint_json(self, host, *args, timeout=120):
@@ -1523,7 +1682,7 @@ class SandboxAIProjects:
             data = None
         if not isinstance(data, dict):
             text = (err or out).strip()
-            raise ValueError(printable(text.splitlines()[-1] if text else f"exit status {status}")[:500])
+            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
         return data
 
     # --- the workspace review after each run, and the MCP tool definitions pinned per project ------------------------
@@ -1539,7 +1698,7 @@ class SandboxAIProjects:
             data = None
         if not isinstance(data, list):
             text = (err or out).strip()
-            raise ValueError(printable_text(text.splitlines()[-1] if text else f"exit status {status}")[:500])
+            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
         return [item for item in data if isinstance(item, dict) and isinstance(item.get("changes"), list)
                 and valid_run(item.get("run")) and absolute_line(item.get("log_dir"))]
 
@@ -1561,7 +1720,7 @@ class SandboxAIProjects:
         if not isinstance(data, dict) or status != 0:
             failed = data.get("failed") if isinstance(data, dict) else None
             text = (failed[0].get("error") if failed and isinstance(failed[0], dict) else None) or (err or out).strip()
-            raise ValueError(printable_text(str(text).splitlines()[-1] if text else f"exit status {status}")[:500])
+            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
         return data
 
     def supply_chain_check(self, directory, online=False, host=None):
@@ -1581,7 +1740,7 @@ class SandboxAIProjects:
             return parse_supply_chain(out)
         if "invalid choice: 'supply-chain'" in said or "argument command: invalid choice" in said:
             raise SupplyChainUnavailable()
-        raise ValueError(said.splitlines()[-1][:500] if said else f"exit status {status}")
+        raise ValueError(said_fix.ending(said, f"exit status {status}")[:1500])
 
     def mcp_tool_pins(self, host="local"):
         """The MCP tool definitions pinned for every project on HOST (`sandbox-ai mcp tools --all --json`): [{"project",
@@ -1593,7 +1752,7 @@ class SandboxAIProjects:
             data = None
         if not isinstance(data, list):
             text = (err or out).strip()
-            raise ValueError(printable_text(text.splitlines()[-1] if text else f"exit status {status}")[:500])
+            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
         return [entry for entry in data if isinstance(entry, dict) and isinstance(entry.get("server"), str)
                 and re.fullmatch(MCP_NAME, entry["server"])]
 
@@ -1608,7 +1767,7 @@ class SandboxAIProjects:
             data = ValueError
         if data is ValueError or not (data is None or isinstance(data, dict)):
             text = (err or out).strip()
-            raise ValueError(printable_text(text.splitlines()[-1] if text else f"exit status {status}")[:500])
+            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
         return data
 
     def mcp_pin_change(self, project, server, action, host="local"):
@@ -1723,16 +1882,17 @@ class SandboxAIProjects:
                                    *(["--full"] if full and file is not None else []),
                                    *(["--show-secret"] if show_secret and file is not None else []), timeout=300)
 
-    def session_export(self, name, out, include_secrets=False, with_workspace=False):
-        """The folder of the kept start NAME of this machine as a new tar.gz OUT (`sandbox-ai session export NAME OUT
+    def session_export(self, name, out, include_secrets=False, with_workspace=False, host="local"):
+        """The folder of the kept start NAME as a new tar.gz OUT (`sandbox-ai session export NAME OUT
         --json [--include-secrets --yes]`): {"path", "files", "bytes", "left_out": [{"path", "why", "secret"}],
         "secrets_left_out", "include_secrets"}. INCLUDE_SECRETS: its logins and keys too (asked first:
-        session-export-secrets). ValueError: not written (its words)."""
+        session-export-secrets). HOST: a start of that host, OUT a new file there (run on the host). ValueError: not
+        written (its words)."""
         if not valid_run(name):
             raise ValueError("invalid start")
-        if not isinstance(out, str) or not os.path.isabs(out) or any(c in out for c in "\n\r\0"):
-            raise ValueError("choose where the archive is written (a new file of this machine)")
-        return self.checkpoint_json("local", "session", "export", name, "--json",
+        if not isinstance(out, str) or not out.startswith("/") or any(c in out for c in "\n\r\0"):
+            raise ValueError("choose where the archive is written (a new file, its path in full)")
+        return self.checkpoint_json(host or "local", "session", "export", name, "--json",
                                     *(["--include-secrets", "--yes"] if include_secrets else []),
                                     *(["--with-workspace"] if with_workspace else []), "--", out,
                                     timeout=3600)
@@ -1921,21 +2081,48 @@ class SandboxAIProjects:
                 cache.pop(key, None)
 
     def too_old_text(self, host, result, command):
+        """The words of too_old_error, else None."""
+        found = self.too_old_error(host, result, command)
+        return None if found is None else str(found)
+
+    def too_old_error(self, host, result, command):
         """What to say when the sandbox-ai on HOST answered RESULT ((status, out, err) of `sandbox-ai COMMAND...` there)
-        with its usage - an older version that does not know COMMAND (`invalid choice`, `unrecognized arguments`): the
-        update to do (HostTooOld with this machine's version), else None (this machine, another failure, success)."""
+        with its usage (`invalid choice`, `unrecognized arguments`, `the following arguments are required`) or its
+        main's `unknown command` / `unknown option` (TOO_OLD_WORDS), as an exception to raise (HostTooOld, or a
+        ValueError with the words below), else None (this machine, another failure, success). The update from here
+        (HostTooOld with this machine's version) only when that host's kept version (hosts list; never asked here:
+        pages call this on the window's thread) is older than this machine's or not known (class review R1-5); a host
+        of the same or a newer version gets its refusal as it is - never a downgrade advised."""
         if host in (None, "local") or not isinstance(result, tuple) or len(result) != 3 or result[0] != 2:
             return None
         text = f"{result[2] or ''}\n{result[1] or ''}"
-        if not re.search(r"invalid choice|unrecognized arguments|the following arguments are required", text):
+        if not TOO_OLD_WORDS.search(text):
             return None
+        from .i18n import tr
         try:
             version = self.version()
         except Exception as _exc:  # noqa: BLE001 - not known here: said without it
             applog.swallowed("backend", "SandboxAI.too_old_text: this machine's version is not known", _exc)
             version = "?"
         words = command.split() if isinstance(command, str) else command
-        return str(HostTooOld(host, tuple(words), [], needs=version))
+        hosts = self.module("hosts")
+        try:
+            there, there_key = hosts.known_version(host)
+            here_key = hosts.version_key(version)
+        except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai, a damaged status file: not known
+            applog.swallowed("backend", "SandboxAI.too_old_text: the host's version is not known", _exc)
+            there, there_key, here_key = None, None, None
+        if not (there_key and here_key) or there_key < here_key:
+            return HostTooOld(host, tuple(words), [], needs=version)
+        said = next((line.strip() for line in reversed(text.splitlines()) if TOO_OLD_WORDS.search(line)), "")
+        said = printable(said.split("error:", 1)[-1].strip())[:300]
+        if there_key and here_key and there_key > here_key:
+            return ValueError(tr("The sandbox-ai on {host} ({there}) is newer than this machine's ({here}) and refused "
+                                 "`sandbox-ai {command}`: {error}. Update this machine.", host=printable(host),
+                                 there=printable(there), here=printable(version), command=" ".join(words),
+                                 error=said))
+        return ValueError(tr("The sandbox-ai on {host} ({there}) refused `sandbox-ai {command}`: {error}",
+                             host=printable(host), there=printable(there), command=" ".join(words), error=said))
 
     def remote_hosts(self):
         """The names of the hosts of `sandbox-ai hosts` other than this machine ([] without hosts)."""
@@ -2057,13 +2244,21 @@ class SandboxAIProjects:
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
         return data
 
-    def rules_check(self, paths):
+    def rules_check(self, paths, host="local"):
         """`sandbox-ai rules check FILE... --json` on this machine: {"ok", "rulesets": [{"name", "path", "ok",
-        "error"?, "counts"?, "summary"?}]} (a broken file is in the answer, not an error)."""
+        "error"?, "counts"?, "summary"?}]} (a broken file is in the answer, not an error). HOST: the files of that
+        host, checked by its sandbox-ai (their paths as that host names them: absolute, or ~/...)."""
         # Absolute: a file name is never read as an option; builtin:NAME is one of sandbox-ai's own rulesets.
-        files = [str(path) if re.fullmatch(r"builtin:[a-z0-9-]{1,64}", str(path))
-                 else os.path.abspath(os.path.expanduser(str(path))) for path in paths]
-        status, out, err = self.call("rules", "check", "--json", *files, timeout=60)
+        if host not in (None, "", "local"):
+            files = [str(path) for path in paths]
+            bad = [path for path in files if not re.fullmatch(r"builtin:[a-z0-9-]{1,64}|(/|~/)[^\0\n]{1,4000}", path)]
+            if bad:
+                raise ValueError(f"not an absolute path on {host}: {bad[0]}")
+            status, out, err = self.host_run(host, "rules", "check", "--json", *files, timeout=90)
+        else:
+            files = [str(path) if re.fullmatch(r"builtin:[a-z0-9-]{1,64}", str(path))
+                     else os.path.abspath(os.path.expanduser(str(path))) for path in paths]
+            status, out, err = self.call("rules", "check", "--json", *files, timeout=60)
         try:
             data = json.loads(out)
         except (ValueError, RecursionError):
@@ -2072,14 +2267,21 @@ class SandboxAIProjects:
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
         return data
 
-    def rules_show(self, agent, argv, project=None):
+    def rules_show(self, agent, argv, project=None, host="local"):
         """The rulesets a start of AGENT with the launcher options ARGV (in PROJECT, else the app's folder) would
-        have (`sandbox-ai rules show --json`): {"agent", "project_config", "rulesets": [{"name", "from", ...}]}."""
+        have (`sandbox-ai rules show --json`): {"agent", "project_config", "rulesets": [{"name", "from", ...}]}.
+        HOST: asked of that host's sandbox-ai (ARGV's paths as that host names them)."""
         if agent not in AGENTS:
             raise ValueError("invalid agent")
-        status, out, err = self.call("rules", "show", "--agent", agent, "--json",
-                                     *(["--project", str(project)] if project else []), "--",
-                                     *self.as_given(argv), timeout=60)
+        if host not in (None, "", "local"):
+            if any("\n" in str(word) or "\0" in str(word) for word in argv):
+                raise ValueError("invalid option")
+            status, out, err = self.host_run(host, "rules", "show", "--agent", agent, "--json", "--",
+                                             *[str(word) for word in argv], timeout=90)
+        else:
+            status, out, err = self.call("rules", "show", "--agent", agent, "--json",
+                                         *(["--project", str(project)] if project else []), "--",
+                                         *self.as_given(argv), timeout=60)
         try:
             data = json.loads(out) if status == 0 else None
         except (ValueError, RecursionError):
@@ -2102,11 +2304,17 @@ class SandboxAIProjects:
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
         return data
 
-    def host_json(self, name, *args, timeout=120):
+    def host_json(self, name, *args, timeout=120, too_old=False):
+        """The JSON `sandbox-ai ARGS` prints on host NAME; ValueError with what it said. TOO_OLD: a host's answer that
+        it does not know the command or an option yet is HostTooOld (too_old_error: the update from here is offered
+        where it is shown), never its raw usage line."""
         status, out, err = self.host_run(name, *args, timeout=timeout)
         try:
             return json.loads(out)
         except (ValueError, RecursionError):
+            found = self.too_old_error(name, (status, out, err), args[:2]) if too_old else None
+            if found is not None:
+                raise found from None
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}") from None
 
     def host_receive_rules(self, name, rules):
@@ -2126,9 +2334,8 @@ class SandboxAIProjects:
         said = (err or out or "").strip()
         if "invalid choice: 'receive'" in said or "argument command: invalid choice" in said:
             from .i18n import tr  # (no Qt)
-            raise ValueError(tr("the sandbox-ai on {host} is too old to take the project's ruleset (sandbox-ai rules "
-                                "receive, 0.2.53): update it there (sandbox-ai hosts update {host})",
-                                host=printable(name)))
+            raise ValueError(too_old(tr("the sandbox-ai on {host} is too old to take the project's ruleset (0.2.53)",
+                                        host=printable(name)), name))
         raise ValueError(said[-500:] or f"exit status {status}")
 
     def host_terminal(self, name, *args, env=None):
@@ -2138,6 +2345,33 @@ class SandboxAIProjects:
         if env:
             return list(self.module("hosts").argv(name, list(args), tty=True, env=env))
         return list(self.module("hosts").argv(name, list(args), tty=True))
+
+    def host_commands_terminal(self, name, commands):
+        """argv of COMMANDS ([[word, ...]], run one after the other while each succeeds) on host NAME in a terminal:
+        what a fix needs that only its human can run - sudo asks for the password there (a package, catatonit, sshfs,
+        modprobe tun, the IDs of the user, a udev rule), podman machine start, brew install (hosts.PATH_HEAD: found
+        on a Mac whose SSH commands get no Homebrew PATH). This machine: /bin/sh -c; another host:
+        ssh -tt with its own settings, the script neutral to its login shell (hosts.neutral_command). The commands come
+        from that host's own answer (its doctor, its fix plan) and run there only; ValueError for anything that is not
+        a short list of plain words."""
+        if not isinstance(commands, (list, tuple)) or not commands or len(commands) > 8:
+            raise ValueError("no commands to run")
+        for command in commands:
+            if not isinstance(command, (list, tuple)) or not command or len(command) > 64 or any(
+                    not isinstance(word, str) or not word or len(word) > 1000 or re.search(r"[\0\n\r]", word)
+                    for word in command):
+                raise ValueError("not a command of plain words")
+        script = " && ".join(shlex.join(command) for command in commands)
+        hosts = self.module("hosts")
+        if name in (None, "", "local"):
+            # (the usual tool folders first, as on a host: an app started by the desktop has no login shell's PATH)
+            return ["/bin/sh", "-c", str(getattr(hosts, "PATH_HEAD", "")) + script]
+        entry = hosts.load().get(name)
+        if entry is None:
+            raise ValueError(f"no host {printable(name)}")
+        line = hosts.neutral_command(script) if callable(getattr(hosts, "neutral_command", None)) else \
+            f"/bin/sh -c {shlex.quote(script)}"
+        return [*hosts.ssh_base(entry, tty=True), line]
 
     def host_update_supported(self):
         return hasattr(self.module("hosts"), "update")
@@ -2337,7 +2571,7 @@ class SandboxAIProjects:
         except FileNotFoundError:
             return {}, None
         except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
-            return {}, f"{path}: {exc}"
+            return {}, f"{path}: {error_words(exc, named=False)}"
         if not isinstance(document, dict) or document.get("version") != 1:
             return {}, f"{path}: expected an object with \"version\": 1"
         return document, None
@@ -2374,12 +2608,32 @@ class SandboxAIProjects:
         (`AGENT ARGV --fix-plan`: fixes.plan_json): {"fixes": [...], "questions", "mode"}, every text printable and
         every command one of sandbox-ai's own (checked_fix_plan). ValueError when the host does not answer one (an
         older sandbox-ai: its start says what is missing itself)."""
-        status, out, err = self.host_run(host, agent, *self.as_given(argv), "--fix-plan", timeout=timeout)
+        if host != "local":
+            self.host_version_known(host)  # (a worker) its own version tells --workspaces-as-given, as for its dry run
+        status, out, err = self.host_run(host, agent, *self.host_as_given(host, agent, argv), "--fix-plan",
+                                         timeout=timeout)
         if status == 2 and host != "local" and re.search(r"unrecognized arguments|invalid choice", err or ""):
             # An older sandbox-ai there, which does not know --fix-plan or an option of the start: HostTooOld - the
             # prerequisites' question offers its update (sandbox-ai hosts update HOST, run on this machine).
             named = re.search(r"unrecognized arguments: ([^\n]+)", err or "")
             raise HostTooOld(host, (str(agent),), named[1].split()[:8] if named else ["--fix-plan"])
+        if status != 0:
+            raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
+        return checked_fix_plan(out)
+
+    def resume_fix_plan(self, host, name, words=None, timeout=150):
+        """What a resume of the stopped kept start NAME on HOST lacks, as that host's sandbox-ai says it (`sandbox-ai
+        resume NAME --fix-plan`, 0.2.87; WORDS: the resume's own, resume_args - its options taken, nothing saved): as
+        host_fix_plan. HostTooOld for an older sandbox-ai there (its resume asks nothing then: the start says what is
+        missing itself); ValueError for a refusal no fix lifts (its text)."""
+        if not valid_run(name):
+            raise ValueError("invalid start")
+        words = list(words) if words else ["resume", name]
+        if words[:1] != ["resume"] or name not in words:
+            raise ValueError("not a resume of that start")
+        status, out, err = self.host_run(host, *words, "--fix-plan", timeout=timeout)
+        if status == 2 and re.search(r"unrecognized arguments|invalid choice", err or ""):
+            raise HostTooOld(host, ("resume",), ["--fix-plan"])
         if status != 0:
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
         return checked_fix_plan(out)
@@ -2390,7 +2644,7 @@ class SandboxAIProjects:
         start."""
         if key == "safeguard_mute":
             if not self.has_safeguards():
-                raise ValueError("this sandbox-ai has no safeguard records yet; update it")
+                raise ValueError(local_too_old("safeguard records"))
             if value is not None:
                 value = self.module("safeguards").check_mute(value)
         elif key == "desktop_notifications":
@@ -2399,13 +2653,13 @@ class SandboxAIProjects:
         elif key == "redact_activity":
             # Settings > Privacy: Redact the activity records (a start reads it: runtime.record_text)
             if "redact_activity" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default redact_activity yet; update it")
+                raise ValueError(local_too_old("default redact_activity"))
             if value is not None and value is not True:
                 raise ValueError("redact_activity is true, or unset (the records keep what the agent sent: the default)")
         elif key in ("response_body_limit", "response_media", "tls_debug"):
             # Settings > Privacy: what the connection log keeps of each answer (the Connections page's Response pane)
             if key not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError(f"this sandbox-ai has no default {key} yet; update it")
+                raise ValueError(local_too_old(f"default {key}"))
             low, high = getattr(getattr(self.launcher, "RUNTIME", None), "RESPONSE_LIMIT_RANGE", (1, 65536))
             if key == "response_body_limit" and value is not None and (
                     not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high):
@@ -2415,25 +2669,25 @@ class SandboxAIProjects:
         elif key == "mcp_egress_default":
             # Settings > Privacy: where an MCP server of the network egress-all may go (mcp_egress.settings reads it)
             if "mcp_egress_default" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default mcp_egress_default yet; update it")
+                raise ValueError(local_too_old("default mcp_egress_default"))
             if value is not None and value not in MCP_EGRESS_DEFAULTS[1:]:
                 raise ValueError("mcp_egress_default is internet, or unset (session: what its session may reach, the default)")
         elif key == "mcp_tls_check":
             # Settings > Privacy: the TLS name check of an MCP server's connections (off: the default)
             if "mcp_tls_check" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default mcp_tls_check yet; update it")
+                raise ValueError(local_too_old("default mcp_tls_check"))
             if value is not None and value is not True:
                 raise ValueError("mcp_tls_check is true, or unset (off: the default)")
         elif key == "hide_secrets":
             # Settings > Privacy: Hide logins and keys in file views (session_inspect.py reads it)
             if "hide_secrets" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default hide_secrets yet; update it")
+                raise ValueError(local_too_old("default hide_secrets"))
             if value is not None and value is not True:
                 raise ValueError("hide_secrets is true, or unset (listed and marked: the default)")
         elif key.startswith("storage_"):
             # Settings > Storage: the storage check and its rules (storage.py checks each value)
             if key not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no storage check yet; update it")
+                raise ValueError(local_too_old("storage check"))
             if value is not None:
                 why = self.module("storage").check_value(key, value)
                 if why:
@@ -2441,25 +2695,25 @@ class SandboxAIProjects:
         elif key == "prune_caches":
             # Settings > Storage: drop the download caches of a kept start when it ends (starts.prune_at_end)
             if "prune_caches" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default prune_caches yet; update it")
+                raise ValueError(local_too_old("default prune_caches"))
             if value is not None and value is not False:
                 raise ValueError("prune_caches is false, or unset (the caches are dropped: the default)")
         elif key == "usage_limits":
             # Settings > Usage limits: the limits an account or key has left (limits.py checks the object)
             if "usage_limits" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default usage_limits yet; update it")
+                raise ValueError(local_too_old("default usage_limits"))
             if value is not None:
                 value = self.module("limits").check_setting(value)
         elif key == "decide":
             # Settings > Privacy: the decisions of every start (untrusted-certs@HOST=allow ...): the launcher's own checks
             if "decide" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default decide yet; update it")
+                raise ValueError(local_too_old("default decide"))
             if value is not None:
                 value = dict(self.launcher.RUNTIME.decide_settings(value))
         elif key == "upstream_ca":
             # Settings > Privacy: the CA files of servers whose certificate the system does not trust ({HOST: FILE})
             if "upstream_ca" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default upstream_ca yet; update it")
+                raise ValueError(local_too_old("default upstream_ca"))
             if value is not None:
                 runtime = self.launcher.RUNTIME
                 if not isinstance(value, dict) or len(value) > runtime.UPSTREAM_CA_ITEMS:
@@ -2472,31 +2726,31 @@ class SandboxAIProjects:
         elif key == "agent_intro":
             # Settings > New projects: Tell the agent what its sandbox has (intro.py; the default: true)
             if "agent_intro" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default agent_intro yet; update it")
+                raise ValueError(local_too_old("default agent_intro"))
             if value is not None and value is not False:
                 raise ValueError("agent_intro is false, or unset (the agent is told: the default)")
         elif key == "keep_at_stop":
             # What a stop does with what the run got that its project file lacks (keep.py: ask, save, off).
             if not self.keep_at_stop_known():
-                raise ValueError("this sandbox-ai has no default keep_at_stop yet; update it")
+                raise ValueError(local_too_old("default keep_at_stop"))
             if value is not None and value not in KEEP_AT_STOP:
                 raise ValueError("keep_at_stop is ask, save or off")
         elif key == "fix_questions":
             # What a start lacks: one question for everything, or one per fix (fixes.QUESTIONS).
             if not self.fix_questions_known():
-                raise ValueError("this sandbox-ai has no default fix_questions yet; update it")
+                raise ValueError(local_too_old("default fix_questions"))
             if value is not None and value not in ("all", "each"):
                 raise ValueError("fix_questions is all or each")
         elif key == "privacy_writes":
             # Settings > Privacy: which writes the privacy check's warnings are asked about (agent_sandbox.PRIVACY_WRITES)
             if "privacy_writes" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default privacy_writes yet; update it")
+                raise ValueError(local_too_old("default privacy_writes"))
             if value is not None and value not in ("every", "publish"):
                 raise ValueError("privacy_writes is every or publish")
         elif key == "privacy_rules":
             # Settings > Privacy: the folder of your own privacy rules (privacy.py reads it; every file must read)
             if "privacy_rules" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default privacy_rules yet; update it")
+                raise ValueError(local_too_old("default privacy_rules"))
             if value is not None:
                 if not isinstance(value, str) or not os.path.isabs(os.path.expanduser(value)):
                     raise ValueError("privacy_rules is the absolute path of a folder")
@@ -2506,7 +2760,7 @@ class SandboxAIProjects:
         elif key == "ask_timeout":
             # How long a request waits for its answer (agent_sandbox.ASK_TIMEOUT_RANGE): only with this sandbox-ai.
             if "ask_timeout" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
-                raise ValueError("this sandbox-ai has no default ask_timeout yet; update it")
+                raise ValueError(local_too_old("default ask_timeout"))
             low, high = getattr(self.launcher, "ASK_TIMEOUT_RANGE", (5, 3600))
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high):
                 raise ValueError(f"ask_timeout is a number of seconds from {low} to {high}")
@@ -2514,7 +2768,7 @@ class SandboxAIProjects:
             # The loop guard's layers for every LLM server (llm.check_loop: known layers, their types and ranges).
             module = self.module("llm")
             if not hasattr(module, "check_loop"):
-                raise ValueError("this sandbox-ai has no loop guard layers yet; update it")
+                raise ValueError(local_too_old("loop guard layers"))
             if value is not None:
                 value = dict(module.check_loop(value, "loop_guard"))
         elif key != "telemetry" or value is not None and (value not in self.telemetry_levels()
@@ -2650,7 +2904,7 @@ class SandboxAIProjects:
         try:
             launcher.trust_config(path, digest=hashlib.sha256(data).hexdigest())
         except (OSError, ValueError) as exc:  # (the file is there by now: "not written" would be wrong)
-            raise WrittenNotTrusted(f"{path}: {exc}") from exc
+            raise WrittenNotTrusted(f"{path}: {error_words(exc, named=False)}") from exc
         keep_trusted_copy(data)  # what the next change is shown against
         return path
 

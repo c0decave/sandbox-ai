@@ -18,7 +18,7 @@ import time
 
 import pytest
 
-from live_fakes import OLD_TOR_FRAGMENT, Host, ROOT, old_tor_variant
+from live_fakes import OLD_TOR_FRAGMENT, Host, ROOT, old_tor_variant, outliving
 
 # A private preset folder with the Tor presets the user ran (tor-researcher, tor-research-v2): only where it is given.
 PRIVATE_PRESETS = Path(os.environ.get("SANDBOX_AI_PRIVATE_PRESETS") or "/nonexistent")
@@ -357,6 +357,10 @@ def starting(host):
     except subprocess.TimeoutExpired:
         first.kill()
         first.communicate()
+    # The session's own launcher (in its terminal, not FIRST's child) ends only once its pod create has seen the
+    # file: waited for here, while the test's folder is still there - a run that removes a passed test's tmp_path
+    # (tmp_path_retention_policy=failed) took the file away first, and the start waited its whole minute.
+    outliving(host.directory, wait=30)
 
 
 def test_attach_while_starting(starting):
@@ -1119,20 +1123,20 @@ def test_a_large_workspace_is_looked_through_for_sockets_in_full(host):
     result = host.run("claude", "--dry-run")
     assert result.returncode == 0, result.stderr
     assert "too large to look through for sockets" not in result.stderr, result.stderr
-    # (a short folder of its own for the socket: a Unix socket's path has at most 107 bytes)
-    listening = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
-    try:
-        target = deep / "agent.sock"
-        with socket.socket(socket.AF_UNIX) as listener:
-            listener.bind(str(listening / "s"))
-            listener.listen(1)
-            os.symlink(listening / "s", listening / "link")  # (never followed: the socket itself is moved in)
-            os.rename(listening / "s", target)
-            result = host.run("claude", "--dry-run")
-        assert result.returncode == 0, result.stderr
-        assert f"holds the socket {target}" in result.stderr, result.stderr
-    finally:
-        shutil.rmtree(listening, ignore_errors=True)
+    # (bound by its name in its own folder: a Unix socket's path has at most 107 bytes, the deep one has more - and a
+    # socket made elsewhere and renamed in fails where the temporary folder is another file system, a tmpfs /tmp)
+    target = deep / "agent.sock"
+    here = os.getcwd()
+    with socket.socket(socket.AF_UNIX) as listener:
+        os.chdir(deep)
+        try:
+            listener.bind(target.name)
+        finally:
+            os.chdir(here)
+        listener.listen(1)
+        result = host.run("claude", "--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert f"holds the socket {target}" in result.stderr, result.stderr
 
 
 # --- "--browser-control agent needs Chromium: the agent drives the browser through the Chrome DevTools Protocol, which

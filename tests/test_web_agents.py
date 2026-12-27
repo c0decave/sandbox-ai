@@ -78,7 +78,7 @@ def test_a_host_without_these_commands_is_said_to_need_an_update(logged_in):
     logged_in.runner.answers[("agents", "list")] = (2, "", "sandbox-ai: error: argument command: invalid choice: "
                                                            "'agents'")
     status, out = logged_in("GET", "/api/hosts/ct1/starts/web/agents")
-    assert status in (409, 502) and ("update" in json.dumps(out).lower()), out
+    assert status in (409, 502) and out.get("code") == "host-too-old", out  # (the page offers its update)
 
 
 def test_a_helper_on_the_runs_llm_server_another_model_or_its_own_provider(logged_in):

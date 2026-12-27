@@ -1,0 +1,6 @@
+{
+  "spec": "port=2222,keep=yes,read-only=no,memory=2g,cpus=2,pids=1024,cap=CHOWN+DAC_OVERRIDE+FOWNER+FSETID,data=/var,data=/opt,data=/root,data=/home,data=/srv",
+  "build_network": true,
+  "about": "a workbench beside the agent: Debian with root where it installs anything (apt, pip, npm, cargo), reached with ssh bench; /work is the same folder, what it installs is kept with the start",
+  "root": "apt and dpkg install as root: the container's root is your own user outside (rootless Podman), with CHOWN, DAC_OVERRIDE, FOWNER and FSETID for its own files alone - never SETUID or SETGID, so it cannot become the connection proxy's user or take Tor Browser's group"
+}

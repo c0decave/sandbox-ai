@@ -204,3 +204,38 @@ leaf: `managed_scope.apply_managed_overlay`).
 - Against: the code base is large and moves fast (231 commits between v0.22.4 and v0.22.5), the gateway, Kanban
   workers and curator run processes in the background, and Hermes is not live-tested in a sandbox when reviewed (its tool
   rules neither); it has been since (see above). The review is to be repeated for every new release taken in.
+
+## Update to v0.23.6 (2026-12-21)
+
+| | |
+|---|---|
+| Tag | `v0.23.6`, published 2026-12-02 05:35 UTC, the newest release at least 14 days old (v1.0.0 of 2026-12-08 and later are younger) |
+| Commit | `a6d60eda2aa6d0bf59189a79647ca8e35600a141` (`git ls-remote`: `refs/tags/v0.23.6^{}`; tag object `da946250c0b2007b2a0b04efe51815849fa63ed3`) |
+| Dependencies | `scripts/hermes_lock.py` from upstream's `uv.lock` at the tag: new `qrcode`, `pypng`; gone `pytz`, `tenacity`; `anthropic` 0.125.0, `openai` 2.54.0, `starlette` 1.9.0, `uvicorn` 0.54.0 and 34 more moved |
+
+What changed for sandbox-ai (the source of v0.22.5 and v0.23.6 compared):
+- Every function the guard patches is still there (`hermes_cli.config` `_read_raw_config_impl` and `_load_config_impl`,
+  `managed_scope.get_managed_dir`, `setup.setup_telemetry` and `SETUP_SECTIONS`, the shared-metrics consent,
+  relay and send-config modules, `plugins._dispatch_pre_tool_call_hooks`); the consent's `OFFER_VERSION` is still 2;
+  `shared_metrics_consent.py` and `shared_metrics_send_config.py` are unchanged.
+- Telemetry: no new telemetry host or variable; the switches `telemetry.shared_metrics`, `monitoring.*` and
+  `computer_use.cua_telemetry` are the same. New shared-metrics modules (busy, desktop frames, group chats, prepared
+  compaction) feed the same relay, behind the same gate.
+- Every key of the managed configuration is still read.
+- Shell hooks: four new events (`on_session_open`, `on_session_prompt`, `on_session_prompt_settled`,
+  `post_curator_run`), added to hermes.SHELL_HOOK_EVENTS so the user's own hooks for them do not run while
+  sandbox-ai's hold.
+- New and left alone: `HERMES_CONFIG_BACKEND=remote` (a profile's config from `config-config.nousresearch.com` in place
+  of `config.yaml`; the managed overlay and the guard's scrub still apply after it, and the host is not open),
+  gateway status reports (only with `GATEWAY_STATUS_REPORT_URL`), plugin auto-updates (opt-in, `plugins.auto_apply`
+  pinned off).
+- Adapted: v0.23.6 takes its version from an install stamp or from git (`hermes_cli/version_info.py`); the image
+  removes `.git`, so `hermes --version` said `vunknown` (and the user agent `hermes-cli/unknown`). The image now
+  writes the stamp with upstream's own `scripts/write_install_stamp.py` (Debian's python3, the pinned commit and
+  version, `--update-mechanism external`: no self-update; no `--distribution`, which for `docker` would ask for
+  upstream's packaged PM runtime) and checks `hermes --version` against the pinned version.
+- Verified here: the lock installed with `--require-hashes` into a CPython 3.14 venv, the tag's source on its path
+  with the stamp, and the two tests that run the real Hermes (`SANDBOX_AI_TEST_HERMES_PYTHON`:
+  tests/test_hermes.py, tests/test_hermes_telemetry_guard.py; all functions the guard patches, `hermes setup
+  telemetry` refused, every gate off, the version). Not verified here: the image build and a start (no Podman in this
+  sandbox): CI's `agents-live (hermes)` runs it.

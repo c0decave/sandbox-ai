@@ -47,7 +47,9 @@ def answered(qapp, label, untick=()):
 def test_the_question_and_the_words_each_answer_gives(qapp):
     key = ("local", "web")
     every = answered(qapp, "Resume and release the ticked again")
-    assert stop_keep.again_words(every, key) == ["--again"]
+    # (all ticked: still exactly the ids shown, never a bare --again - r5 M1)
+    assert stop_keep.again_words(every, key) == ["--again-only=host:cdn.example.net",
+                                                 "--again-only=address:93.184.216.99:8443"]
     some = answered(qapp, "Resume and release the ticked again", untick=("cdn.example.net",))
     assert stop_keep.again_words(some, key) == ["--again-only=address:93.184.216.99:8443"]
     none = answered(qapp, "Resume without them")

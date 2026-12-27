@@ -70,7 +70,7 @@ def test_a_locked_store_asks_for_the_password_then_keeps_the_token_encrypted(qap
     assert "sandbox-ai secrets unlock" in page.note.text()
     monkeypatch.setattr(widgets, "AUTO_SECRET", PASSWORD)
     assert keep(qapp, page), page.note.text()
-    assert any(shown[0] == "Primary password" for shown in widgets.SHOWN)
+    assert any(shown[0] == "Unlock secrets - this computer" for shown in widgets.SHOWN)
     assert page.node("git").props["--git-token-secret"] == ["https://github.com=GIT_TOKEN_GITHUB_COM"]
     assert TOKEN.encode() not in tree_bytes(tmp_path), "kept encrypted, in no file"
     assert page.token_edit(0).text() == "GIT_TOKEN_GITHUB_COM"

@@ -179,7 +179,7 @@ def test_the_label_the_note_and_the_message_say_where_it_goes_now(monkeypatch):
     assert m.egress_goes_to_internet(plain) and not m.egress_goes_to_internet(kept)
     assert m.tls_check_on(kept) and not m.tls_check_on({**kept, "tls_check": False}) and not m.tls_check_on(plain)
     assert m.tls_check_on({**kept, "tls_check": True}) and not m.tls_check_on({"image": IMAGE, "network": "lan"})
-    # behind a VPN no relay runs (no stub there: only what you release): never shown as checked (review 0.2.81 a)
+    # behind a VPN no relay runs: never shown as checked (review 0.2.81 a)
     assert not m.tls_check_on({**kept, "tls_check": True, "vpn": "home"})
     assert "TLS name check" not in m.network_label({**kept, "vpn": "home"})
 

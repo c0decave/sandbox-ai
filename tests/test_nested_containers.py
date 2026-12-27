@@ -805,7 +805,7 @@ def test_a_host_without_a_tun_device_is_a_fix_of_the_plan_with_root_s_command(de
         s.check_nested(parsed("--nested-containers"))
     [item] = caught.value.fixes
     assert item["id"] == "host:net-tun" and item["verdict"] == "manual" and item["needed"], item
-    assert item["commands"][0] == ["sudo", "modprobe", "tun"] and "never runs sudo" in item["why"], item
+    assert item["commands"][0] == ["sudo", "modprobe", "tun"] and "it needs root" in item["why"], item
     assert "modules-load.d" in item["why"] and "/dev/net/tun" in item["missing"], item
     with pytest.raises(ValueError, match="sudo modprobe tun"):  # (said as before where nothing offers fixes)
         s.check_nested(parsed("--nested-containers"))  # (a Missing is a ValueError with the same words)

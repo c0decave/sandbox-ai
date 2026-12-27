@@ -508,7 +508,9 @@ class Toast(QFrame):
 
     def copy_all(self):
         """The whole message to the clipboard; the copy button says so for a moment (a tick, "Copied")."""
-        QGuiApplication.clipboard().setText(self.message_text())
+        from .widgets import copy_to_clipboard
+        if not copy_to_clipboard(self.message_text()):  # (no tick for a copy the clipboard did not take)
+            return
         self.copied_timer.start(self.COPIED_MS)
         self.show_copy_glyph(True)
 

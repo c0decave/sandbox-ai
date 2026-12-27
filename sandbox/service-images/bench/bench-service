@@ -1,0 +1,41 @@
+#!/bin/sh
+# bench-service - what sandbox-ai's service bench runs: dropbear in the foreground on 127.0.0.1:BENCH_PORT of the
+# sandbox (the loopback it shares with the agent), root logged in by the key sandbox-ai made for this start alone
+# (BENCH_AUTHORIZED_KEY; no password: -s), with the host key it made for it (BENCH_HOST_KEY, OpenSSH's format; the
+# agent's known_hosts pins it). No forwarding (-j -k): the agent reaches what runs here at localhost:PORT anyway. The
+# run's CA (the connection proxy's, mounted at BENCH_CA when the run has one) is put into the system's certificates.
+set -eu
+say() { printf 'bench: %s\n' "$*"; }
+fail() { printf 'bench: ERROR: %s\n' "$*" >&2; exit 1; }
+port=${BENCH_PORT:-2222}
+case "$port" in ''|*[!0-9]*) fail "BENCH_PORT is a TCP port: $port" ;; esac
+[ -n "${BENCH_AUTHORIZED_KEY:-}" ] || fail "no key to let in (BENCH_AUTHORIZED_KEY): sandbox-ai gives one at every start"
+[ -n "${BENCH_HOST_KEY:-}" ] || fail "no host key (BENCH_HOST_KEY): sandbox-ai gives one at every start"
+case "$BENCH_AUTHORIZED_KEY" in ssh-ed25519\ *) ;; *) fail "BENCH_AUTHORIZED_KEY is no ssh-ed25519 key" ;; esac
+umask 077
+keys=/run/sandbox-ai-bench
+mkdir -p "$keys" /root/.ssh
+chmod 700 "$keys" /root /root/.ssh
+# The start's key alone (a kept /root keeps the file: written anew every start, an earlier start's key is gone).
+printf 'no-port-forwarding,no-agent-forwarding,no-X11-forwarding %s sandbox-ai-bench\n' "$BENCH_AUTHORIZED_KEY" \
+    > /root/.ssh/authorized_keys
+printf '%s\n' "$BENCH_HOST_KEY" > "$keys/host_key.openssh"
+dropbearconvert openssh dropbear "$keys/host_key.openssh" "$keys/host_key" >/dev/null 2>&1 \
+    || fail "the host key could not be read (dropbearconvert)"
+rm -f "$keys/host_key.openssh"
+unset BENCH_HOST_KEY BENCH_AUTHORIZED_KEY
+umask 022
+ca=${BENCH_CA:-/run/sandbox-ai-bench-ca/ca.pem}
+own=/usr/local/share/ca-certificates/sandbox-ai-run.crt
+if [ -s "$ca" ]; then
+    mkdir -p "${own%/*}"
+    cp "$ca" "$own" && chmod 644 "$own"
+    update-ca-certificates >/dev/null 2>&1 || say "warning: update-ca-certificates failed: HTTPS through the proxy may not be trusted"
+elif [ -e "$own" ]; then
+    rm -f "$own"
+    update-ca-certificates --fresh >/dev/null 2>&1 || true
+fi
+say "ready: ssh bench (127.0.0.1:$port, root, key only); /work is the agent's workspace; apt-get update first"
+# (dropbear alone: initgroups and setgroups answered as done - no CAP_SETGID here; bench-groups.c)
+export LD_PRELOAD=/usr/local/lib/sandbox-ai-bench-groups.so
+exec dropbear -F -E -s -g -j -k -p "127.0.0.1:$port" -r "$keys/host_key"

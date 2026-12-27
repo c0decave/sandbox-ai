@@ -50,6 +50,31 @@ def as_given_on(host, runner=None):
     return module("hosts").knows_workspaces_as_given(host, ask=ask)
 
 
+def launcher_own_options():
+    """{option: takes a value} of the launcher's own options (hidden_options.INTERNAL_OPTIONS, the one list): each start
+    sets its own (a session's sockets, pod, start id, a resume's --last-config ...), never a page."""
+    return module("hidden_options").INTERNAL_OPTIONS
+
+
+def without_launcher_own(options):
+    """OPTIONS (a page's: launcher options, then "--" and the agent's own) without the launcher's own options and
+    their values (the app's backend.without_internal): a recorded start's pasted into a form are never sent - an
+    older host refused the whole start for one it does not know. The agent's arguments after "--" stay."""
+    own, kept, index = launcher_own_options(), [], 0
+    while index < len(options):
+        word = options[index]
+        if word == "--":
+            return kept + options[index:]
+        name, equals, _ = word.partition("=")
+        index += 1
+        if name in own:
+            if own[name] and not equals and index < len(options) and options[index] != "--":
+                index += 1  # (its value)
+            continue
+        kept.append(word)
+    return kept
+
+
 FIX_ID = re.compile(r"[a-z]{2,12}:[A-Za-z0-9@._:/+=-]{1,200}")  # a fix's id as --fix-plan names it (fixes.py)
 
 
@@ -62,7 +87,7 @@ def start_args(host, query, runner=None):
     args = [agent]
     if query.get("name"):
         args += ["--name", new_start_name(query["name"])]
-    options = strings(json.loads(query.get("options") or "[]"), "options")
+    options = without_launcher_own(strings(json.loads(query.get("options") or "[]"), "options"))
     if query.get("workspace"):
         workspace = query["workspace"]
         # (a folder of another machine, sshfs://...: that host mounts it with sshfs for the start)
@@ -120,12 +145,12 @@ def terminal_command(query, runner=None):
         # The host's update where sudo may ask for its password (hosts update said it wants one).
         version = query.get("version") or None
         if version is not None and not hosts.VERSION.fullmatch(version):
-            raise Refused(400, "version is X.Y.Z")
-        if host == hosts.LOCAL:
-            raise Refused(400, "this machine updates with: sandbox-ai update (in a terminal of its own)")
+            raise Refused(400, "version is X.Y.Z", code="bad-version")
         which = query.get("installation") or None
         if which not in (None, "user", "system"):
             raise Refused(400, "installation is user or system")
+        if host == hosts.LOCAL and which:  # (this machine: the installation this service runs from)
+            raise Refused(400, "this machine updates the installation this service runs from")
         try:
             return host, hosts.update_terminal(host, version, **({"installation_": which} if which else {}))
         except ValueError as exc:
@@ -146,6 +171,15 @@ def terminal_command(query, runner=None):
             return host, hosts.uninstall_terminal(host, which, flags["purge"], flags["secrets"], flags["mcp_data"])
         except ValueError as exc:
             raise Refused(400, printable(exc)) from None
+    if kind == "doctor-fix":  # a doctor check's fix that needs root: sudo asks for its password in this terminal
+        return host, doctor_fix_argv(host, query.get("check"), query)
+    if kind == "fix-root":  # a start's fix that needs root (a host package, the user's ID ranges): the same, from its plan
+        return host, fix_root_argv(host, query.get("id"))
+    if kind == "fix":  # what a resume lacks, chosen in the page (its plan's own sandbox-ai commands, one after the other)
+        named = query.get("name")  # (the start whose resume's plan it is: its own fixes, B9)
+        return host, fix_argv(host, query.get("ids"), start_name(named) if named not in (None, "") else None)
+    if kind == "plan-fix":  # a fix of the plan that is sandbox-ai's own command, before a start that takes no --fix-only
+        return host, plan_fix_argv(host, query.get("id"), query.get("step"))
     if kind == "install":
         # The host's install where sudo may ask for its password (hosts install said it wants one): the local
         # sandbox-ai's hosts install in this terminal, which asks there (ssh -tt ... sudo).
@@ -164,7 +198,10 @@ def terminal_command(query, runner=None):
     args = tool_command(kind, query, runner)
     if args is None:
         raise Refused(400, "kind is attach, start, update, install, uninstall, login, plugins, build, trust-hooks, "
-                           "team-start, demo-device or install-items")
+                           "team-start, demo-device, install-items, toolchain-update, outdated-update, burp-extension, ssh-watch, "
+                           "doctor-fix, "
+                           "fix-root, "
+                           "fix or plan-fix")
     older = newer_needed(host, args)  # an option that host's sandbox-ai does not know: said, not run
     if older:
         raise older
@@ -194,7 +231,8 @@ def team_vpn_profiles(host, runner=None):
         data = None
     if not isinstance(data, list):
         said = printable((err or out or "").strip())[-300:] or f"exit status {status}"
-        raise Refused(502, f"the VPN profiles of {host} could not be listed: {said}")
+        raise Refused(502, f"the VPN profiles of {host} could not be listed: {said}", code="answer-unreadable",
+                      params={"command": "sandbox-ai vpn list", "host": host})
     pattern, found = module("agent_sandbox").VPN_PROFILE_NAME, {}
     for entry in data:
         if not (isinstance(entry, dict) and isinstance(entry.get("profile"), str)
@@ -237,7 +275,8 @@ def team_vpn_args(host, agents, query, runner=None):
         known = team_vpn_profiles(host, runner)
         missing = next((profile for profile in named if profile not in known), None)
         if missing:
-            raise Refused(400, f"no VPN profile {missing} on {host}; see: sandbox-ai vpn list")
+            raise Refused(400, f"no VPN profile {missing} on {host}", code="no-vpn-profile",
+                          params={"host": host, "profile": missing})
     return [*([f"--vpn={vpn}"] if vpn else []), *[f"--member-vpn={agent}={profile}" for agent, profile in own.items()],
             *(["--allow-shared-openvpn"] if shared else [])]
 
@@ -275,6 +314,162 @@ def team_member_args(agents, query):
         args += [f"{TEAM_MEMBER_KEYS[key]}={agent}={line(value, key)}" for key, value in own.items()
                  if line(value, key)]
     return args
+
+
+def doctor_fix_argv(host, check, query=None):
+    """The terminal of the fix of the doctor's check CHECK on HOST: the commands that host's own doctor gave for it in
+    its last list this service got (DOCTOR_SEEN) - never what the browser sends. What needs root (a host package, the
+    user's ID ranges, its systemd session), Podman or Homebrew: one after the other, where sudo asks; commands of
+    sandbox-ai's own (a hint's `sandbox-ai packages update`): as that host's sandbox-ai (own_argv); the Git identity:
+    its two `git config --global` commands with the name and address typed in the page (QUERY's name, email); a
+    checkout: its own install.sh (audit r3, W6)."""
+    seen = DOCTOR_SEEN.get(host)
+    if not isinstance(check, str) or seen is None or time.monotonic() - seen[0] > DOCTOR_SEEN_FOR:
+        raise Refused(409, "check the doctor of this host again first", code="doctor-again")
+    fix = next((r["fix"] for r in seen[1] if isinstance(r, dict) and r.get("check") == check
+                and isinstance(r.get("fix"), dict)), {})
+    commands = fix.get("commands")
+    if fix.get("kind") == "git-identity":
+        return shell_argv(host, identity_commands(commands, query or {}))
+    if fix.get("kind") == "install":
+        return shell_argv(host, checkout_commands(commands))
+    if plan_fix_steps({"commands": commands}):
+        return own_argv(host, commands)
+    return root_argv(host, commands)
+
+
+GIT_IDENTITY_COMMANDS = [["git", "config", "--global", "user.name"], ["git", "config", "--global", "user.email"]]
+IDENTITY_VALUE = re.compile(r"[^\x00-\x1f\x7f-]\S*(?: \S+)*")  # (one line, no option's first character)
+
+
+def identity_commands(commands, query):
+    """The doctor's two Git identity commands (exactly doctor.py's: never another program's) with QUERY's name and
+    email as their one value each; Refused for another fix or a value that is not one printable line."""
+    if commands != GIT_IDENTITY_COMMANDS:
+        raise Refused(400, "this check has no fix to run here", code="doctor-no-fix")
+    values = [query.get("name"), query.get("email")]
+    if not all(isinstance(value, str) and 0 < len(value) <= 200 and value.isprintable()
+               and IDENTITY_VALUE.fullmatch(value) for value in values):
+        raise Refused(400, "name and email: one line each, up to 200 characters")
+    return [[*command, value] for command, value in zip(commands, values)]
+
+
+def checkout_commands(commands):
+    """The doctor's fix of a checkout - `sh ROOT/install.sh --from ROOT`, ROOT an absolute path - and nothing else."""
+    ok = isinstance(commands, list) and len(commands) == 1 and isinstance(commands[0], list) and len(commands[0]) == 4 \
+        and all(isinstance(word, str) and word.isprintable() for word in commands[0])
+    if ok:
+        shell, script, option, root = commands[0]
+        ok = shell == "sh" and option == "--from" and root.startswith("/") and "/../" not in root + "/" \
+            and script == root.rstrip("/") + "/install.sh"
+    if not ok:
+        raise Refused(400, "this check has no fix to run here", code="doctor-no-fix")
+    return commands
+
+
+def shell_argv(host, commands):
+    """COMMANDS (word lists this service checked itself), one after the other, as a terminal's argv on HOST: sh -c
+    here, its ssh there (in sh whatever the login shell is)."""
+    line = " && ".join(shlex.join(c) for c in commands)
+    hosts = module("hosts")
+    if host == hosts.LOCAL:
+        return ["sh", "-c", line]
+    entry = hosts.load().get(host)
+    if entry is None:
+        raise Refused(404, f"no host {printable(host)}", code="no-host", params={"host": host})
+    return [*hosts.ssh_base(entry, tty=True), hosts.neutral_command(line)]
+
+
+def own_argv(host, commands):
+    """COMMANDS (each `sandbox-ai ...`) run as HOST's sandbox-ai in one terminal, one after the other; the first that
+    fails ends it."""
+    hosts = module("hosts")
+    if host == hosts.LOCAL:
+        return ["sh", "-c", " && ".join(shlex.join(hosts.argv(host, c[1:])) for c in commands)]
+    entry = hosts.load().get(host)
+    if entry is None:
+        raise Refused(404, f"no host {printable(host)}", code="no-host", params={"host": host})
+    # (each is that host's own sandbox-ai, found as every command of the page's is; several: one after the other in a
+    # POSIX sh, whatever the login shell there is)
+    lines = [hosts.remote_command(entry, c[1:]) for c in commands]
+    return [*hosts.ssh_base(entry, tty=True), lines[0] if len(lines) == 1 else hosts.neutral_command(" && ".join(lines))]
+
+
+def fix_root_argv(host, ident):
+    """The terminal of a start's fix IDENT on HOST that needs root: the commands of that fix in the last fix plan this
+    service got of that host (FIXES_SEEN) or in what a refused command of that host named as its fix (SAID_FIXES:
+    seen_fix), never what the browser sends."""
+    return root_argv(host, seen_fix(host, ident))
+
+
+def fix_argv(host, ids, start=None):
+    """The terminal that does the fixes IDS (ids, comma-separated) of the last fix plan this service got of HOST
+    (FIXES_SEEN - never what the browser sends): each fix's own `sandbox-ai COMMAND ...` (own_fix_commands), run as
+    that host's sandbox-ai, one after the other; the first that fails ends it. What asks (a license, a login) asks
+    in this terminal. START: the start whose resume's plan it was (that plan's, kept for it), else the host's last."""
+    seen = FIXES_SEEN.get((host, start)) if start is not None else FIXES_SEEN.get(host)
+    wanted = [ident for ident in ids.split(",") if ident] if isinstance(ids, str) else []
+    if not wanted or len(wanted) > 32 or not all(FIX_ID.fullmatch(ident) for ident in wanted):
+        raise Refused(400, "ids: fix ids of the plan (KIND:NAME), comma-separated")
+    if seen is None or time.monotonic() - seen[0] > DOCTOR_SEEN_FOR:
+        raise Refused(409, "check what the start lacks again first", code="doctor-again")
+    commands = []
+    for ident in dict.fromkeys(wanted):
+        if not own_fix_commands(seen[1].get(ident)):
+            raise Refused(400, "this fix is not one to run here", code="doctor-no-fix")
+        commands += seen[1][ident]
+    return own_argv(host, commands)
+
+
+def plan_fix_steps(item):
+    """How many commands of sandbox-ai's own the fix ITEM of a plan has that a terminal of the page can run on that
+    host (plan_fix_argv): 0 when it has none, another kind of command, or is this machine's to do ("here")."""
+    commands = item.get("commands") if isinstance(item, dict) else None
+    if not isinstance(commands, list) or not commands or item.get("here") or len(commands) > 8:
+        return 0
+    own = all(isinstance(c, list) and len(c) > 1 and c[0] == "sandbox-ai"
+              and all(isinstance(w, str) and w and w.isprintable() for w in c) for c in commands)
+    return len(commands) if own else 0
+
+
+def plan_fix_argv(host, ident, step):
+    """The terminal of step STEP of the fix IDENT of HOST's last fix plan (FIXES_SEEN, never what the browser sends):
+    one command of sandbox-ai's own (sandbox-ai build codex, sandbox-ai mcp add ...), run on that host as its tools
+    are - what a start with --fix-only would do itself, for a start that takes none (a team's)."""
+    commands = seen_fix(host, ident)
+    seen = FIXES_SEEN.get(host) or ()
+    here = seen[2] if len(seen) > 2 else ()
+    try:
+        number = int(step or 0)
+    except ValueError:
+        number = -1
+    if ident in here or not plan_fix_steps({"commands": commands}) or not 0 <= number < len(commands):
+        raise Refused(400, "this fix has no command to run here", code="doctor-no-fix")
+    hosts = module("hosts")
+    try:
+        return hosts.argv(host, commands[number][1:], tty=True)
+    except ValueError as exc:
+        raise Refused(400, printable(exc)) from None
+
+
+def root_argv(host, commands):
+    """COMMANDS (root, Podman or Homebrew commands, one after the other) as a terminal's argv on HOST: sh -c here, its
+    ssh there; Refused (doctor-no-fix) for anything else."""
+    if not commands or not isinstance(commands, list) or not all(
+            isinstance(c, list) and c and c[0] in DOCTOR_FIX_WORDS
+            and all(isinstance(w, str) and w and w.isprintable() for w in c) for c in commands):
+        raise Refused(400, "this check has no fix to run here", code="doctor-no-fix")
+    line = " && ".join(shlex.join(c) for c in commands)
+    hosts = module("hosts")
+    if host == hosts.LOCAL:
+        return ["sh", "-c", line]
+    entry = hosts.load().get(host)
+    if entry is None:
+        raise Refused(404, f"no host {printable(host)}", code="no-host", params={"host": host})
+    # (there in sh whatever the login shell is, the usual tool folders after the host's own - hosts.PATH_HEAD, the
+    # one place for the CLI, the app and this: ssh's PATH on a Mac has no /opt/homebrew/bin, "podman: command not
+    # found")
+    return [*hosts.ssh_base(entry, tty=True), hosts.neutral_command(line)]
 
 
 def tool_command(kind, query, runner=None):
@@ -359,7 +554,7 @@ def tool_command(kind, query, runner=None):
         if not workspace.startswith(("/", "~")) or "\0" in workspace:  # never the service's own directory (team's ".")
             raise Refused(400, "the shared workspace is an absolute path (or ~/...)")
         try:
-            options = strings(json.loads(query.get("options") or "[]"), "options")
+            options = without_launcher_own(strings(json.loads(query.get("options") or "[]"), "options"))
         except (ValueError, RecursionError):
             raise Refused(400, "options is a JSON list of strings") from None
         hosts = module("hosts")
@@ -368,8 +563,7 @@ def tool_command(kind, query, runner=None):
         vpns += team_member_args(agents, query)
         # Every member's /work is the team's workspace (team.py passes --workspaces-as-given itself from 0.1.78 on;
         # a remote host of that version whose team.py is older gets it here).
-        given = ["--workspaces-as-given"] if host != hosts.LOCAL and as_given_on(host, runner) \
-            and "--workspaces-as-given" not in options else []
+        given = ["--workspaces-as-given"] if host != hosts.LOCAL and as_given_on(host, runner) else []
         # NAME after the options: 0.1.76 and 0.1.77 took everything after NAME as NAME's own (their team start
         # refused "--agents" then); this order works on every version, as the app's does.
         return ["team", "start", f"--agents={','.join(agents)}", f"--workspace={workspace}", *vpns, name,
@@ -379,6 +573,44 @@ def tool_command(kind, query, runner=None):
         if port not in (None, ""):
             port = whole(port, "port", 1024, 65535)
         return ["demo-device", "start", *([f"--port={port}"] if port not in (None, "") else [])]
+    if kind == "toolchain-update":
+        # sandbox-ai toolchain update NAME[@LINE]: the newest version of that line (its catalog's signature checked
+        # there), asked in this terminal (a licence too)
+        line = query.get("line")
+        if not (isinstance(line, str) and TOOLCHAIN_LINE.fullmatch(line)):
+            raise Refused(400, "line is NAME or NAME@LINE (jdk@17, python@3.12)")
+        return ["toolchain", "update", line, *(["--unsigned"] if query.get("unsigned") == "1" else [])]
+    if kind == "outdated-update":
+        # sandbox-ai outdated --update --yes: everything the Outdated list names taken in this terminal - MCP servers,
+        # toolchains, and each image built again, where the builds' progress is seen (the page asked first)
+        # only=KINDS (mcp, toolchain, image): those kinds alone - the Images page's Rebuild outdated (only=image)
+        only = query.get("only") or ""
+        if only and not set(only.split(",")) <= {"mcp", "toolchain", "image"}:
+            raise Refused(400, "only is a comma-separated list of mcp, toolchain, image")
+        return ["outdated", "--update", "--yes", *([f"--only={only}"] if only else [])]
+    if kind == "update-rollback":
+        # sandbox-ai update --rollback: that host's version before, in this terminal (sudo asks there for a system
+        # installation); running=1: also while sandboxes, sessions or MCP servers run (the page asked) - R11
+        if query.get("running") not in (None, "", "1"):
+            raise Refused(400, "running is 1 or absent")
+        return ["update", "--rollback", *(["--while-running"] if query.get("running") == "1" else [])]
+    if kind == "burp-extension":
+        # sandbox-ai mcp burp extension --as NAME: the jar for your Burp written again from the server's image now (the
+        # Outdated list's Burp row: it was a command to copy - dead-end round 2, W16)
+        name = query.get("name")
+        if not (isinstance(name, str) and MCP_NAME.fullmatch(name)):
+            raise Refused(400, "name is an MCP server's name")
+        return ["mcp", "burp", "extension", "--as", name]
+    if kind == "ssh-watch":
+        # sandbox-ai ssh-keys watch [--type] RUN SESSION: an SSH session of a running sandbox live in this terminal,
+        # from its start; with type=1 what is typed goes into it (recorded as yours; Ctrl-] ends it) - the app's Watch
+        # and Watch and type (weekly review 2026-12-27 R3-A, B13: the page had only Type… and End…)
+        run, session = query.get("run"), query.get("session")
+        typing = {"1": True, "0": False, None: False, "": False}.get(query.get("type"), "bad")
+        if not (isinstance(run, str) and SSH_RUN.fullmatch(run)) or not (
+                isinstance(session, str) and SSH_SESSION.fullmatch(session)) or typing == "bad":
+            raise Refused(400, "run: a run's name; session: s0001 ...; type: 1 or 0")
+        return ["ssh-keys", "watch", *(["--type"] if typing else []), run, session]
     if kind == "install-items":
         # sandbox-ai install ITEM...: each item's own command (build, mcp add, toolchain add) in this terminal, its
         # questions asked there (a pending MCP server's build); signed entries only (install.py)
@@ -481,6 +713,21 @@ class WebSocket:
         the first one is sent."""
         text = reason.encode()[:123].decode(errors="ignore").encode()
         self.send(struct.pack(">H", code) + text, 8)
+
+
+# What a refused terminal says in its close frame (123 bytes): "refused:CODE:HOST:VALUE" for a refusal with a code -
+# the page says it in its own words and offers its fix, then opens the same terminal again (a host too old: its
+# version; too many terminals: how many; a VPN profile, an image: its name) - else "refused: TEXT".
+REFUSAL_VALUE = {"host-too-old": "version", "too-many-terminals": "count", "no-vpn-profile": "profile",
+                 "image-missing": "target", "secrets-missing": "names"}
+
+
+def refusal_reason(exc):
+    code = getattr(exc, "code", None)
+    if not code:
+        return f"refused: {exc}"
+    params = getattr(exc, "params", None) or {}
+    return f"refused:{code}:{params.get('host', '')}:{params.get(REFUSAL_VALUE.get(code, ''), '')}"
 
 
 def terminal_size(query):
@@ -625,6 +872,210 @@ def set_size(fd, cols, rows):
 
 # --- the HTTP service -------------------------------------------------------------------------------------
 
+# --- files through the service (audit r3 W4, R11): an upload is streamed into a private file here, a download ---------
+# straight from the command that writes it - neither is ever a request's JSON body (BODY_LIMIT, 1 MiB).
+UPLOAD_LIMIT = 16 << 30     # the largest file an upload takes (said up front: GET /api/uploads)
+BUNDLE_UPLOAD_LIMIT = 64 << 20  # the largest board bundle (JSON) taken from an upload: board-import's "upload"
+UPLOAD_RESERVE = 256 << 20  # what stays free on the service's disk beyond an upload
+UPLOAD_KEPT = 1800          # seconds an uploaded file waits for what it was sent for (its import, its place)
+UPLOAD_IDLE = 60            # seconds an upload or a download may stand still
+UPLOAD_CHUNK = 1 << 20
+DOWNLOAD_SECONDS = 4 * 3600  # the longest a download's command may run
+UPLOAD_ID = re.compile(r"[A-Za-z0-9_-]{20,64}")
+UPLOADS, UPLOADS_LOCK = {}, threading.Lock()  # {id: {"path", "when", "user", "bytes"}}
+STREAM_UPLOAD = re.compile(r"/api/uploads")
+STREAM_ARCHIVE = re.compile(r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/session-archive")
+STREAM_FILE = re.compile(r"/api/hosts/(?P<host>[^/]+)/folder-file")
+STREAM_SERVICE = re.compile(r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/service-file")  # (a capture)
+STREAM_TAKE = re.compile(r"/api/downloads/(?P<id>[^/]+)")
+DOWNLOADS, DOWNLOADS_LOCK = {}, threading.Lock()  # {id: a started download (start_download)}
+DOWNLOAD_WAIT = 60  # seconds a prepared download waits for the browser to fetch it
+
+
+def upload_dir():
+    """The service's folder for uploads on their way (0700, below its state folder)."""
+    path = state_dir() / "uploads"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+def upload_room():
+    """The bytes an upload may have now: UPLOAD_LIMIT, or what the service's disk has free beyond UPLOAD_RESERVE."""
+    info = os.statvfs(upload_dir())
+    return max(0, min(UPLOAD_LIMIT, info.f_bavail * info.f_frsize - UPLOAD_RESERVE))
+
+
+def sweep_uploads(everything=False, now=None):
+    """Remove the uploads nobody used within UPLOAD_KEPT seconds - EVERYTHING: all of them, and every file of the
+    folder (the service's start and end: nothing of an earlier run stays)."""
+    now = time.monotonic() if now is None else now
+    with UPLOADS_LOCK:
+        gone = [ident for ident, entry in UPLOADS.items() if everything or now - entry["when"] > UPLOAD_KEPT]
+        paths = [UPLOADS.pop(ident)["path"] for ident in gone]
+    if everything:
+        with contextlib.suppress(OSError):
+            paths += [entry.path for entry in os.scandir(upload_dir()) if entry.is_file(follow_symlinks=False)]
+    paths = sorted(set(paths))
+    for path in paths:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+    return len(paths)
+
+
+PARTIALS = {}  # {reading thread: the .part file it writes now} (receive_upload; drop_partial)
+
+
+def drop_partial(reader):
+    """The half file the thread READER is writing (receive_upload) is removed now: its read is being cut off (the
+    Reaper, before it shuts the connection down), or ended early. Nothing to do when it writes none."""
+    path = PARTIALS.pop(reader, None)
+    if path:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+def receive_upload(read, size, user):
+    """SIZE bytes from READ(n) into a new private file (0600) of the uploads folder: (its id, its size). Refused -
+    before a byte is read - when it is larger than an upload may be (upload-too-large) or than the disk has room for
+    (no-space); what arrived of one that ended early is removed."""
+    sweep_uploads()
+    if size > UPLOAD_LIMIT:
+        raise Refused(413, f"an upload is at most {UPLOAD_LIMIT} bytes", code="upload-too-large",
+                      params={"limit": UPLOAD_LIMIT, "size": size})
+    room = upload_room()
+    if size > room:
+        raise Refused(507, f"the service's disk has room for {room} bytes, the file has {size}", code="no-space",
+                      params={"free": room, "size": size})
+    ident = secrets.token_urlsafe(24)
+    path = upload_dir() / f"{ident}.part"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    got, reader = 0, threading.get_ident()
+    PARTIALS[reader] = str(path)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            while got < size:
+                chunk = read(min(UPLOAD_CHUNK, size - got))
+                if not chunk:
+                    raise Refused(400, "the upload ended before all of it arrived: nothing was kept")
+                stream.write(chunk)
+                got += len(chunk)
+    except BaseException:
+        PARTIALS.pop(reader, None)
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
+    if PARTIALS.pop(reader, None) is None:  # (cut off at its deadline as the last piece came: removed already)
+        raise Refused(400, "the upload ended before all of it arrived: nothing was kept")
+    with UPLOADS_LOCK:
+        UPLOADS[ident] = {"path": str(path), "when": time.monotonic(), "user": user, "bytes": got}
+    return ident, got
+
+
+def uploaded(ident, user=None):
+    """The file of the upload IDENT (its path), kept a while longer; Refused (upload-gone) when the service has none
+    of that id (used, dropped, older than UPLOAD_KEPT, another login's)."""
+    sweep_uploads()
+    with UPLOADS_LOCK:
+        entry = UPLOADS.get(ident) if isinstance(ident, str) and UPLOAD_ID.fullmatch(ident) else None
+        if entry is None or (user is not None and entry["user"] != user) or not os.path.isfile(entry["path"]):
+            raise Refused(404, "the uploaded file is not kept any more: choose the file again", code="upload-gone")
+        entry["when"] = time.monotonic()
+        return entry["path"]
+
+
+def drop_upload(ident):
+    with UPLOADS_LOCK:
+        entry = UPLOADS.pop(ident, None) if isinstance(ident, str) else None
+    if entry:
+        with contextlib.suppress(OSError):
+            os.unlink(entry["path"])
+    return entry is not None
+
+
+def start_download(api, host, args, filename, kind):
+    """The command of a download started (api.streamer) and read up to its first bytes: {"process", "first", "said",
+    "reader", "killer", "filename", "kind", "host"}. One that ends without a byte is the Refused of its failure
+    (Api.failed: its words, and the code of why)."""
+    process = api.streamer(host, args)
+    said = []  # (what the command says of itself, its first 64 KiB: never part of the file)
+
+    def listen():
+        for piece in iter(lambda: process.stderr.read(4096), b""):
+            if len(said) < 16:
+                said.append(piece)
+    reader = threading.Thread(target=listen, daemon=True)
+    reader.start()
+    killer = threading.Timer(DOWNLOAD_SECONDS, process.kill)
+    killer.daemon = True
+    killer.start()
+    ready = {"process": process, "first": b"", "said": said, "reader": reader, "killer": killer,
+             "filename": filename, "kind": kind, "host": host}
+    try:
+        ready["first"] = process.stdout.read1(UPLOAD_CHUNK)  # (what is there, not a whole piece: a slow start)
+        if not ready["first"]:
+            status = process.wait()
+            reader.join(5)
+            raise api.failed(host, args, status or 1, "", b"".join(said).decode("utf-8", "replace"))
+    except BaseException:
+        end_download(ready)
+        raise
+    return ready
+
+
+def end_download(ready):
+    """A download's command ended (its process group: an SSH relay with it) and its pipes closed."""
+    process = ready["process"]
+    for timer in (ready["killer"], ready.get("waiting")):
+        if timer is not None:
+            timer.cancel()
+    if process.poll() is None:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+    for stream in (process.stdout, process.stderr):
+        with contextlib.suppress(OSError):
+            stream.close()
+
+
+def keep_download(ready):
+    """A started download kept for the browser to fetch (GET /api/downloads/ID) within DOWNLOAD_WAIT seconds: its
+    id. One nobody fetches is ended."""
+    ident = secrets.token_urlsafe(24)
+
+    def forget():
+        with DOWNLOADS_LOCK:
+            kept = DOWNLOADS.pop(ident, None)
+        if kept:
+            end_download(kept)
+    ready["waiting"] = threading.Timer(DOWNLOAD_WAIT, forget)
+    ready["waiting"].daemon = True
+    with DOWNLOADS_LOCK:
+        DOWNLOADS[ident] = ready
+    ready["waiting"].start()
+    return ident
+
+
+def take_download(ident):
+    """The kept download IDENT, once; Refused (upload-gone) when there is none of that id (fetched, or ended)."""
+    with DOWNLOADS_LOCK:
+        ready = DOWNLOADS.pop(ident, None) if UPLOAD_ID.fullmatch(ident or "") else None
+    if ready is None:
+        raise Refused(404, "that download is not kept any more: ask for it again", code="upload-gone")
+    ready["waiting"].cancel()
+    return ready
+
+
+def download_name(name, default):
+    """NAME as a download's file name: its last part, letters, digits, '.', '_' and '-' (anything else '_')."""
+    kept = re.sub(r"[^A-Za-z0-9._-]", "_", str(name).rsplit("/", 1)[-1])[-120:].lstrip(".-")
+    return kept or default
+
+
 class Service:
     """Everything but the sockets: the HTTP handler hands each request to handle() (tests call it directly)."""
 
@@ -647,6 +1098,19 @@ class Service:
         host = (headers.get("Host") or "").strip().lower()
         return bool(host) and host in self.names
 
+    def console_allowed(self, headers):
+        """A request to a console proxy (artex_web_proxy, a port of its own beside this one): one of this service's
+        names (any port) and a live session of it."""
+        host = (headers.get("Host") or headers.get("host") or "").strip().lower()
+        bare = {name.rsplit(":", 1)[0] if not name.endswith("]") else name for name in self.names}
+        if not host or host.rsplit(":", 1)[0] not in bare:
+            return False
+        try:
+            return self.sessions.current(self.cookie({"Cookie": headers.get("Cookie") or headers.get("cookie")}),
+                                         load_users()) is not None
+        except ValueError:
+            return False
+
     def same_origin(self, headers):
         origin = headers.get("Origin")
         if origin is None:
@@ -654,6 +1118,83 @@ class Service:
             parsed = urllib.parse.urlsplit(referer)
             origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme else None
         return origin is not None and origin.lower() == "https://" + (headers.get("Host") or "").lower()
+
+    def stream_session(self, method, headers):
+        """The session of a streamed request (an upload, a download), checked as respond() checks a request: the
+        service's name, a live login, and for an upload this page's origin and its CSRF token. A download is a
+        navigation of the page (the cookie is SameSite=Strict: no other site's link carries it) - one a browser
+        says comes from elsewhere (Sec-Fetch-Site) is refused all the same."""
+        if not self.host_ok(headers):
+            raise Refused(421, "unknown host name; start the service with --hostname NAME for it")
+        try:
+            users = load_users()
+        except ValueError as exc:
+            raise users_unreadable(exc) from None
+        session = self.sessions.current(self.cookie(headers), users, touch=True)
+        if session is None:
+            raise Refused(401, "log in", code="login-needed")
+        if method != "GET":
+            if not self.same_origin(headers):
+                raise Refused(403, "a change must come from this page", code="not-this-page")
+            if not hmac.compare_digest(headers.get("X-CSRF-Token") or "", session["csrf"]):
+                raise Refused(403, "the page is out of date: reload it", code="page-outdated")
+        elif (headers.get("Sec-Fetch-Site") or "same-origin").lower() not in ("same-origin", "none"):
+            raise Refused(403, "a download must come from this page", code="not-this-page")
+        return session
+
+    def upload(self, headers, read, address):
+        """PUT /api/uploads: the request's body (READ(n), Content-Length bytes) kept as a private file here -
+        {"upload": its id, "bytes", "kept_seconds"}; the page then names the id where a route takes one (a session's
+        import, a file's place in a sandbox's folder), which removes it."""
+        session = self.stream_session("PUT", headers)
+        if headers.get("Transfer-Encoding") or headers.get("Content-Length") is None:
+            raise Refused(400, "send a Content-Length")
+        try:
+            size = int(headers.get("Content-Length"))
+        except ValueError:
+            size = -1
+        if size <= 0:
+            raise Refused(400, "an upload is a file with something in it")
+        ident, got = receive_upload(read, size, session["user"])
+        LOG.info("webui", f"{session['user']} from {address}: uploaded {got} bytes")
+        audit("action", user=session["user"], address=address, method="PUT", path="/api/uploads", body={"bytes": got})
+        return self.json(200, {"upload": ident, "bytes": got, "kept_seconds": UPLOAD_KEPT})
+
+    def download(self, target, headers, address):
+        """(host, the sandbox-ai words whose standard output is the file, its name, its media type) of a download:
+        GET .../starts/NAME/session-archive?confirm=1[&with_workspace=1] - sandbox-ai session export NAME - on that
+        host (asked in the page first: session-export) - or GET .../folder-file?root=DIR&name=NAME - sandbox-ai
+        folder get --root DIR -- NAME there (a file of a folder a sandbox was given)."""
+        session = self.stream_session("GET", headers)
+        parts = urllib.parse.urlsplit(target)
+        query = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+        archive, single = STREAM_ARCHIVE.fullmatch(parts.path), STREAM_FILE.fullmatch(parts.path)
+        service = STREAM_SERVICE.fullmatch(parts.path)
+        host = host_name(urllib.parse.unquote((archive or single or service)["host"]))
+        if host != module("hosts").LOCAL and host not in hosts_file():
+            raise Refused(404, "no such host", code="no-host", params={"host": host})
+        if service:  # a file a service of the start wrote (sandbox-ai service files): its name as listed there
+            name, wanted = start_name(urllib.parse.unquote(service["name"])), query.get("name") or ""
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}-\d{8}-\d{6}/[A-Za-z0-9._-]{1,200}", wanted):
+                raise Refused(400, "name is a file as sandbox-ai service files names it (FOLDER/FILE)")
+            args = ["service", "get", "--to", "-", "--", name, wanted]
+            filename, kind = download_name(wanted, "file"), "application/vnd.tcpdump.pcap" \
+                if re.search(r"\.pcap\d*$", wanted) else "application/octet-stream"
+        elif archive:
+            name = start_name(urllib.parse.unquote(archive["name"]))
+            if query.get("confirm") != "1":  # asked in the page first, as the export's route asks
+                raise Refused(400, f"{NEEDS_CONFIRM['session-export']}: confirm=1", confirm="session-export")
+            if query.get("with_workspace") not in (None, "", "0", "1"):
+                raise Refused(400, "with_workspace is 1 or 0")
+            args = ["session", "export", name, "-", *(["--with-workspace"] if query.get("with_workspace") == "1" else [])]
+            filename, kind = f"{download_name(name, 'session')}.tar.gz", "application/gzip"
+        else:
+            root, name = clean_path(query.get("root"), "the folder"), folder_name(query.get("name"))
+            args = ["folder", "get", "--root", root, "--", name]
+            filename, kind = download_name(name, "file"), "application/octet-stream"
+        audit("action", user=session["user"], address=address, method="GET", path=parts.path,
+              body={key: value for key, value in query.items() if key in ("root", "name", "with_workspace")})
+        return host, args, filename, kind
 
     def handle(self, method, target, headers, body, address):
         """(status, headers, body bytes) of one request. Every answer to a request of a live session says how long
@@ -695,7 +1236,7 @@ class Service:
                                             touch=(headers.get("X-Background") or "").strip() != "1")
             if method != "GET":
                 if not self.same_origin(headers):
-                    raise Refused(403, "a change must come from this page")
+                    raise Refused(403, "a change must come from this page", code="not-this-page")
                 if (headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
                     raise Refused(415, "send JSON")
             data = None
@@ -714,6 +1255,8 @@ class Service:
             if path == "/api/me":
                 return self.json(200, {"user": session["user"], "csrf": session["csrf"],
                                        "version": self.version(), "terminals": vendored()})
+            if path == "/api/me/totp" and method == "POST":
+                return self.add_totp(session, data if isinstance(data, dict) else {}, headers, address)
             if path == "/api/logout" and method == "POST":
                 self.sessions.drop(self.cookie(headers))
                 audit("logout", user=session["user"], address=address)
@@ -725,8 +1268,8 @@ class Service:
                 audit("action", user=session["user"], address=address, method=method, path=path,
                       body=redacted(data))
             return self.json(200, result)
-        except Refused as exc:
-            LOG.log("INFO" if method != "GET" else "DEBUG", "webui",
+        except Refused as exc:  # (an action whose command failed - 500 and up - a warning; a refusal a note)
+            LOG.log("DEBUG" if method == "GET" else "WARNING" if exc.status >= 500 else "INFO", "webui",
                     f"{session['user'] if session else 'nobody logged in'} from {address}: {method} {path}: refused "
                     f"({exc.status}): {printable(exc)[:300]}")
             if method != "GET" and session is not None:
@@ -785,13 +1328,58 @@ class Service:
             self.limiter.failed(user_key)
             audit("login-failed", user=printable(user)[:64], address=address, **({"user_throttled": True}
                                                                                   if user_waits else {}))
-            raise Refused(401, "wrong user, password or code")
+            raise Refused(401, "wrong user, password or code", code="login-wrong")
         self.limiter.succeeded(*local, user_key)
         token = self.sessions.new(user, address, user_fingerprint(record))
         audit("login", user=user, address=address, **({} if second else {"second_factor": False}))
         session = self.sessions.get(token)
         return self.json(200, {"user": user, "csrf": session["csrf"], "second_factor": second},
                          [("Set-Cookie", self.set_cookie(token, LIFETIME))])
+
+    def add_totp(self, session, data, headers, address):
+        """POST /api/me/totp: a TOTP app for the login of this session, made without one (--no-totp), from the page
+        (it named `web user reset NAME` on the server: audit r9). {"password"} - its password again - gives {"uri",
+        "secret"}, kept with this session for TOTP_ADD_FOR seconds; {"password", "code"} - the app's code for it -
+        saves it (the password stays), ends this session (the record changed: every session of the login ends) and
+        the page logs in again with a code. Wrong passwords are throttled as logins are."""
+        user, password, typed = session["user"], data.get("password"), data.get("code")
+        if not (isinstance(password, str) and 0 < len(password) <= 1024) or \
+                not (typed is None or isinstance(typed, str) and len(typed) <= 16):
+            raise Refused(400, "password (and then the app's code) are needed")
+        keys = (f"address:{address}", f"address-user:{address}|{user}", f"user:{user}")
+        with self.login_lock:
+            wait = self.limiter.wait(*keys)
+            if wait:
+                raise Refused(429, f"too many wrong passwords: try again in {int(wait) + 1} seconds",
+                              code="too-many-logins", params={"seconds": str(int(wait) + 1)})
+            try:
+                with users_locked() as users:
+                    record = users.get(user)
+                    if not check_password(password, (record or {}).get("password")):
+                        self.limiter.failed(*keys)
+                        audit("totp-add-failed", user=user, address=address)
+                        raise Refused(403, "wrong password", code="login-wrong")
+                    self.limiter.succeeded(*keys)
+                    if record.get("totp"):
+                        raise Refused(409, f"{user} has a TOTP app already", code="totp-there", params={"user": user})
+                    pending = session.get("totp_pending")
+                    if typed is None:
+                        secret = new_totp_secret()
+                        session["totp_pending"] = (secret, time.monotonic())
+                        return self.json(200, {"uri": otpauth_uri(user, secret), "secret": secret})
+                    if not pending or time.monotonic() - pending[1] > TOTP_ADD_FOR:
+                        raise Refused(409, "the secret shown is not kept any more: show it again",
+                                      code="totp-secret-gone")
+                    counter = check_totp(pending[0], typed.strip(), None)
+                    if counter is None:
+                        raise Refused(400, "that code does not match (the newest code of the entry just added)",
+                                      code="login-wrong")
+                    record["totp"], record["totp_counter"] = pending[0], counter
+            except ValueError as exc:
+                raise users_unreadable(exc) from None
+        self.sessions.drop(self.cookie(headers))
+        audit("user-totp-added", user=user, address=address)
+        return self.json(200, {"done": True}, [("Set-Cookie", self.set_cookie("", 0))])
 
     def claim_terminal(self, session):
         """One of the session's TERMINALS_PER_SESSION terminals, checked and counted at once (False: none left);
@@ -815,17 +1403,17 @@ class Service:
         if not self.host_ok(headers):
             raise Refused(421, "unknown host name")
         if not self.same_origin(headers):
-            raise Refused(403, "a terminal must come from this page")
+            raise Refused(403, "a terminal must come from this page", code="not-this-page")
         try:
             users = load_users()
         except ValueError as exc:
             raise users_unreadable(exc) from None
         session = self.sessions.current(self.cookie(headers), users)
         if session is None:
-            raise Refused(401, "log in")
+            raise Refused(401, "log in", code="login-needed")
         query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query))
         if not hmac.compare_digest(query.get("csrf", ""), session["csrf"]):
-            raise Refused(403, "the page is out of date: reload it")
+            raise Refused(403, "the page is out of date: reload it", code="page-outdated")
         try:
             host, argv = self.terminal(query)
         except (ValueError, RecursionError) as exc:  # options: JSON nested too deep is a RecursionError
@@ -836,7 +1424,8 @@ class Service:
             raise Refused(409, f"sandbox-ai is being installed on {host} (for {since} s): wait for its end",
                           code="busy", params={"host": host})
         if session["terminals"] >= TERMINALS_PER_SESSION:
-            raise Refused(429, f"at most {TERMINALS_PER_SESSION} terminals at once")
+            raise Refused(429, f"at most {TERMINALS_PER_SESSION} terminals at once", code="too-many-terminals",
+                              params={"count": TERMINALS_PER_SESSION})
         # What runs: a start's agent, workspace and options too (terminal_command checked them; strings only).
         started = {}
         if query.get("kind") in ("start", "team-start"):
@@ -925,6 +1514,19 @@ XTERM = {"@xterm/xterm": ("6.0.0", "sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKar
                                                                  "package/LICENSE": "LICENSE.addon-fit"})}
 
 
+def artex_forward_argv(host, local, port):
+    """`ssh -N -L 127.0.0.1:LOCAL:127.0.0.1:PORT` to HOST with its own SSH settings (its key, port and known hosts), on
+    a connection of its own: the forward to ARTEX's console there (hosts run --artex-tunnel's)."""
+    hosts = module("hosts")
+    entry = hosts.load().get(host)
+    if entry is None:
+        raise ValueError(f"no host {printable(host)}")
+    base = list(hosts.ssh_base(entry, tty=False))
+    cut = base.index("--")
+    return [*base[:cut], "-N", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+            "-L", f"127.0.0.1:{int(local)}:127.0.0.1:{int(port)}", *base[cut:]]
+
+
 def vendor_dir():
     """Where `sandbox-ai web vendor` puts xterm.js (outside the installation, which updates replace)."""
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "sandbox-ai" / "web-vendor"
@@ -973,14 +1575,18 @@ class Reaper:
     down once its deadline passes (one thread for all of them), which ends whatever read waits on it."""
 
     def __init__(self):
-        self.due, self.condition, self.thread = {}, threading.Condition(), None
+        self.due, self.condition, self.thread, self.before = {}, threading.Condition(), None, {}
 
     @contextlib.contextmanager
-    def bounded(self, sock, deadline):
+    def bounded(self, sock, deadline, before=None):
         """Within the block, SOCK is shut down at DEADLINE (time.monotonic()); TimeoutError when it was (or the block
-        ended after it)."""
+        ended after it). BEFORE(): run right before the shutdown - what the cut-off read must have removed by the
+        time the other end sees the connection end (an upload's half file: the reading thread removed it only a
+        moment after the browser was told, 2026-12-26). Never raises into the reaper."""
         with self.condition:
             self.due[sock] = deadline
+            if before is not None:
+                self.before[sock] = before
             if self.thread is None:
                 self.thread = threading.Thread(target=self.run, name="web-deadlines", daemon=True)
                 self.thread.start()
@@ -994,6 +1600,7 @@ class Reaper:
         finally:
             with self.condition:
                 self.due.pop(sock, None)
+                self.before.pop(sock, None)
         if time.monotonic() >= deadline:  # cut off while reading: what was read is no whole request
             raise TimeoutError("the request took too long to arrive")
 
@@ -1002,13 +1609,17 @@ class Reaper:
             with self.condition:
                 now = time.monotonic()
                 expired = [sock for sock, deadline in self.due.items() if deadline <= now]
+                hooks = [self.before.pop(sock, None) for sock in expired]
                 for sock in expired:
                     del self.due[sock]
                 if not expired:
                     soonest = min(self.due.values(), default=None)
                     self.condition.wait(None if soonest is None else max(0.01, soonest - now))
                     continue
-            for sock in expired:
+            for sock, hook in zip(expired, hooks):
+                if hook is not None:
+                    with contextlib.suppress(Exception):
+                        hook()
                 with contextlib.suppress(OSError):
                     # the plain socket's shutdown (an SSLSocket's own would drop its TLS state under its reader)
                     socket.socket.shutdown(sock, socket.SHUT_RDWR)
@@ -1036,8 +1647,8 @@ class Deadline:
     timeout: every read waits at most what is left, none starts once it is over, and the connection is shut down when
     it passes during one (Reaper): TimeoutError."""
 
-    def __init__(self, rfile, connection, deadline):
-        self.rfile, self.connection, self.deadline = rfile, connection, deadline
+    def __init__(self, rfile, connection, deadline, before=None):
+        self.rfile, self.connection, self.deadline, self.before = rfile, connection, deadline, before
 
     def bounded(self, read, *args):
         left = self.deadline - time.monotonic()
@@ -1046,7 +1657,7 @@ class Deadline:
         before = self.connection.gettimeout()
         self.connection.settimeout(min(left, before) if before else left)
         try:
-            with REAPER.bounded(self.connection, self.deadline):
+            with REAPER.bounded(self.connection, self.deadline, self.before):
                 return read(*args)
         finally:
             with contextlib.suppress(OSError):
@@ -1159,9 +1770,95 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if (self.headers.get("Upgrade") or "").lower() == "websocket":
             return self.upgrade()
+        path = urllib.parse.urlsplit(self.path).path
+        if STREAM_ARCHIVE.fullmatch(path) or STREAM_FILE.fullmatch(path) or STREAM_SERVICE.fullmatch(path) or \
+                STREAM_TAKE.fullmatch(path):
+            return self.download()
         self.answer()
 
-    do_POST = do_DELETE = do_PUT = do_PATCH = answer  # noqa: N815
+    def do_PUT(self):  # noqa: N802
+        if STREAM_UPLOAD.fullmatch(urllib.parse.urlsplit(self.path).path):
+            return self.upload()
+        self.answer()
+
+    do_POST = do_DELETE = do_PATCH = answer  # noqa: N815
+
+    def refuse(self, exc):
+        """A streamed request's refusal as the service's JSON; the connection ends (a body may be unread)."""
+        self.close_connection = True
+        if isinstance(exc, Refused):
+            self.send(*self.service.error(exc.status, str(exc), confirm=exc.confirm, code=exc.code, params=exc.params))
+        else:
+            LOG.warning("webui", f"{self.command} {urllib.parse.urlsplit(self.path).path} failed (500): "
+                                 f"{printable(f'{type(exc).__name__}: {exc}')[:300]}")
+            self.send(*self.service.error(500, f"the service could not do that: {type(exc).__name__}"))
+
+    def upload(self):
+        """PUT /api/uploads: the body streamed into a private file (Service.upload); each piece has UPLOAD_IDLE
+        seconds to arrive, however long the whole takes."""
+        reader = threading.get_ident()
+
+        def read(count):
+            # (at the deadline the half file goes before the connection is cut: drop_partial)
+            return Deadline(self.rfile, self.connection, time.monotonic() + UPLOAD_IDLE,
+                            before=lambda: drop_partial(reader)).read(count)
+        try:
+            answer = self.service.upload(self.headers, read, self.client_address[0])
+        except (Refused, OSError, ValueError) as exc:  # (a timeout, a full disk: said, and what arrived removed)
+            return self.refuse(exc)
+        self.send(*answer)
+        self.keep_alive(answer[1])
+
+    def download(self):
+        """A download: the command's standard output sent as it comes (chunked), nothing kept here. A command that
+        fails before its first byte is a refusal with its words; one that fails later ends the connection without
+        the closing chunk - the browser says the download failed, never a file cut short. With prepare=1 the answer
+        is {"download": an id, "name"} once the first bytes are there: the page hears a refusal as one, then hands
+        GET /api/downloads/ID to the browser - the same run of the command (a session's export pauses the session
+        for its snapshot: never run twice for one download)."""
+        parts = urllib.parse.urlsplit(self.path)
+        taken = STREAM_TAKE.fullmatch(parts.path)
+        try:
+            if taken:
+                self.service.stream_session("GET", self.headers)
+                ready = take_download(taken["id"])
+            else:
+                host, args, filename, kind = self.service.download(self.path, self.headers, self.client_address[0])
+                ready = start_download(self.service.api, host, args, filename, kind)
+        except (Refused, OSError, ValueError) as exc:
+            return self.refuse(exc)
+        if not taken and dict(urllib.parse.parse_qsl(parts.query)).get("prepare") == "1":
+            answer = self.service.json(200, {"download": keep_download(ready), "name": ready["filename"]})
+            self.send(*answer)
+            return self.keep_alive(answer[1])
+        process = ready["process"]
+        try:
+            self.close_connection = True
+            self.connection.settimeout(UPLOAD_IDLE)
+            self.send_response(200)
+            for key, value in (("Content-Type", ready["kind"]),
+                               ("Content-Disposition", f'attachment; filename="{ready["filename"]}"'),
+                               ("Transfer-Encoding", "chunked"), ("Cache-Control", "no-store"),
+                               ("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"),
+                               ("Referrer-Policy", "no-referrer"), ("X-Frame-Options", "DENY"),
+                               ("Strict-Transport-Security", "max-age=31536000")):
+                self.send_header(key, value)
+            self.end_headers()
+            chunk = ready["first"]
+            while chunk:
+                self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
+                chunk = process.stdout.read(UPLOAD_CHUNK)
+            if process.wait() == 0:
+                self.wfile.write(b"0\r\n\r\n")
+            else:
+                ready["reader"].join(5)
+                LOG.warning("webui", f"download of {printable(ready['filename'])} from {ready['host']} ended early: "
+                                     f"{printable(b''.join(ready['said']).decode('utf-8', 'replace'))[-300:]}")
+            self.wfile.flush()
+        except (OSError, ValueError):  # the browser went away, or stood still for UPLOAD_IDLE seconds
+            pass
+        finally:
+            end_download(ready)
 
     def upgrade(self):
         key = self.headers.get("Sec-WebSocket-Key") or ""
@@ -1178,7 +1875,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # The limit counted at once with its check, under the lock: tabs opening terminals at the same moment
             # all passed websocket()'s check.
             if not self.service.claim_terminal(session):
-                raise Refused(429, f"at most {TERMINALS_PER_SESSION} terminals at once")
+                raise Refused(429, f"at most {TERMINALS_PER_SESSION} terminals at once", code="too-many-terminals",
+                              params={"count": TERMINALS_PER_SESSION})
         except Exception as exc:  # noqa: BLE001 - refused with an answer, before anything runs
             self.close_connection = True
             status = exc.status if isinstance(exc, Refused) else 400 if isinstance(exc, ValueError) else 500
@@ -1191,7 +1889,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # 1006 and nothing more.
             self.accept_websocket(key)
             ws = WebSocket(Stream(self.rfile, self.wfile))
-            ws.close(1008, f"refused: {exc}")
+            # (a host too old for an option: its name and version, which the page offers to update, then the same
+            # terminal again)
+            ws.close(1008, refusal_reason(exc))
             with contextlib.suppress(OSError, ConnectionError, ValueError):
                 self.connection.settimeout(3)
                 ws.receive()  # the browser's answer to the close
@@ -1521,11 +2221,15 @@ def serve(listen=DEFAULT_LISTEN, hostnames=(), cert=None, key=None, out=print, r
         # there says the name does not match. Said, with the command that makes one for every name (no new one
         # unasked: its fingerprint, which you trusted, would change).
         unnamed = unnamed_by(cert, names)
-    server = Server((host, port), context_for(cert, key), ipv6=":" in host)
+    context = context_for(cert, key)
+    server = Server((host, port), context, ipv6=":" in host)
     server.out = out
     actual = server.server_address[1]
     names, with_port = service_names(host, actual, hostnames)
     Handler.service = Service(with_port | (names if actual == 443 else set()))
+    Handler.service.api.artex_proxies = module("artex_web_proxy").Proxies(
+        host, actual, context, Handler.service.console_allowed, artex_forward_argv, COOKIE, module("hosts").LOCAL,
+        socket.AF_INET6 if ":" in host else socket.AF_INET)
     previous = {}
     try:
         if threading.current_thread() is threading.main_thread():
@@ -1558,15 +2262,20 @@ def serve(listen=DEFAULT_LISTEN, hostnames=(), cert=None, key=None, out=print, r
         # warning about logins without TOTP stayed unseen.
         with contextlib.suppress(OSError, ValueError, AttributeError):
             sys.stdout.flush()
+        sweep_uploads(everything=True)  # (nothing an earlier run was still sent stays)
         if ready:
             ready(server)
         server.serve_forever()
     finally:
+        with contextlib.suppress(OSError):
+            sweep_uploads(everything=True)  # (an upload still waiting for its import: removed with the service)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         with contextlib.suppress(OSError):
             listen_file().unlink()
+        WEB_WATCH["asked"] = None  # (its keeper stops)
         module("approvals").end_heartbeat()  # no page here watches the questions any more
+        Handler.service.api.artex_proxies.close_all()  # (their SSH forwards end with them)
         server.server_close()
 
 
@@ -1578,7 +2287,21 @@ def ask(prompt, from_stdin):
         if not line:
             raise ValueError("standard input ended")
         return line.rstrip("\n")
+    if not typing_possible():  # (a script, the app, `hosts run` without a terminal: getpass ended in a traceback)
+        raise ValueError("no terminal to type the password on: give --stdin (the password twice, then the TOTP "
+                         "app's code, one per line on standard input)")
     return getpass.getpass(prompt)
+
+
+def typing_possible():
+    """A password can be typed here: standard input is a terminal."""
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+CODE_TRIES = 3  # times the TOTP app's code is asked on a terminal before nothing is saved
 
 
 def no_totp_warnings(users, listen):
@@ -1591,37 +2314,126 @@ def no_totp_warnings(users, listen):
     wide = not loopback_address(host.strip("[]"))
     return [f"warning: login{'s' if len(names) > 1 else ''} without a second factor (TOTP): {', '.join(names)}"
             + (" - and this service listens beyond this machine: anyone who reaches it and learns a password gets "
-               "in (sandbox-ai web user reset NAME gives a login TOTP)" if wide else
-               " (sandbox-ai web user reset NAME gives a login TOTP)")]
+               "in (the page offers a TOTP app after the login)" if wide else
+               " (the page offers a TOTP app after the login)")]
 
 
 NO_TOTP_RISK = ("a login without a second factor: whoever learns its password can do everything this service does - "
                 "terminals in the sandboxes, starts, approvals - here and on every host of sandbox-ai hosts")
 
 
-def enrol(name, from_stdin, out, totp=True):
+def enrol(name, from_stdin, out, totp=True, read_password=None, read=None, check=None, terminal=None):
     """A password and a TOTP secret for NAME, the secret confirmed with a code; TOTP False (--no-totp, your choice):
-    the password only, with the warning of what that means."""
-    password = ask("Password (12 characters or more): ", from_stdin)
+    the password only, with the warning of what that means. On a terminal a code that does not match is asked
+    again (CODE_TRIES times: the app's next code), not the end of the command. READ_PASSWORD, READ, CHECK, TERMINAL:
+    for tests (getpass, input, check_totp, typing_possible)."""
+    read_password = read_password or (lambda prompt: ask(prompt, from_stdin))
+    password = read_password("Password (12 characters or more): ")
     if len(password) < MIN_PASSWORD:
         raise ValueError(f"the password needs {MIN_PASSWORD} characters or more")
-    if ask("Again: ", from_stdin) != password:
+    if read_password("Again: ") != password:
         raise ValueError("the two passwords differ")
     if not totp:
         out(f"warning: {name}: {NO_TOTP_RISK} (add it later: sandbox-ai web user reset {name})")
         return {"password": hash_password(password), "totp": None, "totp_counter": None,
                 "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    secret, counter = totp_enrolled(name, from_stdin, out, read, check, terminal)
+    return {"password": hash_password(password), "totp": secret, "totp_counter": counter,
+            "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
+def totp_enrolled(name, from_stdin, out, read=None, check=None, terminal=None):
+    """(secret, counter) of a new TOTP app for NAME: its otpauth URI shown once, then its code asked for (on a
+    terminal CODE_TRIES times); ValueError when no code matched (nothing is saved)."""
     secret = new_totp_secret()
     out("Add this to your TOTP app (it is shown only now):")
     out(f"  {otpauth_uri(name, secret)}")
     out(f"  or the secret {secret} (SHA1, 6 digits, 30 seconds)")
     sys.stdout.flush()  # shown before the code is asked for, also through a pipe
-    code = (ask("Code from the app: ", True) if from_stdin else input("Code from the app: ")).strip()
-    counter = check_totp(secret, code, None)
+    terminal = (not from_stdin and typing_possible()) if terminal is None else terminal
+    read = read or (lambda prompt: ask(prompt, True) if from_stdin else input(prompt))
+    for attempt in range(CODE_TRIES if terminal else 1):
+        counter = (check or check_totp)(secret, read("Code from the app: ").strip(), None)
+        if counter is not None:
+            break
+        if terminal and attempt + 1 < CODE_TRIES:
+            out("that code does not match (the newest code of the entry just added; the clocks must agree): once more")
     if counter is None:
-        raise ValueError("that code does not match: nothing was saved, try again")
-    return {"password": hash_password(password), "totp": secret, "totp_counter": counter,
-            "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        raise ValueError("that code does not match: nothing was saved"
+                         + ("" if terminal else f", try again (sandbox-ai web user add {name})"))
+    return secret, counter
+
+
+def users_private_offered(out):
+    """users.json readable by others (load_users refuses it): on a terminal asked once, made private (chmod 600) and
+    the command goes on (audit r9: it ended with "chmod 600 it"). Writable by others is never fixed here: a login
+    in it may be planted - the refusal stays, as it does without a terminal."""
+    path = users_file()
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        return
+    if not mode & 0o077 or mode & 0o022 or not typing_possible():
+        return
+    fixes = module("fixes")
+    if fixes.answer(f"{path} is readable by others (its password hashes and TOTP secrets): make it private now "
+                    "(chmod 600)? [Y/n]") not in fixes.YES[:5]:
+        return
+    path.chmod(0o600)
+    audit("users-made-private")
+    out(f"made {path} private")
+
+
+def totp_offered(out):
+    """`web serve` on a terminal: each login without TOTP is offered its TOTP app once (default no: it was your
+    choice), its password kept; elsewhere only the warning at the start (audit r9: it named `web user reset`)."""
+    if not typing_possible():
+        return
+    fixes = module("fixes")
+    for name, record in sorted(load_users().items()):
+        if not isinstance(record, dict) or record.get("totp"):
+            continue
+        if fixes.answer(f"login {name} has no second factor: add a TOTP app to it now? [y/N]") not in fixes.YES[1:5]:
+            continue
+        secret, counter = totp_enrolled(name, False, out)
+        with users_locked() as current:
+            if isinstance(current.get(name), dict):
+                current[name].update(totp=secret, totp_counter=counter)
+        audit("user-totp-added", user=name)
+        out(f"{name} has a TOTP app now")
+
+
+def free_listen_offered(listen, exc):
+    """`web serve` whose address is in use (or a port below 1024 not its own): on a terminal the next free port is
+    offered once - the new ADDRESS:PORT, or None (no terminal, declined, none free): the refusal as before (audit r9:
+    it said "choose another with --listen")."""
+    if getattr(exc, "errno", None) not in (errno.EADDRINUSE, errno.EACCES) or not typing_possible():
+        return None
+    try:
+        host, port = parse_listen(listen)
+    except ValueError:
+        return None
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as probe:  # (it was the address: another OSError is no question)
+        try:
+            probe.bind((host, port))
+        except OSError as again:
+            if again.errno != exc.errno:
+                return None
+        else:
+            return None
+    first = int(DEFAULT_LISTEN.rsplit(":", 1)[1]) if exc.errno == errno.EACCES and port < 1024 else port + 1
+    for candidate in range(max(first, 1024), min(max(first, 1024) + 100, 65536)):
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind((host, candidate))
+            except OSError:
+                continue
+        other = f"{f'[{host}]' if ':' in host else host}:{candidate}"
+        why = "is in use" if exc.errno == errno.EADDRINUSE else "is not yours to listen on"
+        fixes = module("fixes")
+        return other if fixes.answer(f"{listen} {why}: listen on {other} instead? [Y/n]") in fixes.YES[:5] else None
+    return None
 
 
 def help_style(prog):
@@ -1665,6 +2477,8 @@ def cli(argv, out=print):
     cert.add_argument("--listen", default=DEFAULT_LISTEN, metavar="ADDRESS:PORT", help="the address and port to listen on")
     cert.add_argument("--hostname", action="append", default=[], metavar="NAME", help="a name the certificate is valid for (repeatable)")
     a = parser.parse_args(argv)
+    if a.command in ("user", "serve"):
+        users_private_offered(out)
     if a.command == "user":
         if a.action == "list":
             for name, record in sorted(load_users().items()):
@@ -1681,7 +2495,12 @@ def cli(argv, out=print):
             return 0
         exists = a.name in load_users()
         if a.action == "add" and exists:
-            raise ValueError(f"user {a.name} exists; sandbox-ai web user reset {a.name} gives it a new password")
+            # (asked on a terminal and done here: the reset is the same command with another word - audit r3, C7)
+            if a.stdin or not typing_possible() or module("fixes").answer(
+                    f"user {a.name} exists: give it a new password now (sandbox-ai web user reset {a.name})? [y/N]") \
+                    not in module("fixes").YES[1:5]:
+                raise ValueError(f"user {a.name} exists; sandbox-ai web user reset {a.name} gives it a new password")
+            a.action = "reset"
         if a.action == "reset" and not exists:
             raise ValueError(f"no user {a.name}")
         record = enrol(a.name, a.stdin, out, totp=not a.no_totp)
@@ -1699,8 +2518,35 @@ def cli(argv, out=print):
         made, _ = make_certificate(service_names(host, port, a.hostname)[0], renew=a.renew)
         out(f"{made}: SHA-256 {fingerprint(made)}")
         return 0
-    serve(a.listen, a.hostname, a.cert, a.key, out)
+    if not load_users():
+        first_login(out)
+    totp_offered(out)
+    try:
+        serve(a.listen, a.hostname, a.cert, a.key, out)
+    except OSError as exc:
+        other = free_listen_offered(a.listen, exc)
+        if other is None:
+            raise
+        serve(other, a.hostname, a.cert, a.key, out)
     return 0
+
+
+def first_login(out):
+    """`web serve` without a login: on a terminal asked once, made right here (its name, password and TOTP app as
+    `web user add` asks them), and the service starts; elsewhere refused with the command for a run without a
+    terminal (audit r3, C7: it named `web user add NAME` and ended)."""
+    fixes = module("fixes")
+    if not typing_possible() or fixes.answer("no login yet: add one now? [Y/n]") not in fixes.YES[:5]:
+        raise ValueError("no login yet: sandbox-ai web user add NAME (without a terminal: sandbox-ai web user add "
+                         "NAME --stdin, the password twice and the TOTP app's code on standard input)")
+    name = input("Name (lowercase letters, digits, '_', '.' or '-'): ").strip()
+    if not USER_NAME.fullmatch(name):
+        raise ValueError("a user name is 1-32 lowercase letters, digits, '_', '.' or '-', starting with a letter")
+    record = enrol(name, False, out)
+    with users_locked() as current:
+        current[name] = record
+    audit("user-added", user=name)
+    out(f"added {name}")
 
 
 def main(argv=None):
@@ -1709,10 +2555,18 @@ def main(argv=None):
     except ValueError as exc:
         print(f"sandbox-ai web: {printable(exc)}", file=sys.stderr)
         return 2
+    except EOFError:  # (a question at the end of standard input: never a traceback)
+        print("sandbox-ai web: standard input ended before the answer: run it in a terminal, or give --stdin with "
+              "every line it asks for", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         return 130
     except OSError as exc:
-        if exc.errno == errno.EADDRINUSE:
-            print("sandbox-ai web: that address is in use (another service?)", file=sys.stderr)
+        if exc.errno in (errno.EADDRINUSE, errno.EACCES):
+            listen = next((word for word in (sys.argv[1:] if argv is None else argv) if ":" in word), DEFAULT_LISTEN)
+            why = "is in use (another service?)" if exc.errno == errno.EADDRINUSE else \
+                "is not yours to listen on (a port below 1024 needs root)"
+            print(f"sandbox-ai web: the address {printable(listen)} {why}: choose another with --listen "
+                  "ADDRESS:PORT", file=sys.stderr)
             return 1
         raise

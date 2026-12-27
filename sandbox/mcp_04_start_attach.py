@@ -112,6 +112,9 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
                                a.backend, a.podman_url)
     # Its network, decided in the one place for it (with VPN: behind that VPN, whatever the definition says).
     plan = server_network(instance, definition, vpn)  # (an instance: its own VPN container and pod)
+    for line in metadata_said({"allow_tcp": definition.get("allow_tcp") or []}):  # (said at each start too)
+        LOG.warning("mcp", f"{label}: {line}")
+        print(f"agent-sandbox: MCP server {label}: {line}", file=sys.stderr)
     if plan.get("tor_note"):  # behind Tor, what of it does not work there (TOR_LIMITS), said as it starts
         LOG.info("mcp", plan["tor_note"])
         print(f"agent-sandbox: {plan['tor_note']}", file=sys.stderr)
@@ -120,12 +123,14 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
         if dns_note:
             LOG.info("mcp", dns_note)
             print(f"agent-sandbox: {dns_note}", file=sys.stderr)
-    if launcher().on_machine(a) and ("image" in definition or "rootfs" in definition):
-        # The bridge of a catalog server runs on this host and listens on a Unix socket there, which the sandboxes in
-        # podman machine's VM cannot connect to (TODO.md: macOS support, stage 4).
-        raise ValueError(f"MCP server {name} is a container image of a catalog; on macOS such servers are not "
-                         "supported yet (their bridge would run on the Mac, out of reach of podman machine's VM). "
-                         "A server defined with a command (\"command\" in mcp.json) works.")
+    machine = launcher().on_machine(a) and ("image" in definition or "rootfs" in definition)
+    if machine:
+        # Its bridge runs in podman machine's VM, its Linux host (mcp_machine.py): what does not run there yet is
+        # refused now, before anything is made.
+        problem = machine_module().unsupported(name, definition, vpn=plan["vpn"] if plan.get("reaches") else None)
+        if problem:
+            LOG.warning("mcp", f"{label}: refused - {problem}")
+            raise ValueError(problem)
     # What would end each of its connections before the server answers (its image gone, no init for its containers,
     # its rootfs gone), refused now with the fix - for every way it is started or reused, as a start's own check
     # refuses it (runnable_problems): a running one too, whose image was removed meanwhile.
@@ -146,8 +151,8 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
             # Another project's definition of this name: its workspace must not reach this agent. Other rules
             # for it: they must not hold for this agent instead of its own.
             LOG.warning("mcp", f"{label}: refused - it runs with another definition or other rules")
-            raise ValueError(f"MCP server {label} is running with a different definition or other rules; "
-                             f"stop it first: sandbox-ai mcp stop {instance}")
+            raise stop_first(f"MCP server {label} is running with a different definition or other rules; "
+                             f"stop it first: sandbox-ai mcp stop {instance}", instance)
         # Behind the VPN this start puts it behind, or behind its own definition's (vpn None here): a server of
         # that definition started meanwhile with another (mcp start NAME --vpn OTHER) is not this one's way out.
         check_running_vpn(instance, vpn if vpn is not None else plan["vpn"] if plan["reaches"] else None)
@@ -218,13 +223,20 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
         if unenforced:  # (said as the agent's own limits are: the human decides whether that is enough)
             LOG.info("mcp", unenforced)
             print(f"agent-sandbox: {unenforced}", file=sys.stderr)
-        if plan.get("egress") and not plan["vpn"]:
+        if machine:  # (its bridge, the egress guard and nft run in the VM: python3, nft and nsenter there)
+            problem = machine_module().tools_problem()
+            if problem:
+                LOG.warning("mcp", f"{label}: refused - {problem}")
+                raise ValueError(f"MCP server {label}: {problem}")
+        elif plan.get("egress") and not plan["vpn"]:
             # Its egress rules are loaded with this host's nft: without it the server would reach your network.
             problem = egress_module().prerequisite_problem(engine)
             if problem:
                 LOG.warning("mcp", f"{label}: refused - {problem}")
                 raise ValueError(f"MCP server {label}: {problem}")
-        bridge = [*cached_script("runtime.py"), "--internal-mcp-serve", str(sock / "server.sock"),
+        # (on a Mac it listens in the Podman volume the agents' sandboxes mount, in the VM: mcp_machine.py)
+        vm_socket = machine_module().volume_socket(launcher().mcp_volume(sock)) if machine else None
+        bridge = [*cached_script("runtime.py"), "--internal-mcp-serve", vm_socket or str(sock / "server.sock"),
                   *gateway_arguments(gateway), "--"]
         if engine == "host":
             # Burp's MCP extension in your own Burp (burp.py's host mode): for each connection mcp_http.py on this
@@ -292,6 +304,14 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
         egress_module().session_module().forget_decisions(directory)
         egress_module().sweep_instance(instance, directory)  # (questions of a guard that was killed: closed)
         log = directory / "supervisor.log"
+        token = None
+        if machine:  # the Mac's supervisor: the tether; the variables go to the VM on its standard input
+            token = os.urandom(8).hex()
+            machine_module().forget_ready(directory)
+            environment[machine_module().FORWARD_ENV] = json.dumps(sorted(
+                {*variables, *(key for key in environment if key.startswith("SANDBOX_AI_MCP")),
+                 egress_module().EGRESS_ENV} - {machine_module().FORWARD_ENV}))
+            cmd = machine_module().tether_command(sock, directory, token, vm_socket, cmd)
         process = start_logged(cmd, directory, cwd=str(directory), env=environment)
         LOG.info("mcp", f"{label}: its bridge starts ({engine}, {'behind the VPN ' + plan['vpn'] if plan['vpn'] else 'no VPN'}"
                         f"), PID {process.pid}; its log: {log}")
@@ -305,17 +325,24 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
                           "vpn": plan["vpn"], "lent_by": plan["lent_by"],
                           # Linked to a service of one run (--mcp-service): that run's alone, stopped with it.
                           **({"linked_run": link["run"], "service_link": link} if link else {}),
+                          **({"machine": {"socket": vm_socket, "volume": launcher().mcp_volume(sock), "token": token}}
+                             if machine else {}),
                           "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                           "started_for": started_for(a)})
         def started():
-            waited(instance, lambda: wait_for_socket(sock / "server.sock", log, process, name=label), log)
+            ready = {"ready": machine_module().ready_probe(directory, token)} if machine else {}
+            waited(instance, lambda: wait_for_socket(sock / "server.sock", log, process, name=label, **ready), log)
             verified_or_stopped(instance, plan, a)
             form = (f"Bubblewrap, rootfs {definition['rootfs']['sha256'][:12]}" if engine == "bwrap"
                     else f"reached at {definition['endpoint']} from this host" if engine == "host"
                     else f"container {definition['image']}")
             # What it reaches (the start's summary): its network as this start runs it - a linked one's as targets.
             reach = "" if engine == "host" else f"; network: {network_label(plan['definition'])}"
-            print(f"agent-sandbox: MCP server {label} started ({form}){reach}", file=sys.stderr)
+            needs = None
+            with contextlib.suppress(Exception):  # (what it is made for and is not given: a word, not a failure)
+                needs = server_needs(definition, behind=plan.get("vpn_type") or "", given=start_env(a).get(name, {}))
+            print(f"agent-sandbox: MCP server {label} started ({form}){reach}" + (f"; needs {needs}" if needs else ""),
+                  file=sys.stderr)
             return "started"
         return started() if wait else started
     pod = pod_name(instance)
@@ -538,7 +565,25 @@ def split_log(directory, stream):
             os.close(lock)
 
 
-MCP_LOG_PART = int(os.environ.get("SANDBOX_AI_MCP_LOG_PART") or 32 << 20)  # statedirs.MCP_LOG_PART
+def mcp_log_part(value=None, warn=None):
+    """(statedirs.mcp_log_part, the same) SANDBOX_AI_MCP_LOG_PART (VALUE: the variable's) as bytes, else 32 MiB: a value that is no positive number of
+    bytes ("32M") is said (WARN, default stderr) and the default taken - it broke every command at import."""
+    value = os.environ.get("SANDBOX_AI_MCP_LOG_PART", "") if value is None else value
+    try:
+        part = int(value.strip()) if value.strip() else None
+    except ValueError:
+        part = 0
+    if part is not None and not 0 < part < 1 << 40:
+        if warn is not None or not getattr(sys, "sandbox_ai_log_part_said", False):  # (once per process: two copies)
+            sys.sandbox_ai_log_part_said = True
+            (warn or (lambda text: print(text, file=sys.stderr)))(
+                f"sandbox-ai: SANDBOX_AI_MCP_LOG_PART={value[:40]!r} is no number of bytes: 32 MiB used")
+        part = None
+    return part or 32 << 20
+
+
+MCP_LOG_PART = mcp_log_part()  # statedirs.MCP_LOG_PART
+
 NOT_ANSWERED = "not answered yet"  # the start of runtime.NOT_ANSWERED: a call refused while its question stays open
 _statedirs = None
 
@@ -714,8 +759,23 @@ def allow_running(name, wanted, keep=False, out=print, runs=None):
     definition = servers[name]
     kind = server_kind(definition)
     if kind == "command":
-        raise ValueError(f"MCP server {name} runs a command in a sandbox of its own, the run mcp-{name}: open it there "
-                         f"with sandbox-ai net allow mcp-{name} --allow-tcp IP:PORT")
+        # (its own sandbox's net allow does it, with what was given - dead-end r9 s5a: it named that line to type;
+        # a NAME:PORT other than 443 has no net allow of its own)
+        words = [word for value in wanted["allow_tcp"] for word in ("--allow-tcp", value)] + \
+            [word for value in wanted["allow_private"] for word in ("--allow-net", value)] + \
+            [word for value in wanted["allow_hosts"] for word in ("--allow-host", value.rsplit(":", 1)[0])]
+        if keep or any(not value.endswith(":443") for value in wanted["allow_hosts"]):
+            raise ValueError(f"MCP server {name} runs a command in a sandbox of its own, the run mcp-{name}: open it "
+                             f"there with sandbox-ai net allow mcp-{name} --allow-tcp IP:PORT")
+        status, said = launcher().FIXES.run_one(["sandbox-ai", "net", "allow", f"mcp-{name}", *words])
+        if status != 0:
+            raise ValueError(f"MCP server {name}: its sandbox mcp-{name} did not open it"
+                             + (f": {said[-1]}" if said else f" (exit status {status})"))
+        message = (f"MCP server {name} reaches {', '.join(v for vs in wanted.values() for v in vs)} now (its sandbox "
+                   f"mcp-{name}), until it stops")
+        out(message)
+        return {"server": name, "released": {key: values for key, values in wanted.items() if values},
+                "instances": [f"mcp-{name}"], "kept": False, "message": message}
     if definition.get("endpoint"):
         raise ValueError(endpoint_refusal(name, definition, "sandbox-ai mcp allow"))
     if kind != "image":
@@ -728,18 +788,21 @@ def allow_running(name, wanted, keep=False, out=print, runs=None):
         for value in values:
             try:
                 checked_allowed(key, [value], RELEASE_OPTIONS[key])
-                address = rt.egress_endpoint(value)[0] if key == "allow_tcp" else None
-                if address is not None and rt.egress_metadata(address):
-                    raise ValueError(f"{value} is a cloud's metadata service: never released")
+                # (a metadata service: only named exactly as ADDRESS:PORT - checked_allowed -, with a warning)
                 if key == "allow_private" and any(
                         net.version == meta.version and net.overlaps(meta) for net in
                         [ipaddress.ip_network(value, strict=False)] for meta in rt.EGRESS_METADATA):
-                    raise ValueError(f"{value} holds a cloud's metadata service: never released")
+                    raise ValueError(f"{value} holds a cloud's metadata service: never released as a network (name it "
+                                     "exactly: --allow-tcp ADDRESS:PORT)")
             except ValueError as exc:
                 raise ValueError(str(exc)) from None
     refused = release_refusal(name, wanted, runs)
     if refused:
         raise ValueError(refused)
+    if not keep and not instances(name) and launcher().FIXES.choice_asked(
+            f"MCP server {name} does not run: keep {', '.join(v for vs in wanted.values() for v in vs)} in its "
+            "definition for every start"):
+        keep = True  # (what --keep does, asked - No first: it widens every later start; dead-end r9 s5a)
     if keep:
         # Checked first, as mcp set checks it (an --allow-host needs --network targets): nothing is released otherwise.
         old_definition = read_config()[1].get(name)
@@ -759,6 +822,8 @@ def allow_running(name, wanted, keep=False, out=print, runs=None):
         merged = {key: list(dict.fromkeys([*have.get(key, []), *wanted[key]])) for key in RELEASE_OPTIONS}
         write_private(path, {key: values for key, values in merged.items() if values})
     shown = ", ".join(value for values in wanted.values() for value in values)
+    for line in metadata_said({"allow_tcp": wanted["allow_tcp"]}):  # (what it hands the server: said first)
+        out(f"sandbox-ai mcp: {line}")
     result = {"server": name, "released": {key: values for key, values in wanted.items() if values},
               "instances": running, "kept": bool(keep)}
     text = (f"MCP server {name} reaches {shown} now ({', '.join(running)}: its connections and the next ones, within a "
@@ -1163,8 +1228,8 @@ def started_project(a, record, data=None):
         try:
             kept = l.read_project_record(Path(record["directory"]) / l.PROJECT_RECORD)
         except ValueError as exc:
-            raise ValueError(f"{shown}: {exc}; nothing was changed - {shown} runs on; restart it to add this: "
-                             f"sandbox-ai resume {shown} --restart") from None
+            raise restart_needed(f"{shown}: {exc}; nothing was changed - {shown} runs on; restart it to add this: "
+                                 f"sandbox-ai resume {shown} --restart") from None  # (offered: code restart - r9 s5a)
         if kept is not None and kept["path"] == summary.get("path") and kept["path"] is None:
             return None, None
         if kept is not None and kept["path"] == summary.get("path") and kept["text"] is not None:
@@ -1244,26 +1309,34 @@ def project_change(a, record, data, recorded):
 
 def report_project_change(record, path, text, now):
     """TEXT as a safeguard of the run RECORD (safeguards.jsonl: the app, the web and sandbox-ai safeguards show it),
-    once for each content NOW of the file; never fatal."""
-    with contextlib.suppress(Exception):
-        directory = Path(record["directory"])
-        marker = directory / PROJECT_CHANGED
-        seen = None
-        with contextlib.suppress(OSError):
-            seen = launcher().read_config_bytes(marker, 256).decode().strip()
-        if seen == str(now):
-            return
-        guards = starts_module().module("safeguards")
-        files = guards.run_files(record)
-        if files:
-            quoted = shlex.quote(str(path))
-            guards.append(files[0], [guards.record(
-                "workspace-review", shown_text(path), text,
-                f"look at it before the next start: an agent's change is never trusted along - trust it once it is "
-                f"right (sandbox-ai wizard trust {quoted}), or remove it", run=record.get("run"), target=str(path))])
-        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        with os.fdopen(fd, "w") as stream:
-            stream.write(str(now))
+    once for each content NOW of the file; never fatal: what keeps it from being recorded is said in launcher.log."""
+    try:
+        report_change(record, path, text, now)
+    except Exception as exc:  # noqa: BLE001 - never fatal: said where it can be read
+        LOG.warning("mcp", f"{record.get('name') or record.get('run')}: the change of {shown_text(path)} was not "
+                           "recorded as a safeguard", exc)
+
+
+def report_change(record, path, text, now):
+    """report_project_change's work; it raises."""
+    directory = Path(record["directory"])
+    marker = directory / PROJECT_CHANGED
+    seen = None
+    with contextlib.suppress(OSError):
+        seen = launcher().read_config_bytes(marker, 256).decode().strip()
+    if seen == str(now):
+        return
+    guards = starts_module().module("safeguards")
+    files = guards.run_files(record)
+    if files:
+        quoted = shlex.quote(str(path))
+        guards.append(files[0], [guards.record(
+            "workspace-review", shown_text(path), text,
+            f"look at it before the next start: an agent's change is never trusted along - trust it once it is "
+            f"right (sandbox-ai wizard trust {quoted}), or remove it", run=record.get("run"), target=str(path))])
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(str(now))
 
 
 def serving(found=None):
@@ -1279,7 +1352,7 @@ def serving(found=None):
     return served
 
 
-def attach(name, start, restart=False, start_server=False, vpn=None, ask=None, out=print, again=None):
+def attach(name, start, restart=False, start_server=False, vpn=None, ask=None, out=print, again=None, take_kept=None):
     """Connect the MCP server NAME to the agent start START (by name or id): kept in its options (--mcp NAME, for
     its later starts too), checked as its start checks it (policy, security mode, the server's definition). A
     stopped start reaches it from its next start; a running one only after a restart (LIVE says why), done now
@@ -1287,7 +1360,8 @@ def attach(name, start, restart=False, start_server=False, vpn=None, ask=None, o
     started now as that start starts it (its backend and rules). AGAIN: what the restart does with what the run released
     "for the run" (keep.again_at_resume: True, False, a list of ids; None: your again_at_resume - asked on a
     terminal, without one nothing is released again unasked: the caller asks first and says --again, --again-only or
-    --no-again). {"server", "start", "state", "attached":
+    --no-again). TAKE_KEPT: whether that start takes in what you kept 'always' that it does not read (None: asked on a
+    terminal; R2-7). {"server", "start", "state", "attached":
     "already" | "next start" | "restarted" | "after a restart", "server_started": bool, "message"}."""
     printable = shown_text
     starts = starts_module()
@@ -1344,16 +1418,22 @@ def attach(name, start, restart=False, start_server=False, vpn=None, ask=None, o
     if running and restart:
         # Its new start checked first (the server's image, folders, rules, room on the disks): one that would fail
         # leaves it running as it was - stopped first, a server that could not be added ended the session.
-        sessions.check_restart(key, mcp=[name])
+        # What you kept 'always' that its start does not read: said (--take-kept, --no-take-kept: the app, the web
+        # interface ask first) or asked on a terminal, as resume --restart does (review 2026-12-21 R2-7).
+        # (one a canary paused: asked first, with the canary named - never --fix's or --restart's yes)
+        canary = sessions.canary_gate(key, "stop it and start it again")
+        take_kept = sessions.kept_answer(key, sessions.load(key), take_kept, out=out)
+        sessions.check_restart(key, mcp=[name], **({"take_kept": take_kept} if take_kept is not None else {}))
         why = f"to start it again with the MCP server {name}"
         out(f"{shown}: stopping it {why}")
         # (what it released for the run: kept with the session, offered again at the start below - as every restart
         # does it, resume --restart and agents swap too)
         starts.keep_module().remember_running(entry["name"])
-        sessions.stop(key, by=f"sandbox-ai mcp attach {name} {entry['name']} --restart ({why})")
+        sessions.stop(key, by=f"sandbox-ai mcp attach {name} {entry['name']} --restart ({why})", canary=canary)
         try:
             with sessions.session_lock(key):
-                sessions.resume_locked(key, mcp=[name], again=again)
+                sessions.resume_locked(key, mcp=[name], again=again, **({"canary": True} if canary else {}),
+                                       **({"take_kept": take_kept} if take_kept is not None else {}))
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
             LOG.warning("mcp", f"attach {name} to {entry['name']}: stopped, and its new start failed", exc)
             raise sessions.restart_failed(key, why, exc) from None
@@ -1532,9 +1612,11 @@ class NotLive(ValueError):
     run not registered yet -, "too-old", "remote") and STATE (the start's, as sandbox-ai list says it) - what callers
     that add something else than an MCP server (sandbox-ai agents, team from-session) say in their own words."""
 
-    def __init__(self, text, reason, state=None):
+    def __init__(self, text, reason, state=None, start=None):
         super().__init__(text)
         self.reason, self.state = reason, state
+        if reason == "paused" and start:  # (--json: the start to resume first - launcher.live_refusal)
+            self.resume = start
 
 
 def live_target(start):
@@ -1542,13 +1624,19 @@ def live_target(start):
     and its kept start (session.json); NotLive (a ValueError) when it cannot take a server while it runs."""
     printable = shown_text
     starts = starts_module()
-    entry = starts.find(start)
+    # (paused: resumed here after a yes - audit r4, Q7; stopped: started again after one - r5, T8: --live asks for it)
+    entry = starts.find_awake(start, "the attach", stopped=True)
     shown = printable(entry["name"])
     state = entry.get("state")
     if entry["kind"] == "mcp":
         raise NotLive(f"{shown} is an MCP server's sandbox: a server is attached to an agent's start", "server", state)
-    if entry["state"] == "paused":
-        raise NotLive(f"{shown} is paused: resume it first (sandbox-ai resume {shown}), then attach", "paused", state)
+    if entry["state"] == "paused":  # (the human's pause or a canary's: fixes.paused_refusal)
+        paused = launcher().FIXES.paused_refusal(entry.get("directory"), shown, "attach", entry["name"])
+        refusal = NotLive(str(paused), "paused", state, entry["name"])
+        refusal.code = paused.code
+        if paused.code != "paused":
+            refusal.canary = getattr(paused, "canary", "")
+        raise refusal
     if entry["state"] != "running":
         raise NotLive(f"{shown} does not run ({entry['state']}): --live is for a running sandbox; without it the "
                       "server is attached for its next start", "not-running", state)
@@ -1596,8 +1684,8 @@ def live_arguments(data, record, name=None, helper=None, extra=(), ssh_key=None)
         name = l.helper_name(helper, a.workspaces[0])
     if name in start_links(a):
         # Its link is to a service of one run, made when that run starts (its instance goes with it): not live.
-        raise ValueError(f"MCP server {name} is linked to a service of the start (--mcp-service): it comes up with "
-                         "the start - restart it with the server (sandbox-ai mcp attach NAME START --restart)")
+        raise restart_needed(f"MCP server {name} is linked to a service of the start (--mcp-service): it comes up "
+                             "with the start - restart it with the server (sandbox-ai mcp attach NAME START --restart)")
     mode = (record.get("mode") or {}).get("name") if isinstance(record.get("mode"), dict) else None
     if mode in l.MODES.NAMES and mode != a.mode:
         found = l.MODES.widening(l.launcher_namespace(), a, mode)
@@ -1665,7 +1753,7 @@ def claude_config_lock(home, wait=CLAUDE_LOCK_WAIT, stale=CLAUDE_LOCK_STALE, clo
     taken over). ValueError when it is not given back within WAIT seconds (the agent may hold it: the file is left
     as it is). Made and removed through HOME's descriptor, never through a link the agent put there."""
     # (macOS has no O_PATH: a plain read-only descriptor of the folder, O_NOFOLLOW as well)
-    base = os.open(home, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    base = launcher().procinfo().open_path(home, os.O_DIRECTORY | os.O_NOFOLLOW)
     name = ".claude.json.lock"
     deadline = clock() + wait
     try:
@@ -1835,8 +1923,16 @@ def socket_dir_handle(record, directory, identity):
     try:
         return workspaces.detached_copy(record, directory, identity)
     except (OSError, ValueError) as exc:
-        raise ValueError(f"the server's socket folder could not be handed over on its own ({exc}): restart the start "
-                         "with the server instead (sandbox-ai mcp attach NAME START --restart)") from None
+        raise restart_needed(f"the server's socket folder could not be handed over on its own ({exc}): restart the "
+                             "start with the server instead (sandbox-ai mcp attach NAME START --restart)") from None
+
+
+def restart_needed(text):
+    """The refusal TEXT of a live attach that only a restart with the server gives (code "restart" for --json:
+    launcher.live_refusal, whose caller names the restart's words)."""
+    error = ValueError(text)
+    error.code = "restart"
+    return error
 
 
 def unknown_server(a, name, servers):
@@ -1853,13 +1949,14 @@ def unknown_server(a, name, servers):
     return error
 
 
-def attach_offered(attach_once, about):
+def attach_offered(attach_once, about, as_json=False):
     """ATTACH_ONCE() - `mcp attach`'s work - and, when it is refused because the server is not defined (its fixes:
-    unknown_server), what adds it offered on this terminal (launcher.offer_fixes) and the attach tried again once."""
+    unknown_server), what adds it offered on this terminal (launcher.offer_fixes) and the attach tried again once.
+    AS_JSON (--json): nobody is asked - the refusal keeps its fixes for the program (launcher.live_refusal)."""
     try:
         return attach_once()
     except ValueError as exc:
-        if not getattr(exc, "fixes", None):
+        if not getattr(exc, "fixes", None) or as_json:
             raise
         launcher().offer_fixes(exc, mode=getattr(exc, "mode", None), about=about, again="attach it again")
         print("sandbox-ai mcp: what the attach lacked is there now: it goes on", file=sys.stderr)
@@ -1909,10 +2006,19 @@ def attach_live(name, start, helper=None, out=print, extra=(), ssh_key=None):
     if launcher().machine_record(record):
         # (attaching hands the server's socket folder to the run: a descriptor does not cross podman machine's VM; a
         # helper's server name is no server of mcp.json: its restart is resume's --helper)
-        how = f"sandbox-ai resume {shown} --restart --helper {helper}" if helper else \
-            f"sandbox-ai mcp attach {name} {shown} --restart"
-        raise ValueError(f"on macOS a running start cannot take an MCP server (podman machine's VM takes no socket "
-                         f"handed over): restart it with the server ({how})")
+        # (the folders chosen for it - --mount, as --mcp-mount NAME:TARGET=HOST - go with the restart: resume's --mcp
+        # with them; r8 C8-12, the restart attached it without them)
+        mounts = [str(word) for word in extra or ()]
+        error_words = ["resume", entry["name"], "--restart", "--helper", helper, *mounts] if helper else \
+            ["resume", entry["name"], "--restart", "--mcp", name, *mounts] if mounts else \
+            ["mcp", "attach", name, entry["name"], "--restart"]
+        how = " ".join(["sandbox-ai", *(printable(word) for word in error_words)])
+        error = ValueError(f"on macOS a running start cannot take an MCP server (podman machine's VM takes no socket "
+                           f"handed over): restart it with the server ({how})")
+        # (for programs and the question on a terminal: the restart as words - launcher.live_refusal's "restart")
+        error.code = "restart"
+        error.restart = error_words
+        raise error
     net = net_module()
     listed = net.ask(record["directory"], {"op": "mcp-list"})
     if not listed.get("live"):
@@ -1942,7 +2048,7 @@ def attach_live(name, start, helper=None, out=print, extra=(), ssh_key=None):
             else:
                 instance = instance_of(a, name)  # the one this start reaches: its own limits (--mcp-limits), if any
                 directory = launcher().mcp_socket_dir(instance)
-                fd = os.open(directory, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                fd = launcher().procinfo().open_path(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
                 tree = None
                 try:
                     info = os.fstat(fd)

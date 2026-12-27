@@ -170,13 +170,14 @@ def test_check_edges(tmp_path, monkeypatch, capsys):
     supervisor = start("--browser", "--browser-profile", "session", "--state-dir", str(tmp_path / "s" / "home"))
     supervisor.tmux_socket_dir, supervisor.start_id = tmp_path / "s" / "tmux", "brisk-otter"
     assert b.check(supervisor, s)["profile"] == "session"
-    # macOS: the live view is Linux-only; the agent's control works there
+    # macOS: every control works there - the view through the host's own socket (test_browser_view_macos.py; it was
+    # refused as "Linux-only" until the live audit r3, R2)
     monkeypatch.setattr(s, "on_machine", lambda a: True)
-    with pytest.raises(ValueError, match="Linux-only"):
-        b.check(start("--browser"), s)
-    with pytest.raises(ValueError, match="Linux-only"):
-        b.check(start("--browser", "--browser-control", "both"), s)
-    assert b.check(start("--browser", "--browser-control", "agent"), s)["control"] == "agent"
+    for control in ("human", "both", "agent"):
+        assert b.check(start("--browser", "--browser-control", control), s)["control"] == control
+    seen = start("--browser")
+    seen.browser_container = True
+    assert b.record(seen, "agent-x")["vnc"].endswith(".browser-view/vnc.sock")
     monkeypatch.setattr(s, "on_machine", lambda a: False)
     # behind Tor it is allowed, and said not to be Tor Browser
     tor = start("--browser", tor=True)

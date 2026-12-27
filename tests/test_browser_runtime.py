@@ -287,11 +287,27 @@ def test_what_a_start_with_the_option_refuses_is_refused(live, given, words):
     assert not live.podman.created()
 
 
-def test_macos_has_no_live_view(live, monkeypatch):
+def test_on_macos_the_view_is_the_hosts_own_socket(live, monkeypatch):
+    """Live audit r3, R2: "you drive it" (the default) was refused on a macOS host as Linux-only. The browser starts,
+    the host's relay to its display is made for the run's pod, and the record names the socket the host serves."""
     live.make()
     monkeypatch.setattr(L, "on_machine", lambda a: True)
-    with pytest.raises(bl.Refused, match="Linux-only"):
-        live.start()
+    made = []
+
+    def relay(folder, watched, command, **_):
+        made.append((folder, watched, command))
+        folder.mkdir(mode=0o700, exist_ok=True)
+        (folder / "vnc.sock").write_text("")
+    monkeypatch.setattr(B, "start_view_relay", relay)
+    monkeypatch.setattr(B, "_launcher", L)
+    monkeypatch.setattr(L, "load_browser_module", lambda: B)  # (one module: what is replaced in it is what runs)
+    result = live.start()
+    folder, watched, command = made[0]
+    assert result["control"] == "human" and result["vnc"] == str(folder / "vnc.sock")
+    assert folder.name == "session-web.browser-view" and watched[0].name == "session-web.browser-vnc"
+    assert command[:5] == ["podman", "exec", "--interactive", "--user=0:0", "agent-session-web-service-browser"]
+    bl.stop("web", out=lambda line: None, run=live.podman)
+    assert not folder.exists() and not watched[0].exists()
 
 
 def test_the_administrators_policy_and_the_security_modes(live):
@@ -749,3 +765,14 @@ def test_start_with_a_size_asks_the_display_for_it_once_the_browser_runs(live, m
     assert bl.main(["start", "web", "chromium", "--size", "1600x1000"]) == 0
     said = capsys.readouterr()
     assert "started, but its display keeps its size" in (said.out + said.err).replace("\n", " ")
+
+
+def test_browser_status_through_the_command(live):
+    """`sandbox-ai browser status NAME` ended in a NameError (main's own variable took the name of the function it
+    calls; seen live on the Mac, 2026-12-25): the command itself, with and without --json."""
+    live.make()
+    said = []
+    assert bl.main(["status", "web"], out=said.append) == 0
+    assert said[0].startswith("web: no browser")
+    assert bl.main(["status", "web", "--json"], out=said.append) == 0
+    assert json.loads(said[-1])["browser"] is None

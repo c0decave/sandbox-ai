@@ -243,8 +243,8 @@ def test_the_lock_holds_the_reviewed_packages_with_their_integrity():
 
 def test_the_pin_rule_gates_a_younger_release():
     published = oc2.PUBLISHED
-    assert oc2.eligible(published, datetime.datetime(2026, 11, 15, tzinfo=datetime.timezone.utc))
-    assert not oc2.eligible(published, datetime.datetime(2026, 11, 13, tzinfo=datetime.timezone.utc))
+    assert oc2.eligible(published, datetime.datetime(2026, 12, 24, tzinfo=datetime.timezone.utc))
+    assert not oc2.eligible(published, datetime.datetime(2026, 12, 22, tzinfo=datetime.timezone.utc))
     assert not oc2.eligible("2026-11-06T23:38:54Z", datetime.datetime(2026, 11, 15, tzinfo=datetime.timezone.utc))
     assert oc2.eligible("2026-11-06T23:38:54Z", datetime.datetime(2026, 11, 21, tzinfo=datetime.timezone.utc))
     assert oc2.NEXT["version"] != oc2.VERSION
@@ -368,7 +368,9 @@ def test_sessions_continue_and_options():
 
 
 def test_a_presets_first_task_is_its_prompt():
-    assert presets.prompt_args({"prompt": "-fix {what}"}, "opencode2", {"what": "it"}) == ["--prompt", "-fix it"]
+    # (a text that starts with "-" gets a space first: OpenCode's --prompt would otherwise take it as an option)
+    assert presets.prompt_args({"prompt": "-fix {what}"}, "opencode2", {"what": "it"}) == ["--prompt", " -fix it"]
+    assert presets.prompt_args({"prompt": "fix {what}"}, "opencode2", {"what": "it"}) == ["--prompt", "fix it"]
     assert presets.prompt_args({}, "opencode2") == [] and "opencode2" in presets.AGENTS
     for name in ("default-opencode2", "coding-opencode2", "opencode2-local-llm"):
         preset = json.loads((ROOT / f"sandbox/presets/{name}.json").read_text())

@@ -3,6 +3,7 @@ import base64  # noqa: F401
 import contextlib  # noqa: F401
 import hashlib  # noqa: F401
 import importlib.util  # noqa: F401
+import io  # noqa: F401
 import json  # noqa: F401
 import os  # noqa: F401
 import pytest  # noqa: F401
@@ -775,6 +776,9 @@ CONFIRM_CASES = {
     "session-grant-approvals": ("POST", "/api/hosts/ct1/starts/web/session-duplicate",
                                 {"new": "web-2", "grant_approvals": True},
                                 ["session", "duplicate", "web", "web-2", "--json", "--grant-approvals", "--yes"]),
+    # a session to another host, relayed by the service's machine (sandbox-ai session copy HOST:NAME TARGET)
+    "session-transfer": ("POST", "/api/hosts/ct1/starts/web/transfer", {"to": "local"},
+                         ["session", "copy", "ct1:web", "local", "--fix"]),
     "show-secret-file": ("POST", "/api/hosts/ct1/starts/web/session-files/.git-credentials/secret", {},
                          ["session", "files", "web", "--json", "--file=.git-credentials", "--show-secret"]),
     # a bundle from elsewhere written here (sandbox-ai board import): its plan (check) needs no confirmation
@@ -786,6 +790,8 @@ CONFIRM_CASES = {
     # an item of the storage check's plan (sandbox-ai gc --check): its own gc command, nothing else
     "storage-apply": ("POST", "/api/hosts/ct1/gc/apply", {"argv": ["gc", "--only", "--caches", "--home", "web", "--yes"]},
                       ["gc", "--only", "--caches", "--home", "web", "--yes", "--json"]),
+    "approval-keep": ("POST", "/api/hosts/ct1/approvals/1-2/keep", {"run": "web"},
+                      ["packages", "allow", "pypi:requests", "--project", "/home/u/web"]),
     "approval-forget": ("POST", "/api/hosts/ct1/remembered/forget", {"project": "/home/u/web", "entry": "pypi.org"},
                         ["approvals", "forget", "/home/u/web", "pypi.org"]),
     "defaults-lower": ("POST", "/api/hosts/ct1/defaults", {"key": "mode", "value": "low"},
@@ -802,7 +808,7 @@ CONFIRM_CASES = {
     "mode-restart": ("POST", "/api/hosts/ct1/mode/web", {"mode": "high", "restart": True},
                      ["mode", "web", "high", "--yes", "--restart", "--json"]),
     "workspace-writable": ("POST", "/api/hosts/ct1/workspaces/web", {"directory": "/home/u/src", "read_only": False},
-                           ["workspace", "add", "web", "/home/u/src"]),
+                           ["workspace", "add", "web", "/home/u/src", "--json"]),
     "workspace-force": ("POST", "/api/hosts/ct1/workspaces/web/remove", {"workspace": "other", "force": True},
                         ["workspace", "remove", "web", "other", "--force"]),
     "device-add": ("POST", "/api/hosts/ct1/devices/web", {"device": "/dev/ttyUSB0"}, ["devices", "add", "web",
@@ -813,6 +819,7 @@ CONFIRM_CASES = {
     "vpn-remove": ("DELETE", "/api/hosts/ct1/vpn/home", {}, ["vpn", "remove", "home"]),
     "llm-remove": ("DELETE", "/api/hosts/ct1/llm/gpu", {}, ["llm", "remove", "gpu"]),
     "kit-delete": ("DELETE", "/api/hosts/ct1/kits/team", {}, ["kits", "delete", "--yes", "--", "team"]),
+    "browser-stop": ("DELETE", "/api/hosts/ct1/starts/web/browser", {}, ["browser", "stop", "--json", "--", "web"]),
     "kit-remove": ("POST", "/api/hosts/ct1/kits/team/remove-plugin", {"plugin": "egm@sandbox-ai"},
                    ["kits", "remove-plugin", "--", "team", "egm@sandbox-ai"]),
     "secret-delete": ("DELETE", "/api/hosts/ct1/secrets/GITEA_TOKEN", {}, ["secrets", "delete", "GITEA_TOKEN"]),
@@ -867,7 +874,7 @@ CONFIRM_CASES = {
     "mcp-allow": ("POST", "/api/hosts/ct1/mcp/files/allow", {"kind": "tcp", "value": "10.0.0.5:22"},
                   ["mcp", "allow", "files", "--allow-tcp=10.0.0.5:22", "--json"]),
     "outdated-update": ("POST", "/api/hosts/ct1/outdated", {"update": True},
-                        ["outdated", "--update", "--yes", "--json"]),
+                        ["outdated", "--update", "--yes", "--json", "--no-images"]),  # (images: the page's terminal)
     "outdated-mode": ("POST", "/api/hosts/ct1/outdated-mode", {"category": "toolchain", "mode": "auto"},
                       ["defaults", "set", "toolchain_update_mode", "auto"]),
     "mcp-detach": ("POST", "/api/hosts/ct1/starts/web/mcp-live/remove", {"server": "files"},
@@ -878,7 +885,10 @@ CONFIRM_CASES = {
     # own question (confirm_build) beside the add's ({"confirm": true}: a server of that name replaced, asked first)
     # a build toolchain mounted into a running start (its registries opened), and a detach forced while it is used
     "toolchain-add": ("POST", "/api/hosts/ct1/toolchains/web", {"toolchain": "go"},
-                      ["toolchain", "attach", "web", "go"]),
+                      ["toolchain", "attach", "web", "go", "--json"]),
+    # a live SSH session of a run ended (sandbox-ai ssh-keys kill RUN SESSION)
+    "ssh-session-end": ("POST", "/api/hosts/ct1/ssh/sessions/agent-run/s0001/end", {},
+                        ["ssh-keys", "kill", "agent-run", "s0001"]),
     "toolchain-force": ("POST", "/api/hosts/ct1/toolchains/web/remove", {"toolchain": "go", "force": True},
                         ["toolchain", "detach", "web", "go", "--force"]),
     "mcp-build": ("POST", "/api/hosts/ct1/mcp", {"entry": "jadx", "build": True, "commit": "1" * 40,
@@ -950,22 +960,65 @@ CONFIRM_CASES = {
     "spend-raise": ("POST", "/api/hosts/ct1/spend/web/raise", {"usd": "5"}, ["spend", "raise", "web", "5"]),
     "dns-lists-allow": ("POST", "/api/hosts/ct1/dns-lists/allow", {"names": ["ads.example.com"], "everywhere": True},
                         ["dns-lists", "allow", "ads.example.com", "--everywhere"]),
+    # a package allowed past the package guard's age and new-name checks (sandbox-ai packages allow)
+    "package-allow": ("POST", "/api/hosts/ct1/packages/allow", {"specs": ["pypi:requests@2.32.0"], "everywhere": True},
+                      ["packages", "allow", "pypi:requests@2.32.0", "--everywhere"]),
+    # a file of this browser over one that is in a sandbox's folder (the upload is made for the case: an_upload)
+    "file-replace": ("POST", "/api/hosts/ct1/folder-put", {"root": "/home/u/proj", "name": "notes.md", "replace": True},
+                     ["folder", "put", "--root", "/home/u/proj", "--replace", "--json", "--", "notes.md"]),
+    # a prompt of the host's library written over (sandbox-ai prompts save --force), one deleted
+    "prompt-replace": ("POST", "/api/hosts/ct1/prompts", {"name": "mine", "kind": "task", "text": "go", "force": True},
+                       ["prompts", "save", "mine", "--kind", "task", "--appends", "--force", "--file", "-"]),
+    "prompt-delete": ("POST", "/api/hosts/ct1/prompts/delete", {"name": "mine"}, ["prompts", "delete", "mine"]),
     # the supply-chain check asks the registries and osv.dev about the project's packages (offline, it asks nothing)
     "supply-chain-online": ("POST", "/api/hosts/ct1/supply-chain", {"path": "/srv/app", "online": True},
                             ["supply-chain", "check", "/srv/app", "--json", "--fail-on", "never", "--online"]),
 }
 # The actions whose command runs on this machine, not on the host they are about.
-RUN_HERE = {"host-install", "host-uninstall", "mcp-copy"}
+RUN_HERE = {"host-install", "host-uninstall", "mcp-copy", "session-transfer"}
 READS = (["defaults", "show", "--json"], ["limits", "web", "--show", "--json"], ["secrets", "list"],
          ["publish-logins", "list", "--json"], ["identities", "show", "--json", "work"], ["mcp", "list", "--json"],
-         ["llm", "show", "gw", "--json"], ["mode", "web", "low", "--dry-run", "--json"])
+         ["llm", "show", "gw", "--json"], ["mode", "web", "low", "--dry-run", "--json"],
+         ["approvals", "list", "--json"], ["list", "--json"])
 # The POST routes that end, remove or weaken nothing (each of the others names its NEEDS_CONFIRM actions): a new route
 # has to be put here or in the table, deliberately.
-SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/connections",  # (reads the proxy's log: the answers and the TLS debug records)
+SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/approvals/(?P<id>[^/]+)/callback",  # (the allowed login's one callback)
+              r"/api/hosts/(?P<host>[^/]+)/spend-limit",  # (a limit on what later runs may spend: it only narrows)
+              r"/api/hosts/(?P<host>[^/]+)/rules-check",  # (reads the rulesets: nothing changed)
+              # (the human's own text into a live SSH session of a run, as the app's Sessions page sends it)
+              r"/api/hosts/(?P<host>[^/]+)/ssh/sessions/(?P<run>[^/]+)/(?P<session>[^/]+)/type",
+              r"/api/vendor",  # (xterm.js, pinned and SHA-512 checked: the page's terminals; sandbox-ai web vendor)
+              # (a running start's ARTEX console behind this service's login: a proxy, nothing changed there)
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/artex/open",
+              r"/api/hosts/(?P<host>[^/]+)/connections",  # (reads the proxy's log: the answers and the TLS debug records)
               r"/api/hosts/(?P<host>[^/]+)/dns-lists/enable", r"/api/hosts/(?P<host>[^/]+)/dns-lists/disable",
               r"/api/hosts/(?P<host>[^/]+)/dns-lists/sync", r"/api/hosts/(?P<host>[^/]+)/dns-lists/mute",
-              r"/api/hosts/(?P<host>[^/]+)/dns-lists/forget", r"/api/hosts", r"/api/hosts-status", r"/api/hosts/(?P<host>[^/]+)/test",
+              r"/api/hosts/(?P<host>[^/]+)/dns-lists/forget",
+              # (the package guard: its list fetched anew, a package looked up, an allowed one taken back - narrower)
+              r"/api/hosts/(?P<host>[^/]+)/packages/update", r"/api/hosts/(?P<host>[^/]+)/packages/check",
+              r"/api/hosts/(?P<host>[^/]+)/packages/forget", 
+              # (an upload nobody uses dropped; a folder's names read; a new file put there - one that is there is
+              # asked: file-replace -; what a sandbox wrote made the user's own again; a prompt read)
+              r"/api/uploads/(?P<id>[^/]+)/drop", r"/api/hosts/(?P<host>[^/]+)/folder-list",
+              r"/api/hosts/(?P<host>[^/]+)/folder-own", r"/api/hosts/(?P<host>[^/]+)/prompts/show",
+              r"/api/hosts", r"/api/hosts-status", r"/api/hosts/(?P<host>[^/]+)/test",
+              # (weekly review R3-A: a new sandbox with a session's own settings - no rule loosened; a source a
+              # canary paused is the canary's question there -, a preset of yours made of them (a taken id refused),
+              # a saved option taken out for its later starts - narrower)
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/new-from",
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/preset",
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/options",
               r"/api/hosts/(?P<host>[^/]+)/fix-plan",  # (what a start lacks: read only, nothing is made)
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/fix-plan",  # (the same of a resume: read only)
+              # (where a session's folders would go on another host: asked of it, nothing is made or sent)
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/transfer-plan",
+              # (the folders at a place on that host, for choosing one: names only)
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/transfer-folders",
+              # what ssh refused, fixed from the page (dead-end round 2, W1): a changed host key is trusted only
+              # with the fingerprints the review showed ("seen": its own yes, checked against what the host shows
+              # now); the key login puts this machine's public key there with the password typed for it
+              r"/api/hosts/(?P<host>[^/]+)/host-key", r"/api/hosts/(?P<host>[^/]+)/ssh-key",
+              r"/api/hosts/(?P<host>[^/]+)/ssh-key/unlock",
               # (mcp check: each server started as a start would, asked for its tools, stopped again if the check
               # started it - nothing ends that was running, nothing is removed or weakened)
               r"/api/hosts/(?P<host>[^/]+)/mcp-check",
@@ -980,6 +1033,10 @@ SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/connections",  # (reads the proxy's l
               r"/api/hosts/(?P<host>[^/]+)/llm/(?P<name>[^/]+)/check",
               r"/api/hosts/(?P<host>[^/]+)/vpn/(?P<name>[^/]+)/check", r"/api/hosts/(?P<host>[^/]+)/kits",
               r"/api/hosts/(?P<host>[^/]+)/devices/(?P<name>[^/]+)/remove",
+              # (a service of a running start restarted, its files listed, its logs read: nothing ends for good)
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/services/restart",
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/services/files",
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/services/logs",
               # an agent added while it runs ended again: it narrows (agents remove)
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/agents/remove",
               # a service added while it runs taken out again: it narrows (service remove)
@@ -1027,6 +1084,10 @@ def confirming(logged_in):
         "was": "medium", "mode": "low", "confirm": True, "refused": None,
         "opens": [{"kind": "hosts", "values": ["pypi.org"], "text": "HTTPS to pypi.org"}]}), "")
     logged_in.runner.answers[("board", "import")] = (0, json.dumps({"problems": [], "board": "demo"}), "")
+    # (the package guard's question 1-2 of the run web, whose project is /home/u/web)
+    logged_in.runner.answers[("approvals", "list")] = (0, json.dumps([{"id": "1-2", "run": "web", "package": {
+        "allow": "sandbox-ai packages allow pypi:requests"}}]), "")
+    logged_in.runner.answers[("list",)] = (0, json.dumps([{"name": "web", "run": "web", "workspace": "/home/u/web"}]), "")
     return logged_in
 
 
@@ -1055,6 +1116,11 @@ def test_what_ends_removes_or_weakens_needs_its_confirmation_on_the_server(confi
     with the session's token), naming why (the table's words); with it, the one command runs."""
     method, path, body, args = CONFIRM_CASES[action]
     key = w.CONFIRM_KEYS.get(action, "confirm")  # (an action asked by a question of its own: its own key)
+    if action == "file-replace":  # (the file is an upload the service keeps; that host reads it on standard input)
+        ident, _ = w.receive_upload(io.BytesIO(b"text").read, 4, "admin")
+        body = {**body, "upload": ident}
+        confirming.svc.api.file_runner = lambda host, words, source, timeout=3600: (
+            confirming.runner.calls.append((host, words)) or (0, json.dumps({"path": "notes.md", "bytes": 4}), ""))
     for refused in (body, {**body, key: "true"}, {**body, key: 1}):
         status, out = confirming(method, path, refused)
         assert status == 400 and f'{{"{key}": true}}' in out["error"] and w.NEEDS_CONFIRM[action] in out["error"], out
@@ -1070,7 +1136,12 @@ def test_what_ends_removes_or_weakens_needs_its_confirmation_on_the_server(confi
         assert w.module("hosts").load() == {} and confirming.runner.calls == []
     else:
         where = "local" if action in RUN_HERE else "ct1"
-        assert confirming.runner.calls == [(where, args)], "confirmed: no read first, the one command"
+        # (a resume on another host reads what its start names first: which secrets that host lacks -
+        # test_web_resume_secrets)
+        ran = [call for call in confirming.runner.calls if call[1][:2] != ["session", "options"]]
+        if action == "approval-keep":  # (the question and the project of its run, read on the host: never the page's)
+            ran = [call for call in ran if call[1] not in (["approvals", "list", "--json"], ["list", "--json"])]
+        assert ran == [(where, args)], "confirmed: no read first, the one command"
 
 
 def test_what_weakens_nothing_needs_no_confirmation(confirming):

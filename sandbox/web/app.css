@@ -73,6 +73,7 @@ main { padding: 18px 22px; overflow: auto; }
 h1 { font-size: 1.35em; margin: 0 0 12px; color: var(--title); }
 h2 { font-size: 1.1em; margin: 18px 0 8px; color: var(--title); }
 .hint { color: var(--secondary); }
+body:not(.explanations) .explain { display: none !important; }  /* Show explanations off (app.js explain) */
 .card { background: var(--base); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; margin: 0 0 14px; }
 table { border-collapse: collapse; width: 100%; background: var(--base); border: 1px solid var(--border); border-radius: var(--radius); }
 th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -208,6 +209,7 @@ tr.stale td { opacity: .6; }
 tr.stale .stale-note { font-weight: 400; }
 .badge.asking { background: var(--warn); color: var(--on-warn, var(--base)); border: 0; border-radius: 9px; padding: 0 7px; }
 .badge.allows-all { background: var(--danger); color: var(--base); border-radius: 9px; padding: 0 7px; font-size: 0.85em; }
+.badge.newer-image { background: var(--warn); color: var(--on-warn, var(--base)); border-radius: 9px; padding: 0 7px; font-size: 0.85em; }
 .first-run ol { margin: 0; padding-left: 20px; }
 .first-run li { margin: 6px 0; }
 tr[data-id]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -396,3 +398,7 @@ ul.fix-plan li.fix.marked { border-left: 3px solid var(--warn, #b26a00); padding
 .limit-bar.warn .hint { color: var(--warn, #b26a00); }
 .limit-bar.full .hint { color: var(--bad); font-weight: 600; }
 .usage-age { white-space: normal; }
+
+/* To host…: the target's folders below a field (Choose…) - their names as buttons, wrapped */
+.transfer-browse { margin: 0 0 0.5rem 1.5rem; }
+.transfer-browse-names { display: flex; flex-wrap: wrap; gap: 0.25rem; max-height: 14rem; overflow-y: auto; }

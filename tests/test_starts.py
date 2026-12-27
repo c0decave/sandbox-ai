@@ -1089,7 +1089,7 @@ def test_attach_to_a_running_start_needs_its_restart(tmp_path, attaching, monkey
     # Its new start is checked before the stop (one that would fail leaves it running), and the stop says why.
     done = []
     monkeypatch.setattr(sessions, "check_restart", lambda key, mcp=(): done.append(("check", key, list(mcp))))
-    monkeypatch.setattr(sessions, "stop", lambda key, *rest, by=None: done.append(("stop", key, by)))
+    monkeypatch.setattr(sessions, "stop", lambda key, *rest, by=None, canary=False: done.append(("stop", key, by)))
     monkeypatch.setattr(sessions, "resume_locked", lambda key, workspaces=(), mounts=(), mcp=(), again=None:
                         done.append(("resume", key, list(mcp))) or (0, True))
     monkeypatch.setattr(mcp.starts_module().keep_module(), "remember_running", lambda name, out=None: [])
@@ -1125,7 +1125,7 @@ def test_a_restart_with_a_server_keeps_what_the_run_released_and_hands_on_the_an
     register("session-web", session="agent-session-web", start="web", mcp_servers=[])
     done = []
     monkeypatch.setattr(sessions, "check_restart", lambda key, mcp=(): None)
-    monkeypatch.setattr(sessions, "stop", lambda key, *rest, by=None: done.append(("stop", key)))
+    monkeypatch.setattr(sessions, "stop", lambda key, *rest, by=None, canary=False: done.append(("stop", key)))
     monkeypatch.setattr(sessions, "resume_locked", lambda key, workspaces=(), mounts=(), mcp=(), again=None:
                         done.append(("resume", key, again)) or (0, True))
     monkeypatch.setattr(mcp.starts_module().keep_module(), "remember_running",
@@ -1134,6 +1134,46 @@ def test_a_restart_with_a_server_keeps_what_the_run_released_and_hands_on_the_an
                       out=out)["attached"] == "restarted"
     assert done == [("remember", "web"), ("stop", "web"), ("resume", "web", ["host:cdn.example.net"])], \
         "kept before the stop, the answer handed to the new start"
+
+
+def test_a_restart_with_a_server_hands_on_the_answer_about_what_you_kept(tmp_path, attaching, monkeypatch):
+    """Review 2026-12-21 R2-7: `mcp attach --restart` (and mcp start --for START --restart) take --take-kept and
+    --no-take-kept as resume --restart does - the app and the web interface ask first and say the answer -; not said,
+    it is asked on a terminal as resume --restart asks it (sessions.kept_answer). Its check and its new start get it."""
+    out, said = attaching
+    kept("web", tmp_path, pid=41)
+    register("session-web", session="agent-session-web", start="web", mcp_servers=[])
+    done = []
+    monkeypatch.setattr(sessions, "check_restart", lambda key, mcp=(), **more: done.append(("check", more)))
+    monkeypatch.setattr(sessions, "stop", lambda key, *rest, by=None, canary=False: done.append(("stop", key)))
+    monkeypatch.setattr(sessions, "resume_locked", lambda key, workspaces=(), mounts=(), mcp=(), again=None, **more:
+                        done.append(("resume", more)) or (0, True))
+    monkeypatch.setattr(mcp.starts_module().keep_module(), "remember_running", lambda name, out=None: [])
+    for answer in (True, False):
+        done.clear()
+        assert mcp.attach("web-search", "web", restart=True, take_kept=answer, out=out)["attached"] == "restarted"
+        assert done == [("check", {"take_kept": answer}), ("stop", "web"), ("resume", {"take_kept": answer})], answer
+    asked = []
+    monkeypatch.setattr(sessions, "kept_answer", lambda key, data, choice=None, **more: asked.append(choice) or True)
+    done.clear()
+    assert mcp.attach("web-search", "web", restart=True, out=out)["attached"] == "restarted"
+    assert asked == [None] and done[-1] == ("resume", {"take_kept": True}), "asked as resume --restart asks"
+    # The command line: the answer goes to attach, and only with --restart.
+    got = []
+    monkeypatch.setattr(mcp, "attach", lambda *args, **kw: got.append(kw) or {"attached": "restarted"})
+    for words, answer in ((["--take-kept"], True), (["--no-take-kept"], False), ([], None)):
+        got.clear()
+        assert mcp.cli(["attach", "web-search", "web", "--restart", "--json", *words]) == 0
+        assert got[0]["take_kept"] is answer and got[0]["restart"] is True, words
+        got.clear()
+        assert mcp.cli(["start", "web-search", "--for", "web", "--restart", "--json", *words]) == 0
+        assert got[0]["take_kept"] is answer, words
+    got.clear()
+    for argv in (["attach", "web-search", "web", "--take-kept"], ["start", "web-search", "--for", "web",
+                                                                  "--no-take-kept"]):
+        with pytest.raises(ValueError, match="go with --restart"):
+            mcp.cli(argv)
+    assert got == []
 
 
 def test_what_cannot_be_attached(tmp_path, attaching, monkeypatch):
@@ -1694,7 +1734,13 @@ def test_list_folders_names_each_running_and_kept_starts_workspaces_and_home(tmp
     # An MCP server's sandbox is no start of an agent: not listed.
     register("mcp-demo", workspace=str(ws["run-ws"]), kind="mcp")
     found = folders_listed()
-    assert all(set(entry) == {"kind", "name", "id", "path"} for entry in found), found
+    assert all(set(entry) - {"sandbox"} == {"kind", "name", "id", "path"} for entry in found), found
+    # (0.2.87) a running start's folder also says where the agent has it: the app's "Copy path in the sandbox" and
+    # "Open in the session's browser" for a host's file read it; a stopped start's folder is nowhere in a sandbox.
+    inside = {entry["path"]: entry.get("sandbox") for entry in found}
+    assert inside[str(ws["web-ws"])] == "/work" and inside[str(ws["web-extra"])] == "/workspaces/web-extra"
+    assert inside[str(ws["run-ws"])] == "/work" and inside[str(ws["run-home"])] == "/root"
+    assert inside[str(ws["old-ws"])] is None and inside[str(sessions.session_dir("old") / "home")] is None
     assert all(entry["kind"] in st.FOLDER_KINDS for entry in found)
     shown = [(entry["kind"], entry["name"], entry["path"]) for entry in found]
     assert ("run", "web", str(ws["web-ws"])) in shown and ("run", "web", str(ws["web-extra"])) in shown
@@ -1783,3 +1829,32 @@ def test_list_folders_reads_only_and_says_what_it_goes_without(tmp_path, capsys)
     for extra in (["--history", "web"], ["--all"], ["--flat"], ["--all-users"]):
         assert st.main(["list", "--folders", *extra], out=lambda line: None) == 1
         assert "--folders goes without" in capsys.readouterr().err
+
+
+def test_class_review_r2c6_a_rename_pointer_never_names_an_unrelated_start_of_that_name(tmp_path, capsys):
+    """Class review R2C-6: renamed_since followed the rename chain by name only: "work" renamed to alpha, alpha
+    deleted, a new unrelated start named alpha - `resume work` answered "work was renamed to alpha: sandbox-ai resume
+    alpha", which resumed the other start (another workspace, another conversation). The chain is followed only for
+    the start that was renamed (its id); gone, it is said so."""
+    make_start("work")
+    st.rename("work", "alpha", lambda line: None)
+    assert st.main(["delete", "alpha", "--yes"]) == 0
+    make_start("alpha-new", name="alpha", workspace="/srv/other")
+    capsys.readouterr()
+    assert st.renamed_since("work") is None
+    assert st.main(["resume", "work"]) == 1
+    err = capsys.readouterr().err
+    assert "sandbox-ai resume alpha" not in err, err
+    assert "work was renamed to alpha, which is no longer kept" in err, err
+    # (renamed again later, the same start: still found under its newest name)
+    make_start("b1")
+    st.rename("b1", "b2", lambda line: None)
+    st.rename("b2", "b3", lambda line: None)
+    assert st.renamed_since("b1") == "b3"
+
+
+def test_class_review_r2c8_a_folder_in_place_of_a_history_is_no_history():
+    """Class review R2C-8's siblings: Python's FileIO refused a folder before the regular-file check (an IsADirectoryError
+    out of every command that reads the name's history); looked at first, it is no history."""
+    st.history_path("odd").mkdir(parents=True)
+    assert st.history("odd") == []

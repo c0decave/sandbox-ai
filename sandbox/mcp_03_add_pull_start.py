@@ -175,7 +175,9 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
         burp = {}  # the catalog's Burp: host mode unless container mode is asked for
     if burp is not None:
         definition = validated_image(burp_module().shaped(
-            local, definition, burp, entry, out, secret_exists=lambda secret: secret_value(secret) is not None,
+            local, definition, burp, entry, out,
+            secret_exists=lambda secret: offered_secret_value(secret_value, f"{local}'s Burp licence key")(secret)
+            is not None,
             is_own=is_own_folder), entry["name"])
     elif endpoints_module().is_endpoint_entry(entry):
         definition = validated_image(endpoints_module().shaped(local, definition, endpoint or {}, entry),
@@ -196,6 +198,16 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
         raise ValueError(endpoint_refusal(local, definition, "--network targets, --allow-host and --allow-given"
                                           if network_value(network) == "targets" or allow_hosts or allow_given
                                           else f"--network {network_word(network_value(network))}"))
+    if sys.platform == "darwin" and ("image" in definition or "rootfs" in definition):
+        # Runs in podman machine's VM (mcp_machine.py); what does not run there yet is refused before the download.
+        problem = machine_module().unsupported(local, definition, vpn=vpn)
+        if problem:
+            LOG.warning("mcp", f"add {local}: refused on macOS - {problem}")
+            error = machine_module().add_refusal(problem, entry["name"], fix=launcher().FIXES.fix)
+            for item in getattr(error, "fixes", [])[:1]:  # (a terminal: asked once, then added there)
+                if launcher().FIXES.next_offered(item["title"], item["commands"][0]) == 0:
+                    return None
+            raise error
     if not (allow_private or allow_tcp or allow_hosts):
         # The target it was given in a variable (-e GITEA_HOST=...): proposed for release (asked on a terminal).
         definition = propose_given(local, definition, entry, out=out, given=allow_given)
@@ -218,8 +230,9 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
         definition = validated_image(burp_module().after_add(local, definition, out, probe_url=probe_url),
                                      entry["name"])
     elif "endpoint_entry" in definition:  # its files written for the other machine, the steps there, the endpoint
-        definition = validated_image(endpoints_module().after_add(local, definition, out, secret_value=secret_value),
-                                     entry["name"])
+        definition = validated_image(endpoints_module().after_add(
+            local, definition, out, secret_value=offered_secret_value(secret_value, f"the token of {local}")),
+            entry["name"])
     write_definition(local, definition)
     for line in unsigned_note:
         out(line)
@@ -237,9 +250,6 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
                if any(m["host"] == WORKSPACE_HOST for m in definition["mounts"]) else "")
             + f" (sandbox-ai mcp set {local} --mount TARGET=FOLDER chooses another; TARGET=default the default)")
     out(f"sandbox-ai mcp: {local} added ({form}); use it with --mcp {local}")
-    if sys.platform == "darwin" and ("image" in definition or "rootfs" in definition):
-        out(f"sandbox-ai mcp: warning: on macOS catalog servers do not run yet: a start here refuses {local} (a server "
-            "defined with a command runs; another host of yours runs it: sandbox-ai mcp copy)")
     return definition
 
 
@@ -276,12 +286,36 @@ def network_said(local, definition, entry=None, given=None):
         hint = targets_note(entry)
         if hint and not opened:
             lines.append(f"sandbox-ai mcp: {local}: {hint}")
+    lines += [f"sandbox-ai mcp: {'' if line.startswith('WARNING: ') else 'warning: '}{line}"
+              for line in metadata_said(definition)]
     note = egress_note(local, definition, entry)
     if note:
         warning = network == "lan" or (network != "targets" and (definition.get("allow_private") or
                                                                  definition.get("allow_tcp")))
         lines.append(f"sandbox-ai mcp: {'warning: ' if warning else ''}{note}")
     return lines
+
+
+def metadata_said(definition):
+    """What of DEFINITION's allow_tcp and allow_private names a cloud's metadata service (vpn_runtime.EGRESS_METADATA:
+    instance credentials): an exact ADDRESS:PORT you named is opened - a warning of what that hands the server (the
+    user, 2026-12-27) -, a network that holds one leaves it refused (weekly review R1-C: said, so that the line of what
+    it reaches promises nothing it never reaches)."""
+    import ipaddress
+    rt = egress_module().runtime()
+    found = []
+    for value in definition.get("allow_tcp", []) or []:
+        with contextlib.suppress(ValueError):
+            if rt.egress_metadata(rt.egress_endpoint(value)[0]):
+                found.append(f"WARNING: {value} is a cloud's metadata service: the server reaches it and can take this "
+                             "host's cloud credentials there (its instance role, tokens)")
+    for value in definition.get("allow_private", []) or []:
+        with contextlib.suppress(ValueError):
+            net = ipaddress.ip_network(str(value), strict=False)
+            if any(net.version == meta.version and net.overlaps(meta) for meta in rt.EGRESS_METADATA):
+                found.append(f"{value} holds a cloud's metadata service (instance credentials): that address stays "
+                             "refused (only --allow-tcp ADDRESS:PORT, named exactly, opens it)")
+    return found
 
 
 def create_mounts(definition, out=print, name=None, create=True):
@@ -1406,14 +1440,15 @@ def check_running_vpn(name, vpn):
     or one of its own) - and for a VPN borrowed (LentVpn) only that run's instance counts (the start gets its own)."""
     lent, run = lent_of(vpn)
     if vpn is not None and status(name) == "running" and load_state(name).get("lent_by") not in (None, run):
-        raise ValueError(f"MCP server {name} is running behind the tunnel of the run {load_state(name)['lent_by']}, "
-                         f"lent to it, which is not this one's way out; stop it first: sandbox-ai mcp stop {name}")
+        raise stop_first(f"MCP server {name} is running behind the tunnel of the run {load_state(name)['lent_by']}, "
+                         f"lent to it, which is not this one's way out; stop it first: sandbox-ai mcp stop {name}",
+                         name)
     if lent and load_state(name).get("lent_by") is None:
         return  # (not the start's own instance: that one is NAME.HASH of its run - ensure_running)
     if vpn is not None and status(name) == "running" and load_state(name).get("vpn") != vpn:
-        raise ValueError(f"MCP server {name} is running without the VPN {vpn}"
+        raise stop_first(f"MCP server {name} is running without the VPN {vpn}"
                          + (f" (it runs behind {load_state(name)['vpn']})" if load_state(name).get("vpn") else "")
-                         + f"; stop it first: sandbox-ai mcp stop {name}")
+                         + f"; stop it first: sandbox-ai mcp stop {name}", name)
 
 
 def vpn_starts_reaching(instance, runs=None):
@@ -1656,8 +1691,8 @@ def start_instance(name, a, servers=None, lent_by=None, stop=False):
                          + f"), then start again - or stop the board for all of them: sandbox-ai mcp stop {instance}")
     own = own_instance(name, digest)
     if status(own) == "running" and load_state(own).get("definition") != digest:
-        raise ValueError(f"MCP server {own} is running with a different definition or other rules; stop it first: "
-                         f"sandbox-ai mcp stop {own}")
+        raise stop_first(f"MCP server {own} is running with a different definition or other rules; stop it first: "
+                         f"sandbox-ai mcp stop {own}", own)
     return own, definition, digest, (
         f"MCP server {instance} runs with another definition or other rules (another project's server of that name, a "
         f"definition changed since it started, or other MCP rules): this start gets an instance of its own, {own}; "
@@ -1724,7 +1759,9 @@ def gone_image_fix(name, image, signed=False, project=False, built=False, mode=N
     spec.loader.exec_module(fixes)
     missing = f"the image of the MCP server {name} ({image}) is not in Podman's store"
     if re.search(r"@sha256:[0-9a-f]{64}$", str(image)) and not built:
-        pull = [["podman", "pull", str(image)]]
+        # (sandbox-ai's own command, which the app and the web interface run on the host as a button - `podman pull`
+        # was only shown there: pull_again)
+        pull = [["sandbox-ai", "mcp", "pull", str(name), "--image", str(image)]]
         if signed and not project:
             return fixes.fix("mcp-image", name, missing, "pull it again by its digest (the very image that was added "
                              "from a signed catalog; its signature was checked then)", pull, duration="a download")
@@ -1737,6 +1774,28 @@ def gone_image_fix(name, image, signed=False, project=False, built=False, mode=N
                      [["sandbox-ai", "mcp", "remove", name], ["sandbox-ai", "mcp", "add", name]],
                      manual="it was built here or named by a tag: which image it is again is yours to say (sandbox-ai "
                             "mcp add NAME --build builds one its catalog has no signed image of)")
+
+
+def pull_again(name, image=None, out=print, present=None):
+    """`sandbox-ai mcp pull NAME [--image REF@sha256:DIGEST]`: the image of the MCP server NAME pulled again by its
+    digest, once Podman lost it (gone_image_fix: what a start lacks) - IMAGE that one (the start's own, a project
+    file's server), else NAME's of your mcp.json. Nothing for one there already. ValueError: no such server, or an
+    image not pinned by its digest (a tag or one built here: added again, never pulled by this);
+    CalledProcessError when the pull fails."""
+    if image is None:
+        definition = definitions().get(name)
+        if not isinstance(definition, dict):
+            raise ValueError(f"Unknown MCP server: {name} (sandbox-ai mcp list)")
+        image = definition.get("image")
+    if not re.fullmatch(r"[^\s@]{1,400}@sha256:[0-9a-f]{64}", str(image or "")):
+        raise ValueError(f"MCP server {name}: its image {image or '(none)'} is not pinned by its digest - it is never "
+                         f"pulled by this; add it again (sandbox-ai mcp remove {name} && sandbox-ai mcp add {name})")
+    if (present or image_present)(image) is True:
+        out(f"sandbox-ai mcp: the image of {name} is there already ({image})")
+        return 0
+    pull_image(image, name, out=out)
+    out(f"sandbox-ai mcp: the image of {name} was pulled again by its digest ({image})")
+    return 0
 
 
 def server_engine(definition, a):
@@ -1785,6 +1844,36 @@ def runnable_problems(name, definition, a, given=None, present=None):
         problems.append(f"MCP server {name}: its rootfs is gone ({definition['rootfs'].get('path')}); add it again: "
                         "sandbox-ai mcp add ... --backend bwrap")
     return problems, fixes
+
+
+def offered_secret_value(secret_value, what):
+    """SECRET_VALUE as a function of a secret's name - and where there is none, that secret asked for once on a
+    terminal and kept right there (fixes.secret_offered: its value typed, never shown), then read again; WHAT: who
+    wants it, in words (dead-end r9 s5a: its `sandbox-ai secrets set NAME` was a line to type, then the command
+    again)."""
+    def value(name):
+        found = secret_value(name)
+        if found is None and launcher().FIXES.secret_offered(name, what):
+            found = secret_value(name)
+        return found
+    return value
+
+
+def stop_first(text, instance):
+    """The refusal TEXT of a start whose MCP server INSTANCE runs already, but not as this start needs it (another
+    definition, other rules, another VPN): with the fix that stops it (fixes.py) - a choice, never taken by --fix,
+    the starts that use it lose it - so that the start, the app and the web offer it instead of only naming
+    `sandbox-ai mcp stop` (dead-end audit r2, C21)."""
+    error = ValueError(text)
+    try:
+        error.fixes = [launcher().FIXES.fix(
+            "mcp", instance, f"the MCP server {instance} runs, but not as this start needs it",
+            "stop it; this start then starts it as it needs it", [["sandbox-ai", "mcp", "stop", instance]],
+            duration="seconds", security="the starts that use it now lose it",
+            choice=f"mcp-running:{instance}", ident=f"mcp-stop:{instance}")]
+    except Exception as exc:  # noqa: BLE001 - only for the offer: the refusal stands as it is without it
+        LOG.debug("mcp", f"the stop of {instance} was not offered", exc)
+    return error
 
 
 def refused_with(problems, fixes, about):
@@ -1864,9 +1953,14 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
                 fixes.extend(getattr(exc, "fixes", None) or [])
             continue
         if "image" in definition or "rootfs" in definition:
-            if l.on_machine(a):
-                own_problems.append(f"MCP server {name} is a container image of a catalog; on macOS such servers are "
-                                    "not supported yet: start without it (a server defined with a command works)")
+            if l.on_machine(a):  # (podman machine's VM is its Linux host: what does not run there yet is said)
+                reaches = network_value(definition.get("network", "none")) != "none"
+                unsupported = machine_module().unsupported(
+                    name, definition, vpn=getattr(a, "vpn", None) if reaches else None,
+                    local_arch=machine_module().image_arch(definition["image"]) if "image" in definition and
+                    machine_module().emulation_problem(name, definition) else None)
+                if unsupported:
+                    own_problems.append(unsupported)
             for mount in definition.get("mounts", []):
                 with contextlib.suppress(KeyError):
                     if is_workspace_folder(name, mount["target"], mount["host"]) or is_session_folder(mount["host"]):
@@ -1901,6 +1995,8 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
             if definition.get("endpoint_token") and secret_value(definition["endpoint_token"]) is None:
                 own_problems.append(f"MCP server {name}: its token is not set: sandbox-ai secrets set "
                                     f"{definition['endpoint_token']} (the token of {endpoints_module().label(definition)})")
+                if fixes is not None:  # (kept right there, its value typed: the start's fix plan - dead-end r9 s5a)
+                    fixes.append(l.FIXES.secret_fix(definition["endpoint_token"], f"the token of {name}"))
             found_problems, found_fixes = runnable_problems(name, definition, a, servers[name], present)
             own_problems += found_problems
             if fixes is not None:  # (what makes it: fixes.py - offered with everything else the start lacks)
@@ -1915,6 +2011,10 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
             # missing, its sandbox failed later with Podman's bare "image exists" status.
             own_problems.append(f"MCP server {name}: it runs in the image of {agent} (localhost/{agent}-sandbox:"
                                 f"latest), which is not built here: sandbox-ai build {agent}")
+            if fixes is not None:  # (built after a yes, then the server started - dead-end audit r4, Q4)
+                given = l.parse_args([agent, "--backend", "podman"])
+                given.podman_url = getattr(a, "podman_url", None)
+                fixes.append(l.image_fix_item(given, agent, f"localhost/{agent}-sandbox:latest"))
         own_vpn = network_of(definition)[1]
         if own_vpn and not getattr(a, "vpn", None):
             try:

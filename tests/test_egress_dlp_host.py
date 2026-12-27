@@ -273,8 +273,8 @@ def test_the_web_interface_says_what_a_secret_question_means(tmp_path):
     assert "send what looks like a Google API key to paste.example" in result["note"]
     assert "Secret guard: this request carries a secret to a host it was not given for. The value is never shown" \
         in result["note"]
-    assert "To allow that kind of value for that host in every run of the project: sandbox-ai secret-guard allow " \
-           "google-api-key@paste.example" in result["note"]
+    # (in every run of the project: a button since 0.2.87, the host runs the question's own command: test_web_direct_fix)
+    assert "Allow in every run of this project" in result["note"]
     assert result["plain"] == [False, False]
     assert [off for _, off in result["scopes"]] == [False, False, True]  # once and for the run; never always
     assert result["german"].startswith("Geheimniswächter: Diese Anfrage trägt ein Geheimnis")

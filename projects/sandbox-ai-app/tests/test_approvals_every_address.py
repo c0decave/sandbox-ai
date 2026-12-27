@@ -77,7 +77,7 @@ def test_another_hosts_question_keeps_the_offer_and_is_answered_there_with_it(en
     sent = []
     monkeypatch.setattr(page.sai, "host_answer", lambda host, argv, timeout=None: sent.append((host, argv)) or
                         (0, "done", ""))
-    monkeypatch.setattr(page.sai, "takes_open_only", lambda host: False, raising=False)
+    monkeypatch.setattr(page.sai, "takes_open_only", lambda host: False)
     page.questions[("ct1", "codex-1", "1763600000-3-1")] = ("codex-1", remote, "ct1")
     page.answer("allow", "run", entry=("codex-1", remote, "ct1"), name=True, every_address=True)
     assert wait(lambda: sent)

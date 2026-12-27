@@ -2,9 +2,12 @@
 """More agents for a session while it runs (`sandbox-ai agents`).
 
   sandbox-ai agents list START [--json]                          the agents of a start: its own, companions, helpers
-  sandbox-ai agents add START AGENT [--helper] [--dry-run] [--restart] [--json]
+  sandbox-ai agents add START AGENT [--helper] [--dry-run] [--restart [ANSWERS]] [--json]
   sandbox-ai agents remove START AGENT [--helper] [--json]
-  sandbox-ai agents swap START AGENT [--yes] [--dry-run] [--json] the start's own agent replaced (a restart)
+  sandbox-ai agents swap START AGENT [--yes] [--dry-run] [ANSWERS] [--json]   the start's own agent replaced (a restart)
+  ANSWERS (as sandbox-ai resume's, for the start a restart makes; a terminal is asked without them, nobody else is):
+  --again | --again-only ID | --no-again (what its run released for the run), --take-kept | --no-take-kept (what you
+  kept 'always' for the project that it does not read)
   sandbox-ai attach START --agent AGENT                          the terminal of a companion (each has its own)
 
 Every companion has a terminal of its own (0.2.53): one --with at the start (the guard starts it with the agent:
@@ -129,6 +132,11 @@ def agent_words(exc, entry, agent=None, way="companion"):
     restart = ["resume", entry["name"], "--restart", *words]
     if reason == "server":
         return f"{shown} is an MCP server's sandbox: agents are added to an agent's start", "refused", None
+    if reason == "paused" and module("fixes").paused_by_canary(entry.get("directory") or ""):
+        # (a canary's pause is the human's alone to lift - its words and code: weekly review 2026-12-27, B22)
+        paused = module("fixes").canary_refusal(entry["directory"], shown, "resume it" + (
+            "" if way == "remove" else f" and add {named}"))
+        return str(paused), paused.code, None
     if way == "remove" and reason in ("not-running", "no-run", "paused"):
         return (f"{shown} is {state}: an agent added while it ran went with its run" if reason != "paused" else
                 f"{shown} is paused: resume it first (sandbox-ai resume {shown})"), \
@@ -137,8 +145,9 @@ def agent_words(exc, entry, agent=None, way="companion"):
         return (f"{shown} is paused: {named} joins a running start - resume it (sandbox-ai resume {shown}), then: "
                 f"{add}"), "paused", None
     if reason == "not-running" and state in ("stopped", "ended"):
+        # (its start with the agent is the way on: asked on a terminal and done there - audit r4, Q6)
         return (f"{shown} is {state}: start it with {named} (its conversation continues): sandbox-ai resume "
-                f"{shlex.join([entry['name'], *words])}"), "not-running", None
+                f"{shlex.join([entry['name'], *words])}"), "not-running", ["resume", entry["name"], *words]
     if reason == "not-running" and state == "orphaned":
         return (f"{shown} is orphaned (its sandbox runs on without its launcher): stop it (sandbox-ai stop {shown}), "
                 f"then start it with {named}: sandbox-ai resume {shlex.join([entry['name'], *words])}"), \
@@ -155,6 +164,8 @@ def agent_words(exc, entry, agent=None, way="companion"):
                     f"NAME --agents {lead},{option} -- --mode high (or {anew} in the mode medium)")
         return (f"{shown} runs without a kept start ({why}), so nothing of it is kept to start {named} with: "
                 f"{named} comes only with a new start - end it (sandbox-ai stop {shown}); {anew}"), "refused", None
+    if reason == "starting":  # (its run not registered yet: try again once it runs)
+        return str(exc), "starting", None
     if reason == "no-run":
         return f"{shown}: its run is not found (has it ended?)", "not-running", None
     if reason == "too-old":
@@ -175,8 +186,9 @@ def target(start, agent=None, way="companion"):
     try:
         return mcp().live_target(start)
     except ValueError as exc:
-        if getattr(exc, "reason", None) is None:
-            raise Refused(str(exc)) from None
+        if getattr(exc, "reason", None) is None:  # (a canary's refusal keeps its code: the app's own question)
+            raise Refused(str(exc), "canary-paused" if getattr(exc, "code", None) == "canary-paused" else
+                          "refused") from None
         entry = mcp().starts_module().find(start)
         text, code, restart = agent_words(exc, entry, agent, way)
         raise Refused(text, code, restart) from None
@@ -201,7 +213,7 @@ def inside(entry, record, argv, timeout=INSIDE_SECONDS):
     socket_path = sessions().relay_socket(sessions().session_dir(entry["id"]), data, "shell")
     if not os.path.lexists(socket_path):
         raise Refused(f"{shown} has no shell relay (started by an older sandbox-ai, or without tmux): restart it "
-                      f"(sandbox-ai resume {shown} --restart)", "too-old")
+                      f"(sandbox-ai resume {shown} --restart)", "too-old", ["resume", entry["name"], "--restart"])
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, open(os.devnull, "rb") as nothing:
         try:
             status = l.shell_client(str(socket_path), list(argv), tty=False, stdin=nothing.fileno(),
@@ -401,7 +413,8 @@ def companion_plan(start, agent):
     if agent in tab_companions(record):
         if tab_session_there(entry, record, agent) is not False:
             raise Refused(f"{title(agent)} is in {shown} already (--with at its start): its terminal is sandbox-ai "
-                          f"attach {shown} --agent {agent}", "exists")
+                          f"attach {shown} --agent {agent}", "exists", terminal=["attach", entry["name"], "--agent",
+                                                                                 agent])
         revive = True  # (its program ended and its tmux session with it: started again below, as a live add does)
     elif agent in (record.get("companions") or []):
         raise Refused(f"{title(agent)} is in {shown} already (--with at its start): type {agent} in its shell", "exists")
@@ -499,7 +512,7 @@ def allow_hosts(entry, hosts, out):
                       f"{printable(reason)[-600:] or f'it gave no reason (exit status {status})'}")
 
 
-def add_companion(start, agent, dry_run=False, restart=False, out=print):
+def add_companion(start, agent, dry_run=False, restart=False, out=print, answers=()):
     """`agents add START AGENT`: AGENT as a companion in the running sandbox of START (module docstring)."""
     try:
         plan = companion_plan(start, agent)
@@ -510,7 +523,7 @@ def add_companion(start, agent, dry_run=False, restart=False, out=print):
                 return {"ok": True, "dry_run": True, "would": "restart", "start": start, "agent": agent,
                         "restart": exc.restart, "why": str(exc)}
             raise
-        return restart_with(start, agent, exc.restart, out)
+        return restart_with(start, agent, exc.restart, out, answers)
     entry, record, data, a = plan["entry"], plan["record"], plan["data"], plan["a"]
     shown = printable(entry["name"])
     result = {"ok": True, "start": entry["name"], "run": record.get("run"), "agent": agent, "kind": "companion",
@@ -564,12 +577,15 @@ def add_companion(start, agent, dry_run=False, restart=False, out=print):
     return result
 
 
-def restart_with(start, agent, restart, out):
+def restart_with(start, agent, restart, out, answers=()):
     """`agents add START AGENT --restart`: the start started again with --with AGENT (sandbox-ai resume --restart:
-    its checks first; a start that would fail leaves it running as it was)."""
+    its checks first; a start that would fail leaves it running as it was). ANSWERS: the resume's answers to its
+    questions - release again what the run released for the run (--again, --again-only ID, --no-again), take in what
+    you kept 'always' (--take-kept, --no-take-kept): without a terminal nobody is asked (review 2026-12-21 R2-2)."""
     starts = mcp().starts_module()
     out(f"sandbox-ai agents: {printable(start)} is started again with --with {agent}")
     why = []
+    restart = [*restart, *answers]
     status = starts.main(restart, out=out, err=why.append)
     if status not in (0, None):
         reason = "\n".join(line.removeprefix("sandbox-ai resume: ") for line in why)
@@ -908,11 +924,13 @@ def parser():
                              "login - your choice, asked first on a terminal")
     adding.add_argument("--yes", action="store_true",
                         help="answer the start's question with yes (its own provider; a model that unloads the "
-                             "lead's on a server that holds one)")
+                             "lead's on a server that holds one); with --restart also release again what its run "
+                             "released for the run (--again; --again-only, --no-again choose otherwise)")
     adding.add_argument("--dry-run", action="store_true", help="every check; nothing is done")
     adding.add_argument("--restart", action="store_true",
                         help="where it cannot join while the sandbox runs: start it again with --with AGENT "
                              "(its conversation continues)")
+    answer_options(adding, "with --restart: ")
     adding.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     removing = commands.add_parser("remove", help="end an agent added while the start runs")
     removing.add_argument("start", metavar="START")
@@ -933,13 +951,38 @@ def parser():
     swapping.add_argument("agent", metavar="AGENT", choices=AGENTS)
     swapping.add_argument("--yes", action="store_true", help="swap without asking (the restart is said all the same)")
     swapping.add_argument("--dry-run", action="store_true", help="say what it would do; nothing is done")
+    answer_options(swapping, "its start: ")
     swapping.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     return p
 
 
-def swap_agent(start, agent, yes=False, dry_run=False, out=print, ask=None):
+def answer_options(sub, before):
+    """The answers of the start a restart makes (sandbox-ai resume's): --again, --again-only ID, --no-again, --take-kept,
+    --no-take-kept - a restart with no terminal asks nobody (review 2026-12-21 R2-2)."""
+    sub.add_argument("--again", action="store_true",
+                     help=before + "release again what its run released for the run (hosts, names, addresses, ports)")
+    sub.add_argument("--again-only", action="append", default=[], metavar="ID",
+                     help=before + "release again only this item (sandbox-ai keep START --last-run); repeatable")
+    sub.add_argument("--no-again", action="store_true", help=before + "release none of them again, and forget them")
+    sub.add_argument("--take-kept", action="store_true",
+                     help=before + "take in what you kept 'always' for the project that it does not read")
+    sub.add_argument("--no-take-kept", action="store_true", help=before + "without it, and without asking")
+
+
+def answers_of(args):
+    """(again, take_kept) as sessions.resume takes them, and the same as resume's words: ValueError for two of one."""
+    again = sessions().again_choice(args)
+    kept = sessions().kept_choice(args)
+    words = ["--again"] if again is True else ["--no-again"] if again is False else \
+        [word for ident in again or [] for word in ("--again-only", ident)]
+    words += ["--take-kept"] if kept is True else ["--no-take-kept"] if kept is False else []
+    return again, kept, words
+
+
+def swap_agent(start, agent, yes=False, dry_run=False, out=print, ask=None, again=None, take_kept=None):
     """`agents swap START AGENT`: the kept start's agent replaced by AGENT (sessions.swap), asked first: ASK(text) ->
-    bool (default: on a terminal; without one only --yes swaps)."""
+    bool (default: on a terminal; without one only --yes swaps). AGAIN, TAKE_KEPT: its start's answers to what its
+    last run released for the run and to what you kept 'always' (sessions.resume's; None: asked on a terminal)."""
     check_agent(agent)
     starts = mcp().starts_module()
     entry = starts.find(start)
@@ -981,7 +1024,8 @@ def swap_agent(start, agent, yes=False, dry_run=False, out=print, ask=None):
         if not ask(text):
             raise Refused(f"{shown} keeps {title(plan['from'])} (not swapped)", "cancelled")
     try:
-        sessions().swap(entry["id"], agent, out=lambda line: out(f"sandbox-ai agents: {line}"))
+        sessions().swap(entry["id"], agent, out=lambda line: out(f"sandbox-ai agents: {line}"), again=again,
+                        take_kept=take_kept)
     except ValueError as exc:
         raise Refused(str(exc), "failed") from None
     result["message"] = (f"{shown} runs with {title(agent)} now ({title(plan['from'])}'s HOME is kept: sandbox-ai "
@@ -1009,9 +1053,13 @@ def attach(start, agent):
                       f"list {printable(entry['name'])})", "unknown")
     if tab_session_there(entry, record, agent) is False:
         # Review 2026-12-02 r3-9: its program exited and its tmux session with it: attach said "can't find session"
-        raise Refused(f"{title(agent)}'s program in {printable(entry['name'])} ended, and its terminal with it (its "
-                      f"tmux session is gone): start it again: sandbox-ai agents add {printable(entry['name'])} "
-                      f"{agent}", "ended")
+        # (its start again offered - asked once, then this attach goes on; dead-end r9 s5a)
+        if not module("fixes").step_asked(f"{title(agent)}'s program in {printable(entry['name'])} ended: start it "
+                                          "again", ["sandbox-ai", "agents", "add", entry["name"], agent]):
+            raise Refused(f"{title(agent)}'s program in {printable(entry['name'])} ended, and its terminal with it "
+                          f"(its tmux session is gone): start it again: sandbox-ai agents add "
+                          f"{printable(entry['name'])} {agent}", "ended")
+        add_companion(entry["name"], agent, out=print)
     return sessions().shell(entry["id"], ["tmux", "-u", "attach-session", "-t", "=" + TMUX_SESSION.format(agent=agent)],
                             tty=True)
 
@@ -1024,9 +1072,10 @@ def main(argv, out=print):
         if args.command == "list":
             result = list_agents(args.start)
         elif args.command == "swap":
-            result = swap_agent(args.start, args.agent, args.yes, args.dry_run, out=talk)
+            again, kept, _ = answers_of(args)
+            result = swap_agent(args.start, args.agent, args.yes, args.dry_run, out=talk, again=again, take_kept=kept)
         elif args.command == "add" and args.helper:
-            if args.restart:
+            if args.restart or answers_of(args)[2]:
                 raise Refused("--restart is for a companion: a helper is attached while the start runs")
             result = add_helper(args.start, args.agent, args.dry_run, out=talk, model=args.model,
                                 provider=args.provider, yes=args.yes)
@@ -1034,7 +1083,14 @@ def main(argv, out=print):
             raise Refused("--model and --provider choose where a helper's model runs: add --helper (an agent in this "
                           "sandbox uses the run's own model)")
         elif args.command == "add":
-            result = add_companion(args.start, args.agent, args.dry_run, args.restart, out=talk)
+            again, _, words = answers_of(args)
+            if words and not args.restart:
+                raise Refused(f"{' '.join(w for w in words if w.startswith('--'))}: answers of a restart: add --restart")
+            if args.restart and args.yes and again is None:
+                # (--yes answers the restart's "Release these again for this run?" too: yes; --again-only and
+                # --no-again choose otherwise - user 2026-12-21/24)
+                words = ["--again", *words]
+            result = add_companion(args.start, args.agent, args.dry_run, args.restart, out=talk, answers=words)
         elif args.helper:
             result = remove_helper(args.start, args.agent, out=talk)
         else:
@@ -1046,6 +1102,12 @@ def main(argv, out=print):
                             "restart": getattr(exc, "restart", None), **getattr(exc, "data", {})}, indent=2))
         else:
             print(f"sandbox-ai agents: {printable(exc)}", file=sys.stderr)
+            status = module("fixes").restart_offered(exc)  # (asked on a terminal, done here - audit r2, C14)
+            if status is None and (getattr(exc, "data", None) or {}).get("terminal"):
+                # (it is there already: its terminal opened when asked - dead-end r9 s5a)
+                status = module("fixes").next_offered("open its terminal", ["sandbox-ai", *exc.data["terminal"]])
+            if status is not None:
+                return status
         return 1
     if as_json:
         out(json.dumps(result, indent=2))
@@ -1057,6 +1119,12 @@ def main(argv, out=print):
             out(f"  note: {note}")
     elif args.command == "swap" and result.get("dry_run"):
         out(result["message"])
+    elif args.command == "add" and result.get("added") in ("live", "already") and result.get("terminal"):
+        if result["added"] == "already":
+            out(result["message"])
+        # (the companion's terminal: opened right here when asked - dead-end r9 s5a; it was a line to type)
+        status = module("fixes").next_offered("open its terminal", ["sandbox-ai", *result["terminal"]])
+        return 0 if status is None else status
     return 0
 
 

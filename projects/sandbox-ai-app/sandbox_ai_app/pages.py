@@ -17,14 +17,16 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
-from . import backend, theme, widgets
+from . import said_fix
+from . import backend, host_context, theme, widgets
 from .approvals_bulk import BulkMixin
 from .approvals_sections import AllowedSection, BlockedSection, ContextHeader, kind_word, run_for_tab
 from .files import printable, printable_text
 from .state import choose_folder
 from .i18n import N_, language as i18n_language, tr
 from .widgets import (
-    MONO, SORT_ROLE, AsyncCommand, ago, ask_first, background, bars, compact_combo, confirm, disclosure, explanation,
+    MONO, SORT_ROLE, AsyncCommand, ago, ask_first, background, bars, choose, compact_combo, confirm, disclosure,
+    explanation,
     fill, find_row, fit_columns, flow, outcome,
     plain_label, row_key, safe_tooltip, selected, selected_rows, set_enabled, table, together, warn,
 )

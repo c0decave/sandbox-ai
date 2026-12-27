@@ -358,6 +358,32 @@ def test_an_app_too_old_to_ask_is_named_with_its_version_place_and_process(qapp,
     assert out.count("asked") == 1 and "show" in out, "its window to the front (and info was ignored, as then)"
 
 
+def test_an_app_too_old_to_ask_is_quit_from_the_box_and_this_start_goes_on(qapp, short_dir):
+    """Dead-end audit r2, A11: "in a terminal: kill PID - then start sandbox-ai-app again" was the only way; the box
+    has "Quit it and start this one": the process that listens on the socket is ended and this start is the app."""
+    running = Running(OLD_APP, fake_install(short_dir / "usr-local-lib", "0.1.97"), short_dir / "app.sock")
+    start = single_instance.Instance(short_dir / "app.sock")
+    try:
+        assert start.claim() is False and start.can_end()
+        assert f"process {running.process.pid}) and is too old to make way" in start.question_text()
+        assert start.end_running(wait=10) is True, "this start is the app now"
+        assert running.process.wait(timeout=10) is not None and start.notice is None
+        assert instance_probe.ask(short_dir / "app.sock") is not None, "it listens"
+    finally:
+        running.stop()
+        start.close() if hasattr(start, "close") else None
+
+
+def test_an_app_that_was_asked_and_stays_is_never_ended_from_here(qapp, short_dir):
+    running = new_app(short_dir, "0.1.97", mode="decline")
+    start = single_instance.Instance(short_dir / "app.sock")
+    try:
+        assert start.claim() is False and not start.can_end() and start.end_running() is False
+        assert running.process.poll() is None
+    finally:
+        running.stop()
+
+
 def test_a_start_for_the_tray_leaves_an_old_app_alone(qapp, short_dir):
     running = Running(OLD_APP, fake_install(short_dir, "0.1.97"), short_dir / "app.sock")
     start = single_instance.Instance(short_dir / "app.sock")

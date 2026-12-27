@@ -168,6 +168,7 @@ def start_summary(a):
 def main(argv):
     previous = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGHUP)}
     LOG.to_stderr()  # SANDBOX_AI_DEBUG=1: the debug lines on standard error too (a session's supervisor.log)
+    LOG.catch_threads("start")  # (a watch or relay thread that dies says so in launcher.log)
     started, status = time.monotonic(), None
     LOG.info("start", f"asked: {LOG.command_line(argv)}")
     if LOG.debugging():
@@ -268,7 +269,8 @@ def telemetry_guard_files(a, files):
         if agent == "claude":
             settings = json.loads(files[path]) if path in files else {}
             settings["env"] = {**settings.get("env", {}), **TELEMETRY_ENV["claude"]["off"],
-                               **(TELEMETRY_ENV["claude"]["strict"] if level == "strict" else {})}
+                               **(TELEMETRY_ENV["claude"]["strict"] if level == "strict" else {}),
+                               **claude_connectors_env(a)}
             found[path] = json.dumps(settings, indent=2) + "\n"
         elif agent == "codex":
             keys = codex_telemetry_keys(level)
@@ -286,6 +288,38 @@ def telemetry_guard_files(a, files):
         else:
             found[path] = json.dumps(OPENCODE_MANAGED_CONFIG, indent=2) + "\n"
     return found
+
+
+# claude.ai's connectors (Gmail, Drive, Calendar, Claude Docs, artifacts: Claude Code's "claude.ai" MCP servers) reach
+# their services through claude.ai's MCP proxy, past sandbox-ai's MCP gateway - no rules, approvals, pins or taint
+# (security review 2026-12-21, G-05). Off in the sandbox by Claude Code's managed settings, which the agent cannot
+# change; on with --claude-connectors, or while the sandbox runs: sandbox-ai kits connectors START on
+# (kits_live.claude_connectors rewrites the variable in the session's managed settings).
+CLAUDE_CONNECTORS_ENV = "ENABLE_CLAUDEAI_MCP_SERVERS"
+
+
+def claude_connectors_env(a):
+    """The managed settings' variable that keeps Claude Code's claude.ai connectors off ({} with --claude-connectors)."""
+    return {} if getattr(a, "claude_connectors", False) else {CLAUDE_CONNECTORS_ENV: "false"}
+
+
+def claude_connectors_proxy(a):
+    """proxy.json's "claude_connectors": {"on": --claude-connectors, "settings": Claude Code's managed settings as the
+    sandbox has them, when a Claude Code runs there} - the proxy refuses claude.ai's MCP proxy while they are off, and
+    reads the file again when `sandbox-ai kits connectors` changed it (runtime.ClaudeConnectors)."""
+    on = {"on": bool(getattr(a, "claude_connectors", False))}
+    if "claude" not in telemetry_guarded(a):
+        return on
+    folder, name = TELEMETRY_MANAGED["claude"]
+    return {**on, "settings": str(PurePosixPath(folder) / name)}
+
+
+def claude_connector_notes(a):
+    """What a start with --claude-connectors says (a Claude Code in it): their calls bypass the gateway."""
+    if not getattr(a, "claude_connectors", False) or "claude" not in telemetry_guarded(a):
+        return []
+    return ["warning: claude.ai connectors on (--claude-connectors): their calls bypass sandbox-ai's MCP rules, "
+            "approvals and taint"]
 
 
 def telemetry_guard_mounts(a, session):
@@ -726,6 +760,12 @@ def launch(argv, floor_by=None, preset_bridge=None, preset_catalogs=None):
         state.clear()
         try:
             return launch_once(argv, floor_by, preset_bridge, state, preset_catalogs)
+        except OSError as exc:
+            # A file where the start needs a folder (explain_os_error): moved aside after one question, and the start
+            # is tried again - not only "mv ... then start again" to copy.
+            if not moved_aside(exc, state.get("a"), attempted):
+                raise
+            continue
         except ValueError as exc:
             if getattr(exc, "unset", None):
                 # Values of the preset that only the human can give (a task, a target): asked on a terminal, else a
@@ -734,7 +774,7 @@ def launch(argv, floor_by=None, preset_bridge=None, preset_catalogs=None):
                 if done is not None:
                     return done
                 continue
-            a = state.get("a")
+            a = state.get("a") or (state.get("early") if getattr(exc, "early", False) else None)
             if not getattr(exc, "fixes", None) and a is not None:
                 # A refusal of a module that names its own fix (a secret not kept: "keep one with: sandbox-ai
                 # secrets set NAME") carries it here (fixes.recognised): offered like every other.
@@ -744,7 +784,8 @@ def launch(argv, floor_by=None, preset_bridge=None, preset_catalogs=None):
                 raise
             # A refusal that no fix lifts is said first: nothing is offered (a build of minutes) for a start that is
             # refused once it is there - the dry run, the plan and the questions alike.
-            refused = refusal_ahead(a)
+            early = bool(getattr(exc, "early", False))  # (the project file: A's options are not complete yet)
+            refused = None if early else refusal_ahead(a)
             if refused is not None:
                 raise refused from None
             if a.dry_run and not getattr(a, "fix_plan", False):
@@ -752,11 +793,13 @@ def launch(argv, floor_by=None, preset_bridge=None, preset_catalogs=None):
                 # web interface's checks read it, often (--fix-plan is the plan for them). The refusal's own fixes -
                 # nothing looked ahead - go to standard output as one JSON line, {"refused", "fixes"}: the app's
                 # check of a Board offers a way to start that the refusal names (start without --dns) at once.
-                with contextlib.suppress(Exception):
+                try:
                     typed = [w for w in FIXES.without_options(canonical_options(list(argv))) if w != "--dry-run"]
                     own = FIXES.plan_json(FIXES.with_starts(exc.fixes, typed), getattr(a, "mode", None)
                                           or MODES.NAMES[2], FIXES.QUESTIONS[0])
                     print(json.dumps({"refused": str(exc), "fixes": own["fixes"]}))
+                except Exception as failed:  # noqa: BLE001 - the refusal is what is said; its fixes line is extra
+                    LOG.debug("fixes", "the dry run's refusal has no fixes line", failed)
                 raise
             message = str(exc)
             mode = getattr(a, "mode", None) or MODES.NAMES[2]
@@ -765,11 +808,11 @@ def launch(argv, floor_by=None, preset_bridge=None, preset_catalogs=None):
                 # refusal with its commands (the start that made it relays what it says).
                 raise ValueError(FIXES.refusal(message, FIXES.judge(exc.fixes, mode), flag=None)) from None
             # A name no start takes is said first: nothing is fixed (a build of minutes) for a start refused then.
-            for name in getattr(a, "mcp", None) or []:
+            for name in ([] if early else getattr(a, "mcp", None) or []):
                 check_mcp_name(name)
             # (the start's options in their long forms: a fix that changes them - add --with claude - names them so)
             argv = canonical_options(list(argv))
-            fixes = FIXES.with_starts(start_fixes(a, exc.fixes, getattr(exc, "checked", None)),
+            fixes = FIXES.with_starts(exc.fixes if early else start_fixes(a, exc.fixes, getattr(exc, "checked", None)),
                                       FIXES.without_options(argv))
             questions = state.get("defaults", {}).get("fix_questions") or FIXES.QUESTIONS[0]
             if getattr(a, "fix_plan", False):
@@ -871,14 +914,46 @@ def missing_ahead(a, known=(), checked=None):
     return found + late_fixes(a, known) + optional_fixes(a)
 
 
+def lacking_tools(a):
+    """The host tools the start A needs that are not installed (Podman; the bwrap backend's own, tmux for its
+    session): [] when all are there."""
+    required = ["podman"] if a.backend == "podman" else ["bwrap", "firejail", "nft", "setpriv", "newuidmap", "newgidmap"] + ([] if a.offline else ["slirp4netns"])
+    if (a.tmux or a.tmux_socket_dir) and not a.probe and a.backend == "bwrap":
+        required.append("tmux")
+    return [tool for tool in required if not shutil.which(tool)]
+
+
+def unlocked_here(a, secret):
+    """The locked secret store unlocked for the start A, which reads SECRET from it: on a terminal, for a start
+    that runs (no dry run, no plan), the primary password is asked right here (the store's own question; its agent
+    keeps the key for the session's supervisor). False: nobody to ask, or not given."""
+    if getattr(a, "dry_run", False) or getattr(a, "fix_collect", False) or not FIXES.on_terminal():
+        return False
+    try:
+        load_secret_store_module().get(secret)
+    except ValueError:
+        return False
+    return True
+
+
 def late_fixes(a, known=()):
-    """The fixes of what a start finds only once it is checked and about to run - the services' images in Podman's
-    store and their secrets (services.ready_fixes) - looked at now: listed with the rest, and by --fix-plan, whose
-    dry run gets that far never."""
+    """The fixes of what a start finds only once it is checked and about to run - the host's own tools (Podman:
+    first, nothing else is made without it), the services' images in Podman's store and their secrets
+    (services.ready_fixes) - looked at now: listed with the rest, and by --fix-plan, whose dry run gets that far
+    never. Before a session is handed to its supervisor, which can ask nobody (dead-end audit r4, Q1)."""
     found = []
+    lacking = [] if getattr(a, "probe", False) or os.geteuid() == 0 else lacking_tools(a)
+    if lacking and FIXES.tool_fix(lacking)["id"] not in known:
+        found.append(FIXES.tool_fix(lacking))
     if getattr(a, "services", None) and not getattr(a, "probe", False):
-        with contextlib.suppress(Exception):
+        try:
             found += [item for item in load_services_module().ready_fixes(a, launcher_namespace())
+                      if item["id"] not in known]
+        except Exception as exc:  # noqa: BLE001 - a fix looked ahead; the start's own check says what is missing
+            LOG.debug("fixes", "the services' fixes were not looked ahead", exc)
+    if getattr(a, "ssh_proxy_members", None) and not getattr(a, "probe", False):
+        with contextlib.suppress(Exception):  # (the SSH proxy's image: sandbox-ai build ssh)
+            found += [item for item in load_ssh_proxy_module().ready_fixes(a, launcher_namespace())
                       if item["id"] not in known]
     for value in getattr(a, "secret_env", None) or []:
         # --secret-env NAME[=SECRET]: read when the sandbox is made (a session's supervisor: no terminal to ask on)
@@ -886,12 +961,37 @@ def late_fixes(a, known=()):
         secret = secret or name
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", secret) or f"secret:{secret}" in known:
             continue
+        if name in ("HOME", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                    "XDG_CACHE_HOME"):
+            continue  # (a variable of the sandbox's own: the start refuses it - `secrets set` would fix nothing)
         try:
             kept = load_secret_store_module().get(secret, ask=False) is not None
-        except Exception:  # noqa: BLE001 - locked, or not readable: the start says why when it reads it
+        except Exception as exc:  # noqa: BLE001 - not readable: the start says why when it reads it
             kept = True
+            if load_secret_store_module().LOCKED_SAID in str(exc) and not internal_start(a) and \
+                    all(item["id"] != "secrets:unlock" for item in found) and "secrets:unlock" not in known and \
+                    not unlocked_here(a, secret):
+                # Locked: the session's supervisor has no terminal to ask on (dead-end audit r4, Q3) - unlocked
+                # where the start was typed (the password asked once, as --api-key asks it), else offered.
+                found.append(FIXES.fix(
+                    "secret", "unlock", "the secrets are locked (encrypted with the primary password)",
+                    "unlock them now: the primary password is asked in this terminal, never shown",
+                    [["sandbox-ai", "secrets", "unlock"]], duration="seconds", terminal=True, ident="secrets:unlock"))
         if not kept and all(item["id"] != f"secret:{secret}" for item in found):
             found.append(FIXES.secret_fix(secret, f"--secret-env {value}"))
+    if getattr(a, "copy_auth", False) and not getattr(a, "probe", False) and a.agent not in NO_LOGIN_AGENTS and \
+            f"login:{a.agent}" not in known:
+        # --copy-auth with no login to copy (prepare_home refuses it): logged in now, in this terminal - the login
+        # store's is what --copy-auth copies then (auth_sources)
+        try:
+            source = auth_sources(a.agent)[0][0]
+            if not source.is_file():
+                found.append(FIXES.fix("login", a.agent, f"--copy-auth: there is no {a.agent} login to copy "
+                                       f"({printable(str(source))})", "log in now inside a sandbox, in this terminal "
+                                       "(kept for all its sandboxes)",
+                                       [["sandbox-ai", "login", a.agent, "--backend", a.backend]], terminal=True))
+        except Exception as exc:  # noqa: BLE001 - a fix looked ahead; prepare_home refuses a missing login itself
+            LOG.debug("fixes", f"--copy-auth: the {a.agent} login was not looked for", exc)
     return found
 
 
@@ -917,7 +1017,7 @@ def udev_fix(path):
                      "give your user the device with a udev rule, then replug it",
                      [["sudo", "sh", "-c", f"echo {shlex.quote(rule)} >> {UDEV_RULES}"],
                       ["sudo", "udevadm", "control", "--reload"], ["sudo", "udevadm", "trigger"]],
-                     needed=False, manual="it needs root: sandbox-ai never runs sudo for you")
+                     needed=False, manual=FIXES.ROOT_WHY)
 
 
 def device_fixes(a):
@@ -1078,14 +1178,16 @@ def offer_network_switch(a, mcp, names, servers, terminal=None, read=None, run=N
 
 def optional_fixes(a):
     """The fixes of what the start A goes on without, offered with what it needs (never a reason to stop): a Git
-    login left out because its secret is no access token, the plugins its kits declare, the agent's login, a newer
-    image of its MCP servers."""
+    login left out because its secret is no access token, the plugins its kits declare, their hooks that are
+    not approved, the agent's login, a newer image of its MCP servers."""
     found = []
-    for check in (git_login_fixes, plugin_fix, login_fix, added_login_fixes, device_fixes, llm_fix, mcp_update_fixes,
-                  mcp_switch_fixes):
-        with contextlib.suppress(Exception):
+    for check in (git_login_fixes, plugin_fix, hook_fixes, login_fix, added_login_fixes, device_fixes, llm_fix,
+                  mcp_update_fixes, mcp_switch_fixes):
+        try:
             items = check(a)
             found += items if isinstance(items, list) else [items] if items is not None else []
+        except Exception as exc:  # noqa: BLE001 - what the start goes on without: never a reason to stop
+            LOG.debug("fixes", f"{check.__name__} found nothing: it failed", exc)
     return found
 
 
@@ -1139,6 +1241,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         MODES.check_name(preset_mode, "the preset's --mode")
     a = parse_args(argv)
     check_user_homes(a)  # (before the project file: its path is a ~user too)
+    if state is not None:
+        state["early"] = a  # (as far as it is read: a project file refused below is offered to be trusted - launch)
+    a.offer_project = True  # (its refusal carries what lifts it: load_project_config; the call stays as it was)
     config_path, document = load_project_config(a)
     project_text = getattr(a, "project_text", None)  # (its bytes, kept for the run's record: project_record)
     # What you kept 'always' in the project file that this start does not read (--no-config, another --config,
@@ -1239,6 +1344,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     if getattr(a, "ask_timeout", None) is None:  # the option (also the project file's) first, then your default
         a.ask_timeout = user_defaults.get("ask_timeout") or ASK_TIMEOUT_DEFAULT
     a.package_min_age_default = user_defaults.get("package_min_age_days")  # package_guard_config(): your own floor
+    a.package_registries_default = user_defaults.get("package_registries")  # package_registries_given(): the base
     a.upstream_ca_default_doc = user_defaults  # upstream_ca_given(): your defaults' upstream_ca, read at the start
     a.decide_settings, a.decide_origins = decide_given(a, user_defaults)  # decide_notes(): after the policy and the mode
     a.pentest_profile_doc = pentest_profile_given(a, user_defaults)  # pentest_effective(): after the policy and the mode
@@ -1263,6 +1369,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     # What you approved "always" for this project joins the options before they are checked.
     remembered = [] if a.offline else apply_remembered_approvals(a) if a.max_approval_scope == "always" else \
         held_back_approvals(a)
+    again_approved(a)  # (after them: what a resume released again from a question is the agent's name, r4 M2)
+    kept_domain_apexes(a)  # (a domain kept always from a question: its apex is the agent's name too, r4 M3)
+    again_released(a)  # (what the resume released again: named so in what the start reaches, r5 M2)
     for name in expire_kept(a, user_defaults):
         print(f"agent-sandbox: removed the kept start {printable(name)}: unused for more than "
               f"{user_defaults['keep_days']} days (keep_days in {defaults_file()})", file=sys.stderr)
@@ -1309,16 +1418,21 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     late = late_fixes(a) if not a.dry_run and not a.probe else []
     if late:
         # (what prepare() below would refuse one at a time - a service's image gone, its secret - offered at once)
-        raise FIXES.Missing("Not started: " + "; ".join(item["missing"] for item in late), late)
+        tools = [item for item in late if item["kind"] == "tool"]
+        raise FIXES.Missing(f"Required tool missing: {tools[0]['name'].split(',')[0]}" if tools else
+                            "Not started: " + "; ".join(item["missing"] for item in late), late)
     check_login(a)
+    hooks_asked(a)  # (the kits' hooks not approved: asked about here, before prepare_kits stages them)
     if getattr(a, "llm", None) and not relayed and not a.probe:
         # Its LLM server asked now (as the start asks it anyway): one that does not answer is said with what makes it
         # answer - the start goes on (fixes.py: not needed; the agent's requests fail until it answers).
-        with contextlib.suppress(Exception):
+        try:
             item = llm_fix(a)
             if item is not None:
                 print(f"agent-sandbox: note: {printable(item['missing'])}: {printable(item['why'])}; then: "
                       + FIXES.command_text(item["commands"][0]), file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - the start goes on; the agent's requests say it then
+            LOG.debug("llm", "the LLM server was not asked before the start", exc)
     for note in git_credentials_file(a)[1] + ([a.llm_vpn_note] if getattr(a, "llm_vpn_note", None) else []) + \
             registry_git_tokens(a)[1]:
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
@@ -1381,7 +1495,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             check_required_lookup(a)  # a restart's check before it stops the running session (sessions.check_start)
         print(json.dumps({"agent": a.agent, "backend": a.backend, "mode": MODES.plan(a),
                           "workspace": str(Path(a.workspace).resolve()),
-                          "workspaces": [{"host": src, "sandbox": dest} for src, dest in workspace_targets(a)],
+                          "workspaces": [{"host": src, "sandbox": dest, "mode": workspace_mode(a, index)}
+                                         for index, (src, dest) in enumerate(workspace_targets(a))],
                           "workspace_mode": "ro" if a.workspace_ro else "rw", "mounts": a.mount,
                           # --hide: what an empty read-only file or folder would be mounted over now
                           "hidden": plan_hidden(a, say=lambda line: None)["hidden"] if a.hide else [],
@@ -1538,13 +1653,10 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         return 0
     if os.geteuid() == 0:
         raise ValueError("Run as an ordinary host user; both backends use a rootless user namespace")
-    required = ["podman"] if a.backend == "podman" else ["bwrap", "firejail", "nft", "setpriv", "newuidmap", "newgidmap"] + ([] if a.offline else ["slirp4netns"])
-    if (a.tmux or a.tmux_socket_dir) and not a.probe and a.backend == "bwrap":
-        required.append("tmux")
-    lacking = [tool for tool in required if not shutil.which(tool)]
+    lacking = lacking_tools(a)
     if lacking:
         # A tool of the host: its distribution's package command is said with the refusal (never run: it needs root).
-        raise FIXES.Missing(f"Required tool missing: {lacking[0]}", [FIXES.tool_fix(lacking)])
+        raise FIXES.tools_missing(lacking)
     if a.backend == "bwrap" and not a.dry_run and (any(os.isatty(fd) for fd in (0, 1, 2))
                                                    or has_controlling_terminal()):
         check_tiocsti()
@@ -1648,10 +1760,12 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             # kept one go with its run (a kept start's are in its directory: removed with the session); those a
             # killed start left are removed now.
             cleanup.callback(unless_outlived, a, load_mcp_module().remove_exchange, a)
-            with contextlib.suppress(Exception):
+            try:
                 running = live_runs()
                 if running is not None:
                     load_mcp_module().sweep_exchange(running | {a.run_id})
+            except Exception as exc:  # noqa: BLE001 - left folders of killed starts: the next start sweeps them
+                LOG.debug("mcp", "the MCP exchange folders of ended starts were not swept", exc)
         if a.mcp and not a.probe:
             # The MCP servers that no other start uses (helpers, a team's board, --mcp servers started for a start):
             # ended with the last start that reaches them, after its pod is gone. One started on its own stays.
@@ -1743,6 +1857,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                           f"{LLM_TRAFFIC_LOGS_LIMIT >> 30} GiB)", file=sys.stderr)
                 for line in llm_traffic_notes(a):
                     print(f"agent-sandbox: {line}", file=sys.stderr)
+            package_guard_copy(a)  # no copy of the known malicious packages, or a damaged one: fetched now
             for line in package_guard_notes(a):
                 print(f"agent-sandbox: {line}", file=sys.stderr)
             for line in secret_guard_notes(a):
@@ -1763,6 +1878,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                                          throttle=RUNTIME.SshThrottle)
         if getattr(a, "ssh_proxy_members", None) and not a.probe:  # the SSH proxy of a key of mode proxy: its folders and files
             load_ssh_proxy_module().prepare_run(a, session, cleanup, log_name, secret=ssh_key_secret)
+        if getattr(a, "services", None) and not a.probe:  # a workbench (--service bench): its keys, the agent's ~/.ssh
+            load_services_module().bench_module().prepare_home(a, home)
         if toolchain_entries(a):  # the run's registry (toolchain list --run, detach) and its toolchains.jsonl
             load_toolchains_module().record_start(a.control_dir, a.toolchain_plan, a.log_dir, a.run_id)
         if a.killswitch is not None:
@@ -1879,6 +1996,11 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                "file_reads": getattr(a, "file_reads", None) or "folders",
                # the supervisor's records (processes, MCP calls) redacted or as they were (runtime.record_text)
                "redact_activity": redact_activity(a),
+               # The host computer itself (podman machine's address of the Mac, this computer's own addresses): a
+               # question for it says so and is allowed at most for the run, the web interface's ports never
+               # (runtime.ApprovalBroker.this_host, r4 M4).
+               "this_host": {"addresses": [*([machine_host()] if on_machine(a) else []), *host_addresses()],
+                             "web_ports": sorted({*web_service_ports(), WEB_DEFAULT_PORT})},
                # macOS: the sandbox runs in podman machine's VM (runtime.VM_CONTROL_DIR, PortRelay's upstream).
                **({"machine": {"host": machine_host(), "browser": browser_requests(a)}} if on_machine(a) else {}),
                # --nested-containers: the agent's own user namespace, without these IDs (runtime.nested_setup).
@@ -2203,6 +2325,37 @@ def explain_os_error(exc):
             f"{shlex.quote(path + '.old')}) or remove it, then start again")
 
 
+def moved_aside(exc, a, attempted, read=None, terminal=None):
+    """The start A ended on a file where it needs a folder (EXC: explain_os_error's): on a terminal asked once - No
+    first, it is your file - and moved aside to PATH.old (PATH.old-2 ... when that is taken), noted in ATTEMPTED (a
+    path is moved once). True: moved, the start is tried again. False: not asked (no terminal, a dry run, a session's
+    supervisor), declined, or the move failed (said): the refusal stands."""
+    if explain_os_error(exc) is None or a is None or getattr(a, "dry_run", False) or internal_start(a) or \
+            not (FIXES.on_terminal() if terminal is None else terminal):
+        return False
+    path = os.fsdecode(exc.filename)
+    while path and path != os.path.dirname(path) and not os.path.lexists(path):  # (ENOTDIR: a file above it)
+        path = os.path.dirname(path)
+    if f"moved:{path}" in attempted or not os.path.lexists(path) or os.path.isdir(path) and not os.path.islink(path):
+        return False
+    target = next(candidate for candidate in (path + ".old", *(f"{path}.old-{n}" for n in range(2, 1000)), None)
+                  if candidate is None or not os.path.lexists(candidate))
+    if target is None:
+        return False
+    if FIXES.answer(f"{printable(path)} is in the way: the start needs a folder there and finds a file. Move it aside "
+                    f"to {printable(target)} and start again? [y/N]", read) not in FIXES.YES[1:5]:
+        return False
+    attempted.append(f"moved:{path}")
+    try:
+        os.rename(path, target)
+    except OSError as error:
+        print(f"agent-sandbox: {printable(path)} could not be moved aside: {printable(error.strerror or error)}",
+              file=sys.stderr)
+        return False
+    print(f"agent-sandbox: moved {printable(path)} aside to {printable(target)}; the start goes on", file=sys.stderr)
+    return True
+
+
 def full_text(exc):
     """What a start (or a command on starts) that ended on a full file system (EXC: an OSError ENOSPC or EDQUOT naming
     its file) says: what
@@ -2264,9 +2417,10 @@ def relay_start_error(control, status, environ=None, limit=4000):
     path = Path(control) / RUNTIME.START_ERROR_FILE
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # (before Python wraps it, which refuses a folder: R2C-8)
+            os.close(fd)
+            return
         with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return
             text = stream.read(limit).decode(errors="replace")
     except OSError:
         return

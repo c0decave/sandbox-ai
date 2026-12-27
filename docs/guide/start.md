@@ -30,6 +30,8 @@ Every way to start an agent and every start option, with examples.
 - **One command:** `sandbox-ai claude -w DIR` starts an agent on a project; every agent has its own section below (login, defaults, switches).
 - **Arguments after `--`** go to the agent unchanged; `--dry-run` prints the whole plan and creates nothing.
 - **A start that lacks something** (an image, an MCP server, a toolchain) lists everything and asks once; `--fix` does it without asking ([What a start lacks](#what-a-start-lacks-offered-not-only-refused)).
+- **Also offered there:** a project file that is not trusted (shown, then trusted - or the start without it, `--no-config`), kit hooks that are not approved (optional: `--fix-only kit-hooks:KIT`), an MCP server that runs with another definition (its stop, a choice), Podman's own failures (migrate, linger, the doctor).
+- **Before anything starts:** a host tool that is missing (Podman; also for `--browser`, `--service`, `--artex`, `--cairn`, the SSH proxy) is part of the same question and of `--fix-plan` (`tool:podman`; root's line only after a typed y); a locked secret store a `--secret-env` needs asks its primary password right there (`secrets:unlock` in the plan).
 - **Models:** cloud models and their effort with `sandbox-ai models` ([Cloud models](#cloud-models-and-their-effort-sandbox-ai-models)); a local or remote server with `--llm NAME[:MODEL]` ([LLM servers](llm.md#llm-servers-local-and-remote)).
 - **Ready-made starts:** [Presets](#presets); how much the agent may do: `--mode` ([Security](security.md#security-modes)); names, detaching and resuming: [Sessions](sessions.md#every-start-names-detach-keep-resume).
 
@@ -94,7 +96,7 @@ What is offered:
 
 Details of the offers:
 
-- **What sandbox-ai cannot do for you** is listed with its command: a host package (`sudo apt install -y catatonit`, sshfs; **sudo is never run for you**), a device's udev rule, an LLM server's kind and address, your own `--service` image. An LLM server that does not answer is named with `sandbox-ai llm check NAME`; the start goes on.
+- **What sandbox-ai cannot do for you** is listed with its command: a host package (`sudo apt install -y catatonit`, sshfs; on a terminal asked about, then run - **sudo asks for the password itself**; never by `--fix` alone), a device's udev rule, an LLM server's kind and address, your own `--service` image. An LLM server that does not answer is named with `sandbox-ai llm check NAME`; the start goes on.
 - **A missing `--mount` folder:**
   - A source that reads like a file (`~/.npmrc`, `data.json`) is shown, not made; whether it is a file or a folder is yours to say.
   - Made without a question: sandbox-ai's own `~/sandbox-ai/PRESET/NAME`, a preset's default folder (`android-debugging`: `~/sandbox-ai/android-debugging/apks` and `.../out`; the preset's value says `"create": true`). The start makes it, empty (0700), and says so; a dry run and `--fix-plan` make nothing. Never through a link that leads out of `~/sandbox-ai`.
@@ -183,7 +185,7 @@ One rule for every agent (a test walks the table through the launcher): **the st
 **Hermes Agent** (Nous Research, MIT) is the fourth agent, `sandbox-ai hermes`. Its image first:
 
 ```bash
-sandbox-ai build hermes        # Hermes v0.22.5 as reviewed: its tag checked against its commit,
+sandbox-ai build hermes        # Hermes v0.23.6 as reviewed: its tag checked against its commit,
                                # its Python dependencies hash-pinned (sandbox/Containerfile.hermes.lock)
 sandbox-ai login hermes        # its Nous Portal login (device code), kept for every Hermes sandbox
 sandbox-ai hermes -w ~/src/app
@@ -232,7 +234,7 @@ sandbox-ai hermes --api-key api.anthropic.com=ANTHROPIC_API_KEY
 **Qwen Code** (QwenLM/qwen-code, Apache-2.0, a fork of Gemini CLI) is `sandbox-ai qwen`. It is made for local models: LM Studio, Ollama, vLLM, llama.cpp with `--llm`.
 
 ```bash
-sandbox-ai build qwen          # Qwen Code 0.26.4 as reviewed: npm's package and its optional native
+sandbox-ai build qwen          # Qwen Code 0.29.5 as reviewed: npm's package and its optional native
                                # packages hash-locked (sandbox/Containerfile.qwen.lock), npm ci --ignore-scripts
 sandbox-ai llm add lmstudio --kind lmstudio --url http://127.0.0.1:1234 --model qwen/qwen3-coder-30b
 sandbox-ai qwen --llm lmstudio --no-provider-defaults
@@ -285,7 +287,7 @@ sandbox-ai qwen --api-key dashscope.aliyuncs.com=DASHSCOPE_API_KEY
 - One task, then the window ends: `sandbox-ai dsh -- headless "TASK"`.
 
 ```bash
-sandbox-ai build dsh           # DSH 0.2.1-rc.5 as reviewed: 687 npm packages hash-locked
+sandbox-ai build dsh           # DSH 0.3.0-rc.1 as reviewed: 738 npm packages hash-locked
                                # (sandbox/Containerfile.dsh.lock), npm ci --ignore-scripts
 sandbox-ai dsh --api-key api.deepseek.com=DEEPSEEK_API_KEY             # the chat in the terminal
 sandbox-ai dsh --browser --api-key api.deepseek.com=DEEPSEEK_API_KEY   # the chat and the web UI
@@ -306,7 +308,7 @@ sandbox-ai dsh --llm ollama --no-provider-defaults -- headless "run the tests"
 **Goose** (aaif-goose/goose, formerly block/goose, Apache-2.0, a Rust CLI of the Agentic AI Foundation) is `sandbox-ai goose`. It brings recipes, a scheduler, subagents and MCP extensions. It has no model service of its own: give it a key or a model server.
 
 ```bash
-sandbox-ai build goose         # Goose 1.57.0 as reviewed: the release's binary, checked against its
+sandbox-ai build goose         # Goose 1.62.0 as reviewed: the release's binary, checked against its
                                # SHA-256 (sandbox/Containerfile.goose.lock); never a script piped into a shell
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai goose --api-key api.anthropic.com=ANTHROPIC_API_KEY
@@ -345,7 +347,7 @@ sandbox-ai goose --llm openrouter --no-provider-defaults -- run --text "fix the 
 - It has no model service of its own: give it a key or a model server.
 
 ```bash
-sandbox-ai build openhands     # Agent Canvas 1.34.0 with Agent Server 1.58.1 as reviewed: npm and
+sandbox-ai build openhands     # Agent Canvas 1.54.0 with Agent Server 1.69.0 as reviewed: npm and
                                # Python both hash-locked (Containerfile.openhands.lock,
                                # Containerfile.openhands-python.lock); nothing fetched at start
 sandbox-ai secrets set ANTHROPIC_API_KEY
@@ -385,7 +387,7 @@ sandbox-ai openhands --llm openrouter --no-provider-defaults -- task "fix the te
 **nanobot** (HKUDS/nanobot, MIT, a Python agent with a terminal client and a WebUI) is `sandbox-ai nanobot`. A light personal agent with memory ("Dream" consolidation), goals, subagents, MCP and chat channels. It has no model service of its own: give it a key or a model server.
 
 ```bash
-sandbox-ai build nanobot       # nanobot 0.4.0 as reviewed: its PyPI wheel and every dependency hash-pinned
+sandbox-ai build nanobot       # nanobot 0.5.0 as reviewed: its PyPI wheel and every dependency hash-pinned
                                # (sandbox/Containerfile.nanobot.lock, files at least 14 days old)
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai nanobot --api-key api.anthropic.com=ANTHROPIC_API_KEY
@@ -425,7 +427,7 @@ sandbox-ai nanobot --browser --llm ollama -- webui --yes  # its WebUI on 127.0.0
 - Never in Letta Cloud (its upstream default); Letta Cloud is an explicit opt-in.
 
 ```bash
-sandbox-ai build letta         # Letta Code 0.34.36 as reviewed: npm's package with every dependency
+sandbox-ai build letta         # Letta Code 0.34.93 as reviewed: npm's package with every dependency
                                # hash-locked (sandbox/Containerfile.letta.lock), no install script
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai letta --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5
@@ -460,7 +462,7 @@ sandbox-ai letta --llm openrouter --no-provider-defaults -- -p -- "fix the tests
 - Why, and every host measured: [docs/OPENCODE2_REVIEW.md](../../docs/OPENCODE2_REVIEW.md).
 
 ```bash
-sandbox-ai build opencode2     # OpenCode 2.2.5 as reviewed: the platform package's tarball from npm's
+sandbox-ai build opencode2     # OpenCode 2.5.1 as reviewed: the platform package's tarball from npm's
                                # registry, checked against its sha512 (sandbox/Containerfile.opencode2.lock)
 sandbox-ai opencode2           # OpenCode Zen on opencode.ai, as for OpenCode 1
 sandbox-ai opencode2 --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5
@@ -494,7 +496,7 @@ sandbox-ai opencode2 -D -- run "fix the tests"
 **Pi** (earendil-works/pi, MIT; Mario Zechner's coding agent, formerly `badlogic/pi-mono`, npm `@earendil-works/pi-coding-agent`) is `sandbox-ai pi`. A small terminal agent: four tools (`read`, `bash`, `edit`, `write`), sessions kept as trees, compaction, skills, prompt templates, extensions and MCP. It asks before nothing (its design): the sandbox is the boundary, and `-D` changes nothing for it.
 
 ```bash
-sandbox-ai build pi            # Pi 1.4.0 as reviewed: npm's package with every dependency
+sandbox-ai build pi            # Pi 1.8.0 as reviewed: npm's package with every dependency
                                # hash-locked (sandbox/Containerfile.pi.lock), no install script
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai pi --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5 --effort high
@@ -530,7 +532,7 @@ sandbox-ai login pi            # or Pi's own /login (a subscription or a key), k
 **oh-my-pi** (`can1357/oh-my-pi`, MIT; a fork of Pi, npm `@oh-my-pi/pi-coding-agent`, the command `omp`) is `sandbox-ai omp`. A large terminal agent on Bun: sessions, subagents in worktrees, an in-process shell with ported coreutils, LSP and debugger tools, a browser tool, web search, skills, plugins and MCP. Its default approval mode is yolo: the sandbox is the boundary, and `-D` changes nothing for it.
 
 ```bash
-sandbox-ai build omp           # oh-my-pi 19.2.1 and the Bun it runs on, as reviewed: npm's packages
+sandbox-ai build omp           # oh-my-pi 19.4.7 and the Bun it runs on, as reviewed: npm's packages
                                # hash-locked (sandbox/Containerfile.omp.lock), no install script
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai omp --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5 --effort high
@@ -565,7 +567,7 @@ sandbox-ai omp --preset omp-local-llm --preset-value llm=ollama
 **Mistral Vibe** (`mistralai/mistral-vibe`, Apache-2.0, PyPI `mistral-vibe`, the command `vibe`) is `sandbox-ai vibe`. Mistral's coding agent: a Rust terminal client with a Python app server, subagents, skills, hooks, MCP, sessions and worktrees. Its model is Mistral's API by default (La Plateforme, `--api-key api.mistral.ai=MISTRAL_API_KEY`) or any OpenAI-compatible server (`--llm`). It asks before commands (its policy `accept-edits`); `-D` starts it with `--auto-approve`.
 
 ```bash
-sandbox-ai build vibe          # Mistral Vibe 3.1.5 as reviewed: its wheel and every dependency hash-locked
+sandbox-ai build vibe          # Mistral Vibe 3.2.1 as reviewed: its wheel and every dependency hash-locked
                                # (sandbox/Containerfile.vibe.lock), CPython 3.14 from uv, no install script
 sandbox-ai secrets set MISTRAL_API_KEY
 sandbox-ai vibe --api-key api.mistral.ai=MISTRAL_API_KEY --model mistral-large-4-0 --effort high
@@ -728,7 +730,7 @@ sandbox-ai claude --preset artex-pentest --preset-value target=10.10.10.5 --pres
 
 **Its image** is labelled with the hash of what it is built from (`Containerfile.artex` and `artex-build/`, sandbox-ai's patches): a start refuses an image built from other files (`--artex: ARTEX's image is outdated ... sandbox-ai build artex`), and `sandbox-ai outdated` and `sandbox-ai doctor` name it.
 
-On **another host** (`sandbox-ai hosts run HOST -- claude --artex`, or the Board with that host chosen) "this computer" is that host: the console is on *its* 127.0.0.1, and from here it is reached through an SSH tunnel. `hosts run` says the tunnel's command with the real port (`ssh -N -L PORT:127.0.0.1:PORT USER@ADDRESS`); `sandbox-ai hosts run HOST -- artex console NAME` prints its address and password there, and `sandbox-ai hosts run HOST --artex-tunnel -- artex console NAME` opens the tunnel itself until Ctrl+C.
+On **another host** (`sandbox-ai hosts run HOST -- claude --artex`, or the Board with that host chosen) "this computer" is that host: the console is on *its* 127.0.0.1, and from here it is reached through an SSH tunnel. `hosts run` says the tunnel's command with the real port (`ssh -N -L PORT:127.0.0.1:PORT USER@ADDRESS`); `sandbox-ai hosts run HOST -- artex console NAME` prints its address and password there, and `sandbox-ai hosts run HOST --artex-tunnel -- artex console NAME` opens the tunnel itself until Ctrl+C. In the web interface, *ARTEX console… › Open console* opens it from any browser behind the web login, on any host.
 
 **sandbox-ai's patches** (`sandbox/artex-build/`, also in the image at `/opt/artex/sandbox-ai`):
 
@@ -896,7 +898,7 @@ sandbox-ai mcp add mcp:imap --env IMAP_HOST=imap.example.org --env IMAP_USER=me@
 - VPN profiles and LLM servers a preset's values name that are not registered (or that the agent cannot use);
 - the MCP servers (`--mcp {value}`) and publishing logins (`--publish {value}`) its options name that are not set up yet, each with the command that adds it.
 
-**Your own presets** are JSON files in `~/.config/sandbox-ai/presets/` (outside every workspace: an agent must not write what it starts with); one with the id of a built-in preset replaces it.
+**Your own presets** are JSON files in `~/.config/sandbox-ai/presets/` (outside every workspace: an agent must not write what it starts with); one with the id of a built-in preset replaces it. In the app, such a file dropped on the Board is kept there (*Keep it among sandbox-ai's presets*, never over another).
 
 - A preset never holds a secret (options only name them), may not copy a login in (`--copy-auth`, `--auth-file`, ...) and may not carry `--rules` (a `"rules"` file beside it is passed for it).
 - Only your own presets may name workspaces (`--workspace {folder}`: yours alone, never passed on); a built-in preset or one from a further directory may not.

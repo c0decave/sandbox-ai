@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n
+from . import said_fix
 from .part_loader import run_part
 from . import applog, backend, board as B, board_icons, remote_chooser as RC, remote_folders as RF, widgets
 from .prerequisites import Prerequisites, busy_now, llm_of_start
@@ -46,7 +47,7 @@ from .board_active import BoardActive
 from .board_problems import BoardProblems
 from .board_policy import BoardPolicy
 from . import help_view, labels as OL, project_trust as PT, rules_tools, tables, theme, unlock_offer
-from .files import printable, printable_text
+from .files import error_words, printable, printable_text
 from .host_choice import on_host
 from .name_fields import NameButton, NameField, add_line
 from .copying import copy_entries
@@ -92,6 +93,12 @@ LIST_GROUPS = {
 # What a suggestion of a secret's name becomes in each of these (name_fields.add_line): HOST to be typed over.
 SECRET_SUGGESTIONS = {"--secret-env": "{name}", "--api-key": "HOST={name}", "--git-token-secret": "https://HOST={name}"}
 FLAG_MENTION = re.compile(r"--[a-z0-9][a-z0-9-]*")
+
+
+def can_step(button, why, tip, can):
+    """Undo or Redo BUTTON as it CAN step: greyed with WHY, else TIP (dead-end audit r5 S14: never greyed mute)."""
+    button.setEnabled(bool(can))
+    button.setToolTip(safe_tooltip(tip if can else why))
 
 
 def hidden_by_itself(widget):
@@ -248,6 +255,20 @@ def same_folder(a, b):
     if not a or not b:
         return False
     return os.path.realpath(os.path.expanduser(str(a))) == os.path.realpath(os.path.expanduser(str(b)))
+
+
+def without_llm_via(options):
+    """OPTIONS without --llm-via PORT (--llm-via=PORT): the port of a tunnel that is closed."""
+    kept, skip = [], False
+    for word in options:
+        if skip:
+            skip = False
+        elif word == "--llm-via":
+            skip = True
+        elif not word.startswith("--llm-via="):
+            kept.append(word)
+    return kept
+
 
 NODE_W, NODE_H, PORT_R = 210.0, 66.0, 6.0  # NODE_H: the least height; a node with more text grows (NodeItem)
 HEADER_H = 26.0  # the title band of a node (a title of two lines makes it taller)
@@ -917,6 +938,15 @@ class BoardView(QGraphicsView):
         painter.drawPoints(QPolygonF([QPointF(left + c * step, top + r * step)
                                       for r in range(rows) for c in range(columns)]))
 
+    def viewportEvent(self, event):  # noqa: N802
+        # A trackpad's pinch (macOS, Wayland): zooms as Ctrl+wheel does, within the same limits (zoom).
+        if event.type() == QEvent.Type.NativeGesture and \
+                event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+            self.zoom(max(0.5, min(2.0, 1.0 + event.value())))
+            event.accept()
+            return True
+        return super().viewportEvent(event)
+
     def wheelEvent(self, event):  # noqa: N802
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self.zoom(1.15 if event.angleDelta().y() > 0 else 1 / 1.15)
@@ -924,10 +954,36 @@ class BoardView(QGraphicsView):
             return
         super().wheelEvent(event)
 
+    ZOOM_MAX = 4.0  # 400 %
+    ZOOM_MIN = 0.2  # 20 %, or less where the whole board needs less to be seen (zoom_floor)
+
+    def zoom_floor(self):
+        """The smallest zoom: 20 %, or half of what shows the whole board when that is less (a board of 45 MCP
+        servers fits at about 10 %) - never so small that nothing is left to see."""
+        rect = self.scene().itemsBoundingRect() if self.scene() is not None else None
+        viewport = self.viewport().rect()
+        if rect is None or rect.isEmpty() or viewport.isEmpty():
+            return self.ZOOM_MIN
+        whole = min(viewport.width() / (rect.width() + 80), viewport.height() / (rect.height() + 80))
+        return max(min(self.ZOOM_MIN, whole / 2), 0.01)
+
     def zoom(self, factor):
+        """Zoom by FACTOR, kept between zoom_floor() and ZOOM_MAX: a step that would pass a limit stops at it, and
+        one from outside them (a fit below 20 %) goes towards them - never refused as a whole (user 2026-12-21: on a
+        board of many MCP servers zoom in did nothing after fit). True if the zoom changed."""
         current = self.transform().m11()
-        if 0.2 <= current * factor <= 4.0:
-            self.scale(factor, factor)
+        if current <= 0:
+            return False
+        low, high = self.zoom_floor(), self.ZOOM_MAX
+        target = current * factor
+        if factor > 1:
+            target = min(target, max(high, current))
+        else:
+            target = max(target, min(low, current))
+        if abs(target - current) < 1e-9:
+            return False
+        self.scale(target / current, target / current)
+        return True
 
     def zoom_reset(self):
         """Zoom 100 %, the centre of the view staying where it is."""
@@ -1001,6 +1057,15 @@ class BoardView(QGraphicsView):
         menu.deleteLater()
 
     def keyPressEvent(self, event):  # noqa: N802
+        # Ctrl and +, - or 0: zoom in, out, 100 % (as the buttons and Ctrl+wheel)
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier and \
+                event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus, Qt.Key.Key_0):
+            if event.key() == Qt.Key.Key_0:
+                self.zoom_reset()
+            else:
+                self.zoom(1.2 if event.key() != Qt.Key.Key_Minus else 1 / 1.2)
+            event.accept()
+            return
         if event.key() == Qt.Key.Key_Escape and self.scene().cancel_connect():
             event.accept()
             return

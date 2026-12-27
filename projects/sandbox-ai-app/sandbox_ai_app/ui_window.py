@@ -284,6 +284,8 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
         self.make_docks()
         widgets.LOG_WINDOW_OPENER = self.open_log_window  # Ctrl+Shift+L inside the dialogs too
         unlock_offer.default_sai = sai  # (a warning that says the secrets are locked offers Unlock… with it)
+        from . import update_offer
+        update_offer.default_window = self  # (its terminal tabs: for a fix of a window that has none - Operator)
         # Terminal tabs: an OpenGL window from the start - else the first tab made Qt make the window again.
         settings_now = sai.settings() if hasattr(sai, "settings") else {}
         self.gl_surface = terminal.prepare_window(self, wanted=settings_now.get("terminal", "app") == "app")
@@ -335,7 +337,7 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
         from .safeguards_view import SafeguardAlerts
         self.safeguard_alerts = SafeguardAlerts(sai, self.safeguard_popup,
                                                 interval=approvals_interval and backend.setting("sandboxes_interval"),
-                                                parent=self)
+                                                parent=self, hosts=self.safeguard_hosts)
         self.safeguard_alerts.arrived.connect(self.safeguards_arrived)
         self.update_window_controls()
         self.update_check = AsyncCommand(timeout=60, parent=self)
@@ -358,6 +360,8 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
         self.outdated_timer = QTimer(self)
         self.outdated_timer.setInterval(OUTDATED_EVERY_SECONDS * 1000)
         self.outdated_timer.timeout.connect(self.start_outdated_check)
+        from . import image_changes  # (a build, an update ended: what is outdated is read anew, not at its next hour)
+        image_changes.follow(self, self.images_changed)
         if check_updates and getattr(self.sai, "has_outdated", lambda: False)():
             QTimer.singleShot(OUTDATED_FIRST_SECONDS * 1000, self.start_outdated_check)
             self.outdated_timer.start()
@@ -609,6 +613,8 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
                 self.check_theme_action()
                 if getattr(self, "update_said", None):
                     page.update_text.setText(self.update_said)
+                    if getattr(self, "update_said_offer", None) is not None:
+                        page.update_text.offer(*self.update_said_offer)
 
     def fleet_changed(self, fleet):
         self.storage_hosts_used(fleet)

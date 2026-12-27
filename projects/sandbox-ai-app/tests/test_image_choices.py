@@ -40,6 +40,7 @@ def home(qapp, tmp_path, monkeypatch):
     (tmp_path / "state" / "sandbox-ai").mkdir(parents=True)
     (tmp_path / "state" / "sandbox-ai" / "exposed.json").write_text("[]")
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", "images")  # (a service's image: the Images page, not a pull)
     monkeypatch.setattr(widgets, "SHOWN", [])
     NF._kept.clear()
     NF._waiting.clear()
@@ -217,14 +218,21 @@ def test_a_name_field_lists_what_there_is_editable_and_read_again_when_opened(ho
     field.deleteLater()
 
 
-def test_with_none_yet_the_list_says_where_one_is_added(home, wait):
+def test_with_none_yet_the_list_says_where_one_is_added(home, wait, monkeypatch):
+    """None there: the entry "None yet: add one…" opens where one is added - the page in words had no way there
+    (audit r8 A8-25); it is never taken as a name, nor offered, nor completed."""
+    from sandbox_ai_app import go_to
+    opened = []
+    monkeypatch.setattr(go_to, "open", lambda widget, page, action=None, host=None, tab=None, args=(): opened.append(
+        (page, action, tab)) or True)
     field = NF.NameField("image", FakeSai(images=()), "local")
     assert wait(lambda: not field.reading)
     assert field.offered() == []
     hint = field.itemText(field.count() - 1)
-    assert hint.startswith("None yet") and "Images page" in hint and "Your images" in hint
-    assert not field.model().item(field.count() - 1).isEnabled(), "greyed: never chosen"
+    assert hint == "None yet: add one…"
     assert field.completer().model().stringList() == [], "nor completed"
+    field.activated.emit(field.count() - 1)
+    assert opened == [("images", None, None)] and field.text() == ""
     field.deleteLater()
 
 
@@ -352,7 +360,7 @@ def test_the_start_pages_service_chooser_adds_a_service_of_your_image(qapp):
     field.opening.connect(lambda: opened.append(True))
     field.set_choices([], "local")  # (the host as sandbox-ai names it: this computer has texts of its own)
     texts = [a.text() for a in field.pick.menu().actions()]
-    assert texts == ["None on this computer - the Images page, Your images, adds one"]
+    assert texts == ["None on this computer: add one…"] and field.pick.menu().actions()[0].isEnabled()
     assert "Add a service of one of your images on this computer" in field.pick.toolTip()
     field.set_choices(["redis", "Pg_17"], "local")
     field.pick.menu().aboutToShow.emit()
@@ -375,9 +383,14 @@ def test_the_start_pages_value_choosers_say_none_yet_and_read_again_when_opened(
     combo = page.form.widgets["--image-variant"]
     assert combo.isEditable()
     last = combo.itemText(combo.count() - 1)
-    assert last == "None on this computer - the Images page, New variant, makes one"
-    assert not combo.model().item(combo.count() - 1).isEnabled()
-    assert combo.completer().model().stringList() == [], "never completed to the greyed entry"
+    assert last == "None on this computer: add one…"  # (chosen: the Images page - audit r8 A8-25)
+    from sandbox_ai_app import go_to
+    opened = []
+    monkeypatch.setattr(go_to, "open", lambda widget, page, action=None, host=None, tab=None, args=(): opened.append(
+        page) or True)
+    combo.activated.emit(combo.count() - 1)
+    assert opened == ["images"] and combo.currentText() == ""
+    assert combo.completer().model().stringList() == [], "never completed to that entry"
     page.form.set_choices("local", {"--image-variant": ["py", "web"]}, {})
     assert [combo.itemText(i) for i in range(combo.count())] == ["", "py", "web"]
     assert combo.completer().model().stringList() == ["py", "web"]

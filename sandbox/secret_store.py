@@ -185,6 +185,7 @@ class NoPrimaryPassword(ValueError):
 
 
 EXIT_NO_PASSWORD = 3  # the exit status of a command that ended with NoPrimaryPassword (1: every other failure)
+EXIT_LOCKED = 4       # ... of `secrets relay` that ended with Locked: the machine that relays it unlocks, then again
 
 
 def clock():
@@ -559,6 +560,9 @@ class AgentKey:
         return base64.b64decode(answer["value"])
 
 
+LOCKED_SAID = "the secrets are locked"  # (how locked_text begins: what a host's refusal is known by)
+
+
 def locked_text():
     return f"the secrets are locked (encrypted with the primary password): {UNLOCK}"
 
@@ -655,10 +659,18 @@ def ask_new_password():
     raise ValueError("no primary password was set")
 
 
+def password_prompt():
+    """The question for the primary password; asked through `sandbox-ai hosts run HOST -- ...` it names that host -
+    the one who types sits at another machine, whose own secrets have another password (live round 7, low 6)."""
+    host = os.environ.get("SANDBOX_AI_VIA_HOST") or ""  # (via_host.ENV: the name that machine has for this host)
+    where = f" on {host}" if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", host) else ""
+    return f"Primary password{where} (sandbox-ai secrets, not shown): "
+
+
 def ask_unlock(directory):
     """The data key, the password asked at the terminal (three attempts; Enter alone: not now)."""
     for _ in range(3):
-        password = ask_hidden("Primary password (sandbox-ai secrets, not shown): ")
+        password = ask_hidden(password_prompt())
         if not password:
             break
         try:
@@ -1696,8 +1708,9 @@ class FileStore:
             shared.refused_no_password = True
             raise NoPrimaryPassword("no primary password is set: these private files would hold the secret "
                                     f"unencrypted. Set one first: {SET_PASSWORD}, then repeat the command; or keep "
-                                    f"plain files, your choice: sandbox-ai secrets set NAME --plain, or "
-                                    f"{PLAIN_CHOICE}=1 in front of the command")
+                                    f"plain files, your choice: sandbox-ai secrets set NAME --plain"
+                                    + ("" if os.environ.get("SANDBOX_AI_VIA_HOST") else
+                                       f", or {PLAIN_CHOICE}=1 in front of the command"))
         say("secrets are kept in private files here (no system keyring): a primary password encrypts them. It is "
             "asked once per session; without it nobody reads them, you neither - there is no way to recover it.")
         choice = ask_choice()
@@ -2010,6 +2023,10 @@ def env_given(args, out):
         print(f"sandbox-ai secrets: {exc}", file=sys.stderr)
         restart = getattr(exc, "restart", None)
         if restart:
+            # (only a restart gives it: asked once on a terminal and done right here - dead-end r9)
+            status = fixes_module().restart_offered(exc)
+            if status is not None:
+                return status
             print(f"sandbox-ai secrets: restart with it: sandbox-ai {shlex.join(restart)}", file=sys.stderr)
         return 1
     out(result["message"])
@@ -2076,6 +2093,15 @@ def unlocked_agent(key, ident, args, out):
     out(f"unlocked for {duration_text(args.lifetime)}{idle} (sandbox-ai secrets lock ends it)")
 
 
+def set_instead(args, stdin):
+    """`secrets unlock` or `password change` met a store without a primary password: on a terminal asked once whether
+    to set one now (Enter: yes); False without a terminal, with the password given another way, or declined - the
+    refusal with its command stands."""
+    if args.password_fd is not None or args.password_stdin or stdin is not sys.stdin or not terminal():
+        return False
+    return ask_line("sandbox-ai: no primary password is set: set one now? [Y/n] ").lower() in ("", "y", "yes", "j", "ja")
+
+
 def password_main(args, stdin, out):
     """password set|change|remove, unlock, lock, status."""
     directory = files_dir()
@@ -2103,6 +2129,10 @@ def password_main(args, stdin, out):
         out("locked" if was else "locked (it was already)" if header else
             f"nothing to lock: no primary password is set ({SET_PASSWORD})")
         return 0
+    if header is None and (args.command == "unlock" or getattr(args, "action", None) == "change") and \
+            set_instead(args, stdin):
+        # (what it lacks is made right here: the password set - asked twice -, and the store unlocked with it)
+        args.command, args.action, args.locked = "password", "set", False
     if args.command == "unlock":
         if header is None:
             raise ValueError(f"no primary password is set ({SET_PASSWORD})")
@@ -2149,7 +2179,7 @@ def password_main(args, stdin, out):
         if given:
             count = remove_password(given[0], directory, moved)
         else:
-            password = ask_hidden("Primary password (sandbox-ai secrets, not shown): ")
+            password = ask_hidden(password_prompt())
             count = remove_password(password, directory, moved)
         out(f"primary password removed: {_count(count, 'secret')} now in plain files, not encrypted ({SET_PASSWORD} "
             "encrypts them again)")
@@ -2212,7 +2242,9 @@ def rename(backend, old, new, out):
     value = None  # noqa: F841 - held no longer than the move
     removed = holder.delete(old)
     out(f"{old} is now {new} ({holder.name})")
-    if not removed and holder.get(old) is not None:  # (the keyring refused: both names hold the value now)
+    if not removed and holder.get(old) is not None and not (  # (the keyring refused: both names hold the value now)
+            fixes_module().next_offered(f"delete {old} (its value is kept as {new})",
+                                        ["sandbox-ai", "secrets", "delete", old]) == 0):
         out(f"note: {old} could not be removed from the {holder.name}: it still holds the value; remove it with "
             f"sandbox-ai secrets delete {old}")
     changed, left = refs.rename_secret_references(old, new)
@@ -2223,6 +2255,23 @@ def rename(backend, old, new, out):
     if not changed and not left:
         out(f"nothing sandbox-ai keeps named {old}")
     return 0
+
+
+_fixes = None
+
+
+def fixes_module():
+    """fixes.py (restart_offered, next_offered): a next step asked once on a terminal and done right here; loaded only
+    where a command offers one."""
+    global _fixes
+    if _fixes is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_secrets", Path(__file__).resolve().parent
+                                                      / "fixes.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _fixes = loaded
+    return _fixes
 
 
 def hosts_module():
@@ -2238,7 +2287,7 @@ def hosts_module():
 def remote_names(hosts, host):
     """The names of the secrets kept on HOST (`sandbox-ai secrets list` there: its table, names only). ValueError:
     that host did not answer, or its sandbox-ai knows no secrets."""
-    status, said, err = hosts.run(host, ["secrets", "list"], timeout=60)
+    status, said, err = getattr(hosts, "run_reached", hosts.run)(host, ["secrets", "list"], timeout=60)
     if status != 0:
         raise ValueError(f"{host}: {(err or said).strip()[-300:] or f'exit status {status}'}")
     lines = said.splitlines()
@@ -2246,7 +2295,152 @@ def remote_names(hosts, host):
         if lines and lines[0].split() == ["NAME", "STORE"] else set()
 
 
-def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None, ask=None, plain=False):
+def password_set_there(host, ask=None, yes=False, run=None, terminal=None):
+    """A host that keeps no secret without a primary password (EXIT_NO_PASSWORD): on a terminal, asked once (ASK
+    (question), default: this terminal; YES: the question was answered), `secrets password set` runs THERE over
+    `sandbox-ai hosts run HOST` - its password typed on this terminal, into that host, never through this process.
+    True when it ended well: the send goes on. False without a terminal, declined, or when it failed."""
+    if terminal is None:
+        terminal = sys.stdin.isatty() and sys.stderr.isatty()
+    if not terminal:
+        return False
+    question = (f"{host} has no primary password, and would keep the secret unencrypted. Set one there now (typed "
+                "here, kept nowhere on this machine)?")
+    if yes:
+        agreed = True
+    elif ask is not None:
+        agreed = ask(question)
+    else:
+        print(question + " [Y/n] ", end="", file=sys.stderr, flush=True)
+        agreed = sys.stdin.readline().strip().lower() in ("", "y", "yes", "j", "ja")
+    if not agreed:
+        return False
+    here = Path(__file__).resolve().parent
+    stub = here / "launcher" / "main.py"
+    command = [sys.executable, "-I", str(stub if stub.is_file() else here / "main.py"), "hosts", "run", host, "--",
+               "secrets", "password", "set"]
+    try:
+        return (run or subprocess.run)(command).returncode == 0
+    except OSError:
+        return False
+
+
+def relay_out(name, stream=None):
+    """`secrets relay NAME`: the secret's value and a newline on standard output - only into a pipe (what `secrets
+    send NAME HOST --from THIS-HOST` of another machine joins to `secrets set` on HOST), never onto a terminal. The
+    password is never asked for here (nothing can type it into a pipe's command): Locked says so."""
+    check_name(name)
+    stream = stream or sys.stdout
+    if stream.isatty():
+        raise ValueError("a secret's value is never shown on a terminal: secrets relay writes it into a pipe (it is "
+                         "what `sandbox-ai secrets send NAME HOST --from THIS-HOST` runs here)")
+    value = get(name, ask=False)
+    if value is None:
+        raise ValueError(f"no secret {name} on this machine (sandbox-ai secrets list)")
+    if "\n" in value or not value or len(value) > LIMIT or any(ord(c) < 32 for c in value):
+        raise ValueError(f"{name} is not one line of 1-{LIMIT} characters: it is not relayed")
+    stream.write(value + "\n")
+    stream.flush()
+    return 0
+
+
+def send_from(source, name, host, out, remote_name, replace, yes, hosts, ask, plain, popen=None, terminal=None,
+              call=None):
+    """`secrets send NAME HOST --from SOURCE`: the secret NAME that the host SOURCE keeps, kept on HOST (another
+    host, or this machine: "local") as well. Two commands of this machine joined by a pipe - `secrets relay NAME` on
+    SOURCE, `secrets set` on HOST -: the value passes from the one into the other and never through this process, a
+    file, an argument or a log. A locked store on SOURCE: unlocked there after one question on a terminal (its
+    password typed here, into SOURCE), then once more; without a terminal it is said as the store says it. A locked
+    store on HOST: the same, there."""
+    local = getattr(hosts, "LOCAL", "local")
+    known = hosts.load()
+    for value in (source, host):
+        if value != local and value not in known:
+            raise ValueError(f"no host {value} (sandbox-ai hosts list)")
+    if source in (None, "", local):
+        raise ValueError("--from names the host that keeps the secret; this machine's own is sent without it")
+    if host == source:
+        raise ValueError(f"{source} is where the secret is")
+    there = remote_names(hosts, host)
+    shown = "this machine" if host == local else host
+    if remote_name in there and not replace:
+        raise ValueError(f"{shown} keeps a secret {remote_name} already: add --replace to replace its value there, "
+                         "or send it under another name (--as NAME)")
+    if not yes:
+        question = (f"Send the secret {name} from {source} to {shown}"
+                    + (f" (kept there as {remote_name})" if remote_name != name else "")
+                    + "? Its value goes over SSH from the one into the other's secret store and is kept there from "
+                      "then on: whoever controls that host can use it.")
+        if ask is None:
+            if not (sys.stdin.isatty() and sys.stderr.isatty()):
+                raise ValueError("there is no terminal to ask: add --yes to send it")
+            print(question + " [y/N] ", end="", file=sys.stderr, flush=True)
+            agreed = sys.stdin.readline().strip().lower() in ("y", "yes", "j", "ja")
+        else:
+            agreed = ask(question)
+        if not agreed:
+            out("Not sent.")
+            return 1
+    popen = popen or subprocess.Popen
+    if terminal is None:
+        terminal = sys.stdin.isatty() and sys.stderr.isatty()
+
+    def piped():
+        sender = popen(hosts.argv(source, ["secrets", "relay", name]), stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            receiver = popen(hosts.argv(host, ["secrets", "set", remote_name, *(["--plain"] if plain else [])]),
+                             stdin=sender.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        finally:
+            sender.stdout.close()  # (the receiver holds the pipe; this process never reads it)
+        said, err = receiver.communicate(timeout=180)
+        sent = sender.stderr.read(4096)
+        sender.wait(timeout=60)
+        text = lambda data: (data or b"").decode("utf-8", "replace").strip()  # noqa: E731
+        return sender.returncode, text(sent), receiver.returncode, text(said), text(err)
+    sent, sent_err, kept, said, err = piped()
+    if sent == EXIT_LOCKED and terminal:
+        print(f"sandbox-ai secrets: the secrets on {source} are locked: its primary password is asked now (typed "
+              f"here, into {source})", file=sys.stderr)
+        (call or subprocess.call)(hosts.argv(source, ["secrets", "unlock"], tty=True))
+        sent, sent_err, kept, said, err = piped()
+    if sent == EXIT_LOCKED:
+        raise Locked(f"on {source}: {locked_text().replace(UNLOCK, f'sandbox-ai hosts run {source} -- secrets unlock')}"
+                     f" - {name} was not sent")
+    if sent != 0:
+        raise ValueError(f"{source} did not give it: {sent_err[-400:] or f'exit status {sent}'}")
+    if kept == EXIT_NO_PASSWORD and not plain and host != local and password_set_there(host, ask=ask, yes=yes,
+                                                                                       terminal=terminal):
+        # (its primary password was set there just now, typed on this terminal: the same send once more)
+        sent, sent_err, kept, said, err = piped()
+        if sent != 0:
+            raise ValueError(f"{source} did not give it: {sent_err[-400:] or f'exit status {sent}'}")
+    there_locked = kept != 0 and "the secrets are locked" in f"{err}\n{said}"
+    if there_locked and terminal:
+        # (the store it goes into is locked: its password typed on this terminal, into that host; then once more)
+        print(f"sandbox-ai secrets: the secrets on {shown} are locked: its primary password is asked now (typed "
+              f"here, into {shown})", file=sys.stderr)
+        (call or subprocess.call)(hosts.argv(host, ["secrets", "unlock"], tty=True))
+        sent, sent_err, kept, said, err = piped()
+        if sent != 0:
+            raise ValueError(f"{source} did not give it: {sent_err[-400:] or f'exit status {sent}'}")
+        there_locked = kept != 0 and "the secrets are locked" in f"{err}\n{said}"
+    if there_locked:
+        unlock = "sandbox-ai secrets unlock" if host == local else f"sandbox-ai hosts run {host} -- secrets unlock"
+        raise Locked(f"on {host}: {locked_text().replace(UNLOCK, unlock)} - {name} was not sent")
+    if kept == EXIT_NO_PASSWORD:
+        raise NoPrimaryPassword(f"{shown} did not keep it: no primary password is set there, and its private files "
+                                "would hold the secret unencrypted. Set one there first (sandbox-ai "
+                                + (f"hosts run {host} -- " if host != local else "") + "secrets password set), or "
+                                "keep it unencrypted there (--plain), then send it again")
+    if kept != 0:
+        raise ValueError(f"{shown} did not keep it: {(err or said)[-400:] or f'exit status {kept}'}")
+    out(f"{name} sent from {source} to {shown}: {said.splitlines()[-1] if said else remote_name + ' kept'}")
+    return 0
+
+
+def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None, ask=None, plain=False, source=None,
+         popen=None, terminal=None, call=None):
     """`secrets send NAME HOST`: this machine's secret NAME kept on HOST as well (as REMOTE_NAME there). The value
     is read from the store into this process and written to the standard input of `sandbox-ai secrets set` on HOST
     (hosts.run: over its SSH connection) - never an argument, never a file, never printed or logged. Asked first
@@ -2256,6 +2450,8 @@ def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None
     remote_name = remote_name or name
     check_name(remote_name)
     hosts = hosts or hosts_module()
+    if source:  # (the secret is another host's: relayed from it - send_from)
+        return send_from(source, name, host, out, remote_name, replace, yes, hosts, ask, plain, popen, terminal, call)
     if host in (None, "", "local", getattr(hosts, "LOCAL", "local")):
         raise ValueError("HOST is another host of sandbox-ai hosts (this machine has the secret already)")
     if host not in hosts.load():
@@ -2288,8 +2484,23 @@ def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None
         if not agreed:
             out("Not sent.")
             return 1
-    status, said, err = hosts.run(host, ["secrets", "set", remote_name, *(["--plain"] if plain else [])], input=value + "\n",
-                                timeout=120)
+    status, said, err = getattr(hosts, "run_reached", hosts.run)(
+        host, ["secrets", "set", remote_name, *(["--plain"] if plain else [])], input=value + "\n", timeout=120)
+    if status == EXIT_NO_PASSWORD and not plain and password_set_there(host, ask=ask, yes=yes):
+        # (its primary password was set there just now, typed on this terminal: the same send once more)
+        status, said, err = hosts.run(host, ["secrets", "set", remote_name], input=value + "\n", timeout=120)
+    if status not in (0, EXIT_NO_PASSWORD) and LOCKED_SAID in f"{err}\n{said}":
+        # (that host's store is locked: its password is typed here, into that host, and the secret is sent again)
+        if (sys.stdin.isatty() and sys.stderr.isatty()) if terminal is None else terminal:
+            print(f"sandbox-ai secrets: the secrets on {host} are locked: its primary password is asked now (typed "
+                  f"here, into {host})", file=sys.stderr)
+            (call or subprocess.call)(hosts.argv(host, ["secrets", "unlock"], tty=True))
+            status, said, err = hosts.run(host, ["secrets", "set", remote_name, *(["--plain"] if plain else [])],
+                                          input=value + "\n", timeout=120)
+        if status != 0 and LOCKED_SAID in f"{err}\n{said}":
+            value = None
+            raise Locked(f"on {host}: {locked_text().replace(UNLOCK, f'sandbox-ai hosts run {host} -- secrets unlock')}"
+                         f" - {name} was not sent")
     value = None  # noqa: F841 - held no longer than the send
     if status == EXIT_NO_PASSWORD:
         _shared().refused_no_password = True
@@ -2405,6 +2616,17 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
     sending.add_argument("--yes", action="store_true", help="send it without asking")
     sending.add_argument("--plain", action="store_true", help="keep it unencrypted there when that host's private files "
                                                               "have no primary password (your choice)")
+    sending.add_argument("--from", dest="source", metavar="SOURCE",
+                         help="the secret is kept on the host SOURCE, not on this machine: sent from there to HOST "
+                              "(HOST may be local: this machine) through a pipe of this machine - its value never "
+                              "in this process, a file or a log; a locked store there is unlocked first (asked)")
+    relaying = commands.add_parser("relay", help="a secret's value into a pipe (what secrets send --from runs here)",
+                                   description="Write the secret NAME and a newline to standard output - only into "
+                                               "a pipe, never onto a terminal. It is what `sandbox-ai secrets send "
+                                               "NAME HOST --from THIS-HOST` on another machine runs here, joined to "
+                                               "`secrets set` on HOST. A locked store ends it with exit status "
+                                               f"{EXIT_LOCKED}.")
+    relaying.add_argument("name", metavar="NAME")
     renaming = commands.add_parser("rename", help="another name for a secret, in everything that names it",
                                    description="Give the secret OLD the name NEW (its value is moved, never shown) "
                                                "and carry the name through what sandbox-ai keeps: Git and publish "
@@ -2466,7 +2688,9 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
             return move(args.name, args.target, out, replace=args.replace, plain=args.plain)
         elif args.command == "send":
             return send(args.name, args.host, out, remote_name=args.remote_name, replace=args.replace, yes=args.yes,
-                        plain=args.plain)
+                        plain=args.plain, source=args.source)
+        elif args.command == "relay":
+            return relay_out(args.name)
         elif args.command == "set":
             check_name(args.name)
             if backend.name == "file":  # the primary password first (asked or said), then the value
@@ -2521,6 +2745,8 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
             out(json.dumps({"error": "no-primary-password" if refused else "failed", "message": str(exc)}))
         else:
             print(f"sandbox-ai secrets: {exc}", file=err or sys.stderr)
+        if args.command == "relay" and isinstance(exc, Locked):
+            return EXIT_LOCKED
         return EXIT_NO_PASSWORD if refused else 1
 
 

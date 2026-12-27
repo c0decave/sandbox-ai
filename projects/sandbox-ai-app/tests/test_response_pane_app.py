@@ -112,7 +112,10 @@ def test_a_media_body_that_was_not_stored_shows_type_size_hash_and_why_and_canno
     choose(page, qapp, answered(body, [("Content-Type", "image/png")]))
     text = page.response.text.toPlainText()
     assert "image (image/png), 5000 bytes" in text and sha in text and "Not stored" in text
-    assert not page.response.save.isEnabled() and page.response.save.toolTip()
+    # what stores it is a click away: Privacy settings… beside it, and Save's click (audit r8 A8-14)
+    assert "Settings >" not in text and not page.response.privacy.isHidden()
+    from sandbox_ai_app import widgets
+    assert widgets.fix_of(page.response.save) is not None and page.response.save.toolTip()
     page.deleteLater()
 
 
@@ -137,7 +140,11 @@ def test_a_cut_decoded_or_encoded_body_says_so(qapp, env):
     choose(page, qapp, answered({"size": 99999, "truncated": True, "limit": 65536, "decoded_from": "gzip",
                                  "text": "x" * 100}, [("Content-Encoding", "gzip")]))
     notes = page.response.notes.text()
-    assert "Cut at 64 KiB of 99999 bytes" in notes and "Decoded from gzip" in notes and not page.response.notes.isHidden()
+    assert "Cut at 64 KiB of 99999 bytes" in notes and "Decoded from gzip" in notes
+    assert page.response.notes.isHidden()  # (an explanation: only with the setting explanations on, 2026-12-21)
+    assert page.response.text.toPlainText().endswith("\n…")  # (the cut body's marker line instead)
+    widgets.set_explanations_shown(True)
+    assert not page.response.notes.isHidden()
     page.deleteLater()
 
 
@@ -330,16 +337,18 @@ def test_a_request_body_of_one_long_line_is_not_wrapped_either(qapp, env):
 
 def test_a_body_larger_than_the_pane_shows_is_cut_with_a_note_and_saved_whole(qapp, env, monkeypatch):
     """Review E, 0.2.77: with response_body_limit at its 64 MiB most, setting the whole text froze the GUI thread. The
-    pane shows at most SHOWN_MOST characters and says so; Save body as… keeps the whole body."""
+    pane shows at most SHOWN_MOST characters and a marker line "…" (the note says so with the setting explanations
+    on); Save body as… keeps the whole body."""
     monkeypatch.setattr(response_panes, "SHOWN_MOST", 1000)
     pane = response_panes.ResponsePane()
     views = backend.SandboxAI().module("response_view")
     big = "line\n" * 2000
     pane.show_record(answered({"size": len(big), "truncated": False, "text": big}, [("Content-Type", "text/plain")]),
                      views)
-    assert len(pane.text.toPlainText()) == 1000
-    assert not pane.notes.isHidden() and "Shown: the first" in pane.notes.text()
-    assert "Save body as" in pane.notes.text() and pane.save.isEnabled()
+    assert len(pane.text.toPlainText()) == 1000 + len("\n…")  # (the first SHOWN_MOST, then the marker line)
+    assert pane.notes.isHidden() and "Shown: the first" in pane.notes.text()  # (with the setting explanations only)
+    widgets.set_explanations_shown(True)
+    assert not pane.notes.isHidden() and "Save body as" in pane.notes.text() and pane.save.isEnabled()
     pane.deleteLater()
 
 

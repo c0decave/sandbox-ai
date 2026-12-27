@@ -157,9 +157,14 @@ def ask_host(host, args, input=None, timeout=ASK_TIMEOUT, hosts=None):
     try:
         found = json.loads(said)
     except (ValueError, RecursionError):
-        if status == 2 and "invalid choice" in (err or "") or "unrecognized arguments" in (err or ""):
-            raise TunnelError(f"the sandbox-ai of {host} is too old for tunnels: update it there (sandbox-ai hosts "
-                              f"update {host})") from None
+        older = getattr(hosts or hosts_module(), "too_old_there", None)  # (its version, never the words: B2)
+        if older is not None and older(host, status, said, err):
+            text = f"the sandbox-ai of {host} is too old for tunnels: update it there (sandbox-ai hosts update {host})"
+            # (its update offered on a terminal and done there, then asked once more - dead-end r9 s5a)
+            updating = getattr(hosts or hosts_module(), "update_offered", None)
+            if updating is not None and updating(host, text, again="ask it again"):
+                return ask_host(host, args, input, timeout, hosts)
+            raise TunnelError(text) from None
         raise TunnelError(f"{host}: exit status {status}: {printable((err or said).strip()[-300:])}") from None
     if not isinstance(found, dict) or not found.get("ok"):
         said_error = found.get("error") if isinstance(found, dict) else None
@@ -247,6 +252,64 @@ def alive(pid):
     return True
 
 
+_procinfo = None
+
+
+def process_start(pid):
+    """PID's start time (procinfo.py: /proc on Linux, sysctl on macOS), or None when it is gone. Kept in a tunnel's
+    record with its PID, so a PID given out again to another process is never taken for the tunnel."""
+    global _procinfo
+    if _procinfo is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_ai_procinfo_for_tunnel",
+                                                      Path(__file__).resolve().parent / "procinfo.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _procinfo = loaded
+    try:
+        return _procinfo.start_time(int(pid))
+    except (ValueError, TypeError, OSError):
+        return None
+
+
+def record_alive(record):
+    """The process that holds RECORD's tunnel still runs: its PID alive and started when the record says (pid_start);
+    a record of an older version (no pid_start) only when the process is a sandbox-ai one (its command line)."""
+    pid = record.get("pid")
+    if not alive(pid):
+        return False
+    start = record.get("pid_start")
+    if start is not None:
+        return process_start(pid) == start
+    return any("sandbox" in word for word in command_of(pid) or [])
+
+
+def terminate(pid, start):
+    """SIGTERM to PID if it still is the process started at START: through a pidfd where there is one (the check
+    and the signal hit the same process, a PID given out again meanwhile is never hit). True when it was told."""
+    pidfd = None
+    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        try:
+            pidfd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pidfd = None  # no pidfd support (old kernel, seccomp, macOS): the plain signal below
+    try:
+        if start is not None and process_start(pid) != start:
+            return False
+        if pidfd is not None:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        else:
+            os.kill(pid, signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
+
+
 def command_of(pid):
     """The command line of process PID (its words), or None."""
     try:
@@ -254,7 +317,9 @@ def command_of(pid):
     except OSError:
         pass
     try:
-        result = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+        # (-ww: every word; without a terminal ps cuts the line at 80 columns, and the forward is one of the last)
+        result = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                                timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout.split() if result.returncode == 0 and result.stdout.strip() else None
@@ -290,7 +355,7 @@ def read_records(prune=True):
             continue
         if not isinstance(record, dict) or not isinstance(record.get("id"), str) or path.stem != record["id"]:
             continue
-        if not alive(record.get("pid")):
+        if not record_alive(record):
             if prune:
                 stop_ssh(record.get("ssh_pid"), record.get("forward"))
                 with contextlib.suppress(OSError):
@@ -302,12 +367,11 @@ def read_records(prune=True):
 
 
 def close(ident):
-    """Close the tunnel IDENT of another process: it is told to end (SIGTERM). True when it was open."""
+    """Close the tunnel IDENT of another process: it is told to end (SIGTERM, only the process that holds it: PID and
+    start time). True when it was open and told."""
     for record in read_records():
         if record["id"] == ident:
-            with contextlib.suppress(OSError):
-                os.kill(record["pid"], signal.SIGTERM)
-            return True
+            return terminate(record["pid"], record.get("pid_start"))
     return False
 
 
@@ -391,7 +455,7 @@ class Tunnel:
     def write(self):
         record = {"id": self.ident, "name": self.name, "host": self.host, "port": self.port, "server": self.server,
                   "forward": self.forward, "run": self.run, "since": self.since, "state": self.state,
-                  "reconnects": self.reconnects, "pid": os.getpid(),
+                  "reconnects": self.reconnects, "pid": os.getpid(), "pid_start": process_start(os.getpid()),
                   "ssh_pid": self.process.pid if self.process is not None else None}
         llm().write_private(record_path(self.ident), (json.dumps(record, indent=2, sort_keys=True) + "\n").encode())
 

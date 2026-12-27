@@ -39,6 +39,7 @@ import shlex
 import time
 
 from .files import printable, printable_text
+from . import said_fix
 from .i18n import tr
 
 LOCAL = "local"
@@ -337,7 +338,8 @@ def read(sai, instance, instances):
             where=where(host)))
     except (Refused, OSError) as exc:
         return stand_in(instance, instances), "stand-in", tr("Its agents could not be read ({why}); shown: the "
-                                                             "agents sandbox-ai list names.", why=printable_text(str(exc))[:200])
+                                                             "agents sandbox-ai list names.", why=said_fix.inside(exc, 200)) + \
+            said_fix.block_after(exc)
     listed = from_api(instance, answer)
     if listed is None:
         return stand_in(instance, instances), "stand-in", None

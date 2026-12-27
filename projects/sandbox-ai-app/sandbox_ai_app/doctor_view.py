@@ -1,18 +1,23 @@
 """`sandbox-ai doctor` for a human: the checks grouped by area (System, Engine, Agents, Project), each with a status
-icon in the theme's colours, what was found in plain words and how to fix it, the fix command copyable.
+icon in the theme's colours, what was found in plain words and how to fix it - and Fix, which does it.
 
 The results come from sandbox-ai's doctor module in this process ((status, check, detail, hint) tuples), from
 `sandbox-ai doctor --json` (another host: a list of {status, check, detail, hint, group}), or, from an older
-sandbox-ai, as its text output (parse_text). No result is ever run: a fix command is only copied. Above the checks:
+sandbox-ai, as its text output (parse_text). A check's fix is the doctor's own (--json "fix", doctor.fix_of: its
+commands, whether it talks to you, whether it needs root), else the command its hint names (hint_fix). Fix (the row's,
+or Fix all) asks once and runs it on the host checked (user 2026-12-25: "Wir wollen immer direkt aus der App eine
+Lösung haben!"): in a terminal tab there (a build, a login, the plugin installer; root's commands with sudo, which asks
+there - root_fix), an unlock as the primary password's question; then the host is checked again. Above the checks:
 which sandbox-ai answered (the doctor's first check, id "sandbox-ai-version": its version, where it is installed, its
 Python), or for an older one without it, the version the hosts list knows (version_header).
 """
 from __future__ import annotations
 
 import re
+import shlex
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox, QHeaderView, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
@@ -20,10 +25,10 @@ from PySide6.QtWidgets import (
 
 from . import applog
 from . import theme, widgets
-from .files import printable
+from .files import printable, printable_text
 from .copying import copy_entries
 from .i18n import N_, tr
-from .widgets import plain_label, safe_tooltip
+from .widgets import plain_label, safe_tooltip, shown_as_text
 
 STATUSES = ("fail", "warn", "ok", "skip")
 SYMBOLS = {"ok": "✔", "warn": "!", "fail": "✘", "skip": "–"}
@@ -38,6 +43,7 @@ PREFIXES = {"System": ("Ordinary user", "Python", "sandbox-ai", "User namespaces
             "Engine": ("Podman", "podman machine", "pasta", "Delegated UID/GID ranges", "newuidmap", "Image ", "VPN",
                        "Bubblewrap", "TIOCSTI", "Firejail", "nft", "setpriv", "slirp"),
             "Agents": ("Login ", "Kit ", "Kits", "Plugins")}
+LOCAL = "local"
 VERSION_ID = "sandbox-ai-version"  # doctor --json: the first check, sandbox-ai itself (with "version", "kind", ...)
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[.+-][0-9A-Za-z.+-]+)?")
 # Where a sandbox-ai is installed, by the kind the doctor and the hosts list give (hosts.installation).
@@ -73,21 +79,123 @@ def fix_command(hint):
     return re.split(r"\s+\(|;\s|,\s+(?:or|then|and)\s", text)[0].strip().rstrip(".")
 
 
-def normalize(results, groups=None):
-    """[{status, check, detail, hint, group, command}] of RESULTS: tuples of the doctor module or dicts of --json."""
+def fix_commands(hint):
+    """The commands a doctor's hint names, one after the other ("podman machine stop NAME; podman machine set
+    --memory 12288", "podman machine init --rootful=false && podman machine start", "sandbox-ai needs rootless
+    Podman: podman machine stop m; ..."): [[word, ...]], [] for advice."""
+    hint = (hint or "").strip()
+    if re.search(r"`([^`]+)`", hint):
+        first = fix_command(hint)
+        return [shlex.split(first)] if first else []
+    text = re.sub(r"^(?:run|try|then run)\s*:\s+", "", hint, flags=re.IGNORECASE)
+    if ": " in text and text.split(": ", 1)[1].split(" ", 1)[0] in COMMAND_WORDS:
+        text = text.split(": ", 1)[1]  # (words before a colon that leads to the commands)
+    commands = []
+    for part in re.split(r"\s*(?:;|&&)\s+", text):
+        part = re.split(r"\s+\(|,\s+(?:or|then|and)\s", part)[0].strip()
+        if part.endswith(("...", "…")):
+            break  # (a value left to the human, "git config --global user.name ...": no command to run as it is)
+        part = part.rstrip(".")
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            break
+        if not words or words[0] not in COMMAND_WORDS:
+            break
+        commands.append(words)
+    return commands
+
+
+GIT_IDENTITY = "Git identity"  # the doctor's check of the global user.name/user.email (--git-identity)
+
+
+def ask_identity(parent, host):
+    """(name, e-mail address) typed for Git's global identity on HOST, or None: cancelled or not both given."""
+    from PySide6.QtWidgets import QInputDialog
+    local = host in (None, "", LOCAL)  # (this computer: a whole text of its own, never slotted into "on {host}")
+    name, ok = QInputDialog.getText(parent, tr("Git identity"), shown_as_text(
+        tr("Your name for Git commits on this computer:") if local else
+        tr("Your name for Git commits on {host}:", host=printable(host))))
+    if not ok or not name.strip():
+        return None
+    mail, ok = QInputDialog.getText(parent, tr("Git identity"), shown_as_text(
+        tr("Your e-mail address for Git commits on this computer:") if local else
+        tr("Your e-mail address for Git commits on {host}:", host=printable(host))))
+    if not ok or not mail.strip() or re.search(r"[\0\n\r]", name + mail):
+        return None
+    return name.strip()[:200], mail.strip()[:200]
+
+
+def installs(fix):
+    """Whether FIX installs a host tool (the doctor's kind "tool", or a package manager's install): done before the
+    fixes that use the tool."""
+    return fix.get("kind") == "tool" or any(
+        "install" in command[1:4] and command[0] in ("brew", "sudo", "apt", "apt-get", "dnf", "pacman", "zypper")
+        for command in fix.get("commands") or [])
+
+
+def hint_fix(check, hint):
+    """A fix of the doctor's form for a check whose doctor gave none but whose HINT names commands (an older doctor,
+    or a hint such as `sandbox-ai dns-lists sync`, `podman machine start NAME`), else None."""
+    try:
+        commands = fix_commands(hint)
+    except ValueError:
+        return None
+    if not commands:
+        return None
+    own = all(command[0] == "sandbox-ai" for command in commands)
+    return {"id": f"hint:{check}", "kind": "hint", "name": check, "missing": check, "title": hint,
+            "commands": commands, "terminal": True, "verdict": "offered" if own else "manual", "why": ""}
+
+
+def checked_fix(fix):
+    """FIX (the doctor's, from its JSON: another host's words) as the view runs it: its commands plain word lists,
+    its texts printable lines; None when it has nothing to run."""
+    if not isinstance(fix, dict):
+        return None
+    commands = [[str(word) for word in command] for command in fix.get("commands") or []
+                if isinstance(command, list) and command and all(isinstance(word, str) and word and
+                                                                  not re.search(r"[\0\n\r]", word)
+                                                                  for word in command)][:8]
+    if not commands or fix.get("verdict") == "refused":
+        return None
+    line = lambda value: printable(" ".join(str(value or "").split()))[:600]  # noqa: E731
+    return {"id": line(fix.get("id")), "kind": line(fix.get("kind")), "name": line(fix.get("name")),
+            "missing": line(fix.get("missing")), "title": line(fix.get("title")), "commands": commands,
+            "terminal": fix.get("terminal") is True, "verdict": line(fix.get("verdict")), "why": line(fix.get("why"))}
+
+
+def normalize(results, groups=None, fixes=None):
+    """[{status, check, detail, hint, group, command, fix}] of RESULTS: tuples of the doctor module (FIXES: its fix_of,
+    which gives each check's fix) or dicts of --json (their "fix")."""
     found = []
     for result in results or []:
+        fix = None
         if isinstance(result, dict):
             status, check, detail, hint = (result.get(k, "") for k in ("status", "check", "detail", "hint"))
-            group = result.get("group")
+            group, fix = result.get("group"), result.get("fix")
         else:
             status, check, detail, hint = (list(result) + ["", "", "", ""])[:4]
             group = None
+            if fixes is not None:
+                try:
+                    fix = fixes(*(list(result) + ["", "", "", ""])[:4])
+                except Exception as _exc:  # noqa: BLE001 - its hint's command then
+                    applog.swallowed("doctor_view", "normalize: the doctor's fix_of failed", _exc)
         status = str(status) if str(status) in STATUSES else "skip"
         check, detail, hint = (printable(str(v or "")) for v in (check, detail, hint))
         group = group if group in dict(GROUPS) else group_of(check, groups)
+        fix = checked_fix(fix) if status in ("fail", "warn") else None
+        if fix is None and status in ("fail", "warn"):
+            fix = hint_fix(check, hint)
+        if fix is None and status in ("fail", "warn") and check == GIT_IDENTITY:
+            # (its hint names no value - "git config --global user.name ...": Fix asks the name and the address)
+            fix = {"id": "git-identity", "kind": "git-identity", "name": check, "missing": detail,
+                   "title": tr("set your Git name and e-mail address"), "terminal": True, "verdict": "offered",
+                   "why": "", "commands": [["git", "config", "--global", "user.name"],
+                                           ["git", "config", "--global", "user.email"]]}
         found.append({"status": status, "check": check, "detail": detail, "hint": hint, "group": group,
-                      "command": fix_command(hint)})
+                      "command": fix_command(hint), "fix": fix})
     return found
 
 
@@ -193,11 +301,16 @@ class DoctorView(QWidget):
         self.summary = plain_label(tr("Not checked yet: press Check."), role="secondary")
         self.only_problems = QCheckBox(tr("Only problems and warnings"))
         self.only_problems.toggled.connect(lambda _=False: self.show_checks())
-        self.copy_button = QPushButton(tr("Copy the fix command"))
-        self.copy_button.setToolTip(tr("Copies the command of the selected check; run it in a terminal yourself"))
-        self.copy_button.setEnabled(False)
-        self.copy_button.clicked.connect(lambda _=False: self.copy_selected())
-        layout.addWidget(widgets.flow(self.summary, self.only_problems, self.copy_button))  # (rows that wrap: the status
+        self.fix_button = QPushButton(tr("Fix"))
+        self.fix_button.setToolTip(tr("Does what fixes the selected check, on the host checked, then checks again"))
+        self.fix_button.setEnabled(False)
+        self.fix_button.clicked.connect(lambda _=False: self.fix_selected())
+        self.fix_all_button = QPushButton(tr("Fix all"))
+        self.fix_all_button.setToolTip(tr("Does what fixes every problem and warning that has a fix, on the host "
+                                          "checked, then checks again"))
+        self.fix_all_button.setEnabled(False)
+        self.fix_all_button.clicked.connect(lambda _=False: self.fix_all())
+        layout.addWidget(widgets.flow(self.summary, self.only_problems, self.fix_button, self.fix_all_button))  # (rows that wrap: the status
         # line squeezed beside the two others was cut in German at the smallest window, 2026-12-12)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels([tr("column|Check"), tr("What was found"), tr("How to fix")])
@@ -235,12 +348,13 @@ class DoctorView(QWidget):
         split.setStretchFactor(0, 4)
         split.setStretchFactor(1, 1)
         layout.addWidget(split, 1)
-        self.checks, self.raw = [], ""
+        self.checks, self.raw, self.host, self.recheck = [], "", None, None
 
-    def set_results(self, results, groups=None, host=None, known=None):
+    def set_results(self, results, groups=None, host=None, known=None, fixes=None):
         """Show RESULTS (doctor tuples or --json dicts); GROUPS: the doctor module's group_of, if any; HOST: whose
-        doctor it is; KNOWN: the hosts list's status of HOST, for the version above when the doctor does not say it."""
-        self.checks, self.raw = normalize(results, groups), ""
+        doctor it is (its fixes run there); KNOWN: the hosts list's status of HOST, for the version above when the
+        doctor does not say it; FIXES: the doctor module's fix_of (tuples: this machine's doctor)."""
+        self.checks, self.raw, self.host = normalize(results, groups, fixes), "", host
         header = version_header(results, host, known)
         self.version_line.setText(header)
         self.version_line.setVisible(bool(header))
@@ -300,6 +414,9 @@ class DoctorView(QWidget):
                 if fix and check["command"]:
                     item.setToolTip(2, safe_tooltip(tr("Command: {command} (double-click copies it)",
                                                        command=check["command"])))
+                if fix and check.get("fix"):
+                    item.setToolTip(2, safe_tooltip(tr("Fix does it: {command}", command=" && ".join(
+                        shlex.join(command) for command in check["fix"]["commands"]))))
                 item.setData(0, Qt.ItemDataRole.UserRole, check["command"] if fix else "")
                 item.setData(1, Qt.ItemDataRole.UserRole, check)
                 group.addChild(item)
@@ -318,8 +435,36 @@ class DoctorView(QWidget):
         items = self.tree.selectedItems()
         return (items[0].data(0, Qt.ItemDataRole.UserRole) or "") if items else ""
 
+    def selected_check(self):
+        items = self.tree.selectedItems()
+        check = items[0].data(1, Qt.ItemDataRole.UserRole) if items else None
+        return check if isinstance(check, dict) else None
+
+    def fixable(self):
+        return [c for c in self.checks if c["status"] in ("fail", "warn") and c.get("fix")]
+
+    def select_first_fixable(self):
+        """The first check with a fix chosen (the Fix button's click while none is: audit r8 A8-24)."""
+        wanted = [(check.get("area"), check.get("check")) for check in self.fixable()[:1]]
+        for item in self.items():
+            check = item.data(1, Qt.ItemDataRole.UserRole)
+            if wanted and isinstance(check, dict) and (check.get("area"), check.get("check")) == wanted[0]:
+                self.tree.setCurrentItem(item)
+                self.tree.scrollToItem(item)
+                return
+
     def selection_changed(self):
-        self.copy_button.setEnabled(bool(self.selected_command()))
+        check = self.selected_check()
+        fixable = self.fixable()
+        if check is None:
+            widgets.set_enabled(self.fix_button, False, tr("Choose a check that has a fix: a click chooses the first.")
+                                if fixable else tr("No check found something to fix from here."),
+                                fix=self.select_first_fixable if fixable else False)
+        else:
+            widgets.set_enabled(self.fix_button, bool(check.get("fix")), None if check.get("fix") else
+                                tr("This check has nothing to run from here."), fix=False)
+        widgets.set_enabled(self.fix_all_button, bool(fixable), tr("No check found something to fix from here."),
+                            fix=False)
         items = self.tree.selectedItems()
         check = items[0].data(1, Qt.ItemDataRole.UserRole) if items else None
         if isinstance(check, dict):
@@ -328,9 +473,9 @@ class DoctorView(QWidget):
                 lines.append(tr("What was found: {detail}", detail=check["detail"]))
             if check["status"] in ("fail", "warn") and check["hint"]:
                 lines.append(tr("How to fix: {hint}", hint=check["hint"]))
-            if check["status"] in ("fail", "warn") and check["command"]:
-                lines.append(tr("Command (double-click the row or Copy copies it): {command}",
-                                command=check["command"]))
+            if check["status"] in ("fail", "warn") and check.get("fix"):
+                lines.append(tr("Fix does it: {command}", command=" && ".join(
+                    shlex.join(command) for command in check["fix"]["commands"])))
             self.detail.setPlainText("\n".join(lines))
         elif not self.raw:
             self.detail.setPlainText("")
@@ -338,8 +483,9 @@ class DoctorView(QWidget):
     def copy_item(self, item):
         command = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else ""
         if command:
-            QGuiApplication.clipboard().setText(command)
-            self.copied.emit(command)
+            from .widgets import copy_to_clipboard
+            if copy_to_clipboard(command):  # (said as copied only when the clipboard holds it)
+                self.copied.emit(command)
         return command
 
     def copy_selected(self):
@@ -349,12 +495,113 @@ class DoctorView(QWidget):
     def menu(self, point):
         item = self.tree.itemAt(point)
         command = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else ""
+        check = item.data(1, Qt.ItemDataRole.UserRole) if item is not None else None
         menu = QMenu(self)
+        if isinstance(check, dict) and check.get("fix"):
+            menu.addAction(tr("Fix"), lambda: self.fix([check]))
         if command:
             menu.addAction(tr("Copy the fix command"), lambda: self.copy_item(item))
         copy_entries(menu, self.tree, point)
         if menu.actions():
             widgets.exec_dropped(menu, self.tree.viewport().mapToGlobal(point))
+
+
+    # -- Fix: what fixes a check, done on the host checked --
+
+    def fix_selected(self):
+        check = self.selected_check()
+        return self.fix([check]) if check and check.get("fix") else False
+
+    def fix_all(self):
+        return self.fix(self.fixable())
+
+    def fix(self, checks):
+        """Ask once (what is fixed, its commands), then run each check's fix on the host checked - one after the
+        other, each in a terminal tab there (sudo asks there), an unlock as the password's question - and check again
+        (RECHECK) once the last has ended. True when it began."""
+        from . import unlock_offer
+        checks = [check for check in checks if check and check.get("fix")]
+        sai = unlock_offer.sai_of(self)
+        if not checks or sai is None:
+            return False
+        host = self.host or LOCAL
+        if any(check["fix"].get("kind") == "git-identity" for check in checks):
+            typed = ask_identity(self, host)  # (asked first: the values its two commands set)
+            checks = [check if check["fix"].get("kind") != "git-identity" else {**check, "fix": {
+                **check["fix"], "commands": [["git", "config", "--global", "user.name", typed[0]],
+                                             ["git", "config", "--global", "user.email", typed[1]]]}}
+                      for check in checks if typed is not None or check["fix"].get("kind") != "git-identity"]
+            if not checks:
+                return False
+        # (what installs a tool first: `podman machine init` of one check ran before `brew install podman` of the
+        # next, in the doctor's order - live audit 2026-12-25, R27)
+        checks = [c for c in checks if installs(c["fix"])] + [c for c in checks if not installs(c["fix"])]
+        steps = [command for check in checks for command in check["fix"]["commands"]]
+        unlock = [check for check in checks if check["fix"]["commands"][0][:3] == ["sandbox-ai", "secrets", "unlock"]]
+        if unlock and len(checks) == 1:  # (the primary password asked at once: no question in front of it)
+            unlock_offer.offer(self, sai, host, self.checked_again)
+            return True
+        rooted = any(command[0] == "sudo" for command in steps)
+        lead = tr("Fix on this computer:") if host == LOCAL else tr("Fix on {host}:", host=printable(host))
+        text = "\n".join([lead, *[f"• {check['check']}: {check['fix']['title'] or check['hint']}" for check in checks]]
+                         + ([tr("sudo asks for your password in the terminal.")] if rooted else []))
+        if not widgets.confirm(self, tr("Fix"), text, tr("Fix"), details="\n".join(shlex.join(c) for c in steps)):
+            return False
+        applog.log("INFO", "doctor_view", f"fixes on {host}: " + "; ".join(shlex.join(c) for c in steps)[:800])
+        self.summary.setText(tr("Fixing on this computer…") if host == LOCAL else
+                             tr("Fixing on {host}…", host=printable(host)))
+        self.run_steps(sai, host, [c for c in steps if c[:3] != ["sandbox-ai", "secrets", "unlock"]],
+                       unlock=bool(unlock))
+        return True
+
+    def run_steps(self, sai, host, steps, unlock=False):
+        """STEPS one after the other in terminal tabs on HOST: a run of sandbox-ai's own commands as `sandbox-ai ...`
+        there (sai.host_terminal), the others together in one (root_fix: sudo asks there); the next once one ended
+        well, the check again after the last (an unlock first when UNLOCK)."""
+        from . import root_fix, unlock_offer
+        if unlock:
+            return unlock_offer.offer(self, sai, host, lambda: self.run_steps(sai, host, steps))
+        if not steps:
+            return self.checked_again()
+        own = steps[0][0] == "sandbox-ai"
+        count = next((i for i, command in enumerate(steps) if (command[0] == "sandbox-ai") != own), len(steps))
+        now, rest = (steps[:1], steps[1:]) if own else (steps[:count], steps[count:])
+
+        def ended(status):
+            if not alive(self):
+                return
+            if status == 0:
+                self.run_steps(sai, host, rest)
+            else:
+                self.summary.setText(tr("The fix ended with exit status {status}: its terminal says why.",
+                                        status=status))
+                self.checked_again()
+        title = tr("Fix: {command}", command=shlex.join(now[0])[:80])
+        if own:
+            window = self.window()
+            in_terminal = getattr(window, "in_terminal", None)
+            try:
+                argv = sai.host_terminal(host, *now[0][1:])
+            except (OSError, ValueError) as exc:
+                widgets.warn(self, tr("Fix"), printable_text(exc))
+                return False
+            if not callable(in_terminal) or not in_terminal(argv, title, embedded=True, ended=ended):
+                widgets.warn(self, tr("Fix"), tr("No terminal to run it in: {command}", command=shlex.join(now[0])))
+                return False
+            return True
+        return root_fix.run(self, sai, host, now, title, ended=ended, ask=False)
+
+    def checked_again(self):
+        if alive(self) and callable(self.recheck):
+            self.recheck()
+
+
+def alive(widget):
+    try:
+        widget.objectName()
+    except RuntimeError:
+        return False
+    return True
 
 
 def theme_brush(status):

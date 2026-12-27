@@ -23,10 +23,10 @@ import re
 # old when it was taken in. PACKAGE@VERSION from npm (its own npm-shrinkwrap.json pins every dependency), locked with
 # versions published before LOCK_BEFORE (scripts/agent_npm_lock.py, Containerfile.letta.lock).
 PACKAGE = "@letta-ai/letta-code"
-VERSION = "0.34.36"
-COMMIT = "8f72222dec142dfc2316692d68ada3ab2e439d46"
-INTEGRITY = "sha512-zpzMgkFNh99QNuAh9lS423WxOFToLdscUBSnWEt1hTLEwl5vP0L7lT8hdPgCGeD78CqG5lHU7Wn+z6WEvUXfyw=="
-LOCK_BEFORE = "2026-10-31T08:00:00Z"
+VERSION = "0.34.93"
+COMMIT = "b644248009b968dc7460c0c1065465f5c132bfe8"
+INTEGRITY = "sha512-7qlJPrnohW8tYRHAKUQb7FFH391Mvz/VFT2vWH35VgjFJCsQc4DTAv4kUOaME6Bl5Mf/TaY5wgVZa6UksjS6TA=="
+LOCK_BEFORE = "2026-12-07T00:00:00Z"
 REPOSITORY = "https://github.com/letta-ai/letta-code"
 MANAGED_DIR = "/etc/letta"
 SESSION_DIR = "letta"  # in the session directory, mounted read-only at MANAGED_DIR

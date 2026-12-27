@@ -303,6 +303,28 @@ def test_the_logs_page_says_what_the_models_cost(tmp_path):
     assert "claude-sonnet-4-5" in result["text"] and result["rows"] >= 2
 
 
+LOGS_SPEND_NUMBERS = LOGS_SPEND.replace(
+    '{ spend: { total: { cost: "USD 3.50 + subscription" },',
+    '{ spend: { total: { cost: "USD 0.04 + subscription", usd: 0.042252, requests: 4, subscription: 3, unknown: 0, local: 0 },'
+).replace('models: [{ key: "claude-sonnet-4-5", cost: "USD 3.00", requests: 1 }, { key: "claude-opus-4-5", cost: "subscription", requests: 2 }]',
+          'models: [{ key: "claude-opus-5-6", cost: "USD 0.04 + subscription", usd: 0.042252, requests: 4, subscription: 3, '
+          'unknown: 0, local: 0, in: 12, cached: 200000, write: 8000, write_1h: 8000, out: 3248 }]')
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_logs_page_says_a_plan_s_tokens_and_subscription_from_the_numbers(tmp_path):
+    """(the usage audit 2026-12-27) The cost in the page's words from the row's numbers (spendCost), the tokens beside
+    it - a plan login's requests have their tokens and "subscription", never a price per token."""
+    driver = tmp_path / "logs.js"
+    driver.write_text(LOGS_SPEND_NUMBERS)
+    import subprocess
+    run = subprocess.run(["node", str(driver), str(WEB / "app.js")], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    text = json.loads(run.stdout)["text"]
+    assert "In all: USD 0.04 + subscription (sandbox-ai spend)" in text
+    assert "claude-opus-5-6" + "USD 0.04 + subscription" + "4" + "211,260" in text, text  # (model, cost, requests, tokens)
+
+
 GOTO_DRIVER = T.FAKE_DOM + r"""
 (async () => {
   const TOP = JSON.parse(process.argv[3]), USAGE = JSON.parse(process.argv[4]);
@@ -497,14 +519,14 @@ def test_the_monitor_page_has_a_usage_limits_section_with_a_bar_per_account_and_
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
     assert result["heading"] == "Usage limits" and result["labelled"] and result["asked"] == ["GET"]
-    assert [a.split(" - ")[0] for a in result["accounts"]] == ["OpenAI plan login", "Anthropic plan login",
+    assert [a.split(" - ")[0] for a in result["accounts"]] == ["ChatGPT plan login", "Claude plan login",
                                                                  "OpenAI API key a1b2c3d4"]  # (the most used first)
     # (what is left, as the bars show by default: a reached window empty and red, 15 % left orange)
     assert result["bars"] == [["full", 0], ["ok", 80], ["ok", 37], ["warn", 15], ["ok", 40], ["muted", 0]]
     assert result["order"][:2] == ["Usage limits", "History"]  # (between the runs and the history)
-    assert result["old"].endswith("sandbox-ai update") and "older sandbox-ai" in result["old"]
+    assert result["old"].endswith("Update ct1 now") and "older sandbox-ai" in result["old"]
     assert "No usage limits seen yet" in result["none"]
-    assert "invalid choice" in result["failed"] and "no usage limits" in result["failed"]
+    assert "invalid choice" in result["failed"] and "Update ct1 now" in result["failed"]
 
 
 def test_the_server_card_draws_the_model_of_the_status_and_the_page_holds_no_key():

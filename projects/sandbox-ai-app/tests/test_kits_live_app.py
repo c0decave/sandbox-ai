@@ -95,7 +95,8 @@ def test_remove_skills_and_the_buttons_on_the_right_click(ui, sai, asked, monkey
                                agent="claude", record={})
     page2 = page_on(ui, sai, monkeypatch, stopped)
     page2.update_buttons()
-    assert not page2.run_named["add-kits"].isEnabled()
+    # (round 3, A5: on a stopped session the button is marked - its click resumes the session and goes on)
+    assert page2.run_named["add-kits"].property("fix") == "true"
 
 
 def test_the_kits_page_gives_a_kit_or_a_plugin_to_a_running_start_of_a_host(fake, asked, monkeypatch, wait):
@@ -255,3 +256,71 @@ def test_another_refusal_is_shown_as_it_is_not_as_a_choice(asked, sai, monkeypat
     monkeypatch.setattr(kits_live_view, "warn", lambda parent, title, text, modal=True: shown.append(text))
     kits_live_view.take_out(None, sai, "local", "api", "x")
     assert dialogs == [] and "nothing named x" in shown[0]
+
+
+# --- a restart refused for changes in the workspace (security review 2026-12-21, G-02) -------------------------------
+
+REFUSED = {"ok": False, "code": "workspace-changes", "error": "api: since its start, files its agent runs or reads at "
+           "a start changed in the workspace: .git/hooks/pre-commit (added), CLAUDE.md (changed) - look at them",
+           "changes": [{"path": ".git/hooks/pre-commit", "change": "added"}, {"path": "CLAUDE.md", "change": "changed"}]}
+
+
+def test_a_restart_refused_for_workspace_changes_shows_them_and_restarts_on_accept(sai, asked, monkeypatch):
+    shown = []
+    # (asked through ask_first's table, whatever the settings: its action always needs the human's word)
+    assert backend.needs_confirm("workspace-changes-accept", {})
+    monkeypatch.setattr(kits_live_view, "ask_first", lambda parent, action, title, text, accept, **kw:
+                        shown.append((text, accept)) or action == "workspace-changes-accept")
+    calls = []
+
+    def restart(host, args):
+        calls.append(list(args))
+        if "--accept-workspace-changes" not in args:
+            return 1, json.dumps(REFUSED), "sandbox-ai: " + REFUSED["error"]
+        return 0, json.dumps({"message": "started again", "restarted": True}), ""
+    sai.answers[("kits", "restart-agent")] = restart
+    kits_live_view.restart(None, "Restart", lambda accept: sai.host_agent_restart("local", "api", accept=accept))
+    assert calls == [["kits", "restart-agent", "api", "--json"],
+                     ["kits", "restart-agent", "api", "--accept-workspace-changes", "--json"]]
+    (text, accept), = shown
+    assert ".git/hooks/pre-commit (added)" in text and "CLAUDE.md (changed)" in text
+    assert accept == "Accept and restart"
+    assert asked[-1] == ("notice", "started again")
+
+
+def test_not_accepted_nothing_is_started(sai, asked, monkeypatch):
+    monkeypatch.setattr(kits_live_view, "ask_first", lambda *a, **kw: False)
+    calls = []
+    sai.answers[("kits", "restart-agent")] = lambda host, args: calls.append(list(args)) or (
+        1, json.dumps(REFUSED), "sandbox-ai: " + REFUSED["error"])
+    kits_live_view.restart(None, "Restart", lambda accept: sai.host_agent_restart("local", "api", accept=accept))
+    assert calls == [["kits", "restart-agent", "api", "--json"]]
+    with pytest.raises(backend.WorkspaceChanged) as caught:
+        sai.host_agent_restart("local", "api")
+    assert caught.value.files == [".git/hooks/pre-commit (added)", "CLAUDE.md (changed)"]
+
+
+def test_choose_for_a_start_on_a_host_browses_that_hosts_folders(qapp, monkeypatch):
+    """0.2.87 (remote parity P24): Choose… was off for a host (the path typed); now that host's folders and files."""
+    from sandbox_ai_app import kits_live_view as KL, remote_chooser
+
+    class Sai:
+        def host_kits_inventory(self, host):
+            return {}
+
+        def host_running_starts(self, host):
+            return []
+    monkeypatch.setattr(KL, "background", lambda *a, **k: None)
+    asked = []
+    monkeypatch.setattr(remote_chooser, "choose_folder", lambda parent, host, *a, **k:
+                        asked.append(("folder", host)) or "/srv/skills/review")
+    monkeypatch.setattr(remote_chooser, "choose_file", lambda parent, host, *a, **k:
+                        asked.append(("file", host)) or "/srv/commands/ship.md")
+    dialog = KL.GiveDialog(None, Sai(), host="ct1", start="s1", kind="skill")
+    assert dialog.browse.isEnabled()
+    dialog.choose()
+    assert asked == [("folder", "ct1")] and dialog.value.text() == "/srv/skills/review"
+    dialog.kind.setCurrentIndex(dialog.kind.findData("command"))
+    dialog.choose()
+    assert asked[-1] == ("file", "ct1") and dialog.value.text() == "/srv/commands/ship.md"
+    dialog.deleteLater()

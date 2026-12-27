@@ -24,6 +24,9 @@ def asked(monkeypatch):
         questions.append((action, text))
         return answers.pop(0) if answers else True
     monkeypatch.setattr(RQ, "ask_first", ask_first)
+    # (a restart reads whether the host has the team image of its agents first: team_build, in the background; tested
+    # in test_team_image_restart_app - at once here, and this session names no other agent)
+    monkeypatch.setattr(RQ.team_build, "background", synchronous)
     return questions, answers
 
 

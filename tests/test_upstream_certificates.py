@@ -447,7 +447,7 @@ def test_real_curl_fails_without_k_and_works_with_k(world):
 
 def test_the_decision_kind_is_known_everywhere_the_url_guards_are():
     assert rt.decide_split("untrusted-certs@lab.example.test") == ("untrusted-certs", "lab.example.test")
-    assert rt.GUARD_VALUES["untrusted-certs"] == ("deny", "ask", "allow") and rt.GUARD_DEFAULTS["untrusted-certs"] == "deny"
+    assert rt.GUARD_VALUES["untrusted-certs"] == ("deny", "ask", "allow", "allow-logins") and rt.GUARD_DEFAULTS["untrusted-certs"] == "deny"
     assert rt.decide_lax("untrusted-certs", "allow") and rt.decide_lax("untrusted-certs", "ask")
     assert not rt.decide_lax("untrusted-certs", "deny")
     assert rt.decide_forbidden(["untrusted-certs"], "untrusted-certs@x.test", "allow") == "untrusted-certs"

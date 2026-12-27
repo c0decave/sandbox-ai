@@ -7,7 +7,7 @@ config.yaml is laid over the user's ~/.hermes/config.yaml leaf by leaf and the a
 launcher writes it into the session directory and mounts it read-only at /etc/hermes, like Claude Code's and
 Codex's managed settings. JSON is YAML, so no YAML writer is needed.
 
-The review behind every default here: docs/HERMES_REVIEW.md (Hermes v0.22.5).
+The review behind every default here: docs/HERMES_REVIEW.md (Hermes v0.22.5, updated to v0.23.6).
 
 Standard library only.
 """
@@ -20,8 +20,8 @@ HERE = Path(__file__).resolve().parent
 
 # The release reviewed and built into localhost/hermes-sandbox (Containerfile.hermes): the newest one at least 14
 # days old when it was taken in.
-VERSION = "v0.22.5"
-COMMIT = "bf0203a794a07aac3ff764972ab9087baa4e4f4e"
+VERSION = "v0.23.6"
+COMMIT = "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
 MANAGED_DIR = "/etc/hermes"
 SESSION_DIR = "hermes"  # in the session directory, mounted read-only at MANAGED_DIR
 SKILLS_DIR = MANAGED_DIR + "/skills"  # sandbox-ai's own skills for Hermes (the loop guard's)
@@ -452,7 +452,8 @@ def thinking(a):
     return None if value is None or getattr(a, "helper_of", None) else value == "on"
 
 
-# Hermes v0.22.5's events a shell hook can bind (hermes_cli/plugins.py: VALID_HOOKS without SHELL_UNSUPPORTED_HOOKS).
+# Hermes v0.23.6's events a shell hook can bind (hermes_cli/plugins.py: VALID_HOOKS without SHELL_UNSUPPORTED_HOOKS;
+# on_session_open, on_session_prompt, on_session_prompt_settled and post_curator_run are new since v0.22.5).
 # While sandbox-ai's hooks hold, the managed configuration names every one of them - its own hooks, the approved kit
 # hooks, else an empty list - so the user's shell hooks of ~/.hermes/config.yaml do not run then (a list is one leaf of
 # the managed overlay): only reviewed hooks run with hooks_auto_accept, as with Claude Code's allowManagedHooksOnly.
@@ -461,12 +462,12 @@ SHELL_HOOK_EVENTS = (
     "kanban_task_completed", "on_human_input_request", "on_human_input_resolved", "on_interim_message",
     "on_kanban_dispatch_tick", "on_kanban_task_updated", "on_kanban_worker_exited", "on_kanban_worker_spawned",
     "on_kanban_worker_stale_claim", "on_room_member_activity", "on_session_delete", "on_session_end",
-    "on_session_finalize", "on_session_reset", "on_session_start", "on_skill_lifecycle", "on_stream_delta",
-    "on_stream_end", "on_stream_start", "post_api_request", "post_approval_response", "post_auxiliary_call",
-    "post_compaction", "post_gateway_admission", "post_llm_call", "post_tool_call", "pre_api_request",
-    "pre_approval_request", "pre_auxiliary_call", "pre_command", "pre_gateway_dispatch", "pre_llm_call",
-    "pre_tool_call", "pre_transcription", "pre_verify", "subagent_start", "subagent_stop", "transform_llm_output",
-    "transform_terminal_output", "transform_tool_result")
+    "on_session_finalize", "on_session_open", "on_session_prompt", "on_session_prompt_settled", "on_session_reset",
+    "on_session_start", "on_skill_lifecycle", "on_stream_delta", "on_stream_end", "on_stream_start", "post_api_request",
+    "post_approval_response", "post_auxiliary_call", "post_compaction", "post_curator_run", "post_gateway_admission",
+    "post_llm_call", "post_tool_call", "pre_api_request", "pre_approval_request", "pre_auxiliary_call", "pre_command",
+    "pre_gateway_dispatch", "pre_llm_call", "pre_tool_call", "pre_transcription", "pre_verify", "subagent_start",
+    "subagent_stop", "transform_llm_output", "transform_terminal_output", "transform_tool_result")
 # Claude Code's event names (the launcher's hook groups, a kit's hooks.json) as Hermes' shell-hook events
 # (kits.HERMES_EVENTS keeps the same list).
 EVENTS = {"PreToolUse": "pre_tool_call", "PostToolUse": "post_tool_call", "SessionStart": "on_session_start",

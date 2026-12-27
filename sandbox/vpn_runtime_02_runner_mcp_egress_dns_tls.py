@@ -186,12 +186,22 @@ EGRESS_RELEASED_CHAIN = "released"
 # "Message too long" - 64 hosts of a catalog entry can answer with a thousand addresses. The elements come in calls of
 # at most EGRESS_ELEMENTS_PER_CALL (the same numbers as runtime.ELEMENTS_PER_CALL; this file runs alone).
 EGRESS_TARGET_SETS = ("egress_targets4", "egress_targets6")
+# A cloud's metadata service you named exactly as ADDRESS:PORT (--allow-tcp: the human's choice, with a warning - it
+# hands the host's instance credentials to the server): its own sets, opened after the kill switch (the released
+# chain's head) and before the metadata services' refusal. Never by a network, a name, a pin or a redirect.
+EGRESS_METADATA_SETS = ("egress_metadata4", "egress_metadata6")
 EGRESS_ELEMENTS_PER_CALL = 256
 # Rules of a release (egress_release_rules) in one call at most: a rule is about ten times its text in netlink (~1 KiB
 # for an IPv6 pin), so a call stays far below the ~208 KiB a rootless namespace's netlink socket sends.
 EGRESS_RULES_PER_CALL = 64
 EGRESS_CALL_MARK = "# --- the next nft call ---"
 EGRESS_PRIORITY = -150  # before every NAT redirect of this namespace (-100 and later)
+# Behind a VPN a "session" server's lookups (IPv4, port 53, to whatever resolver its resolv.conf names: the VPN
+# container's) are redirected to 127.0.0.1:53, the stub of its connection's watch (egress-watch --dns-gate
+# --dns-local): after the egress filter, before every other redirect of the namespace (the tunnel's resolver at -90,
+# Tor's TransPort at -100) - the first NAT of a connection is its only one.
+EGRESS_STUB_CHAIN = "dns_stub"
+EGRESS_STUB_PRIORITY = -120
 EGRESS_REFUSED = tuple(ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
     "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4",
@@ -253,34 +263,44 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
     address it was sent to) lets port 53 pass to wherever (the redirect follows), never for "hosts". PINS: [(address,
     port)] a "hosts" server reaches (TCP). ALLOW_PRIVATE: networks, ALLOW_TCP: [(address, port)] of your network opened
     on purpose. EXEMPT_UIDS: users whose packets pass (tor's own, behind a Tor profile); marked packets pass too - only
-    a process with CAP_NET_ADMIN marks one (a VPN's own, its runtime's checks), and an MCP server has none. RELAY_MARK
+    a process with CAP_NET_ADMIN marks one (a VPN's own, its runtime's checks), and an MCP server has none. DNS "stub"
+    (a "session" server behind a VPN): its IPv4 lookups pass, to be redirected to the stub of its watch on
+    127.0.0.1:53 (EGRESS_STUB_CHAIN, in this table: never one without the other). RELAY_MARK
     (the TLS name check, EGRESS_RELAY_MARK): the packets of its relay are no exception - they meet every rule here, the
     pins, the released chain, the kill switch - and only the nat table skips them (egress_relay_rules)."""
     if kind not in EGRESS_KINDS:
         raise ValueError(f"not a kind of MCP egress: {kind!r}")
-    if dns not in ("direct", "redirected"):
+    if dns not in ("direct", "redirected", "stub") or (dns == "stub" and kind != "session"):
         raise ValueError(f"not a DNS mode of MCP egress: {dns!r}")
     lines = [f"table inet {EGRESS_TABLE} {{",
              *[f" set {name} {{ type ipv{name[-1]}_addr . inet_proto . inet_service; flags dynamic; "
                f"size {EGRESS_REFUSED_SIZE}; }}" for name in EGRESS_REFUSED_SETS],
-             *[f" set {name} {{ type ipv{name[-1]}_addr . inet_proto . inet_service; }}" for name in EGRESS_TARGET_SETS],
-             # What you release while the server runs (egress-watch): its rules come after the metadata services'
-             # refusal, never before it.
+             *[f" set {name} {{ type ipv{name[-1]}_addr . inet_proto . inet_service; }}"
+               for name in (*EGRESS_TARGET_SETS, *EGRESS_METADATA_SETS)],
+             # What you release while the server runs (egress-watch), and the kill switch at its head: jumped to before
+             # every rule that opens something. It never holds a metadata service but one you named exactly
+             # (egress_release_rules), so the services' refusal right after it holds for everything else.
              f" chain {EGRESS_RELEASED_CHAIN} {{", " }",
              f" chain output {{ type filter hook output priority {EGRESS_PRIORITY}; policy accept;",
              '  oifname "lo" accept',
              "  meta mark != 0x0 accept" if relay_mark is None else f"  meta mark != 0x0 meta mark != {int(relay_mark):#x} accept",
              f"  {EGRESS_ND}"]
     lines += [f"  meta skuid {int(uid)} accept" for uid in exempt_uids]
-    # The clouds' metadata services first: whatever is opened after this (a network of yours, an address, a release)
-    # never reaches them.
+    lines.append(f"  jump {EGRESS_RELEASED_CHAIN}")
+    # A metadata service you named exactly (ADDRESS:PORT), then the clouds' metadata services refused: whatever is
+    # opened after this (a network of yours, an address, a name) never reaches them.
+    lines += [f"  meta nfproto ipv{version} {'ip' if version == 4 else 'ip6'} daddr . meta l4proto . th dport "
+              f"@{name} accept" for version, name in zip((4, 6), EGRESS_METADATA_SETS)]
     for version in (4, 6):
         family = [net for net in EGRESS_METADATA if net.version == version]
         match = f"{'ip' if version == 4 else 'ip6'} daddr {egress_set(family)}"
         lines += [*egress_log_rules(match, version), f"  {match} {EGRESS_REJECT}"]
-    lines.append(f"  jump {EGRESS_RELEASED_CHAIN}")
     # (what the table opens at its start: ADDRESS . TCP . PORT in the sets, one rule for each family)
     targets = {egress_endpoint(value) for value in allow_tcp}
+    metadata = {target for target in targets if egress_metadata(target[0])}
+    for address, _port in metadata:
+        metadata_exact(address)
+    targets -= metadata
     lines += [f"  meta nfproto ipv{version} {'ip' if version == 4 else 'ip6'} daddr . meta l4proto . th dport "
               f"@{name} accept" for version, name in zip((4, 6), EGRESS_TARGET_SETS)]
     for raw in sorted({str(ipaddress.ip_network(str(value), strict=False)) for value in allow_private}):
@@ -294,8 +314,16 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
             if egress_metadata(ip):
                 raise ValueError(f"{ip} is a cloud's metadata service: a server's target is never pinned to it")
             targets.add((str(ip), port))
-        lines += [*egress_log_rules(), f"  {EGRESS_REJECT}", " }", "}", ""]
-        return egress_text("\n".join(lines), targets)
+        stub = []
+        if dns == "stub":
+            lines += ["  meta nfproto ipv4 udp dport 53 accept", "  meta nfproto ipv4 tcp dport 53 accept"]
+            stub = [f" chain {EGRESS_STUB_CHAIN} {{ type nat hook output priority {EGRESS_STUB_PRIORITY}; "
+                    "policy accept;", "  meta mark != 0x0 return",
+                    *[f"  meta skuid {int(uid)} return" for uid in exempt_uids],
+                    "  meta nfproto ipv4 udp dport 53 redirect to :53",
+                    "  meta nfproto ipv4 tcp dport 53 redirect to :53", " }"]
+        lines += [*egress_log_rules(), f"  {EGRESS_REJECT}", " }", *stub, "}", ""]
+        return egress_text("\n".join(lines), targets, metadata)
     if dns == "redirected":
         lines += ["  udp dport 53 accept", "  tcp dport 53 accept"]
     else:
@@ -312,17 +340,30 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
             lines += egress_log_rules(match, version)
             lines.append(f"  {match} {EGRESS_REJECT}")
     lines += [" }", "}", ""]
-    return egress_text("\n".join(lines), targets)
+    return egress_text("\n".join(lines), targets, metadata)
 
 
-def egress_text(base, targets):
-    """The egress table's file: BASE (the table's text), then the TARGETS ({(address, port)}) added to its sets - in one
-    call when they fit one, else each in a call of its own (egress_calls), between comment lines (the file is one valid
-    nft script for any other reader)."""
-    elements = {name: [] for name in EGRESS_TARGET_SETS}
-    for ip, port in sorted(((ipaddress.ip_address(address), int(port)) for address, port in targets),
-                           key=lambda pair: (pair[0].version, pair[0], pair[1])):
-        elements[EGRESS_TARGET_SETS[0 if ip.version == 4 else 1]].append(f"{ip} . 6 . {port}")
+def metadata_exact(address):
+    """ADDRESS of a metadata service named as ADDRESS:PORT, as the egress rules open it: the service's own address in
+    its plain form (169.254.169.254, fd00:ec2::254) - never another notation of it (::ffff:169.254.169.254 is no packet's
+    destination of an IPv4 service: it would open nothing and say it opened it). ValueError otherwise."""
+    ip = ipaddress.ip_address(str(address))
+    if not any(ip.version == net.version and net.num_addresses == 1 and ip == net.network_address
+               for net in EGRESS_METADATA):
+        raise ValueError(f"{ip} is a cloud's metadata service in another notation: give it as "
+                         f"{ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip}:PORT")
+    return str(ip)
+
+
+def egress_text(base, targets, metadata=()):
+    """The egress table's file: BASE (the table's text), then the TARGETS ({(address, port)}) added to its sets, and
+    METADATA (the metadata services you named exactly) to theirs - in one call when they fit one, else each in a call
+    of its own (egress_calls), between comment lines (the file is one valid nft script for any other reader)."""
+    elements = {name: [] for name in (*EGRESS_TARGET_SETS, *EGRESS_METADATA_SETS)}
+    for sets, pairs in ((EGRESS_TARGET_SETS, targets), (EGRESS_METADATA_SETS, metadata)):
+        for ip, port in sorted(((ipaddress.ip_address(address), int(port)) for address, port in pairs),
+                               key=lambda pair: (pair[0].version, pair[0], pair[1])):
+            elements[sets[0 if ip.version == 4 else 1]].append(f"{ip} . 6 . {port}")
     calls, current, count = [], [base], 0
     for name, values in elements.items():
         for at in range(0, len(values), EGRESS_ELEMENTS_PER_CALL):
@@ -354,7 +395,7 @@ def load_egress(text, run):
 
 
 def egress_metadata(address):
-    """Whether ADDRESS is one of the clouds' metadata services (EGRESS_METADATA): never reached, never released."""
+    """Whether ADDRESS is one of the clouds' metadata services (EGRESS_METADATA): never reached, never released - but as ADDRESS:PORT you named (metadata_exact)."""
     ip = ipaddress.ip_address(str(address))
     if ip.version == 6 and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
@@ -387,6 +428,11 @@ def egress_problem(listing, kind=None):
         return ("the egress rules do not refuse what is not one of the server's hosts" if kind in ("hosts", "session")
                 else
                 "the egress rules do not refuse what you did not release for the server")
+    if kind == "session" and re.search(r"\bdport 53 accept", listing) and not (
+            re.search(rf"chain {EGRESS_STUB_CHAIN} \{{\s*type nat hook output priority (?:{EGRESS_STUB_PRIORITY}|dstnat - 20);",
+                      listing) and re.search(r"udp dport 53 redirect to :53", listing)
+            and re.search(r"tcp dport 53 redirect to :53", listing)):
+        return "the egress rules let lookups pass without their redirect to the server's DNS stub"
     if kind == "internet" and not re.search(r"ip daddr \{[^}]*10\.0\.0\.0/8[^}]*\} reject", listing):
         return "the egress rules do not refuse your local network"
     if kind == "lan" and "169.254.169.254" not in listing:
@@ -441,8 +487,10 @@ def load_mcp_egress(egress, resolved, runner, tor=False):
     pins, names, dropped = ([], {}, [])
     if kind in EGRESS_PINNED_KINDS:
         pins, names, dropped = egress_pins(egress.get("hosts") or [], resolved or {}, private=kind == "targets")
+    # (a "session" server: its lookups to the stub of each connection's watch, which asks; the others' to the
+    # tunnel's resolver or Tor's)
     rules = egress_rules(kind, pins=pins, allow_private=egress.get("allow_private") or [],
-                         allow_tcp=egress.get("allow_tcp") or [], dns="redirected",
+                         allow_tcp=egress.get("allow_tcp") or [], dns="stub" if kind == "session" else "redirected",
                          exempt_uids=[TOR_UID] if tor else [])
     load_egress(rules, lambda command, data: runner.run(command, data=data))
     listing = runner.run(["nft", "list", "table", "inet", EGRESS_TABLE], check=False)
@@ -499,11 +547,14 @@ def egress_release_rules(release):
     chain = f"inet {EGRESS_TABLE} {EGRESS_RELEASED_CHAIN}"
     if not isinstance(release, dict):
         raise ValueError("a release names allow_tcp, allow_private or pins")
-    endpoints = [egress_endpoint(value) for value in [*(release.get("allow_tcp") or []), *(release.get("pins") or [])]]
+    named = {egress_endpoint(value) for value in release.get("allow_tcp") or []}  # (ADDRESS:PORT you named)
+    endpoints = [*named, *(egress_endpoint(value) for value in release.get("pins") or [])]
     for address, port in sorted(set(endpoints)):
         ip = ipaddress.ip_address(address)
-        if egress_metadata(ip):
-            raise ValueError(f"{ip} is a cloud's metadata service: never released")
+        if egress_metadata(ip) and ((address, port) not in named or metadata_exact(ip) != str(ip)):
+            # (a pin is a name's address or a session's: never a metadata service; only you name one, exactly)
+            raise ValueError(f"{ip} is a cloud's metadata service: released only as ADDRESS:PORT you name "
+                             "(--allow-tcp), never by a name or a network")
         lines.append(f"add rule {chain} {'ip' if ip.version == 4 else 'ip6'} daddr {ip} tcp dport {port} accept")
     for value in release.get("allow_private") or []:
         net = ipaddress.ip_network(str(value), strict=False)
@@ -999,7 +1050,8 @@ def open_relay(relay, converse, run):
     return relay
 
 
-def egress_watch_command(stdin, out, run=None, every=1.0, receive=None, dns=False, stub_port=53, tls=False, relay=None):
+def egress_watch_command(stdin, out, run=None, every=1.0, receive=None, dns=False, stub_port=53, tls=False, relay=None,
+                         dns_local=False):
     """`vpn_runtime.py egress-watch`, run in an MCP server's network namespace with CAP_NET_ADMIN there (the launcher's
     side: mcp_egress.Watch) for as long as STDIN stays open: first {"watching": true}; then every EVERY seconds each
     destination its egress rules refused that is new, {"refused": [address, protocol, port]}; a line {"release": {...}}
@@ -1008,7 +1060,9 @@ def egress_watch_command(stdin, out, run=None, every=1.0, receive=None, dns=Fals
     (tests): the lines that came within that time, None once STDIN ended. TLS (the check of server names, TlsRelay):
     the relay listens in this namespace, its nat rules are loaded and listed back, and {"watching": true, "tls": true}
     says so; each connection it holds asks {"check": N, "address", "port", "kind", "name"} and waits for {"answer": N,
-    "allow": true} (no answer within RELAY_VERDICT_WAIT: closed). RELAY (tests): the relay to use. Returns 0."""
+    "allow": true} (no answer within RELAY_VERDICT_WAIT: closed). RELAY (tests): the relay to use. DNS_LOCAL (behind
+    a VPN, where the table redirects the lookups to 127.0.0.1:53 and Tor's DNS front has 127.0.53.1:53): the stub
+    listens on 127.0.0.1 alone. Returns 0."""
     run = run or (lambda command, data=None: subprocess.run(command, input=data, capture_output=True, text=True,
                                                             timeout=30))
     if receive is None:
@@ -1070,7 +1124,7 @@ def egress_watch_command(stdin, out, run=None, every=1.0, receive=None, dns=Fals
     seen = set()
     stub = None
     if dns:
-        stub = DnsStub(ask, port=stub_port)
+        stub = DnsStub(ask, port=stub_port, **({"bind": ("127.0.0.1",)} if dns_local else {}))
         try:
             stub.open()
             stub.serve()

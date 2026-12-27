@@ -486,9 +486,11 @@ def test_egress_all_is_the_sessions_and_internet_is_the_whole_internet():
     assert eg.egress_config({"network": "none"}) is None
 
 
-def test_behind_a_vpn_a_session_server_reaches_only_what_you_release_for_it():
+def test_behind_a_vpn_a_session_server_stays_its_sessions_and_asks(monkeypatch):
+    """(Until 0.2.87 it was kind "hosts" with nothing pinned there: blind. tests/test_mcp_vpn_egress_all.py.)"""
+    monkeypatch.setattr(eg, "settings", lambda *a, **kw: {"egress": "session", "tls_check": False})
     config = eg.egress_config({"network": "full"}, vpn=True, hosts_file="/s/h")
-    assert config["kind"] == "hosts" and config["hosts"] == []
+    assert config["kind"] == "session" and config["hosts"] == [] and "hosts_file" not in config
 
 
 def test_the_run_line_of_a_session_server_has_exactly_the_stub_as_its_resolver():

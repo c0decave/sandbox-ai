@@ -1349,9 +1349,9 @@ TEXTS = {
     'A row for {url}, its token from the stored secret {name}': {
         'en': 'A row for {url}, its token from the stored secret {name}',
         'de': 'Eine Zeile für {url}, das Token aus dem gespeicherten Geheimnis {name}'},
-    'How a token gets here: keep it once with  sandbox-ai secrets set GH_PUSH  (it reads it from standard input; on a desktop without a keyring: SANDBOX_AI_SECRETS=file sandbox-ai secrets set GH_PUSH), then choose "stored secret" and its name. Better still for every project: sandbox-ai git-logins add https://github.com --secret GH_PUSH (the proxy adds it, no token in any sandbox). Publishing to PyPI, npm, crates.io: sandbox-ai publish-logins add pypi --secret PYPI_TOKEN, then start with --publish pypi. Several accounts: sandbox-ai identities, then --identity NAME.': {
-        'en': 'How a token gets here: keep it once with  sandbox-ai secrets set GH_PUSH  (it reads it from standard input; on a desktop without a keyring: SANDBOX_AI_SECRETS=file sandbox-ai secrets set GH_PUSH), then choose "stored secret" and its name. Better still for every project: sandbox-ai git-logins add https://github.com --secret GH_PUSH (the proxy adds it, no token in any sandbox). Publishing to PyPI, npm, crates.io: sandbox-ai publish-logins add pypi --secret PYPI_TOKEN, then start with --publish pypi. Several accounts: sandbox-ai identities, then --identity NAME.',
-        'de': 'So kommt ein Token hierher: Speichern Sie es einmal mit  sandbox-ai secrets set GH_PUSH  (es liest es von der Standardeingabe; auf einem Desktop ohne Schlüsselbund: SANDBOX_AI_SECRETS=file sandbox-ai secrets set GH_PUSH), dann wählen Sie „gespeichertes Geheimnis“ und seinen Namen. Noch besser für jedes Projekt: sandbox-ai git-logins add https://github.com --secret GH_PUSH (der Proxy fügt es ein, kein Token in einer Sandbox). Veröffentlichen bei PyPI, npm, crates.io: sandbox-ai publish-logins add pypi --secret PYPI_TOKEN, dann mit --publish pypi starten. Mehrere Konten: sandbox-ai identities, dann --identity NAME.'},
+    'How a token gets here: typed here, it is kept as a secret (never in the project file); a stored secret is chosen by its name. Better still for every project: a git login on the Credentials page (the proxy adds the token, none in any sandbox); publishing logins and identities are there too.': {
+        'en': 'How a token gets here: typed here, it is kept as a secret (never in the project file); a stored secret is chosen by its name. Better still for every project: a git login on the Credentials page (the proxy adds the token, none in any sandbox); publishing logins and identities are there too.',
+        'de': 'Wie ein Token hierher kommt: Hier eingegeben, wird es als Geheimnis gespeichert (nie in der Projektdatei); ein gespeichertes Geheimnis wird über seinen Namen gewählt. Besser noch für jedes Projekt: ein Git-Login auf der Seite Zugangsdaten (der Proxy fügt das Token hinzu, keines in einer Sandbox); Veröffentlichungs-Logins und Identitäten gibt es dort auch.'},
     'GH_TOKEN  (a variable of the shell the app was started from)': {
         'en': 'GH_TOKEN  (a variable of the shell the app was started from)',
         'de': 'GH_TOKEN  (eine Variable der Shell, aus der die App gestartet wurde)'},
@@ -1415,24 +1415,12 @@ TEXTS = {
     'Made for the start: {list}.': {
         'en': 'Made for the start: {list}.',
         'de': 'Für den Start angelegt: {list}.'},
-    'Image variant {names}: no recipe of that name - make it on the Images page (sandbox-ai images new NAME --from {agent}).': {
-        'en': 'Image variant {names}: no recipe of that name - make it on the Images page (sandbox-ai images new NAME --from {agent}).',
-        'de': 'Image-Variante {names}: kein Rezept dieses Namens - legen Sie sie auf der Seite Images an (sandbox-ai images new NAME --from {agent}).'},
     'VPN profile {name}': {
         'en': 'VPN profile {name}',
         'de': 'VPN-Profil {name}'},
-    'This start goes through the VPN profile {name}, which is not on {host}. A Tor profile needs nothing filled in and is made now; another kind (WireGuard, OpenVPN, Mullvad, Tailscale) needs its keys or login, under Credentials › VPN.': {
-        'en': 'This start goes through the VPN profile {name}, which is not on {host}. A Tor profile needs nothing filled in and is made now; another kind (WireGuard, OpenVPN, Mullvad, Tailscale) needs its keys or login, under Credentials › VPN.',
-        'de': 'Dieser Start geht über das VPN-Profil {name}, das es auf {host} nicht gibt. Ein Tor-Profil braucht keine Angaben und wird jetzt angelegt; eine andere Art (WireGuard, OpenVPN, Mullvad, Tailscale) braucht ihre Schlüssel oder ihre Anmeldung, unter Zugangsdaten › VPN.'},
     'Make a Tor profile': {
         'en': 'Make a Tor profile',
         'de': 'Tor-Profil anlegen'},
-    'I make it under Credentials › VPN': {
-        'en': 'I make it under Credentials › VPN',
-        'de': 'Ich lege es unter Zugangsdaten › VPN an'},
-    'VPN profile {names}: make it under Credentials › VPN (it needs its keys or login), then start again.': {
-        'en': 'VPN profile {names}: make it under Credentials › VPN (it needs its keys or login), then start again.',
-        'de': 'VPN-Profil {names}: Legen Sie es unter Zugangsdaten › VPN an (es braucht seine Schlüssel oder seine Anmeldung), dann starten Sie erneut.'},
     'Image variant {names}: not built (sandbox-ai build --variant NAME).': {
         'en': 'Image variant {names}: not built (sandbox-ai build --variant NAME).',
         'de': 'Image-Variante {names}: nicht gebaut (sandbox-ai build --variant NAME).'},

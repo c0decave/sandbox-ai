@@ -30,7 +30,8 @@ The modes (defaults.json, also in the app's and the web's settings): mcp_update_
   auto    the update is taken in the update window (update_window, default 03:00-05:00) when nothing uses it: an MCP
           server once none of its instances runs, a toolchain beside the old version (the old one is removed once no
           sandbox mounts it). Never in the security modes high and paranoid, never unsigned, never a bad signature;
-          an image is never rebuilt by itself (it is told while either mode is not off).
+          an image is rebuilt by the update timer only when a start uses it (the default images_refresh daily:
+          sandbox-ai update mode), never by these modes.
 
 Only signed catalogs' pins count as they always do: an entry whose signature does not verify is never offered, one of
 an unsigned catalog only for what was added unsigned (with --unsigned, never in high and paranoid).
@@ -57,6 +58,8 @@ READ_EVERY = 6 * 3600              # seconds between two reads of the catalogs b
 STRICT = ("high", "paranoid")      # the security modes that never update by themselves
 KINDS = ("mcp", "mcp-instance", "toolchain", "image", "burp")
 CATEGORY = {"mcp": "mcp", "mcp-instance": "mcp", "burp": "mcp", "toolchain": "toolchain", "image": "image"}
+ONLY = ("mcp", "toolchain", "image")  # --only: the categories (CATEGORY's values)
+HOST_SECONDS = 24 * 3600           # outdated on a host by hosts run: a dozen image builds there take hours
 KIND_TITLES = {"mcp": "MCP server", "mcp-instance": "older instance", "toolchain": "toolchain", "image": "image",
                "burp": "Burp extension"}
 
@@ -297,10 +300,23 @@ def image_items(run=subprocess.run):
             continue
         target = row["target"]
         command = images.build_command(target) if row.get("variant") else f"sandbox-ai build {target}"
-        found.append(item("image", target, IMAGE_WHY[row["status"]], command,
+        failed = refresh_failure(row.get("image"))
+        found.append(item("image", target, IMAGE_WHY[row["status"]] + (failed[0] if failed else ""), command,
                           f"image:{target}:{row['status']}:{row.get('id', '')}", status=row["status"],
-                          code=IMAGE_CODE[row["status"]], build=command.split()[2:]))
+                          code=IMAGE_CODE[row["status"]], build=command.split()[2:],
+                          **({"build_failed": failed[1]} if failed else {})))
     return found
+
+
+def refresh_failure(image):
+    """(clause, error) of IMAGE's last background build when it failed (image_refresh.py: the update timer's, a
+    start's), else None."""
+    try:
+        refresh = load_module("image_refresh")
+        text = refresh.failure_text(image)
+        return (text, refresh.failures()[image]["error"]) if text else None
+    except Exception:  # noqa: BLE001 - the list never fails for it
+        return None
 
 
 def artex_items(run=subprocess.run):
@@ -375,7 +391,7 @@ def summary(items):
 # -- taking it ---------------------------------------------------------------------------------------------------------
 
 def apply(items, yes=False, restart=False, ask=None, out=print, mcp_fetch=None, toolchain_fetch=None,
-          toolchain_keys=None, mode=None, runs=None, machine=None):
+          toolchain_keys=None, mode=None, runs=None, machine=None, interactive=None):
     """What ITEMS name taken now, each by its own command's function (the catalogs read again there, every signature
     checked again): mcp update (and restart with RESTART, or for an older instance), toolchain update, the Burp jar,
     and each image built again (build_images: `sandbox-ai build`, one after the other, asked once without YES).
@@ -421,8 +437,10 @@ def apply(items, yes=False, restart=False, ask=None, out=print, mcp_fetch=None, 
             result["errors"].append(f"toolchains: {exc}")
     images = [entry for entry in items if entry["kind"] == "image"]
     if images:
-        built = build_images(images, yes=yes, ask=ask, out=out, machine=machine)
+        built = build_images(images, yes=yes, ask=ask, out=out, machine=machine, restart=restart,
+                             interactive=interactive)
         result["images"], result["running"] = built["images"], built["running"]
+        result["restarted"] += built["restarted"]
         result["errors"] += built["errors"]
     return result
 
@@ -436,22 +454,6 @@ def build_args(entry):
     return list(args)
 
 
-class BuildMachine:
-    """`sandbox-ai build ARGS` of this installation, one after the other (0.2.86 hotfix: 0.2.87's update_all.Machine
-    does it there, and names the running starts still on the image from before)."""
-
-    def __init__(self, run=subprocess.run):
-        self.run = run
-
-    def build(self, args):
-        """`sandbox-ai build ARGS` (what it says goes to standard error): its exit status."""
-        return self.run([sys.executable, "-I", str(HERE / "main.py"), "build", *args], stdin=subprocess.DEVNULL,
-                        stdout=sys.stderr, timeout=4 * 3600).returncode
-
-    def old_sessions(self):
-        return []
-
-
 WORDS = {"update": "--update", "check": "--check", "refresh": "--refresh"}
 
 
@@ -461,13 +463,15 @@ def words_as_options(argv):
     return [WORDS[argv[0]], *argv[1:]] if argv[:1] and argv[0] in WORDS else argv
 
 
-def build_images(entries, yes=False, ask=None, out=print, machine=None):
+def build_images(entries, yes=False, ask=None, out=print, machine=None, restart=False, interactive=None):
     """Each image of ENTRIES built again, one after the other, by `sandbox-ai build` (update --all's own build:
     update_all.Machine.build - what the build says goes to standard error); without YES asked once for all of them.
     A build that fails is said and the others still run. Then the starts whose containers still run the image from
-    before are named: they keep it until they are restarted. {"images": [{"name", "status", "detail"}], "running":
-    [{"name", "kind", "restartable"}], "errors": [text]}."""
-    done = {"images": [], "running": [], "errors": []}
+    before: a session among them restarted - with RESTART without asking, else asked once (ASK, or on a terminal) as
+    update --all asks; one that runs in a terminal of its own, or declined: named, it keeps the image until it is
+    restarted. {"images": [{"name", "status", "detail"}], "running": [{"name", "kind", "restartable"}],
+    "restarted": [names], "errors": [text]}."""
+    done = {"images": [], "running": [], "restarted": [], "errors": []}
     names = ", ".join(printable(entry["name"], 40) for entry in entries)
     if not yes:
         ask = ask or (lambda text: input(f"{text} [y/N] ").strip().lower() in ("y", "yes", "j", "ja"))
@@ -476,7 +480,7 @@ def build_images(entries, yes=False, ask=None, out=print, machine=None):
             done["images"] = [{"name": entry["name"], "status": "left", "detail": "not built (your answer)"}
                               for entry in entries]
             return done
-    machine = machine or BuildMachine()
+    machine = machine or load_module("update_all").Machine()
     for number, entry in enumerate(entries, 1):
         name, args = entry["name"], build_args(entry)
         if not args:
@@ -504,6 +508,23 @@ def build_images(entries, yes=False, ask=None, out=print, machine=None):
             old = machine.old_sessions()
         except (OSError, ValueError, subprocess.SubprocessError):
             old = []
+        can = [entry for entry in old if entry.get("restartable")]
+        names = ", ".join(printable(entry["name"], 60) for entry in can)
+        terminal = ask is not None or (sys.stdin.isatty() and sys.stdout.isatty() if interactive is None
+                                       else interactive)
+        asking = ask or (lambda text: print(f"{text} [y/N] ", end="", file=sys.stderr, flush=True) or
+                         input().strip().lower() in ("y", "yes", "j", "ja"))
+        if can and (restart or terminal and asking(f"Still on the image from before: {names}. Restart "
+                                                   f"{'them' if len(can) > 1 else 'it'} now (the agent continues "
+                                                   "its conversation)?")):
+            for entry in can:
+                status, said = machine.restart(entry["name"])
+                if status == 0:
+                    out(f"sandbox-ai outdated: restarted {printable(entry['name'], 60)}")
+                    done["restarted"].append(entry["name"])
+                else:
+                    done["errors"].append(f"{entry['name']}: not restarted: {printable(said, 300) or status}")
+            old = [entry for entry in old if entry["name"] not in done["restarted"]]
         done["running"] = [{"name": entry["name"], "kind": entry.get("kind"),
                             "restartable": bool(entry.get("restartable"))} for entry in old]
         if old:
@@ -511,6 +532,86 @@ def build_images(entries, yes=False, ask=None, out=print, machine=None):
                 + ", ".join(printable(entry["name"], 60) for entry in old)
                 + " (sandbox-ai resume NAME --restart)")
     return done
+
+
+# -- other hosts (--hosts) ---------------------------------------------------------------------------------------------
+
+def host_names(value):
+    """The hosts --hosts VALUE names ("all" or empty: every host of `sandbox-ai hosts`); ValueError for one that is
+    not there - before anything is asked or done."""
+    if value is None:
+        return []
+    known = sorted(load_module("hosts").load())
+    if value in ("all", ""):
+        return known
+    names = list(dict.fromkeys(name.strip() for name in value.split(",") if name.strip()))
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise ValueError(f"no host {printable(unknown[0], 60)}; see: sandbox-ai hosts list")
+    return names
+
+
+def host_words(a, update):
+    """The words of `sandbox-ai outdated` run on a host for this one's options A (--json always: its result is read
+    here); UPDATE: with --update --yes (asked once here)."""
+    return ["outdated", "--json", *(["--refresh"] if a.refresh else []), *(["--update", "--yes"] if update else []),
+            *(["--restart"] if a.restart and update else []), *(["--no-images"] if a.no_images else []),
+            *([f"--only={','.join(a.only)}"] if a.only else [])]
+
+
+def on_host(name, args, say, timeout=HOST_SECONDS):
+    """`sandbox-ai ARGS` (an outdated with --json) on host NAME by hosts run, each line it says passed to SAY as it
+    comes ("NAME: ..."): {"name", "result" (its JSON, or None), "error" (None, or why)}. A sandbox-ai there too old
+    for the options gets its own signed update offered first (hosts.update_offered), then ARGS run again."""
+    hosts = load_module("hosts")
+    for attempt in (0, 1):
+        status, out, err = hosts.run_lines(name, list(args), lambda line: say(f"{name}: {line}"), timeout=timeout)
+        last = next((line.strip() for line in reversed((err or "").splitlines()) if line.strip()), "")
+        if not attempt and hosts.too_old_there(name, status, out, err) and \
+                hosts.update_offered(name, f"{name}: {last}", again="outdated again"):
+            continue
+        break
+    try:
+        result = json.loads(out) if out.strip() else None
+    except (ValueError, RecursionError):
+        result = None
+    result = result if isinstance(result, dict) and isinstance(result.get("items"), list) else None
+    error = None if status == 0 and result is not None else \
+        printable(last or f"exit status {status}", 600) if result is None or status != 0 else None
+    if result is not None and status != 0 and (result.get("done") or {}).get("errors"):
+        error = printable("; ".join(map(str, result["done"]["errors"])), 600)
+    return {"name": name, "result": result, "error": error}
+
+
+def host_lines(rows, update):
+    """What each host's outdated said, below this machine's: its list (after --update: what was taken, then the list
+    read again), or its error first."""
+    lines = []
+    for row in rows:
+        lines.append(f"on {printable(row['name'], 60)}:")
+        if row["result"] is None:
+            lines.append(f"  error: {row['error']}")
+            continue
+        if row["error"]:
+            lines.append(f"  error: {row['error']}")
+        lines += ["  " + line for line in (done_lines if update else text_lines)(row["result"])]
+    return lines
+
+
+def only_value(text):
+    """--only KIND[,KIND]: some of ONLY."""
+    kinds = [kind.strip() for kind in str(text).split(",") if kind.strip()]
+    if not kinds or any(kind not in ONLY for kind in kinds):
+        raise argparse.ArgumentTypeError(f"--only takes {', '.join(ONLY)} (comma-separated), not {printable(text, 60)}")
+    return list(dict.fromkeys(kinds))
+
+
+def only(found, kinds):
+    """FOUND (collect) with only the items of the categories KINDS (all without)."""
+    if kinds:
+        found["items"] = [entry for entry in found["items"] if entry["category"] in kinds]
+        found["count"] = len(found["items"])
+    return found
 
 
 # -- the background run (--check) -------------------------------------------------------------------------------------
@@ -704,7 +805,10 @@ EPILOG = """Examples:
   sandbox-ai outdated --update         take it all, the images built again (asked first; --yes: unasked)
   sandbox-ai defaults set mcp_update_mode auto
                                        MCP servers updated in the update window when none of their instances runs
-  hosts: sandbox-ai hosts run HOST -- outdated
+  sandbox-ai outdated --update --hosts ct1,mac
+                                       here and on those hosts (each by hosts run), asked once
+  sandbox-ai outdated --update --only image
+                                       only the images built again
 
 The background check without the app or the update timer (cron, every 6 hours is plenty):
   0 */6 * * *  sandbox-ai outdated --check >/dev/null 2>&1"""
@@ -727,9 +831,15 @@ def parser():
     p.add_argument("-y", "--yes", action="store_true", help="with --update: without the question (scripts)")
     p.add_argument("--restart", action="store_true",
                    help="with --update: restart the updated MCP servers' running instances (their open connections "
-                        "end; the starts reach the new image at their next connection)")
+                        "end; the starts reach the new image at their next connection) and the sessions on an image "
+                        "built again, without asking")
     p.add_argument("--no-images", action="store_true",
                    help="leave the agent images out (no Podman asked; with --update: none is built)")
+    p.add_argument("--only", type=only_value, metavar="mcp,toolchain,image",
+                   help="only these: MCP servers, toolchains or the images (the app's Rebuild outdated: --only image)")
+    p.add_argument("--hosts", nargs="?", const="all", metavar="HOST,...|all",
+                   help="also on these hosts (all, or no value: every host of sandbox-ai hosts), each by hosts run: "
+                        "their lists below this machine's, --update asked once for all of them")
     p.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     return p
 
@@ -740,51 +850,87 @@ def main(argv, out=print):
     try:
         if (a.yes or a.restart) and not a.update:
             raise ValueError("--yes and --restart go with --update")
+        if a.check and (a.hosts is not None or a.only):
+            raise ValueError("--check is this machine's background run: it goes without --hosts and --only")
+        names = host_names(a.hosts)
+        with_images = not a.no_images and (not a.only or "image" in a.only)
         if a.check:
             found = scheduled(interactive=None if not a.json else False, out=say)
             if not a.json:
                 for line in text_lines(found):
                     out(line)
         else:
+            found = None
+            if not a.refresh and not a.json and sys.stdin.isatty() and sys.stdout.isatty():
+                # (never read: asked once here and read - dead-end round 9, it named outdated --refresh to copy)
+                found = only(collect(with_images=with_images), a.only)
+                a.refresh = not found.get("read") and input(
+                    "The catalogs were not read yet: read them now (the network)? [Y/n] ").strip().lower() in (
+                    "", "y", "yes", "j", "ja")
             if a.refresh:
                 for problem in refresh(list(KEYS)):
                     say(f"sandbox-ai outdated: {printable(problem, 500)}")
-            found = collect(with_images=not a.no_images)
-            remember_listing(found)
+                found = None
+            found = found or only(collect(with_images=with_images), a.only)
+            if not a.only:
+                remember_listing(found)
             terminal = sys.stdin.isatty() and sys.stdout.isatty()
-            if not a.update and not a.json:
-                for line in text_lines(found):
+            rows = [on_host(name, host_words(a, False), say) for name in names] \
+                if names and (not a.update or not a.yes) else []
+            if (not a.update or not a.yes) and not a.json:
+                for line in text_lines(found) + host_lines(rows, False):
                     out(line)
-                if found["items"] and terminal:  # asked right here, and done: never only a command to copy
+            anything = bool(found["items"]) or any(row["result"] and row["result"]["items"] for row in rows)
+            if not a.update and not a.json:
+                if anything and terminal:  # asked right here, and done: never only a command to copy
                     answer = input("Take them now (the images are built again: it takes a while)? [y/N] ")
                     a.update = a.yes = answer.strip().lower() in ("y", "yes", "j", "ja")
-                elif found["items"]:
-                    out("Take them: sandbox-ai outdated --update --yes")
+                elif anything:
+                    out("Take them: sandbox-ai outdated --update --yes" + (f" --hosts {a.hosts}" if names else ""))
+            elif a.update and not a.yes and names:  # one question for this machine and the hosts, the plan above
+                if not terminal:
+                    raise ValueError("nothing updated: asked first on a terminal; give --yes to update without the "
+                                     "question")
+                answer = input("Take them now, here and on " + ", ".join(names) +
+                               " (the images are built again: it takes a while)? [y/N] ") if anything else "n"
+                a.yes = answer.strip().lower() in ("y", "yes", "j", "ja")
+                a.update = a.yes
+            if not a.update:
+                found["hosts"] = rows
             if a.update:
                 takeable = [entry for entry in found["items"]]
                 if not takeable:
-                    say("sandbox-ai outdated: nothing to take")
+                    say("sandbox-ai outdated: nothing to take" + (" here" if names else ""))
                     found["done"] = None
                 else:
                     if not a.yes and not sys.stdin.isatty():
                         raise ValueError("nothing updated: asked first on a terminal; give --yes to update without "
                                          "the question")
                     before = takeable
-                    done = apply(takeable, yes=a.yes, restart=a.restart, out=say)
+                    done = apply(takeable, yes=a.yes, restart=a.restart, out=say, interactive=not a.json and None)
                     # the list read again: what is left is what could not be taken (said as an error below)
-                    found = collect(with_images=not a.no_images)
-                    remember_listing(found)
+                    found = only(collect(with_images=with_images), a.only)
+                    if not a.only:
+                        remember_listing(found)
                     found["done"], found["before"] = done, before
                     if not a.json:
                         for line in done_lines(found):
                             out(line)
+                if names:
+                    found["hosts"] = [on_host(name, host_words(a, True), say) for name in names]
+                    if not a.json:
+                        for line in host_lines(found["hosts"], True):
+                            out(line)
         if a.json:
             out(json.dumps(found, indent=2, default=str))
+        failed = [row for row in found.get("hosts") or [] if row["error"]]
+        for row in failed:
+            print(f"sandbox-ai outdated: on {printable(row['name'], 60)}: {row['error']}", file=sys.stderr)
         if a.update and (found.get("done") or {}).get("errors"):
             for error in found["done"]["errors"]:
                 print(f"sandbox-ai outdated: {printable(error, 600)}", file=sys.stderr)
             return 1
-        return 0
+        return 1 if failed else 0
     except (ValueError, OSError) as exc:
         print(f"sandbox-ai outdated: {printable(exc, 600)}", file=sys.stderr)
         return 1

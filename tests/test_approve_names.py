@@ -132,17 +132,19 @@ def test_the_question_file_says_what_always_remembers(tmp_path):
         time.sleep(0.01)
     question = json.loads(files[0].read_text())
     assert question["remembers"] == {"host": "api.github.com", "verified": "on connection", "tcp": f"{GITHUB}:443"}
-    assert ap.describe(question) == (
-        f"connect to {GITHUB}:443 (tls), named api.github.com by the agent (not verified); Allow always: "
-        f"api.github.com if its certificate proves it on this connection, else {GITHUB}:443 (address only)")
+    # (the question says what is asked; what Allow always keeps is its button's: always(), r3 M5)
+    assert ap.describe(question) == f"connect to {GITHUB}:443 (tls), named api.github.com by the agent (not verified)"
+    assert ap.always(question) == (
+        f"; Allow always: api.github.com if its certificate proves it on this connection, else {GITHUB}:443 "
+        "(address only)")
     for remembers, text in (
             ({"host": "a.example", "verified": "certificate", "tcp": "x"}, "Allow always: a.example (verified by its certificate)"),
             ({"host": "a.example", "verified": "pinned", "tcp": "x"}, "Allow always: a.example (verified: sandbox-ai pinned"),
             ({"tcp": f"{GITHUB}:443", "why": "not TLS"}, f"Allow always: {GITHUB}:443 (address only: not TLS)"),
             ({"tcp": f"{GITHUB}:443"}, "(address only: the name is the agent's claim and could not be verified)"),
             ({"tcp": "1.2.3.4:443", "host": "evil‮example", "verified": "certificate"}, "evil\\u202eexample")):
-        assert text in ap.describe({**question, "remembers": remembers})
-    assert "Allow always" not in ap.describe({**question, "remembers": None})  # questions of older versions
+        assert text in ap.always({**question, "remembers": remembers})
+    assert ap.always({**question, "remembers": None}) == ""  # questions of older versions
 
 
 # --- the whole way: question, answer, approved connection, certificate, what is remembered -------------------
@@ -276,7 +278,7 @@ QUESTION = {"id": "1-2-3", **connect("api.github.com"), "remembers": {
 def test_a_proved_name_is_remembered_with_where_it_came_from(run, tmp_path):
     line = answered(run, QUESTION, {"decision": "allow", "scope": "always", "remember": {
         "host": "api.github.com", "verified": "certificate", "tcp": f"{GITHUB}:443"}})
-    assert "remembered as the name api.github.com (verified by its certificate)" in line
+    assert "allow always: api.github.com, remembered for this project (verified by its certificate" in line
     assert ap.approved_for(tmp_path / "app") == {"hosts": ["api.github.com"], "tcp": []}
     details = ap.remembered()[str((tmp_path / "app").resolve())]["details"]["hosts:api.github.com"]
     assert details["question"] == "1-2-3" and details["verified"] == "certificate"
@@ -300,7 +302,7 @@ def test_a_proved_name_is_remembered_with_where_it_came_from(run, tmp_path):
 ], ids=["not-proved", "older-supervisor", "other-name", "unproved-claim"])
 def test_what_was_not_proved_is_remembered_as_the_address(run, tmp_path, done, why):
     line = answered(run, QUESTION, {"decision": "allow", "scope": "always", **done})
-    assert f"remembered as the address {GITHUB}:443: {why}" in line
+    assert f"allow always: {GITHUB}:443, remembered for this project (address only: {why})" in line
     assert ap.approved_for(tmp_path / "app") == {"hosts": [], "tcp": [f"{GITHUB}:443"]}
     details = ap.remembered()[str((tmp_path / "app").resolve())]["details"][f"tcp:{GITHUB}:443"]
     assert details["why"] == why and "verified" not in details
@@ -310,7 +312,7 @@ def test_the_policy_keeps_a_name_it_does_not_list_out(run, tmp_path, monkeypatch
     monkeypatch.setattr(ap, "policy_allows_host", lambda name: False)
     line = answered(run, QUESTION, {"decision": "allow", "scope": "always", "remember": {
         "host": "api.github.com", "verified": "certificate", "tcp": f"{GITHUB}:443"}})
-    assert "not among the hosts the administrator's policy allows" in line
+    assert "address only: the administrator's policy does not list the name" in line
     assert ap.approved_for(tmp_path / "app") == {"hosts": [], "tcp": [f"{GITHUB}:443"]}
 
 

@@ -1203,8 +1203,8 @@ def test_the_wireguard_go_stage_is_pinned_and_optional():
     """The user's rule: third-party releases pinned (at least 14 days old). wireguard-go is only the fallback
     without the host's module: a build that cannot fetch it goes on without it."""
     recipe = (ROOT / "sandbox" / "Containerfile.vpn").read_text()
-    assert re.search(r"^ARG GO_IMAGE=docker\.io/library/golang:1\.\d+-bookworm$", recipe, re.M)
-    assert re.search(r"^ARG WIREGUARD_GO_VERSION=v0\.0\.\d{8}$", recipe, re.M)
+    assert re.search(r"^ARG GO_IMAGE=docker\.io/library/golang:1\.\d+\.\d+-bookworm@sha256:[0-9a-f]{64}$", recipe, re.M)
+    assert re.search(r"^ARG WIREGUARD_GO_VERSION=v0\.0\.(\d{8}|0-\d{14}-[0-9a-f]{12})$", recipe, re.M)
     assert "@latest" not in recipe and "WIREGUARD_GO_VERSION=latest" not in recipe
     stage = recipe[recipe.index("AS wireguard-go"):recipe.index("AS tailscale")]
     # go install's failure is caught (if ...; then ...; else <warning>; fi), and the final stage copies a directory

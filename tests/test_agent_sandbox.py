@@ -615,7 +615,7 @@ class SandboxTests(unittest.TestCase):
             s.main(["codex", "--workspace", f"{d}/main,{d}/lib", "--dry-run"])
         plan = json.loads(stdout.getvalue())
         self.assertEqual(plan["workspace"], f"{d}/main")
-        self.assertEqual(plan["workspaces"], [{"host": f"{d}/main", "sandbox": "/work"}, {"host": f"{d}/lib", "sandbox": "/workspaces/lib"}])
+        self.assertEqual(plan["workspaces"], [{"host": f"{d}/main", "sandbox": "/work", "mode": "rw"}, {"host": f"{d}/lib", "sandbox": "/workspaces/lib", "mode": "rw"}])
         self.assertFalse((Path(d) / "main").exists())
 
     def test_log_dir_inside_extra_workspace_is_rejected(self):
@@ -783,7 +783,10 @@ class SandboxTests(unittest.TestCase):
         # In a terminal a tmux start runs as a detachable session: a supervisor runs the sandbox in detached
         # tmux (config "detached"), and this terminal attaches.
         with tempfile.TemporaryDirectory() as d:
+            # (the host's tools are part of the start's question since r4 Q1: found here, as in the start below - this
+            # test ran red on a machine without Podman)
             with patch.object(s, "load_sessions_module") as load, patch.object(s.sys.stdin, "isatty", return_value=True), \
+                    patch.object(s.shutil, "which", side_effect=lambda n: "/usr/bin/" + n), \
                     patch.object(s.os, "geteuid", return_value=1000), contextlib.redirect_stderr(io.StringIO()):
                 load.return_value.start.return_value = 0
                 self.assertEqual(s.main(["claude", "--workspace", d + "/w", "--offline", "--no-auth", "--tmux"]), 0)

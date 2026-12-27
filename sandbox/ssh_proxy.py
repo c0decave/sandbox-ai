@@ -21,6 +21,7 @@ The entry points (all in sandbox/agent_sandbox.py, marked "ssh proxy")
   prepare_run(a, session, cleanup, log_name)   at a real start: the run's folders, the host key, the two files and the
                             proxy's configuration; the agent's mounts (a.kit_mounts)
   create_command(...)       services.prepare_member's podman create line of the proxy's container
+  ready_fixes(a) / prepare(a)   the SSH image there: its fix (sandbox-ai build ssh) in the start's plan, else refused with it
   record(a) / plan(a) / notes(a)   run.json, the dry run, what a start says
 
 Standard library only (Python 3.9 and up).
@@ -613,6 +614,13 @@ def amend_run_record(a, l=None):
 
 # --- the container -----------------------------------------------------------------------------------------------------------
 
+def tools_missing(l, tools):
+    """The refusal for host TOOLS that are not installed, with the package fix of the launcher's fix plan
+    (fixes.tools_missing: asked about with everything else the start lacks)."""
+    fixes = getattr(l, "FIXES", None)
+    return fixes.tools_missing(tools) if fixes else ValueError(f"Required tool missing: {tools[0]}")
+
+
 def image_facts(a, l=None, run=None):
     """(the ID of sandbox-ai's SSH image in this machine's Podman, the hash of the files it was built from), or None (not there, or
     not sandbox-ai's: its label sandbox-ai.role must be ssh)."""
@@ -624,7 +632,7 @@ def image_facts(a, l=None, run=None):
                                     '{{.Id}} {{index .Labels "sandbox-ai.role"}} {{index .Labels "sandbox-ai.build-hash"}}',
                                     keys.IMAGE_TAG), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
-        raise ValueError("Required tool missing: podman") from None
+        raise tools_missing(l, ["podman"]) from None
     words = (done.stdout or "").split()
     if done.returncode != 0 or len(words) < 2 or words[1] != "ssh" or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", words[0]):
         return None
@@ -637,26 +645,49 @@ def image_id(a, l=None, run=None):
     return found[0] if found else None
 
 
-def prepare(a, l=None, run=None):
-    """At a real start: the SSH image is there (sandbox-ai build ssh) and was built from this sandbox-ai's files (the label
-    sandbox-ai.build-hash: a build from before the proxy has neither its program nor asyncssh); its ID is what the containers are
-    made of."""
+def image_problem(a, l=None, run=None):
+    """(the SSH image's ID, None) when it is there and built from this sandbox-ai's files, else (None, why not: the
+    refusal's text)."""
     members = getattr(a, "ssh_proxy_members", None) or []
-    if not members:
-        return None
     found = image_facts(a, l, run)
     keys = sibling("ssh_keys")
     if found is None:
-        raise ValueError(f"--ssh-key {members[0]['key']}: sandbox-ai's SSH image {keys.IMAGE_TAG} is not there "
-                         "(nothing is pulled at a start); build it once: sandbox-ai build ssh (it holds the SSH proxy: asyncssh "
-                         "and liboqs)")
+        return None, (f"--ssh-key {members[0]['key']}: sandbox-ai's SSH image {keys.IMAGE_TAG} is not there (nothing "
+                      "is pulled at a start); build it once: sandbox-ai build ssh (it holds the SSH proxy: asyncssh "
+                      "and liboqs)")
     if found[1] != keys.build_hash():
-        raise ValueError(f"--ssh-key {members[0]['key']}: the SSH image {keys.IMAGE_TAG} was built from other files than this "
-                         "sandbox-ai's (one from before the SSH proxy has neither its program nor asyncssh): build it again with "
-                         "sandbox-ai build ssh")
+        return None, (f"--ssh-key {members[0]['key']}: the SSH image {keys.IMAGE_TAG} was built from other files than "
+                      "this sandbox-ai's (one from before the SSH proxy has neither its program nor asyncssh): build it "
+                      "again with sandbox-ai build ssh")
+    return found[0], None
+
+
+def ready_fixes(a, l=None, run=None):
+    """[the fix that builds the SSH image] when a start with keys of mode proxy lacks it (ssh_keys.image_fix, id
+    image:ssh), else []: the start's plan lists it (launcher late_fixes), a terminal is asked, the app has a button."""
+    if not getattr(a, "ssh_proxy_members", None):
+        return []
+    found, why = image_problem(a, l, run)
+    if found is not None:
+        return []
+    return [sibling("ssh_keys").image_fix("ssh", missing=why, ident="image:ssh")]
+
+
+def prepare(a, l=None, run=None):
+    """At a real start: the SSH image is there (sandbox-ai build ssh) and was built from this sandbox-ai's files (the label
+    sandbox-ai.build-hash: a build from before the proxy has neither its program nor asyncssh); its ID is what the containers are
+    made of. Not: a ValueError with its fix (ready_fixes)."""
+    members = getattr(a, "ssh_proxy_members", None) or []
+    if not members:
+        return None
+    found, why = image_problem(a, l, run)
+    if found is None:
+        refusal = ValueError(why)
+        refusal.fixes = [sibling("ssh_keys").image_fix("ssh", missing=why, ident="image:ssh")]
+        raise refusal
     for member in members:
-        member["record"]["id"] = found[0]
-    return found[0]
+        member["record"]["id"] = found
+    return found
 
 
 def mounts(a, session, member):
@@ -1053,21 +1084,33 @@ def live_sessions(found):
 def sessions_command(args, out=print, runs=None, directories=None):
     """ssh-keys sessions [RUN]: the sessions of a running sandbox (live, from the proxy) or of recordings."""
     live = running_runs(runs)
-    found = None
+    found, several = None, False
     if args.run:
         found = next((r for r in live if args.run in (r["run"], r["name"])), None)
-    elif len(live) == 1:
-        found = live[0]
+    elif live:  # no RUN: every running sandbox with a proxy, each session with its run and name
+        items, several = [], len(live) > 1
+        for one in live:
+            try:
+                mine = live_sessions(one)
+            except (OSError, ValueError):
+                mine = sessions_of(one["ssh_proxy"]["recordings"])
+            items += [{**item, "run": one["run"], "name": one["name"]} for item in mine]
+        origin = ", ".join(one["name"] for one in live)
     if found is not None:
         try:
             items = live_sessions(found)
         except OSError:
             items = sessions_of(found["ssh_proxy"]["recordings"])
         origin = found["name"]
-    else:
-        folder = resolve_recordings(args.run, runs, directories) if args.run else newest_recordings(runs, directories)
-        items = sessions_of(folder)
-        origin = folder.name
+    elif args.run or not live:
+        try:
+            folder = resolve_recordings(args.run, runs, directories) if args.run else newest_recordings(runs, directories)
+        except ValueError:
+            if args.run or not args.json:
+                raise
+            folder = None  # (for a program that asks every sandbox: none has a proxy, nothing was recorded)
+        items = sessions_of(folder) if folder is not None else []
+        origin = folder.name if folder is not None else ""
     if getattr(args, "live_only", False):
         items = [item for item in items if item.get("live")]
     if args.json:
@@ -1076,7 +1119,7 @@ def sessions_command(args, out=print, runs=None, directories=None):
     if not items:
         out(f"no SSH sessions recorded ({origin})")
     for item in items:
-        out(describe(item))
+        out((f"{one_line(item['name'], 60)}: " if several else "") + describe(item))
     return 0
 
 
@@ -1248,7 +1291,8 @@ def add_arguments(commands):
                                  description="The sessions the SSH proxy of a run recorded: shells, commands (exec), SFTP and scp "
                                              "transfers, forwards - live ones from the proxy, ended ones from the recordings "
                                              "(also after the run ended). RUN: a running sandbox (sandbox-ai list), an ended "
-                                             "run, or a recordings folder; without one, the only running sandbox with a proxy.")
+                                             "run, or a recordings folder; without one, every running sandbox with a proxy "
+                                             "(--json: each session with its run and name).")
     listed.add_argument("run", nargs="?", metavar="RUN")
     listed.add_argument("--live-only", action="store_true", help="only the live ones")
     listed.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")

@@ -83,12 +83,30 @@ def test_agents_add_restart_gives_a_run_of_an_older_sandbox_ai_its_agent(running
     """Its refusal says "sandbox-ai agents add web codex --restart": that command does it."""
     running.make(record={"mcp_live": False})
     started = []
-    monkeypatch.setattr(al, "restart_with", lambda start, agent, words, out: started.append(words) or {"ok": True})
+    monkeypatch.setattr(al, "restart_with", lambda start, agent, words, out, answers=(): started.append(
+        (words, list(answers))) or {"ok": True})
     assert al.main(["add", "web", "codex", "--restart", "--json"], out=lambda line: None) == 0
-    assert started == [["resume", "web", "--restart", "--with", "codex"]]
+    assert al.main(["add", "web", "codex", "--restart", "--no-again", "--json"], out=lambda line: None) == 0
+    assert started == [(["resume", "web", "--restart", "--with", "codex"], []),
+                       (["resume", "web", "--restart", "--with", "codex"], ["--no-again"])], started
     answer = refusal("add", "web", "codex", "--helper")
     assert answer["code"] == "too-old" and "sandbox-ai resume web --restart --helper codex" in answer["error"]
 
+
+
+def test_agents_add_restart_yes_releases_again_what_the_run_released(running, monkeypatch):  # noqa: F811
+    """User 2026-12-21/24: --restart --yes also answers "Release these again for this run? [Y/n/choose]" with yes
+    (--again); --again-only, --no-again choose finer and stay as given, --take-kept rides along."""
+    running.make(record={"mcp_live": False})
+    started = []
+    monkeypatch.setattr(al, "restart_with", lambda start, agent, words, out, answers=(): started.append(
+        list(answers)) or {"ok": True})
+    for extra in ([], ["--take-kept"], ["--again-only", "host:a.example"], ["--no-again"]):
+        assert al.main(["add", "web", "codex", "--restart", "--yes", *extra, "--json"], out=lambda line: None) == 0
+    assert started == [["--again"], ["--again", "--take-kept"], ["--again-only", "host:a.example"], ["--no-again"]]
+    started.clear()
+    assert al.main(["add", "web", "codex", "--restart", "--json"], out=lambda line: None) == 0
+    assert started == [[]], "without --yes: the resume's own way (no terminal: nobody asked)"
 
 # --- F7: a live add refused by a strict mode names the running start's way -----------------------------------------
 

@@ -7,6 +7,7 @@ import pytest
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 
 from sandbox_ai_app import backend, widgets  # noqa: E402
+from host_help import same_version_options  # noqa: E402
 from test_remote_paths import board, chooser, sai  # noqa: E402,F401
 from test_remote_chooser import host  # noqa: E402,F401
 
@@ -28,8 +29,7 @@ def test_the_fill_in_after_the_gallery_of_a_board_on_a_host_chooses_its_folders_
     monkeypatch.setattr(widgets, "AUTO_ANSWER", None)
     monkeypatch.setattr(widgets, "exec_dropped", lambda dialog: dialog.exec())
     monkeypatch.setattr(PG.PresetGallery, "exec", lambda self: self.DialogCode.Rejected)
-    monkeypatch.setattr(sai, "host_launch_options", lambda name, agent, fresh=False:
-                        {o for a in sai.parser_actions() for o in a.option_strings})
+    monkeypatch.setattr(sai, "host_launch_options", lambda name, agent, fresh=False: same_version_options(agent))
     seen = []
     real = PG.PresetGallery.__init__
 

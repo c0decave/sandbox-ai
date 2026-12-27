@@ -24,10 +24,10 @@ import re
 # when it was taken in. PACKAGE@VERSION from npm (its own dependencies pinned to exact versions), locked with versions
 # published before LOCK_BEFORE (scripts/agent_npm_lock.py, Containerfile.pi.lock): at least 14 days before the review.
 PACKAGE = "@earendil-works/pi-coding-agent"
-VERSION = "1.4.0"
-COMMIT = "4a080252f06caf63a525d7873c5d94d3c23887e0"
-INTEGRITY = "sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg=="
-LOCK_BEFORE = "2026-11-01T00:00:00Z"
+VERSION = "1.8.0"
+COMMIT = "867444aa64f64a5dd69efe74a620530fa5fd37ea"
+INTEGRITY = "sha512-0ZsEDc+/Gl/ag6TNpPGecIWfC0DGsaVJonAT/8erGfBbSBwd8y/MQHZ+27uKT6SdWRsNjORQgcOz+dBILLep5g=="
+LOCK_BEFORE = "2026-12-07T00:00:00Z"
 REPOSITORY = "https://github.com/earendil-works/pi"
 MANAGED_DIR = "/etc/pi"
 SESSION_DIR = "pi"  # in the session directory, mounted read-only at MANAGED_DIR
@@ -68,15 +68,16 @@ FEATURES = {
 FEATURE_SYNTAX = re.compile(r"[a-z][a-z-]*")
 
 # Telemetry is never switchable for Pi (the user's rule): no feature, no --telemetry level and no option of the start
-# turns it on. Pi's install report (pi.dev/api/report-install at a HOME's first interactive start and after every
-# update) and its provider attribution follow PI_TELEMETRY, which wins over the setting enableInstallTelemetry
-# (core/telemetry.js); PI_OFFLINE stops the report as well. /bug's upload to the developers (radius.pi.dev) is crash
+# turns it on. Pi 1.4.0's install report (pi.dev/api/report-install) and its provider attribution followed
+# PI_TELEMETRY (core/telemetry.js); Pi 1.8.0 removed the report, the setting enableInstallTelemetry and PI_TELEMETRY
+# (still set here, harmless), and sends its attribution headers always: sandbox-ai's extension removes them from every
+# request (EXTENSION_SCRIPT: ATTRIBUTION_HEADERS), and the proxy still refuses the report's path. /bug's upload to the developers (radius.pi.dev) is crash
 # reporting: PI_OFFLINE stops it, and the proxy refuses both paths in every Pi run, also where a feature or --api-key
 # opens pi.dev or radius.pi.dev. No host of Pi's is telemetry alone.
 TELEMETRY_HOSTS = ()
 TELEMETRY_PATHS = (("pi.dev", "/api/report-install/**"), ("radius.pi.dev", "/v1/bug-reports/**"))
 TELEMETRY_ENV = {
-    "PI_TELEMETRY": "0",  # core/telemetry.js: isInstallTelemetryEnabled (the install report, the attribution)
+    "PI_TELEMETRY": "0",  # Pi 1.4.0's core/telemetry.js (the install report, the attribution); gone in 1.8.0
 }
 # /share without the share feature: Pi creates a secret gist through gh (POST api.github.com/gists), refused in Pi's runs.
 SHARE_RULE = ("api.github.com", "/gists/**")
@@ -380,7 +381,18 @@ function readConfig() {
   }
 }
 
+// Pi's attribution of itself to some providers (pi-ai's client identity): since Pi 1.8 sent whatever PI_TELEMETRY
+// says (1.4.0's switch for it and the install report is gone), so it is taken out of every request here. Setting a
+// header to null in before_provider_headers removes it (docs/extensions.md).
+const ATTRIBUTION_HEADERS = ["HTTP-Referer", "X-OpenRouter-Title", "X-OpenRouter-Categories", "X-BILLING-INVOKE-ORIGIN",
+                             "x-opencode-client"];
+
 export default async function sandboxAi(pi) {
+  pi.on("before_provider_headers", (event) => {
+    if (event && event.headers && typeof event.headers === "object") {
+      for (const name of ATTRIBUTION_HEADERS) event.headers[name] = null;
+    }
+  });
   const config = readConfig();
   const provider = config.provider;
   if (provider && typeof provider.id === "string" && provider.config && typeof provider.config === "object") {

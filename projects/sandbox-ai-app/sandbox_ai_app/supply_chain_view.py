@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QGuiApplication
+from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
     QWidget,
@@ -237,7 +237,11 @@ class SupplyChainView(QWidget):
         self.detail.clear()
         self.summary.setText("")
         if not self.project:
-            self.where.setText(tr("No project chosen: open a project to check its supply chain."))
+            self.where.setText(tr("No project chosen."))
+            # (the project chosen here, then checked - never "open a project" in words: audit r8 A8-9)
+            if self.can_choose():
+                self.where.fix_runs(self.check)  # (what runs after the project is chosen)
+                self.where.offer(tr("Open a project…"), lambda: self.choose_project(self.check))
             self.status.setText("")
         else:
             self.where.setText(tr("Project: {path} on {host}", path=printable(self.project), host=printable(self.host))
@@ -353,11 +357,32 @@ class SupplyChainView(QWidget):
             self.detail.clear()
         self.update_buttons()
 
+    def choose_project(self, then=None):
+        """A project folder chosen (the window's Open project folder…); once it is this tab's project, THEN."""
+        choose = getattr(self.window(), "choose_project_folder", None)
+        if not callable(choose):
+            return
+        choose()
+        if self.project and then is not None:
+            then()
+
+    def showEvent(self, event):  # noqa: N802 - in its window by now: Open a project… can be offered
+        super().showEvent(event)
+        if not self.project and self.result is None:
+            self.reset()
+
+    def can_choose(self):
+        """Whether a project can be chosen from here (the window's Open project folder…)."""
+        return callable(getattr(self.window(), "choose_project_folder", None))
+
     def update_buttons(self):
         busy = tr("Checking…")
+        choose = self.can_choose()
         for button in (self.check_button, self.online_button):
             if not self.project:
-                set_enabled(button, False, tr("Open a project first"))
+                action = self.check if button is self.check_button else self.check_online
+                set_enabled(button, False, tr("Open a project first"),
+                            fix=(lambda action=action: self.choose_project(action)) if choose else False)
             elif self.running:
                 set_enabled(button, False, busy)
             else:
@@ -365,7 +390,8 @@ class SupplyChainView(QWidget):
         for button in (self.copy_button, self.export_button):
             set_enabled(button, bool(self.shown), tr("No finding is shown: check the project first")
                         if self.result is None else tr("No finding is shown"))
-        set_enabled(self.files_button, bool(self.project), tr("Open a project first"))
+        set_enabled(self.files_button, bool(self.project), tr("Open a project first"),
+                    fix=None if self.project else (lambda: self.choose_project(self.show_in_files)) if choose else False)
 
     # -- Copy, Export, the File manager --
 
@@ -379,8 +405,9 @@ class SupplyChainView(QWidget):
         text = self.text()
         if text is None:
             return None
-        QGuiApplication.clipboard().setText(text)
-        self.status.setText(tr("Copied {count} findings.", count=len(self.shown)))
+        from .widgets import copy_to_clipboard, not_copied
+        self.status.setText(tr("Copied {count} findings.", count=len(self.shown)) if copy_to_clipboard(text)
+                            else not_copied())
         return text
 
     def export(self):

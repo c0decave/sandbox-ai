@@ -46,14 +46,25 @@ NAMES = {"secret": re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}"), "vpn": re.compile
 LENGTHS = {"secret": 64, "vpn": 64, "image": 30, "variant": 64, "agent_image": 255, "llm": 300}
 
 
+# Where one of a KIND is added: (page, action, tab) for go_to.open - the entry "None yet: add one…" of an empty list
+# opens it (audit r8 A8-25: the page in words, never a way there).
+ADD_PLACES = {"image": ("images", None, None), "variant": ("images", None, None), "agent_image": ("images", None, None),
+              "llm": ("llm", "add_button", None), "secret": ("credentials", None, "secrets"),
+              "vpn": ("credentials", None, "vpn"), "mcp": ("mcp", None, None), "kit": ("kits", "new_button", None),
+              "identity": ("credentials", None, "identities")}
+ADD_ROLE = Qt.ItemDataRole.UserRole + 41  # (the entry that opens where one is added)
+
+
 def none_yet(kind):
-    """The greyed entry of a list of KIND that has none yet: where one is added."""
-    return {"image": tr("None yet - the Images page, Your images, adds one"),
-            "variant": tr("None yet - the Images page, New variant, makes one"),
-            "agent_image": tr("None yet - the Images page builds the agents' images"),
-            "llm": tr("None yet - the LLM servers page adds one"),
-            "secret": tr("None yet - the Credentials page keeps one"),
-            "vpn": tr("None yet - Credentials › VPN adds one")}.get(kind, tr("None yet"))
+    """The entry of a list of KIND that has none yet: chosen, it opens where one is added (go_add)."""
+    return tr("None yet: add one…") if kind in ADD_PLACES else tr("None yet")
+
+
+def go_add(widget, kind, host=None):
+    """The place where one of KIND is added, opened from WIDGET's window (HOST: the host its list is of)."""
+    from . import go_to
+    page, action, tab = ADD_PLACES[kind]
+    return go_to.open(widget, page, action, host=host, tab=tab)
 
 
 def valid(kind, names):
@@ -274,6 +285,7 @@ class NameField(_Source, QComboBox):
         self.setCompleter(found)
         self.addItem("")
         self.currentTextChanged.connect(self.textChanged)
+        self.activated.connect(self.entry_activated)
         self.lineEdit().editingFinished.connect(self.editingFinished)
         if placeholder:
             self.setPlaceholderText(placeholder)
@@ -282,6 +294,18 @@ class NameField(_Source, QComboBox):
             self.show_names(list(names), None)
         if sai is not None:
             self.set_source(sai, host)
+
+    def entry_activated(self, index):
+        """"None yet: add one…" chosen: the text as it was, and the place where one is added opened."""
+        kind = self.itemData(index, ADD_ROLE)
+        if kind:
+            self.blockSignals(True)
+            try:
+                self.setCurrentIndex(0)
+                self.setEditText("")
+            finally:
+                self.blockSignals(False)
+            go_add(self, kind, getattr(self, "host", None))
 
     # -- what a QLineEdit has --
 
@@ -333,9 +357,12 @@ class NameField(_Source, QComboBox):
                 for name in names:
                     self.addItem(name)
                     self.setItemData(self.count() - 1, safe_tooltip(name), Qt.ItemDataRole.ToolTipRole)
-                if not names:  # none there: where one is added (greyed, never chosen)
+                if not names:  # none there: chosen, the entry opens where one is added (never taken as a name)
                     self.addItem(none_yet(self.kind))
-                    set_row_enabled(self, self.count() - 1, False)
+                    if self.kind in ADD_PLACES:
+                        self.setItemData(self.count() - 1, self.kind, ADD_ROLE)
+                    else:
+                        set_row_enabled(self, self.count() - 1, False)
                 self.completions.setStringList(list(names))
                 self.setEditText(current)
             finally:
@@ -348,7 +375,8 @@ class NameField(_Source, QComboBox):
 
     def offered(self):
         """The names in the list (what the host has, as read; not the greyed "None yet")."""
-        return [self.itemText(index) for index in range(1, self.count()) if row_enabled(self, index)]
+        return [self.itemText(index) for index in range(1, self.count())
+                if row_enabled(self, index) and not self.itemData(index, ADD_ROLE)]
 
 
 def add_line(text, name, option=None):

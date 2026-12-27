@@ -44,9 +44,11 @@ def highlights(version, root=ROOT):
     """The release's own notes (docs/releases/vX.Y.Z.md without its first heading), or None."""
     path = root / "docs" / "releases" / f"v{version}.md"
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        text = path.read_text(encoding="utf-8")
     except OSError:
         return None
+    # (a hidden <!-- covered: ... --> block names the merges for release.py's check: not for the page)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).strip()
     lines = text.splitlines()
     if lines and lines[0].startswith("# "):
         lines = lines[1:]

@@ -243,7 +243,9 @@ def test_the_terminal_question_of_a_laxer_mode(world):
         status = record.main(["web", "lax"], out=lines.append, read=lambda q: asked.append(q) or "n")
         assert status == 1 and "lax is laxer than medium" in asked[0] and "every outbound destination" in asked[0]
         assert w.mode["name"] == "medium"
-        status = record.main(["web", "lax"], out=lines.append, read=lambda q: "y")
+        # (yes to the laxer mode; no to the restart for what holds only after one - asked since r9 slice 1)
+        status = record.main(["web", "lax"], out=lines.append,
+                             read=lambda q: "n" if "holds only after a restart" in q else "y")
         assert status == 0 and w.mode["name"] == "lax"
     finally:
         os.environ = before
@@ -391,6 +393,18 @@ def test_restart_keeps_the_mode_in_the_starts_options(world, monkeypatch):
         calls.clear()
         assert mode_cmd.main(["web", "low", "--restart", "--yes", "--no-again"], out=lines.append) == 0
         assert calls[0][2]["again"] is False
+        # And what you kept 'always' that its start does not read (review 2026-12-21 R2-7): --take-kept,
+        # --no-take-kept as resume --restart has them; not said, the restart asks it on a terminal (starts.act).
+        for words, answer in ((["--take-kept"], True), (["--no-take-kept"], False)):
+            calls.clear()
+            assert mode_cmd.main(["web", "low", "--restart", "--yes", *words], out=lines.append) == 0
+            assert calls[0][2]["take_kept"] is answer, words
+        calls.clear()
+        assert mode_cmd.main(["web", "low", "--restart", "--yes"], out=lines.append) == 0
+        assert "take_kept" not in calls[0][2]
+        calls.clear()
+        assert mode_cmd.main(["web", "low", "--yes", "--take-kept", "--json"], out=lines.append) != 0
+        assert calls == [] and any("go with --restart" in line for line in lines)
     finally:
         os.environ = before
 

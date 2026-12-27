@@ -7,7 +7,10 @@ launcher writes one record (safeguards.jsonl; `sandbox-ai safeguards`): what, wh
 the fix, the exact command or option that would allow it, or that it stays refused.
 
 The tab lists them for every run, newest first, warnings in the theme's warning colour and errors in its error
-colour, with the whole record and the fix (which can be copied) below. The popups come from the running
+colour, with the whole record below and its fix done right there (user 2026-12-25: "Wir wollen immer direkt aus der App
+eine Lösung haben!"): Allow… for a `sandbox-ai net allow RUN ...` (the Sessions page's allow_for: what sandbox-ai there
+takes read, asked as Allow… asks), Restart with it for an option a start must have (restart_question.offer_restart);
+the popup of a single record has the same action. The popups come from the running
 sandboxes' new records, grouped and rate-limited as the launcher's desktop notifications are (safeguards.py's
 Notifier): the first of a kind and place at once, the ones that follow within a minute as one ("12 connections
 to x.example dropped by the firewall in the last minute"). The setting notify_safeguards turns them off; the
@@ -16,19 +19,23 @@ Everything in a record may quote the agent: plain text, control characters escap
 sandbox-ai and hold no secret values."""
 from __future__ import annotations
 
+import re
+
 import inspect
+import json
+import time
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QGuiApplication
+from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import backend, tables, theme
+from . import applog, backend, tables, theme
 from .files import printable, printable_text
 from .i18n import N_, tr
-from .widgets import MONO, background, explanation, plain_label, safe_tooltip
+from .widgets import MONO, background, plain_label, safe_tooltip, set_enabled
 
 COLUMNS = (N_("Time"), N_("Run"), N_("Kind"), N_("What"), N_("Why"), N_("To allow it"))
 RECORD_ROLE = Qt.ItemDataRole.UserRole + 31
@@ -88,7 +95,89 @@ def kind_title(kind):
 
 
 def fix_label(record):
+    if record.get("rule") in GUARD_RULES:  # (the package guard's own view of a registry: no refusal to allow)
+        return tr("What fixes it")
     return tr("Stays refused") if record.get("stays") else tr("To allow it")
+
+
+# The package guard's records whose fix is a change of the run's network, from their own fields - never parsed from
+# the words of their fix (audit r8 A8-8): a registry whose TLS passes unopened (--no-inspect) is not seen by the
+# guard - `net revoke RUN --no-inspect REGISTRY`; an archive of GitHub it could not judge - api.github.com opened to
+# the run (the guard then asks GitHub which package it is).
+GUARD_RULES = ("not-seen", "not-judged")
+GITHUB_API = "api.github.com"
+HOST_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}\.)*[A-Za-z0-9-]{1,63}(?::\d{1,5})?")
+
+
+def guard_fix(record, run):
+    """("revoke", RUN, [--no-inspect REGISTRY]) or ("allow", RUN, [--allow-host api.github.com]) of a package
+    guard's record (GUARD_RULES), else None."""
+    rule = record.get("rule")
+    details = record.get("details") if isinstance(record.get("details"), dict) else {}
+    if rule == "not-seen":
+        registry = str(details.get("registry") or record.get("target") or "")
+        return ("revoke", run, ["--no-inspect", registry]) if HOST_NAME.fullmatch(registry) else None
+    if rule == "not-judged":
+        return "allow", run, ["--allow-host", GITHUB_API]
+    return None
+
+
+def fix_action(record, host="local"):
+    """What the fix of RECORD does from the app: ("allow", run, [options]) for `sandbox-ai net allow RUN OPTIONS`
+    (RUN: the record's run where it says RUN), ("restart", run, [options]) for start options it names (--allow-...),
+    else None (it stays refused, or words only)."""
+    import shlex
+    fix = str(record.get("fix") or "").strip() if isinstance(record, dict) else ""
+    run = str(record.get("run") or "") if isinstance(record, dict) else ""
+    if not fix or record.get("stays") or not backend.valid_run(run):
+        return None
+    if record.get("rule") in GUARD_RULES:
+        return guard_fix(record, run)
+    try:
+        words = shlex.split(fix)
+    except ValueError:
+        return None
+    if " ".join(words[:3]) == "sandbox-ai net allow" and len(words) > 4:  # (read here; Allow… asks first)
+        target = run if words[3] == "RUN" else words[3]
+        options = words[4:]
+        if backend.valid_run(target) and options[0].startswith("--") and all("\n" not in w for w in options):
+            return "allow", target, options
+        return None
+    if words and words[0].startswith("--") and all(w.startswith("--") or not w.startswith("-") for w in words) \
+            and all("\n" not in w and "\0" not in w for w in words):
+        return "restart", run, words
+    return None
+
+
+def apply_fix(page, sai, host, record):
+    """RECORD's fix done: Allow… on the Sessions page (allow_for: asked first, on HOST) or the restart question with
+    its options (offer_restart). True when it began."""
+    action = fix_action(record, host)
+    if action is None:
+        return False
+    kind, run, options = action
+    window = page.window() if page is not None else None
+    if kind in ("allow", "revoke"):
+        sessions = getattr(window, "sandboxes", None) if window is not None else None
+        allow = getattr(sessions, "allow_for", None)
+        if not callable(allow):
+            return False
+        allow(host or "local", run, options, op=kind)
+        return True
+    from . import restart_question
+    return restart_question.offer_restart(page, sai, host or "local", run, ["resume", run, "--restart", *options],
+                                          why=printable(record.get("why") or ""))
+
+
+def fix_button_text(record):
+    action = fix_action(record)
+    if action is None:
+        return ""
+    if action[0] == "revoke":
+        return tr("Inspect {registry} again for this run…", registry=printable(action[2][1]))
+    if action[2] == ["--allow-host", GITHUB_API]:
+        return tr("Open {host} to this run…", host=GITHUB_API)
+    return tr("Allow…") if action[0] == "allow" else tr("Restart with it")
 
 
 def short_time(value):
@@ -118,7 +207,7 @@ def popup(notification):
     kind, count = notification.get("kind"), notification.get("count") or 1
     if kind == "summary":
         return ("warning", R.fmt(tr("{run}: {count} more safeguard events"), run=run, count=str(count)),
-                R.fmt(tr("Kinds: {kinds}. All of them: Activity › Safeguards"),
+                R.fmt(tr("Kinds: {kinds}."),  # (all of them: the notification's own Show safeguards)
                       kinds=R.code(", ".join(notification.get("kinds") or []))))
     entry = notification.get("entry") or {}
     if count > 1:
@@ -182,14 +271,19 @@ class SafeguardsView(QWidget):
         self.detail.setAccessibleName(tr("Details"))
         self.detail.setPlaceholderText(tr("Choose a record to see what was refused or ended, why, and what to do."))
         row = QHBoxLayout()
-        self.copy_button = QPushButton(tr("Copy the fix"))
-        self.copy_button.setToolTip(tr("The command or option that would allow it, for a terminal"))
-        self.copy_button.clicked.connect(lambda _=False: self.copy_fix())
-        self.copy_button.setEnabled(False)
-        row.addWidget(self.copy_button)
-        row.addWidget(explanation(tr("Mute kinds: Settings › Window (they are still listed here).")), 1)
+        self.fix_button = QPushButton(tr("Allow…"))
+        self.fix_button.setToolTip(tr("Does what the record says would allow it: for the running sandbox at once, or "
+                                      "a restart with the option it needs (asked first)"))
+        self.fix_button.clicked.connect(lambda _=False: self.apply_fix())
+        set_enabled(self.fix_button, False, tr("Choose a record first."))
+        row.addWidget(self.fix_button)
+        row.addStretch(1)
+        from . import go_to  # (the kinds announced: muted in Settings › Window - its button, not words: audit r8 A8-25)
+        self.mute_button = go_to.button(tr("Mute kinds…"), self, go_to.SETTINGS, tab=tr("Window"),
+                                        tip=tr("Choose which kinds are announced (they are still listed here)"))
+        row.addWidget(self.mute_button)
         from .widgets import list_menu
-        list_menu(self.tree, lambda: [self.copy_button, None, self.refresh_button])
+        list_menu(self.tree, lambda: [self.fix_button, None, self.refresh_button])
         lower_layout.addWidget(self.detail, 1)
         lower_layout.addLayout(row)
         split.addWidget(self.tree)
@@ -212,7 +306,7 @@ class SafeguardsView(QWidget):
         self.records = []
         self.tree.clear()
         self.detail.clear()
-        self.copy_button.setEnabled(False)
+        set_enabled(self.fix_button, False, tr("Choose a record first."))
         self.status.setText("")
         if self.loaded_once:
             self.refresh()
@@ -222,7 +316,7 @@ class SafeguardsView(QWidget):
         self.loaded_once = True
         host = self.host
         if host == "local" and not getattr(self.sai, "has_safeguards", lambda: False)():
-            self.status.setText(tr("This sandbox-ai records no safeguards yet; update it with: sandbox-ai update"))
+            self.status.setText(backend.too_old(tr("This sandbox-ai records no safeguards yet."), "local"))
             return
         self.token += 1
         token = self.token
@@ -292,16 +386,19 @@ class SafeguardsView(QWidget):
 
     def show_details(self):
         record = self.current()
-        self.copy_button.setEnabled(bool(record and record.get("fix") and not record.get("stays")))
+        text = fix_button_text(record) if record else ""
+        set_enabled(self.fix_button, bool(text), tr("Choose a record first.") if record is None else
+                    tr("It stays refused.") if record.get("stays") else tr("Nothing to do from here for this record."))
+        if text:
+            self.fix_button.setText(text)
         if record is None:
             self.detail.clear()
             return
         self.detail.setPlainText(detail_text(record))
 
-    def copy_fix(self):
+    def apply_fix(self):
         record = self.current()
-        if record and record.get("fix"):
-            QGuiApplication.clipboard().setText(printable(record["fix"]))
+        return apply_fix(self, self.sai, self.host, record) if record else False
 
     def recolor(self):
         if self.records:
@@ -330,8 +427,8 @@ class SafeguardMute(QWidget):
             grid.addWidget(box, index // 2, index % 2)
             self.boxes[kind] = box
         if not kinds:
-            grid.addWidget(plain_label(tr("This sandbox-ai records no safeguards yet; update it."), role="secondary"),
-                           0, 0)
+            grid.addWidget(plain_label(backend.too_old(tr("This sandbox-ai records no safeguards yet."), "local"),
+                                       role="secondary"), 0, 0)
 
     def muted(self):
         return [kind for kind, box in self.boxes.items() if not box.isChecked()]
@@ -353,9 +450,14 @@ class SafeguardAlerts(QObject):
     title, text) shows as the app's popups (setting notify_safeguards)."""
     arrived = Signal(list)  # the new records (the Safeguards tab adds them)
 
-    def __init__(self, sai, notify, interval=3000, parent=None, clock=None):
+    HOST_SECONDS = 15  # between two reads of the hosts' records (one SSH call per host with a running start)
+
+    def __init__(self, sai, notify, interval=3000, parent=None, clock=None, hosts=None):
         super().__init__(parent)
         self.sai, self.notify, self.reading, self.muted = sai, notify, None, set()
+        # HOSTS(): the hosts of sandbox-ai hosts with a running start - their new records are announced too
+        # (`sandbox-ai safeguards --all --json` there; what a host had when it was first read is no news).
+        self.hosts, self.host_seen, self.host_read_at = hosts or (lambda: []), {}, None
         self.muted_lists = set()  # DNS blocklists whose hits are recorded, never announced (sandbox-ai dns-lists mute)
         self.notifier = None
         if getattr(sai, "has_safeguards", lambda: False)():
@@ -376,17 +478,52 @@ class SafeguardAlerts(QObject):
         self.muted_lists = set(getattr(self.sai, "muted_dns_lists", lambda: set())())
         return self.sai.muted_safeguards(), self.tail.running(self.sai.runs())
 
+    def read_hosts(self, hosts):
+        """In a thread: the records of HOSTS that are new since each was read last, each with its "host"."""
+        found = []
+        for host in hosts:
+            try:
+                records = self.sai.safeguards(None, 200, host)
+            except Exception as exc:  # noqa: BLE001 - no answer, an older sandbox-ai there: nothing new of it
+                applog.swallowed("safeguards", f"the safeguard records of {host}", exc)
+                continue
+            keys = {json.dumps(record, sort_keys=True, default=str): record for record in records}
+            seen = self.host_seen.get(host)
+            if seen is not None:
+                found += [{**record, "host": host} for key, record in keys.items() if key not in seen]
+            self.host_seen[host] = set(keys) | (seen or set())
+            if len(self.host_seen[host]) > 5000:
+                self.host_seen[host] = set(keys)
+        for host in [host for host in self.host_seen if host not in hosts]:
+            del self.host_seen[host]  # (nothing runs there any more: what it has when one does again is read anew)
+        return found
+
     def tick(self):
         if self.reading is not None or self.notifier is None:
             return
-        self.reading = background(self.read, timeout=60, done=self.read_done)
+        now = time.monotonic()
+        due = self.host_read_at is None or now - self.host_read_at >= self.HOST_SECONDS
+        try:
+            self.asked_hosts = sorted(self.hosts()) if due else []
+        except Exception as exc:  # noqa: BLE001 - the Sessions page is not made yet
+            applog.swallowed("safeguards", "the hosts with a running start", exc)
+            self.asked_hosts = []
+        if due:
+            self.host_read_at = now
+        asked = list(self.asked_hosts)
+        self.reading = background(lambda: (*self.read(), self.read_hosts(asked)), timeout=60 + 90 * len(asked),
+                                  done=self.read_done)
 
     def read_done(self, result, error):
         self.reading = None
         if error is not None or not result:
             return
-        self.muted, records = result
+        self.muted, records, there = (*result, [])[:3]
         self.take(records)
+        for record in there:  # (a host's: announced; the Safeguards tab reads that host's when it is chosen)
+            self.notifier.add(record)
+        if there:
+            self.notifier.flush()
 
     def take(self, records):
         for record in records:
@@ -400,4 +537,12 @@ class SafeguardAlerts(QObject):
         if not backend.setting("notify_safeguards"):
             return
         level, title, text = popup(notification)
+        host = (notification.get("entry") or {}).get("host")
+        if host:
+            from .host_choice import on_host
+            title = on_host(host, str(title))
+        entry = notification.get("entry") if (notification.get("count") or 1) == 1 else None
+        if fix_action(entry) is not None and "entry" in inspect.signature(self.notify).parameters:
+            self.notify(level, title, text, entry=entry)  # (its fix the popup's action: Allow… / Restart with it)
+            return
         self.notify(level, title, text)

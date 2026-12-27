@@ -64,3 +64,24 @@ def test_attach_to_a_start(page, monkeypatch):
     page.asked.clear()
     page.attach()  # nothing chosen: nothing asked
     assert page.asked == []
+
+
+def test_a_start_refused_for_its_token_asks_for_it_keeps_it_and_starts_again(page, monkeypatch):
+    """Dead-end audit r2, A7: the launcher's "its token is not set: sandbox-ai secrets set NAME" is no box to read -
+    the token is asked for (hidden), kept on the server's host and the start is run again."""
+    monkeypatch.setattr(widgets, "AUTO_SECRET", "tok-fake-123")
+    kept, runs = [], []
+    monkeypatch.setattr(page.sai, "set_secret", lambda name, value, host="local", **kw: kept.append((name, value, host))
+                        or (0, "", ""))
+
+    def again():
+        runs.append(1)
+    refused = (2, "", "sandbox-ai: MCP server web: its token is not set: sandbox-ai secrets set WEB_TOKEN\n")
+    page.server_done("start", refused, None, host="local", again=again)
+    assert kept == [("WEB_TOKEN", "tok-fake-123", "local")] and runs == [1]
+    question = widgets.SHOWN[-1]
+    assert "web" in question[1] and "WEB_TOKEN" in question[1] and "tok-fake-123" not in str(widgets.SHOWN)
+    # cancelled: said as before, nothing kept, not started again
+    monkeypatch.setattr(widgets, "AUTO_SECRET", "")
+    page.server_done("start", refused, None, host="local", again=again)
+    assert len(kept) == 1 and runs == [1] and "its token is not set" in str(widgets.SHOWN[-1])

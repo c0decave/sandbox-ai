@@ -99,6 +99,18 @@ def test_mcp_env_end_to_end_values_secrets_and_refusals(mcp_host):
 BINWALK = "hub:binwalk"
 
 
+def binwalk_catalog(host):
+    """A catalog file with binwalk's entry, for `mcp add --catalog`: these tests asked the published catalog over the
+    network, and failed with it ("handshake operation timed out": no catalog entry hub:binwalk)."""
+    path = host.home / "catalog.json"
+    path.write_text(json.dumps({"schema": "axross-mcp-catalog", "version": 1, "entries": [{
+        "id": BINWALK, "name": "binwalk", "title": "binwalk", "kind": "oci",
+        "image": "ghcr.io/c0decave/axross-mcp-binwalk", "digest": "sha256:" + "b" * 64, "network": "none",
+        "mounts": [{"target": "/work", "required": True, "description": "The folder with the firmware images"},
+                   {"target": "/out", "description": "A folder for extracted files"}]}]}))
+    return str(path)
+
+
 def folder_cases(host):
     return {"home": host.home, "own": host.home / ".config/sandbox-ai"}
 
@@ -112,7 +124,8 @@ def test_mcp_add_refuses_a_folder_the_server_could_never_start_with(host, case):
     folder = folder_cases(host)[case]
     folder.mkdir(parents=True, exist_ok=True)
     (host.home / ".local/state/sandbox-ai/runs").mkdir(parents=True, exist_ok=True)
-    result = host.run("mcp", "add", BINWALK, "--no-pull", "--mount", f"/work={folder}")
+    result = host.run("mcp", "add", BINWALK, "--catalog", binwalk_catalog(host), "--unsigned", "--no-pull", "--mount",
+                      f"/work={folder}")
     assert result.returncode == 0, result.stderr
     assert "Traceback" not in result.stderr
     assert "sandbox-ai mcp: warning:" in result.stdout and "sandbox-ai's own folder" in result.stdout, result.stdout
@@ -126,7 +139,9 @@ def test_a_start_whose_mcp_folder_breaks_the_policy_is_refused_before_anything_i
     the folder is given (you decide), with the warning that names its risk."""
     project = tmp_path / "project"
     project.mkdir()
-    assert host.run("mcp", "add", BINWALK, "--no-pull", "--mount", f"/work={project}").returncode == 0
+    added = host.run("mcp", "add", BINWALK, "--catalog", binwalk_catalog(host), "--unsigned", "--no-pull", "--mount",
+                     f"/work={project}")
+    assert added.returncode == 0, added.stderr
     image = json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())["binwalk"]["image"]
     host.add_image(image)
     folder = folder_cases(host)[case]

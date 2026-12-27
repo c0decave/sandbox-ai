@@ -313,7 +313,7 @@ def test_ensure_running_refuses_a_missing_image_with_the_fix_before_anything_sta
     with pytest.raises(ValueError) as caught:
         m.ensure_running("gowitness", s.parse_args(["codex"]))
     assert f"its image {IMAGE} is not there" in str(caught.value)
-    assert [fix["commands"] for fix in caught.value.fixes] == [[["podman", "pull", IMAGE]]]
+    assert [fix["commands"] for fix in caught.value.fixes] == [[["sandbox-ai", "mcp", "pull", "gowitness", "--image", IMAGE]]]
     assert not started
 
 
@@ -380,11 +380,11 @@ def test_check_reports_ok_the_reason_and_the_fix_and_stops_what_it_started(isola
     by = {row["server"]: row for row in rows}
     assert by["good"]["result"] == "ok" and by["good"]["tools"] == 1 and by["good"]["started"]
     assert by["bad"]["result"] == "failed" and "is not there" in by["bad"]["reason"]
-    assert by["bad"]["fix"] == f"podman pull {IMAGE.replace('gowitness', 'x')}"
+    assert by["bad"]["fix"] == f"sandbox-ai mcp pull bad --image {IMAGE.replace('gowitness', 'x')}"
     assert by["bad"]["note"] == "below the limits its catalog recommends (2g): sandbox-ai mcp set bad --recommended"
     assert by["helper-x"]["result"] == "skipped"
     assert started == [("good", str(m.check_workspace()), None)] and stopped == ["good"]
-    assert "FAILED" in m.check_line(by["bad"]) and "fix: podman pull" in m.check_line(by["bad"])
+    assert "FAILED" in m.check_line(by["bad"]) and "fix: sandbox-ai mcp pull bad" in m.check_line(by["bad"])
 
 
 def test_check_says_a_handshake_that_failed_with_the_watch_s_fix(isolated, monkeypatch):
@@ -489,7 +489,7 @@ def test_e2e_mcp_check_all(host):
     assert "sandbox-ai doctor" in limits["fix"], limits
     gone = rows["gone"]
     assert "its image " + image("gone") + " is not there" in gone["reason"] and \
-        gone["fix"] == f"podman pull {image('gone')}", gone
+        gone["fix"] == f"sandbox-ai mcp pull gone --image {image('gone')}", gone
     # Nothing it started runs on; nothing was started for the server whose image is gone.
     assert not any(path.name.startswith("gone") for path in (host.home / ".local/state/sandbox-ai/mcp").iterdir())
     listed = host.run("mcp", "list", "--json")
@@ -504,7 +504,7 @@ def test_e2e_mcp_check_says_each_line(host):
     done = host.run("mcp", "check", "ok", "gone", "--timeout", "60", timeout=600)
     assert done.returncode == 1
     assert "ok: ok - 2 tools" in done.stdout, done.stdout
-    assert "gone: FAILED - MCP server gone: its image" in done.stdout and "fix: podman pull" in done.stdout
+    assert "gone: FAILED - MCP server gone: its image" in done.stdout and "fix: sandbox-ai mcp pull gone" in done.stdout
     assert "1 of 2 ok; failed: gone" in done.stdout
 
 
@@ -540,7 +540,7 @@ def test_behind_tor_too_the_missing_image_is_refused_before_its_tor_container(is
         with pytest.raises(ValueError) as caught:
             m.ensure_running("gowitness-tor", s.parse_args(["codex"]), given)
         assert f"MCP server gowitness-tor: its image {IMAGE} is not there" in str(caught.value)
-        assert caught.value.fixes[0]["commands"] == [["podman", "pull", IMAGE]]
+        assert caught.value.fixes[0]["commands"] == [["sandbox-ai", "mcp", "pull", "gowitness-tor", "--image", IMAGE]]
 
 
 def test_doctor_says_a_recent_failure_and_limits_below_the_catalog_s():

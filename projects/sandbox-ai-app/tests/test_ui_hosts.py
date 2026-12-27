@@ -246,14 +246,15 @@ def test_the_policy_is_read_at_every_scan_and_caps_allows_only(window, env, monk
     page.poll()
     assert not page.allow_always_button.isEnabled() and not page.allow_run_button.isEnabled()
     assert page.allow_button.isEnabled()
-    assert page.block_button.isEnabled(), "a block is a deny: never capped"
+    # (a block is remembered for the project as an allow always is: capped the same - 5fd0b7c57, block_refused)
+    assert not page.block_button.isEnabled() and page.deny_button.isEnabled(), "Block always capped; Deny is not"
     calls = []
     monkeypatch.setattr(window.sai, "call", lambda *args, timeout=120, input=None: calls.append(args) or (0, "", ""))
     page.answer("deny")
     assert wait(lambda: page.answering is None, 15)
     # Only the answers: the window calls sandbox-ai for other things meanwhile (e.g. a launch's --dry-run).
     answers = lambda: [args for args in calls if args[:1] == ("approvals",)]  # noqa: E731
-    assert answers()[-1] == ("approvals", "deny", "1700000000-1-1", "--scope", "run")
+    assert answers()[-1] == ("approvals", "deny", "1700000000-1-1", "--scope", "run", "--open-only")  # (89c4fb7d5)
     page.answer("allow", "always")
     assert "at most" in page.message.text() and len(answers()) == 1, "an allow above the policy is not sent"
 
@@ -534,8 +535,11 @@ def test_a_host_that_does_not_answer_keeps_its_rows_greyed_with_their_buttons_of
     assert wait(lambda: "hosts" in page.remote_problems and page.remote_reading is None, 15)
     assert page.table.rowCount() == 1 and "last seen" in page.table.item(0, 6).text()
     page.table.selectRow(0)
-    assert not page.stop_button.isEnabled() and "does not answer" in page.stop_button.toolTip()
-    assert not page.session_buttons["pause"].isEnabled()
+    # (round 4: a host that is not reached has its fix from here - tested again, ssh_offer.reach -, so the buttons say
+    # why and a click offers that instead of their own action: widgets.set_enabled's FIX; never plainly greyed)
+    for button in (page.stop_button, page.session_buttons["pause"]):
+        assert "does not answer" in button.toolTip() and widgets.fix_of(button) is not None, button.text()
+        assert button.property("fix") == "true"
     # The list of hosts cannot be read: said apart; the hosts known are asked again.
     monkeypatch.setattr(window.sai, "remote_hosts", lambda: (_ for _ in ()).throw(ValueError("hosts.json damaged")))
     failing.clear()
@@ -898,7 +902,9 @@ def test_a_git_login_is_given_to_a_running_sandbox(window, env, wait, monkeypatc
                         "claude-1", "https://git.example")
     assert wait(lambda: "claude-1 (brisk-otter) has the Git login for https://git.example (user me) now"
                 in box.message.text(), 10)
-    assert "To check: sandbox-ai net show claude-1" in box.message.text()
+    # (the pointer is a button since fcc7acb3e: Show its network… beside the line, no command to copy)
+    assert "sandbox-ai net show" not in box.message.text()
+    assert box.message.label.fix_entry()[0] == "Show its network…"
     box.entries[0]["secret"] = ""
     box.give()
     assert "names no secret" in box.message.text()

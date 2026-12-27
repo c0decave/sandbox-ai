@@ -15,44 +15,26 @@ close); the last leaf that goes closes the tab. Closing the view ends every pane
 start of the app. A Restart or Attach again keeps them: the new terminal takes the place of the old one in the tree.
 
 Keys (the Terminals page's, while it or one of its terminals has the keyboard; none of them is used by the window's
-menus, the terminal's own keys or the page's): KEYS. No Qt widgets of its own besides the frames."""
+menus, the terminal's own keys or the page's): KEYS.
+
+The tree itself is pane_tree.Tree's (user 2026-12-26: the panes are resized, moved and taken out the same way as the
+Files page's): its line between two panes shows and resizes (a double click: equal sizes), each pane's grip (in the
+header of a shell, else at the top right of the terminal) drags it onto another pane's edge (beside it) or middle
+(swapped), and Move left/right/up/down and Swap with... are in its menus. A pane - never the tab's own terminal - goes
+to a tab of its own or a window of its own (Move to a new tab, Move to a new window) and back (Put back into TAB, or
+its grip dragged onto a pane of that tab: a tab under the drag is shown), its command running on: the same terminal,
+page and process. Between the tabs any shell pane goes onto any terminal that can be split; one that has panes of
+its own stays where it is."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QTimer, Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication, QFrame, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QSplitter
 from shiboken6 import isValid
 
-from . import button_icons, theme
+from . import button_icons, pane_tree, theme
 from .i18n import tr
-
-RIGHT, DOWN = "right", "down"
-ORIENTATION = {RIGHT: Qt.Orientation.Horizontal, DOWN: Qt.Orientation.Vertical}
-KEYS = {"right": "Ctrl+Shift+E", "down": "Ctrl+Shift+U", "close": "Ctrl+Shift+W", "next": "Ctrl+Shift+P"}
-LEAVES_MAX = 12  # panes in one view at most (each is a terminal with its own web page)
-FRAME = 2  # px of a pane's border
-HANDLE = 5  # px of a splitter handle
-
-
-class PaneFrame(QFrame):
-    """One leaf of the tree: a border (the accent colour while it has the keyboard) round its terminal."""
-
-    def __init__(self, terminal, widget):
-        super().__init__()
-        self.setObjectName("terminalPane")
-        self.terminal = terminal  # the TerminalView whose command this pane shows (the view's own, or a pane's)
-        self.widget = widget  # what sits in the frame: the web view of the view's own terminal, or the pane's view
-        self.setProperty("focused", False)
-        column = QVBoxLayout(self)
-        column.setContentsMargins(FRAME, FRAME, FRAME, FRAME)
-        column.setSpacing(0)
-        column.addWidget(widget)
-
-    def mark(self, focused):
-        if bool(self.property("focused")) != focused:
-            self.setProperty("focused", focused)
-            self.style().unpolish(self)
-            self.style().polish(self)
+from .pane_tree import DOWN, FRAME, HANDLE, KEYS, LEAVES_MAX, LEFT, ORIENTATION, RIGHT, UP, PaneFrame  # noqa: F401
 
 
 class Split:
@@ -88,215 +70,115 @@ class Split:
         return self.tree.insert(self.terminal, view, self.where)
 
 
-class Tree:
+class Tree(pane_tree.Tree):
     """The panes of one terminal view OWNER: a root splitter (or one frame) in the place of its web view."""
+    kind = "terminal"
+    frame_name = "terminalPane"
+    minimum = (160, 80)
 
-    def __init__(self, owner):
-        self.owner, self.root, self.frames, self.parked, self.last = owner, None, [], [], None
-        self.handler = None
-        self.alone = False  # the view's own terminal is all that is left (a plain view again)
+    def __init__(self, owner, page=None):
+        self.owner, self.terminals_page = owner, page
+        super().__init__()
 
-    # -- looking --
+    # -- what pane_tree asks --
+
+    def host(self):
+        return self.owner
+
+    def base(self):
+        return self.owner
+
+    def base_widget(self):
+        return self.owner.view
 
     def alive(self):
         return isValid(self.owner) and getattr(self.owner, "panes", None) is self
 
-    def count(self):
-        return len(self.frames)
+    def focus_widget(self, frame):
+        return frame.content.view
 
-    def leaves(self):
-        """The frames in the order they are on the screen (left to right, top to bottom)."""
-        found = []
+    def page(self):
+        page = self.terminals_page
+        if page is None or not isValid(page):
+            page = self.terminals_page = self.owner.terminals_page() if isValid(self.owner) else None
+        return page
 
-        def walk(widget):
-            if isinstance(widget, PaneFrame):
-                found.append(widget)
-            elif isinstance(widget, QSplitter):
-                for index in range(widget.count()):
-                    walk(widget.widget(index))
-        if self.root is not None:
-            walk(self.root)
-        return found
+    def say(self, text):
+        page = self.page()
+        if page is not None:
+            page.status_line(text)
 
-    def frame_of(self, terminal):
-        return next((frame for frame in self.frames if frame.terminal is terminal), None)
+    def title(self, frame):
+        return title_of(frame.content)
 
-    def focused(self):
-        """The frame that has the keyboard now, else the one that had it last, else the first."""
-        widget = QApplication.focusWidget()
-        for frame in self.frames:
-            if widget is not None and isValid(frame) and (frame is widget or frame.isAncestorOf(widget)):
-                self.last = frame
-                return frame
-        if self.last in self.frames:
-            return self.last
-        leaves = self.leaves()
-        return leaves[0] if leaves else None
+    def detached(self):
+        return getattr(self.owner, "pane_origin", None) is not None
+
+    def grip_for(self, frame):
+        """A shell pane's grip in its header (left of the header's button); the tab's own terminal's at the top right of
+        its terminal."""
+        content = frame.content
+        header = getattr(content, "host_header", None) if content is not self.owner else None
+        if header is None or not isValid(header):
+            return pane_tree.Grip(frame)
+        grip = getattr(content, "pane_grip", None)
+        if grip is None or not isValid(grip):
+            grip = content.pane_grip = pane_tree.Grip(header)
+            row = header.layout().itemAt(0).layout()
+            row.insertWidget(max(0, row.count() - 1), grip)
+        return grip
+
+    def entries(self, frame):
+        page = self.page()
+        return entries(page, frame.content) if page is not None else self.move_entries(frame)
+
+    def accepts(self, source, frame):
+        why = super().accepts(source, frame)
+        page = self.page()
+        if why is None and (page is None or not splittable(page, self.owner)):
+            why = tr("Only a session's terminal and its shells can be split")
+        return why
+
+    def may_leave(self, frame):
+        page = self.page()
+        return leave_why(page, frame.content) if page is not None else tr("Not a terminal of the app's tabs")
+
+    def take(self, frame):
+        page = self.page()
+        return take_out(page, frame.content) if page is not None else None
+
+    def receive(self, content, target, zone):
+        return self.adopt(content, target, zone)
+
+    # -- the terminals --
 
     def terminals(self):
-        return [frame.terminal for frame in self.frames]
+        return self.contents()
 
-    def body(self):
-        """What the view shows in the place of its web view (what show_inside hides and shows)."""
-        return self.root if self.root is not None else self.owner.view
-
-    # -- building --
-
-    def start(self):
-        """The first split: the web view of the owner goes into a frame, in the place it had."""
-        if self.root is not None:
-            return
-        view, layout = self.owner.view, self.owner.layout()
-        place, hidden = layout.indexOf(view), view.isHidden()
-        frame = PaneFrame(self.owner, view)
-        layout.insertWidget(place, frame, 1)
-        view.show()
-        frame.setHidden(hidden)
-        self.frames.append(frame)
-        self.root = frame
-        self.alone = False
-        self.watch()
-
-    def watch(self):
-        """The frame that has the keyboard is marked (the application's focus changes)."""
-        if self.handler is not None:
-            return
-        tree = self
-
-        class Follow(QObject):
-            def follow(self, _old, _new):
-                if tree.alive():
-                    tree.mark()
-        self.handler = Follow(self.owner)
-        QApplication.instance().focusChanged.connect(self.handler.follow)
-
-    def mark(self):
-        """The border of the pane with the keyboard (none is marked while the view has a single pane)."""
-        current = self.focused() if self.count() > 1 else None
-        for frame in self.frames:
-            if isValid(frame):
-                frame.mark(frame is current)
-
-    def replace(self, old, new):
-        """NEW in the place of OLD (a widget of the owner's layout or of a splitter) - its size and its place kept."""
-        hidden = old.isHidden()
-        parent = old.parentWidget()
-        if isinstance(parent, QSplitter):
-            parent.replaceWidget(parent.indexOf(old), new)
-        else:
-            layout = self.owner.layout()
-            layout.replaceWidget(old, new)
-            layout.setStretchFactor(new, 1)
-        new.setVisible(not hidden)
-        if self.root is old:
-            self.root = new
-
-    def insert(self, terminal, view, where):
+    def insert(self, terminal, view, where, widget=None):
         """VIEW (a TerminalView) as a new pane beside (RIGHT) or below (DOWN) the pane of TERMINAL."""
+        return self.adopt(view, self.frame_of(terminal), where)
+
+    def adopt(self, view, target, zone):
+        """The terminal VIEW (a new one, or one taken from elsewhere: its command runs on) as a pane at ZONE of the
+        pane TARGET (None: the one with the keyboard)."""
         if self.root is None:
             self.start()
-        target = self.frame_of(terminal)
-        if target is None:
-            target = self.focused()
-        fresh = PaneFrame(view, view)
-        splitter = QSplitter(ORIENTATION[where], self.owner)  # (a parent: the C++ side owns it, replaceWidget does not say so)
-        splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(HANDLE)
-        self.replace(target, splitter)
-        splitter.addWidget(target)
-        splitter.addWidget(fresh)
-        splitter.setSizes([1000, 1000])
-        self.frames.append(fresh)
         view.pane_owner = self.owner
-        view.show()
-        fresh.show()
-        target.show()
-        self.focus(fresh)
+        view.pane_origin = None
+        header = getattr(view, "host_header", None)
+        if header is not None and isValid(header):
+            header.button.hide()  # (a pane is not undocked: it moves to a tab or window of its own)
+        frame = self.make_frame(view, view)
+        self.put(frame, target, zone)
         return view
 
-    def focus(self, frame):
-        if frame is None or not isValid(frame):
-            return
-        self.last = frame
-        frame.terminal.view.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.mark()
-
-    def next(self, step=1):
-        """The keyboard to the next (STEP 1) or previous (-1) pane."""
-        leaves = self.leaves()
-        if len(leaves) < 2:
-            return
-        current = self.focused()
-        at = leaves.index(current) if current in leaves else 0
-        self.focus(leaves[(at + step) % len(leaves)])
-
-    # -- going --
-
-    def remove(self, frame):
-        """FRAME out of the tree (its terminal is the caller's to end). A splitter left with one child gives its place
-        to it; a view left with its own terminal alone gets its web view back."""
-        if frame not in self.frames:
-            return
-        self.frames.remove(frame)
-        if self.last is frame:
-            self.last = None
-        splitter = frame.parentWidget()
-        if frame is self.root or not isinstance(splitter, QSplitter):
-            self.root = None
-            self.park(frame)
-            return
-        frame.hide()
-        frame.setParent(self.owner)  # (never left to Python: its wrapper going would delete what it holds)
-        if splitter.count() == 1:
-            only = splitter.widget(0)
-            hidden = splitter.isHidden()
-            only.setParent(self.owner)
-            outer = splitter.parentWidget()
-            if isinstance(outer, QSplitter):
-                outer.replaceWidget(outer.indexOf(splitter), only)
-            else:
-                layout = self.owner.layout()
-                layout.replaceWidget(splitter, only)
-                layout.setStretchFactor(only, 1)
-                self.root = only
-            only.setVisible(not hidden)
-            splitter.hide()
-            splitter.setParent(self.owner)
-            splitter.deleteLater()
-        self.park(frame)
-        self.settle()
-
-    def park(self, frame):
-        """A frame that left the tree: its terminal widget is kept (the view's own web view is used all over), the frame
-        hidden under the owner; a pane's own view is for the caller to delete."""
-        if frame.terminal is self.owner:
-            frame.hide()
-            frame.setParent(self.owner)
-            frame.hide()
-            self.parked.append(frame)
-        else:
-            frame.widget.hide()
-            frame.widget.setParent(self.owner)  # (its closer deletes it)
-            frame.hide()
-            frame.deleteLater()
-
     def settle(self):
-        """One frame left and it is the view's own terminal: a plain view again (its web view back in its place)."""
-        if self.count() == 1 and self.frames[0].terminal is self.owner:
-            frame, view, layout = self.frames[0], self.owner.view, self.owner.layout()
-            hidden = frame.isHidden()
-            frame.layout().removeWidget(view)
-            layout.replaceWidget(frame, view)
-            layout.setStretchFactor(view, 1)
-            view.setVisible(not hidden)
-            frame.hide()
-            frame.setParent(self.owner)
-            frame.deleteLater()
-            self.frames.clear()
-            self.root = None
-            self.alone = True
-        else:
+        if self.detached() and self.count() == 1:  # (a pane on its own: its grip stays, to drag it back)
             self.mark()
+            self.show_grips()
+            return
+        super().settle()
 
     def running(self):
         return [frame.terminal for frame in self.frames if frame.terminal is not self.owner and frame.terminal.running]
@@ -307,6 +189,25 @@ class Tree:
             terminal = frame.terminal
             if terminal is not self.owner and isValid(terminal):
                 terminal.close_terminal()
+
+    def unframe(self):
+        """The owner's own frame given up (it alone is left, and it goes elsewhere): its web view back in its place."""
+        if self.count() != 1 or self.frames[0].content is not self.owner:
+            return False
+        frame, view, layout = self.frames[0], self.owner.view, self.owner.layout()
+        hidden = frame.isHidden()
+        self.release(frame)
+        frame.layout().removeWidget(view)
+        layout.replaceWidget(frame, view)
+        layout.setStretchFactor(view, 1)
+        view.setVisible(not hidden)
+        frame.hide()
+        frame.setParent(self.owner)
+        frame.deleteLater()
+        self.frames.clear()
+        self.root = None
+        self.alone = True
+        return True
 
     def rehome(self, new):
         """The terminal view NEW (the same agent attached again, a command run again) takes the place of the owner's own
@@ -451,7 +352,7 @@ def split(page, view, where, host=False):
         return False
     instance = session_of(page, view)
     if owner.panes is None:
-        owner.panes = Tree(owner)
+        owner.panes = Tree(owner, page)
     request = Split(owner.panes, leaf, where)
     if host:
         page.host_shells.open(instance, page.host_shells.agent_of(owner, instance), into=request)
@@ -511,7 +412,9 @@ def close_why(page, view):
 
 def entries(page, view):
     """The entries of the menus for VIEW: Split right, Split down, the same with a shell on the host, Close pane (when it
-    has other panes). (text, enabled, why, callback, tip, icon) as widgets.context_menu takes them."""
+    has other panes), the pane's moves (Move left/right/up/down, Swap with..., Move to a new tab, Move to a new window)
+    and - for a pane taken out into a tab or window of its own - Put back into TAB. (text, enabled, why, callback, tip,
+    icon) as widgets.context_menu takes them."""
     if not splittable(page, view):
         return []
     from . import shell_menu
@@ -532,7 +435,248 @@ def entries(page, view):
         why = close_why(page, view)
         found += [(tr("Close pane"), why is None, why, lambda: close_pane(page, view),
                    tr("Ends the command of this pane and closes it ({keys})", keys=KEYS["close"]), None)]
-    return found
+        frame = tree.frame_of(leaf_of(page, view))
+        if frame is not None and tree.count() > 1:
+            found += [*tree.move_entries(frame)]
+            why = detach_why(page, view)
+            found += [(tr("Move to a new tab"), why is None, why, lambda: to_tab(page, view),
+                       tr("This pane as a tab of its own; its command runs on"), None),
+                      (tr("Move to a new window"), why is None, why, lambda: to_window(page, view),
+                       tr("This pane in a window of its own; its command runs on"), None)]
+    back = back_entry(page, owner_of(view))
+    return found + ([back] if back is not None else [])
+
+
+# -- a pane taken out and put back --
+
+def title_of(view):
+    """What the terminal VIEW is called in a menu or a tab: its shell's title, else its tab's."""
+    from . import host_shell
+    shell = host_shell.of(view) if isValid(view) else None
+    return shell.title() if shell is not None else str(getattr(view, "tab_title", "") or "")
+
+
+def leave_why(page, view):
+    """Why the terminal VIEW cannot leave where it is for another tab's panes (a sentence), or None: a pane can; the
+    terminal of a tab only when it is a shell with no panes of its own (it was a pane, or a shell's tab)."""
+    from . import host_shell
+    if is_pane(view):
+        return None
+    if host_shell.of(view) is None:
+        return tr("This pane is the tab itself: move the panes beside it")
+    tree = getattr(view, "panes", None)
+    if tree is not None and tree.count() > 1:
+        return tr("It has panes of its own: move or close them first")
+    return None
+
+
+def take_out(page, view):
+    """The terminal VIEW out of where it is - a pane of a tree, a tab, a window, a place inside its agent's tab -,
+    its command running on; None when it cannot leave (leave_why)."""
+    if leave_why(page, view) is not None:
+        return None
+    shells = page.host_shells
+    if is_pane(view):
+        owner = owner_of(view)
+        tree = owner.panes
+        frame = tree.frame_of(view)
+        if frame is None:
+            return None
+        tree.detach(frame)
+        tree.release(frame)
+        frame.layout().removeWidget(view)
+        view.hide()
+        view.setParent(owner)  # (until its new place takes it: never left to Python)
+        frame.hide()
+        frame.deleteLater()
+        tree.settle()
+        view.pane_owner = None
+        if tree.count() == 0 and not tree.alone:
+            QTimer.singleShot(0, lambda: close_owner(page, owner))
+        page.update_close_key()
+        return view
+    tree = getattr(view, "panes", None)
+    if tree is not None and tree.root is not None:
+        tree.unframe()
+    view.panes = None
+    window = shells.frame_of(view)
+    if window is not None:
+        window.returning = True
+        window.layout().removeWidget(view)
+        view.setParent(None)
+        shells.frames.remove(window)
+        window.close()
+    elif shells.home_of(view) is not None:
+        shells.take_out(view)
+        view.shell_home = None
+    else:
+        index = page.index_of(view)
+        if index >= 0:
+            page.tabs.removeTab(index)
+    view.hide()
+    page.update_close_key()
+    return view
+
+
+def origin_of(page, view):
+    """(the owner, the terminal beside it, the side it was on) of the pane VIEW: where Put back puts it."""
+    tree = tree_of(view)
+    frame = tree.frame_of(view) if tree is not None else None
+    if frame is None:
+        return None
+    splitter = frame.parentWidget()
+    if not isinstance(splitter, QSplitter) or splitter.count() < 2:
+        return (tree.owner, None, RIGHT)
+    index, horizontal = splitter.indexOf(frame), splitter.orientation() == Qt.Orientation.Horizontal
+    if index > 0:
+        leaves = list(pane_tree.Tree.walk(splitter.widget(index - 1)))
+        return (tree.owner, leaves[-1].content if leaves else None, RIGHT if horizontal else DOWN)
+    leaves = list(pane_tree.Tree.walk(splitter.widget(1)))
+    return (tree.owner, leaves[0].content if leaves else None, LEFT if horizontal else UP)
+
+
+def detach_why(page, view):
+    """Why the pane of VIEW (see leaf_of) cannot go to a tab or a window of its own (a sentence), or None."""
+    from . import host_shell
+    leaf = leaf_of(page, view)
+    if not is_pane(leaf):
+        return tr("This pane is the tab itself: move the panes beside it")
+    if host_shell.of(leaf) is None:
+        return tr("Only a shell's pane can have a tab of its own")
+    return None
+
+
+def taken_for_own(page, view):
+    """The pane of VIEW out of its tree for a tab or window of its own: (the terminal, where it came from), or None."""
+    leaf = leaf_of(page, view)
+    why = detach_why(page, view)
+    if why is not None:
+        page.status_line(why)
+        return None
+    origin = origin_of(page, leaf)
+    if take_out(page, leaf) is None:
+        return None
+    leaf.pane_origin = origin
+    leaf.host_header.button.show()
+    return leaf, origin
+
+
+def own_frame(page, view):
+    """VIEW (a pane on its own now) framed in a tree of its own: its grip drags it back."""
+    tree = view.panes = Tree(view, page)
+    tree.start()
+    return tree
+
+
+def to_tab(page, view):
+    """Move to a new tab: the pane of VIEW as a tab of the Terminals page (after the others), its command running on."""
+    from . import host_shell
+    taken = taken_for_own(page, view)
+    if taken is None:
+        return None
+    leaf = taken[0]
+    leaf.shell_home = None
+    index = page.tabs.addTab(leaf, host_shell.of(leaf).tab_text())
+    page.host_shells.mark_tab(leaf, index)
+    own_frame(page, leaf)
+    leaf.show()
+    page.tabs.setCurrentIndex(index)
+    leaf.host_header.show_state()
+    leaf.view.setFocus()
+    page.update_close_key()
+    return index
+
+
+def to_window(page, view):
+    """Move to a new window: the pane of VIEW in a window of its own (a shell's window: host_shell.Frame), its command
+    running on."""
+    from . import browser_tabs, host_shell
+    taken = taken_for_own(page, view)
+    if taken is None:
+        return None
+    leaf, shells = taken[0], page.host_shells
+    leaf.shell_home = None
+    window = host_shell.Frame(shells, leaf)
+    shells.frames.append(window)
+    own_frame(page, leaf)
+    leaf.host_header.show_state()
+    browser_tabs.raise_window(window, page)
+    leaf.view.setFocus()
+    page.update_close_key()
+    return window
+
+
+def back_why(page, view):
+    """Why the pane VIEW, out in a tab or window of its own, cannot go back where it came from (a sentence), or None."""
+    origin = getattr(view, "pane_origin", None)
+    owner = origin[0] if origin else None
+    shells = page.host_shells
+    if owner is None or not isValid(owner) or (page.index_of(owner) < 0 and shells.frame_of(owner) is None
+                                               and shells.home_of(owner) is None):
+        return tr("Its tab is closed: drag it onto a pane of another tab")
+    if leave_why(page, view) is not None:
+        return leave_why(page, view)
+    tree = getattr(owner, "panes", None)
+    if tree is not None and tree.count() >= LEAVES_MAX:
+        return tr("{count} panes are open here: close one first.", count=LEAVES_MAX)
+    if not splittable(page, owner):
+        return tr("Only a session's terminal and its shells can be split")
+    return None
+
+
+def tab_name(page, owner):
+    """The name of the tab (or window) OWNER is in, for Put back into TAB."""
+    index = page.index_of(owner)
+    if index >= 0:
+        return page.tabs.tabText(index)
+    return title_of(owner)
+
+
+def back_entry(page, view):
+    """Put back into TAB for VIEW (a pane out in a tab or window of its own), or None for any other terminal."""
+    origin = getattr(view, "pane_origin", None) if isValid(view) else None
+    if origin is None or is_pane(view):
+        return None
+    why = back_why(page, view)
+    owner = origin[0]
+    name = tab_name(page, owner) if isValid(owner) else ""
+    return (tr("Put back into {tab}", tab=name) if name else tr("Put back"), why is None, why,
+            lambda: put_back(page, view), tr("Back as a pane where it was; its command runs on"), None)
+
+
+def put_back(page, view):
+    """The pane VIEW (out in a tab or window of its own) back into the panes of the tab it came from, beside the pane
+    it was beside (else the one with the keyboard there); its command runs on."""
+    why = back_why(page, view)
+    if why is not None:
+        page.status_line(why)
+        return False
+    owner, neighbour, zone = view.pane_origin
+    if take_out(page, view) is None:
+        return False
+    if getattr(owner, "panes", None) is None:
+        owner.panes = Tree(owner, page)
+    tree = owner.panes
+    target = tree.frame_of(neighbour) if neighbour is not None and isValid(neighbour) else None
+    tree.adopt(view, target, zone)
+    shows(page, owner)
+    tree.focus(tree.frame_of(view))
+    page.update_close_key()
+    return True
+
+
+def shows(page, owner):
+    """The tab (window, place in its agent's tab) of OWNER is shown."""
+    from . import browser_tabs
+    shells = page.host_shells
+    window = shells.frame_of(owner)
+    home = shells.home_of(owner)
+    if window is not None:
+        browser_tabs.raise_window(window, page)
+    elif home is not None:
+        shells.show_inside(home, owner, select=True, focus=False)
+    elif page.index_of(owner) >= 0:
+        page.tabs.setCurrentWidget(owner)
 
 
 def install_keys(page):
@@ -556,6 +700,7 @@ def install_keys(page):
         else:
             split(page, view, name)
     keys = []
+    page.pane_follow = pane_tree.follow_drags(page.tabs)  # (a pane dragged over a tab: that tab is shown)
     for name, sequence in KEYS.items():
         shortcut = QShortcut(QKeySequence(sequence), page)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)

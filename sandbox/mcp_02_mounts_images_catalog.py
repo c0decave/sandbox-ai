@@ -158,13 +158,45 @@ def unenforced_text(name):
             f"{'are' if len(flags) > 1 else 'is'} not enforced here ({why}); its /tmp stays bounded")
 
 
+def seccomp_profile_file():
+    """The file of the image servers' system call filter (runtime.mcp_seccomp_profile: no user namespace in a server's
+    container), in sandbox-ai's data folder - on macOS in the HOME, which the podman machine has at the same path -
+    named by its content's digest and written anew when it is not exactly that (a link there is replaced, never
+    followed). None when SANDBOX_AI_SYSCALL_FILTER=off (Podman's own filter then), or when it cannot be written (said:
+    the servers start with Podman's own)."""
+    if os.environ.get(launcher().SYSCALL_FILTER_ENV) == "off":
+        return None
+    import hashlib  # (here: a polled `mcp list --json` loads no hashlib - test_performance_imports_083)
+    data = (json.dumps(launcher().RUNTIME.mcp_seccomp_profile(), indent=1, sort_keys=True) + "\n").encode()
+    folder = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "sandbox-ai" / "seccomp"
+    path = folder / f"mcp-{hashlib.sha256(data).hexdigest()[:16]}.json"
+    try:
+        with contextlib.suppress(OSError):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as stream:
+                if stream.read(len(data) + 1) == data:
+                    return path
+        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+        temporary = folder / f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}"
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+        return path
+    except OSError as exc:
+        LOG.warning("mcp", f"the MCP servers' filter of user namespaces could not be written to {folder} "
+                    f"({exc.strerror or exc}): they start with Podman's own filter")
+        return None
+
+
 def image_command(plan, engine="podman"):
     """The podman command that runs one instance of an image server (one per connection), from its network PLAN
     (server_network: the definition - an instance's with its limits - and its one network option). The network
     option comes from the plan alone."""
     definition, network = checked_plan(plan, "image")
     limits = default_limits(definition)
-    flags = [flag.replace(",size=64m,", f",size={limits['tmp']},") if flag.startswith("--tmpfs=/tmp:") else flag
+    flags = [flag.replace(",size=64m,", f",size={limits['tmp']},") if flag.startswith(TMP_FOLDERS) else flag
              for flag in RUN_FLAGS]
     # --init is the host's catatonit as PID 1 (it holds the MCP pipes at /proc/1/fd and reaps the server's children):
     # not where the server is PID 1 itself ("pid1": "server"), not where the host has none and the image's ENTRYPOINT
@@ -176,8 +208,11 @@ def image_command(plan, engine="podman"):
     # Only the limits rootless Podman can set here (unenforced_limits): one it cannot set makes it refuse the
     # container, and every connection ended before the server could answer (the user, 2026-11-23).
     skipped = unenforced_limits()[0]
+    profile = seccomp_profile_file()  # no user namespace in the container (security review 2026-12-21, G-04)
+    flags += [f"--security-opt=seccomp={profile}"] if profile else []
     command = [engine, "run", *flags, *([f"--pids-limit={limits['pids']}"] if "pids" not in skipped else []),
-               *([f"--memory={limits['memory']}"] if "memory" not in skipped else [])]
+               # No swap beyond the memory: Podman's default is as much again (security review 2026-12-21, R8-04).
+               *([f"--memory={limits['memory']}", f"--memory-swap={limits['memory']}"] if "memory" not in skipped else [])]
     if "cpus" not in skipped:
         # Never more than the engine has (podman machine's VM on macOS): Podman refuses that (a catalog's 2 on a
         # machine with one CPU).
@@ -200,8 +235,9 @@ def image_command(plan, engine="podman"):
     if egress.get("kind") in egress_module().PINNED:
         # Its names: only its pinned hosts (the guard, or its VPN container, writes them before each connection).
         command.append(f"--volume={egress['hosts_file']}:/etc/hosts:ro")
-    if egress.get("kind") == "session":
-        # Its only resolver: the stub the guard's watch runs in its namespace (mcp_session_egress.py).
+    if egress.get("kind") == "session" and not plan.get("vpn"):
+        # Its only resolver: the stub the guard's watch runs in its namespace (mcp_session_egress.py). Behind a VPN
+        # its network is the VPN container's (no --dns there): that table redirects its lookups to the stub.
         command.append(f"--dns={egress_module().SESSION_DNS}")
     return [*command, definition["image"]]
 
@@ -230,16 +266,10 @@ READ_RETRY_SECONDS = 2  # seconds before the next read, times the reads so far
 
 
 def passing(exc):
-    """Whether reading a file failed for a moment - a dropped or refused connection, a busy server (429, 5xx: GitHub's
-    raw files in CI 2026-12-26 answered "Backend.max_conn reached" now and then), a timeout - and not because it is not
-    there (404, 403, 410, no such file) or for any other reason, which is read once."""
-    import http.client
-    import socket
-    import urllib.error
-    if isinstance(exc, urllib.error.HTTPError):
-        return exc.code >= 500 or exc.code in (408, 425, 429)
-    return isinstance(exc, (urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout,
-                            http.client.IncompleteRead))  # (socket.timeout: no TimeoutError before 3.10)
+    """Whether reading a file failed for a moment - a dropped connection, a busy server (429, 5xx: GitHub's raw files
+    in CI 2026-12-26 answered "Backend.max_conn reached" now and then), a timeout - and not because it is not there
+    (404, 403, 410, no such file), which is read once (mcp_rootfs.passing: the toolchains' and rootfs reads too)."""
+    return rootfs_module().passing(exc)
 
 
 def read_again(source, fetch=None):
@@ -1178,7 +1208,16 @@ def sandbox_path_hint(value, path):
     when PATH is where a sandbox sees a folder (SANDBOX_PLACES) - with the workspaces of the starts running here as the
     fix, read-only unless VALUE asked for writable; "" for any other PATH."""
     text = str(path)
-    if not any(text == place or text.startswith(place + "/") for place in SANDBOX_PLACES):
+    place = next((place for place in SANDBOX_PLACES if text == place or text.startswith(place + "/")), None)
+    if place is None:
+        return ""
+    # A folder of this machine below the place that is there (a /work of its own, its project's folders in it): PATH
+    # is a folder of this machine's own tree, made like any other - only one whose nearest folder that is there is the
+    # place itself (or above it) reads like a sandbox's view.
+    there = Path(text).parent
+    while not there.exists() and there != there.parent:
+        there = there.parent
+    if str(there).startswith(place + "/"):
         return ""
     printable = shown_text
     target = str(value).partition("=")[0]
@@ -1990,9 +2029,11 @@ def definition_from_entry(entry, mounts=(), env=(), network=None, memory=None, p
     TLS_CHECK: the check of the names its connections say for this server (None: your default decides)."""
     digest, image = entry.get("digest"), entry.get("image")
     if entry.get("kind") != "oci" or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        raise ValueError(f"{entry.get('name')}: the catalog has no digest for it yet (not published): sandbox-ai mcp "
-                         f"add {entry.get('name')} --build builds it here from its reviewed source and adds it "
-                         "unsigned (asked first)")
+        error = ValueError(f"{entry.get('name')}: the catalog has no digest for it yet (not published): sandbox-ai "
+                           f"mcp add {entry.get('name')} --build builds it here from its reviewed source and adds it "
+                           "unsigned (asked first)")
+        error.code = "build"  # (`mcp add` on a terminal goes on into that build's question: audit r2, C18)
+        raise error
     wanted = network_value(entry.get("network", "none"))  # (a catalog in the new words too)
     if wanted == "full" and own_target_entry(entry):
         wanted = "targets"  # (its target is yours: only what you release, never the whole internet)

@@ -272,7 +272,10 @@ def launcher_argv(sai, board, local=True, rules_there=None):
     (document_argv) and its ruleset as --rules (rules_argv: on this machine a copy outside every workspace, on another
     host RULES_THERE, the file it was copied to there). Nothing of the project file is left out silently: a start on
     another host copies the ruleset there first (board_view)."""
-    return document_argv(board) + to_argv(sai, board) + rules_argv(board, local, rules_there) + ["--no-config"]
+    # (the launcher's own options of one start - an older board's extra may hold them - never go: the check is the
+    # start, which drops them too; R1-3)
+    return backend.without_internal(document_argv(board) + to_argv(sai, board)) + rules_argv(board, local, rules_there) \
+        + ["--no-config"]
 
 
 def toolchain_registries(value, found):
@@ -705,6 +708,7 @@ def with_start(sai, board, agent, argv, agent_args=()):
     they are given (a --model among them is not taken for the board's model: it may be typed letter by letter).
     The same line as the board's own changes nothing."""
     agent_args = [str(word) for word in agent_args]
+    argv = backend.without_internal(argv)  # (a recorded start's own --start-id, --pod-name ...: each start sets its own)
     if (str(agent), list(argv), agent_args) == start_argv(sai, board):
         return Board.from_state(board.state())
     own, rest = _document_of(sai, board, argv)

@@ -183,4 +183,4 @@ def test_a_refused_login_whose_new_secret_cannot_be_removed_says_it_stays(monkey
                                          "NEWTOK", "tok-value", existed=False)
         assert status == 1 and "not a Git server" in err and text in err
         assert "tok-value" not in err
-    assert "the store is locked" in err and "secrets delete NEWTOK" in err
+    assert "the store is locked" in err and "Credentials › Secrets removes it" in err

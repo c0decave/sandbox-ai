@@ -482,7 +482,7 @@ def fake_hosts(monkeypatch, answers):
     """hosts.run answered from ANSWERS ({(host, first words): (status, out, err)} or a function)."""
     hosts = mc.hosts_module()
     monkeypatch.setattr(hosts, "load", lambda path=None: {"host1": {"ssh": "me@host1", "port": 22}})
-    monkeypatch.setattr(hosts, "older_than", lambda name, since, path=None: None)
+    monkeypatch.setattr(hosts, "older_than", lambda name, since, path=None, verify=False: None)
     ran = []
 
     def run(name, args, input=None, timeout=120, **kwargs):
@@ -512,7 +512,7 @@ def test_an_older_sandbox_ai_on_the_target_is_told_how_to_update(two, monkeypatc
         fake_hosts(monkeypatch, answers)
         with pytest.raises(mc.TooOld, match=r"needs 0\.1\.98 or later .*sandbox-ai hosts update host1 --from-here"):
             mc.copy(copy_args())
-        monkeypatch.setattr(mc.hosts_module(), "older_than", lambda name, since, path=None: "0.1.90")
+        monkeypatch.setattr(mc.hosts_module(), "older_than", lambda name, since, path=None, verify=False: "0.1.90")
         with pytest.raises(mc.TooOld, match="hosts update host1 --from-here"):
             mc.copy(copy_args())
 

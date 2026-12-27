@@ -93,6 +93,23 @@ def module(name):
         return _modules[name]
 
 
+def sync_offered(ids, out=print):
+    """The sync a command names as its next step (IDS: the lists it needs): asked once on a terminal - with --fix
+    unasked (fixes.step_asked) - and done right here; its exit status, None when nobody was asked or it was declined
+    (the command's line with `sandbox-ai dns-lists sync` stands then: dead-end round 9)."""
+    if not ids or not module("fixes").step_asked("sync them", ["sandbox-ai", "dns-lists", "sync", *ids]):
+        return None
+    done, failed = sync(list(ids), out=out)
+    for ident, why in failed:
+        print(f"sandbox-ai dns-lists: {ident}: {why}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+def to_sync(info):
+    """The ticked lists of status() INFO that a sync would mend: not synced here, too old, not the file synced."""
+    return [row["id"] for row in info.get("lists") or [] if row.get("enabled") and "sync" in str(row.get("problem"))]
+
+
 def printable(text, limit=300):
     text = "".join(char if char.isprintable() else "?" for char in str(text))
     return text if len(text) <= limit else text[:limit - 1] + "…"
@@ -1008,6 +1025,10 @@ def main(argv=None, out=print):
             info = status()
             for line in [json.dumps(info, indent=2)] if a.json else status_lines(info):
                 out(line)
+            if not a.json and not info.get("error"):  # (what it found to sync: asked once, synced right here)
+                synced = sync_offered(to_sync(info), out)
+                if synced is not None:
+                    return synced
             return 1 if info.get("error") else 0  # (a damaged choices file: said, and not "fine")
         if a.command == "enable":
             ids = list(a.ids) + (recommended() if a.recommended else [])
@@ -1024,6 +1045,8 @@ def main(argv=None, out=print):
             missing = [ident for ident in ticked if not list_path(ident).is_file()]
             if missing:
                 out(f"not on this machine yet: {', '.join(missing)} - sandbox-ai dns-lists sync")
+                synced = sync_offered(missing, out)  # (asked once, synced right here: round 9)
+                return 0 if synced is None else synced
             return 0
         if a.command == "disable":
             ids = list(a.ids) or (enabled_ids() if a.all else [])
@@ -1040,7 +1063,13 @@ def main(argv=None, out=print):
             return 0
         if a.command == "sync":
             if not a.ids and not enabled_ids():
-                raise ValueError("no list is ticked: sandbox-ai dns-lists enable ID... (or --recommended) first")
+                chosen = recommended()
+                if a.json or not chosen or not module("fixes").step_asked(
+                        "no list is ticked: tick the recommended ones and sync them",
+                        ["sandbox-ai", "dns-lists", "enable", "--recommended"]):
+                    raise ValueError("no list is ticked: sandbox-ai dns-lists enable ID... (or --recommended) first")
+                for ident in enable(chosen)[0]:
+                    out(f"ticked {ident}")
             done, failed = sync(a.ids or None, out=(lambda line: None) if a.json else out)
             if a.json:
                 out(json.dumps({"synced": done, "failed": [{"id": ident, "error": why} for ident, why in failed]}))

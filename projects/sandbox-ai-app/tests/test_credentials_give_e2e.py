@@ -169,7 +169,8 @@ def test_a_secret_given_to_a_running_session_as_a_git_login_reaches_its_git(page
     text = page.message.text()
     assert "connection proxy logs in with it" in text and "the token is not in the sandbox" in text
     assert f"{RUN} ({SESSION})" in text and "https://github.com" in text and "x-access-token" in text
-    assert f"sandbox-ai net show {RUN}" in text, "how to check it"
+    # how to check it: a button beside the line, never the command in words (audit r8 A8-11)
+    assert "sandbox-ai net show" not in text and page.message.label.fix_entry()[0] == "Show its network…"
     assert TOKEN not in text
     # sandbox-ai net show lists it for that run.
     out = []
@@ -202,7 +203,8 @@ def test_a_secret_given_to_github_as_an_api_key_is_for_its_api_host(page, regist
     text = page.message.text()
     assert f"{RUN} ({SESSION})" in text and "api.github.com" in text and "only" in text
     assert "export GH_TOKEN=sandbox-ai-api-key-placeholder-GH_TOKEN" in text
-    assert f"sandbox-ai net show {RUN}" in text and TOKEN not in text
+    assert "sandbox-ai net show" not in text and page.message.label.fix_entry()[0] == "Show its network…"
+    assert TOKEN not in text
     # The proxy puts it in for api.github.com, and only there.
     rt = registry["net"].launcher().RUNTIME
     head = (b"GET /user HTTP/1.1\r\nHost: api.github.com\r\n"

@@ -64,6 +64,29 @@ def test_no_inspect_is_held_to_the_start_s_checks(sandbox, capsys):
     assert rt.RunRules(config, None, []).no_inspect_refusal(["github.com"]) is None  # (the privacy check off: as at the start)
 
 
+def test_no_inspect_of_a_package_registry_is_said_not_refused(sandbox, capsys):
+    """Review 3 of the package guard, B6: as the start says it of its own --no-inspect (package_guard_notes) - the
+    human's to decide, so it is done, and the command says that the guard no longer sees that registry."""
+    rules = rt.RunRules({"packages": {}}, None, [])
+    sandbox["network"].tls_check = lambda hosts: None if rules.no_inspect_refusal(hosts) is None else 1 / 0
+    sandbox["network"].tls_notes = rules.no_inspect_notes
+    status, lines = run_net(["allow", "--no-inspect", "Registry.NPMJS.org", "--no-inspect", "free.example"])
+    assert status == 0, lines
+    assert tls_of(sandbox)["no_inspect"] == ["registry.npmjs.org", "free.example"]
+    said = [line for line in lines if "package guard" in line]
+    assert said == ["note: the package guard does not see downloads from registry.npmjs.org: its TLS passes unopened "
+                    "(--no-inspect)"], lines
+    # taking it back, and a host that is no registry, say nothing of the guard
+    status, lines = run_net(["revoke", "--no-inspect", "registry.npmjs.org"])
+    assert status == 0 and not any("package guard" in line for line in lines)
+    status, lines = run_net(["allow", "--no-inspect", "other.example"])
+    assert status == 0 and not any("package guard" in line for line in lines)
+    # a run without the guard (--no-package-guard) has nothing to say
+    sandbox["network"].tls_notes = rt.RunRules({}, None, []).no_inspect_notes
+    status, lines = run_net(["allow", "--no-inspect", "pypi.org"])
+    assert status == 0 and not any("package guard" in line for line in lines)
+
+
 def test_the_run_s_own_copies_of_the_hosts_follow(sandbox):
     class Holder:
         no_inspect = ["from-start.example"]

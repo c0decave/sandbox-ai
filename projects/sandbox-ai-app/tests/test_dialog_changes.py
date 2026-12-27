@@ -10,6 +10,7 @@ each change, measured (test_dialog_sizes.problems): no text cut, every button in
 90% of it, centred over the window it belongs to; it does not scroll while the screen has room; and once every change
 is undone it has its first size again (what grew shrinks back). Polish and Finnish in the runs of ADDED_RUNS."""
 import os
+import time
 
 import pytest
 
@@ -66,10 +67,28 @@ def looks(qapp):
     i18n.set_language("en")
 
 
+WAIT = 5.0  # seconds settle waits for what a dialog reads in the background
+SLOW_READS = set()  # the background calls that took longer: not waited for again
+
+
 def settle():
     """What a change asked for laid out and fitted: the events, the layouts, and the timers of zero time it started
     (widgets.ContentFollower's refit)."""
     app = QtWidgets.QApplication.instance()
+    for _ in range(3):
+        app.processEvents()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.LayoutRequest)
+    app.processEvents()
+    # (a background answer of a dialog's own - the session transfer's read of the folders - comes when it comes, and
+    # sets a text: measured between that and the refit it asks for, the dialog was found too small now and then. Full
+    # runs of 0.2.87, unicorn-fi-largest: "NoticeLabel 'Istunnon kansioita ei voitu lukea…': needs 48 px high, has
+    # 24", and "835x709 when opened, 849x720 once every change is undone". What the dialog reads has ended before it
+    # is measured - a read that takes longer than WAIT is waited for once, never again)
+    deadline = time.monotonic() + WAIT
+    while (set(widgets.ThreadCall.running()) - SLOW_READS) and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    SLOW_READS.update(widgets.ThreadCall.running())
     for _ in range(3):
         app.processEvents()
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.LayoutRequest)

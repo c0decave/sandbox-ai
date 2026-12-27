@@ -162,3 +162,27 @@ only its own hosts. `--llm`, `--mcp` and the note reach it through variables and
 replaced. Open: the image build and a live run on a host with Podman (the connection proxy's CA, Mistral's own API with a
 key, an interactive session's first trust question), the rules for its own tools (above), Vibe's sign-in inside a sandbox (a
 browser outside it) and `sandbox-ai login vibe`, the Windows- and macOS-only parts of Vibe (not in the image).
+
+## Update to 3.2.1 (2026-12-21)
+
+| | |
+|---|---|
+| Version | `3.2.1`: PyPI `mistral-vibe==3.2.1`, uploaded 2026-12-03 16:01 UTC (GitHub release the same day), the newest release at least 14 days old (3.2.2 of 2026-12-09 and later are younger) |
+| Commit | `0634fdb8368ad71b1f52597c2ad82339f5163d87` (`refs/tags/v3.2.1`) |
+| Wheels | x86_64 `598075329fb76c4218cb4b101a1a60f238dc38e55ee3f671dbf4c868c2b29c22`, aarch64 `a74562a4fc56cf289903791d9dce88cfc82d64e9224bd4dc3c7324e9792364ab` |
+| Lock | `scripts/vibe_lock.py` with the cutoff 2026-12-07: `mistralai-vibe-harness` 0.1.33, `agent-client-protocol` 1.0.0, new `mistralai-otel-observability` 0.5.2, `filelock`, `tomlkit` (in place of `tomli-w`) |
+
+What changed for sandbox-ai (CHANGELOG of 3.2.0 and 3.2.1; the source's variables and hosts compared with 3.1.5's):
+- Telemetry switches unchanged: `enable_telemetry` (still only turned off by a project or profile, `_telemetry_off_only.py`),
+  `enable_otel` (traces still need both, `vibe/core/tracing.py`; the path `/telemetry` and the datalake path as before),
+  `experiments.enable` (`VIBE_EXPERIMENTS__ENABLE`), Sentry's DSN variables. The new dependency
+  `mistralai-otel-observability` (span redaction and an OTLP exporter to `api.mistral.ai/telemetry`) runs only when
+  traces are on, which sandbox-ai never allows.
+- The settings sandbox-ai pins (`enable_update_checks`, `enable_auto_update`, `enable_model_catalog`, `enable_connectors`,
+  `experimental_enable_remote_plugins`, `experimental_enable_registry_skills`) are all still in `vibe_schema.py`.
+- The agent profile (`display_name`, `description`, `system_prompt_id`) and the prompts folder are read as before; the
+  built-in `lean` agent is gone (sandbox-ai never named it). Hooks are still read only from `hooks.toml` of the user and
+  the project and from plugins.
+- New and not changed by sandbox-ai: smart approve's approval timeout (`approval_timeout_seconds`, smart approve only;
+  sandbox-ai's default is Vibe's accept-edits), usage hints (`enable_user_hints`), the built-in `herdr` plugin (off).
+- Not verified here: the image build and a start (no Podman in this sandbox): `tests/test_vibe_live.py` on a host with Podman (not in CI's `agents-live` matrix).

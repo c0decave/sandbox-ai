@@ -340,20 +340,27 @@ def add_known_host(lines, path=None, target=None):
 
 
 def diagnose(stderr, target):
-    """The RemoteError that ssh's messages STDERR mean."""
+    """The RemoteError that ssh's messages STDERR mean. A changed host key and a refused key are noted with TARGET
+    (ssh_noted): whatever shows the words offers the fix where TARGET is a host of sandbox-ai's (ssh_offer)."""
     text = stderr.strip()
     last = printable(text.splitlines()[-1] if text else tr("the connection ended"))
     if "REMOTE HOST IDENTIFICATION HAS CHANGED" in text or "Host key for" in text and "has changed" in text:
-        return HostKeyChanged(tr("The host key of {host} is not the one you trusted before: someone may be in "
-                                 "between. Nothing is sent; check the key with whoever runs it.",
-                                 host=printable(target.text())))
+        return HostKeyChanged(noted(tr("The host key of {host} is not the one you trusted before: someone may be in "
+                                       "between. Nothing is sent; check the key with whoever runs it.",
+                                       host=printable(target.text())), target, "host-key-changed"))
     if "Host key verification failed" in text or "No " in text and "host key is known" in text:
         return HostKeyUnknown(tr("{host} is not among your known hosts.", host=printable(target.text())))
     if "Permission denied" in text or "Too many authentication failures" in text:
-        return AuthenticationNeeded(tr("{host} did not let you in with a key at hand ({error}). A key with a "
-                                       "passphrase must be unlocked in your ssh-agent (ssh-add); passwords are "
-                                       "not asked for here.", host=printable(target.text()), error=last))
+        return AuthenticationNeeded(noted(tr("{host} did not let you in with a key at hand ({error}). A key with a "
+                                             "passphrase must be unlocked in your ssh-agent (ssh-add); passwords are "
+                                             "not asked for here.", host=printable(target.text()), error=last),
+                                          target, "key-refused"))
     return RemoteError(tr("No connection to {host}: {error}", host=printable(target.text()), error=last))
+
+
+def noted(text, target, problem):
+    from . import backend
+    return backend.ssh_noted(text, target.text(), problem)
 
 
 # -- the SFTP client --
@@ -1409,8 +1416,8 @@ class RemoteRoot:
             # (as a local save: a file nobody may write is not replaced - renamed over it, its read-only bits were no
             # protection on a remote system; whether you may write one others may, SFTP does not tell)
             if not stat.S_IMODE(info.mode) & 0o222:
-                raise Refused(tr("{name} is read-only (its permissions): it was not written. Change its permissions "
-                                 "first.", name=printable(name)))
+                raise files.ReadOnly(tr("{name} is read-only (its permissions): it was not written.",
+                                        name=printable(name)), info.mode)
             if expected is not None and identity(info) != tuple(expected)[:3]:
                 raise Changed(tr("{name} changed on disk since it was opened.", name=printable(name)))
             mode = stat.S_IMODE(info.mode) & 0o777
@@ -1704,8 +1711,58 @@ class RemoteRoot:
         # human's got the bits chosen)
         self.sftp.chmod(path, mode, follow=False)
 
-    def chown_entry(self, *_args, **_kwargs):
-        raise Refused(tr("Owners are not changed on a remote system from here."))
+    def login_ids(self):
+        """(uid, gid) of the login on the remote system (the owner of its HOME), or None when it does not say: what
+        Owner… offers there beside IDs typed in."""
+        try:
+            info = self.sftp.lstat(self.home)
+        except ConnectionLost:
+            raise
+        except OSError:
+            return None
+        return (info.uid, info.gid) if info.uid >= 0 and info.gid >= 0 else None
+
+    def chown_entry(self, relative, uid=-1, gid=-1, recursive=False, entries=WALK_ENTRIES, cancelled=None,
+                    progress=None):
+        """Give RELATIVE (with RECURSIVE: and all it holds) the owner UID and the group GID there (-1: unchanged), as
+        files.Root.chown_entry: the entries themselves, never through a link (lsetstat@openssh.com; a link on a server
+        without it is left and listed). What the server refuses (another user's, an ID the login may not give) is
+        listed in Result.skipped; Result.files counts those changed."""
+        for value in (uid, gid):
+            if not isinstance(value, int) or isinstance(value, bool) or not -1 <= value < 1 << 32:
+                raise Refused(tr("Not a user or group ID: {value}", value=printable(value)))
+        if not parts(relative):
+            raise Refused(tr("Choose a file or folder below the folder shown."))
+        budget, result = Budget(0, entries, cancelled, TOO_MANY_WALK, progress), Result()
+        path = self.walk(relative)
+        try:
+            self._chown(path, self.sftp.lstat(path), uid, gid, recursive, budget, result, 0)
+        except (OSError, ValueError) as exc:
+            exc.partial = result
+            raise
+        return result
+
+    def _chown(self, path, info, uid, gid, recursive, budget, result, depth):
+        budget.entry()
+        want = (info.uid if uid == -1 else uid, info.gid if gid == -1 else gid)
+        if want != (info.uid, info.gid):
+            try:
+                if stat.S_ISLNK(info.mode) and not self.sftp.lsetstat_supported():
+                    raise Refused(tr("symbolic link"))  # (SETSTAT would change what it points to)
+                self.sftp.chown(path, *want, follow=False)
+                result.files += 1
+            except ConnectionLost:
+                raise
+            except (OSError, ValueError) as exc:
+                if len(result.skipped) < 50:
+                    result.skipped.append((path, getattr(exc, "strerror", None) or str(exc)))
+        if recursive and stat.S_ISDIR(info.mode):
+            if depth > MAX_DEPTH:
+                result.skipped.append((path, tr("nested too deep")))
+                return
+            for name, attrs in self.listed(path, budget):
+                self._chown(join(path, name), self.entry(join(path, name), attrs), uid, gid, recursive, budget, result,
+                            depth + 1)
 
     def open_dir(self, relative=""):
         raise Refused(tr("A remote folder has no local descriptor."))

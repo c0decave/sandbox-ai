@@ -728,7 +728,8 @@ class LlmXlateAnswer:
     def __init__(self, model="", stream=False, entry=None, estimate=0, info=None):
         self.model, self.stream, self.entry = model or "", bool(stream), entry or {}
         self.estimate, self.info = estimate, info or {}
-        self.pending, self.changed, self.problems = b"", 0, []
+        self.pending, self.changed, self.problems = LineBuffer(), 0, []
+        self.lead = b""              # a body's first bytes while they are only white space (mode None)
         self.ident = None            # the server's answer id
         self.started = self.ended = False
         self.sequence = 0
@@ -875,11 +876,11 @@ class LlmXlateAnswer:
         back until its end comes); a body that is one JSON document (a server that was not asked to stream, or sent no
         stream) is kept until it ends (flush)."""
         if self.mode is None:
-            payload = self.pending + payload
+            payload = self.lead + payload
             if not payload.strip():
-                self.pending = payload
+                self.lead = payload[-self.LIMIT:]  # (white space alone: never more than a line is kept)
                 return b""
-            self.pending = b""
+            self.lead = b""
             self.mode = "json" if payload.lstrip()[:1] in (b"{", b"[") else "sse"
         if self.mode == "json":
             self.body += payload
@@ -893,13 +894,12 @@ class LlmXlateAnswer:
             return b""  # (the answer ended: failed or cut; the rest of the server's bytes is read for the record only)
         self.total += len(payload)
         if self.total > LLM_XLATE_TOTAL:
-            self.pending, self.ended = b"", True
+            self.pending, self.ended = LineBuffer(), True
             return self.fail({"message": f"the model server's answer is larger than the relay translates "
                                          f"({LLM_XLATE_TOTAL >> 20} MiB)"})
-        *lines, self.pending = (self.pending + payload).split(b"\n")
-        data = b"".join(self.line(line) for line in lines)
+        data = b"".join(self.line(line) for line in self.pending.lines(payload))
         if len(self.pending) > self.LIMIT:
-            self.pending, self.ended = b"", True
+            self.pending, self.ended = LineBuffer(), True
             data += self.fail({"message": "a line of the model server's stream is longer than the relay reads"})
         return data
 
@@ -908,8 +908,8 @@ class LlmXlateAnswer:
         if self.mode == "json":
             body, self.body, self.mode = self.body, b"", "done"
             return self.whole(body)
-        data = self.line(self.pending) if self.pending.strip() else b""
-        self.pending = b""
+        rest = self.pending.take()
+        data = self.line(rest) if rest.strip() else b""
         return data + self.close()
 
     def whole(self, data):
@@ -1395,7 +1395,7 @@ class LlmStructuredAnswer:
     LIMIT = 16 << 20
 
     def __init__(self):
-        self.pending, self.changed = b"", 0
+        self.pending, self.changed = LineBuffer(), 0
         self.mode = None   # None: undecided, "json": reasoning is the answer, "keep": as it came
 
     def delta(self, delta):
@@ -1437,15 +1437,14 @@ class LlmStructuredAnswer:
         return line
 
     def feed(self, payload):
-        *lines, self.pending = (self.pending + payload).split(b"\n")
-        data = b"".join(self.line(line) + b"\n" for line in lines)
+        data = b"".join(self.line(line) + b"\n" for line in self.pending.lines(payload))
         if len(self.pending) > self.LIMIT:
-            data, self.pending = data + self.pending, b""
+            data += self.pending.take()
         return data
 
     def flush(self):
-        data, self.pending = self.line(self.pending) if self.pending else b"", b""
-        return data
+        rest = self.pending.take()
+        return self.line(rest) if rest else b""
 
     def whole(self, data):
         """DATA, a whole answer: its message's reasoning as the content when that is empty and the reasoning JSON."""
@@ -1828,7 +1827,7 @@ class LlmStreamGuard:
 
     def __init__(self, api, repeats):
         self.api, self.repeats = api, repeats
-        self.pending, self.texts, self.checked = b"", {}, {}
+        self.pending, self.texts, self.checked = LineBuffer(), {}, {}
         self.meta, self.index, self.open, self.tripped = {}, 0, set(), None
         self.between = True  # the bytes fed so far end an event (or none came yet)
 
@@ -1838,12 +1837,10 @@ class LlmStreamGuard:
         right after PAYLOAD, and inside an event the agent would read the server's last event and the ending as one
         (a server that writes the data line and its blank line apart - LM Studio in the local-model research's round
         4: OpenCode's "JSON parsing failed" ended the session). Until then the answer goes on as it came."""
-        self.pending += payload
-        if len(self.pending) > (1 << 20):
-            self.pending = self.pending[-(1 << 20):]
-        *lines, self.pending = self.pending.split(b"\n")
+        lines = self.pending.lines(payload)
+        self.pending.trim(1 << 20)
         if lines:
-            self.between = not self.pending and not lines[-1].strip()
+            self.between = not len(self.pending) and not lines[-1].strip()
         elif payload:
             self.between = False
         self.read(lines)

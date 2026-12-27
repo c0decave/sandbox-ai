@@ -194,7 +194,9 @@ def test_a_host_that_does_not_say_where_its_display_is_is_told_to_update(remote)
     """The host's list gave no socket for a browser a human drives: an older sandbox-ai there - said as the other
     commands say it, with the update to do."""
     text = V.why_not(remote.instance(control="both", vnc=None))
-    assert "web1" in text and "older version" in text and "Update sandbox-ai" in text, text
+    # (round 7: the words name no button of another page any more - the update is offered with them, for that host)
+    assert "web1" in text and "older version" in text and "update it" in text, text
+    assert "Hosts" not in text and backend.too_old_said(text) is not None and backend.too_old_said(text)[0] == "web1"
     # the same record of this machine says what it always did
     local = backend.Instance("session", "session:web", "web", state="running", record={
         "browser": {"kind": "chromium", "control": "both", "vnc": None}})
@@ -351,12 +353,26 @@ def test_the_start_running_again_with_another_socket_moves_the_forward(qapp, rem
         second.close()
 
 
-def test_display_size_and_new_identity_say_they_are_not_from_here_for_another_host(qapp, remote, panels, wait):
+def test_display_size_says_it_is_not_from_here_and_new_identity_asks_tor_there(qapp, remote, panels, wait,
+                                                                                 monkeypatch):
+    """(user, 2026-12-23: "immer direkt aus der App eine Lösung") a new identity for a browser on another host: `tor
+    new-identity START` there (SandboxAI.tor_new_identity), its answer said - no command to run there by hand."""
     panel = panels(remote, remote.instance())
     assert wait(lambda: panel.client.ready, 15)
+    # (audit r4 P21: its display's size is asked on its host - `browser size START WxH` there; tests/test_r4_low.py)
     able, why = panel.resizable()
-    assert not able and "another host" in why
-    assert panel.new_identity() is False and "another host" in panel.status.text()
+    assert able and why is None
+    sized = []
+    monkeypatch.setattr(remote.sai, "host_run", lambda host, *args, timeout=120, **kw:
+                        sized.append((host, args)) or (0, "{}", ""))
+    panel.choose_size((1600, 1000))
+    assert wait(lambda: sized == [(panel.forward.host, ("browser", "size", "web", "1600x1000", "--json"))], 15), sized
+    asked = []
+    monkeypatch.setattr(remote.sai, "tor_new_identity", lambda host, start: asked.append((host, start)) or
+                        {"ok": True, "wait": 0, "message": "new circuits (fake)"})
+    assert panel.new_identity() is True
+    assert wait(lambda: "new circuits (fake)" in panel.status.text(), 15), panel.status.text()
+    assert asked == [(panel.forward.host, "web")]
 
 
 # -- the local case stays as it was ---------------------------------------------------------------------------------

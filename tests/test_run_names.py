@@ -72,7 +72,7 @@ def host(tmp_path):
     return net.running()
 
 
-def test_a_running_start_is_found_by_its_name_after_a_rename_its_id_and_its_run_id(host):
+def test_a_running_start_is_found_by_its_name_after_a_rename_its_id_and_its_run_id(host, capsys):
     assert net.choose(host, "claude-sandbox-ai-public-20c7")["run"] == "claude-75d613a4"  # session.json's name
     assert net.choose(host, "claude-75d613a4")["run"] == "claude-75d613a4"  # the run id
     assert net.choose(host, "claude-sandbox-ai-public")["run"] == "claude-75d613a4"  # its start's id
@@ -81,8 +81,12 @@ def test_a_running_start_is_found_by_its_name_after_a_rename_its_id_and_its_run_
     starts = net.starts_module()
     assert starts.rename("claude-sandbox-ai-public-20c7", "public", out=lambda line: None) == 0
     assert net.choose(net.running(), "public")["run"] == "claude-75d613a4"
-    with pytest.raises(net.NotRunning, match="claude-sandbox-ai-public-20c7 was renamed: it is public now; running: public, "):
-        net.choose(net.running(), "claude-sandbox-ai-public-20c7")  # the old name is no longer its name
+    # The old name is no longer its name: the command goes on with the start under its new one, and says so (round 9)
+    capsys.readouterr()
+    assert net.choose(net.running(), "claude-sandbox-ai-public-20c7")["run"] == "claude-75d613a4"
+    assert "claude-sandbox-ai-public-20c7 was renamed: it is public now" in capsys.readouterr().err
+    error = net.not_running("claude-sandbox-ai-public-20c7", net.running(), None)
+    assert "claude-sandbox-ai-public-20c7 was renamed: it is public now; running: public, " in str(error)
 
 
 def test_the_running_ones_are_named_as_sandbox_ai_list_names_them(host):
@@ -170,9 +174,13 @@ def test_workspace_add_and_remove_on_a_stopped_kept_start_change_its_next_start(
     other.mkdir()
     assert w.main(["add", "claude-axross-de39", str(other), "--name", "axcfg"]) == 1
     assert "/workspaces/axcfg is where another workspace" in capsys.readouterr().err
-    # --ro would come back writable; a file lasts for a run only.
-    assert w.main(["add", "claude-axross-de39", str(other), "--ro"]) == 1
-    assert "--workspace-ro" in capsys.readouterr().err
+    # --ro: kept read-only (r8 C8-1: it was refused - start it first), and taken out with it; a file lasts for a run.
+    assert w.main(["add", "claude-axross-de39", str(other), "--ro"], out=lines.append) == 0
+    kept = sessions.load("claude-axross-de39")["options"]
+    assert kept[-4:] == ["--workspace", str(other), "--workspace-read-only", str(other)], kept
+    assert "(ro)" in lines[-1], lines[-1]
+    assert w.main(["remove", "claude-axross-de39", str(other)], out=lines.append) == 0
+    assert sessions.load("claude-axross-de39")["options"] == options
     (tmp_path / "notes.txt").write_text("x")
     assert w.main(["add", "claude-axross-de39", str(tmp_path / "notes.txt")]) == 1
     assert "a file lasts for a run only" in capsys.readouterr().err

@@ -182,7 +182,7 @@ BUILT_KEYS = ("commit", "repository", "path", "archive_sha256", "at")
 #              warning): never your local network nor this host (private, carrier-grade NAT, loopback, link-local
 #              with the clouds' metadata service, IPv6 unique-local and link-local, multicast)
 #   allowlist  only "hosts" (NAME:PORT, its catalog entry's), pinned when each connection begins; no DNS of its own
-#   lan        the internet and your local network (a choice of yours, said with a warning); never the metadata service
+#   lan        the internet and your local network (said with a warning); a metadata service only named (allow_tcp)
 #   targets    only what you released for it: "allow_tcp", "allow_private" and "allow_hosts" (NAME:PORT, pinned when
 #              each connection begins, answers in your network too); no DNS of its own, nothing else - a server whose
 #              target is your own (a device, your Gitea, your cluster): docs/design/mcp-targets.md
@@ -226,6 +226,16 @@ OWN_TARGET_SERVERS = {
     "mcp:kubernetes": [],
     "mcp:burp": [],
 }
+# The servers that keep what they are told under a project, by their source, and the variable that names it: a start
+# gives it the start's project (project_env) where the human gave none - without it Engram keeps everything under
+# "brain", whatever the agent works on (the user's test run, 2026-12-21).
+PROJECT_VARIABLES = {"mcp:engram": "ENGRAM_PROJECT"}
+PROJECT_FALLBACK = "brain"  # (Engram's own default: a name of which nothing is left)
+# The servers that run without what they are made for unless it is given, by their source: (what they need, the
+# variables that give it). Such a server starts and answers, but says it cannot work - by design, not a failure: the
+# start, the INTRO, mcp list, check and selftest and the app show it in a word ("needs a device", "needs Tor").
+LIMITED_SERVERS = {"mcp:frida": ("a device", ("FRIDA_DEVICE", "FRIDA_ADB_SERVER")),
+                   "mcp:onion-search": ("Tor", ())}
 
 
 def network_value(word):
@@ -274,7 +284,12 @@ MOUNT_TARGET = LazyRegex(r"/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 # The run line of catalog servers: the same as axross's, so images are tested for exactly this.
 RUN_FLAGS = ("--rm", "-i", "--init", "--pull=never", "--log-driver=none", "--cap-drop=ALL",
              "--security-opt=no-new-privileges", "--read-only",
-             "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,notmpcopyup")
+             "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,notmpcopyup",
+             # --read-only's own /run and /var/tmp had no size (half the host's memory each) and /var/tmp ran programs
+             # (security review 2026-12-21, R8-05): /var/tmp is bounded as /tmp is, /run is small and never runs any.
+             "--tmpfs=/var/tmp:rw,nosuid,nodev,noexec,size=64m,notmpcopyup",
+             "--tmpfs=/run:rw,nosuid,nodev,noexec,size=16m,notmpcopyup")
+TMP_FOLDERS = ("--tmpfs=/tmp:", "--tmpfs=/var/tmp:")  # sized by its tmp limit (tmp_exec: /tmp alone runs programs)
 # The published, signed catalogs are read by default; a copy in sandbox-ai's own tree (projects/NAME/catalog.json, a
 # development checkout's) only with SANDBOX_AI_LOCAL_CATALOGS=1 (default_catalogs).
 LOCAL_CATALOGS = {"mcp": "sandbox-ai-mcp", "hub": "axross-mcp-hub"}

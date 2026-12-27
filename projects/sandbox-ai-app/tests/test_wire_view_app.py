@@ -93,7 +93,10 @@ def test_an_older_record_says_it_is_rebuilt_and_a_masked_key_is_named(qapp, env)
     del old["request"]["wire"], old["response"]["wire"]
     choose(page, qapp, old)
     assert page.detail.toPlainText().startswith("POST /up HTTP/1.1\nhost: x.example\n\nhello")
-    assert "Rebuilt from the parsed record" in page.request_notes.text() and not page.request_notes.isHidden()
+    assert "Rebuilt from the parsed record" in page.request_notes.text()
+    assert page.request_notes.isHidden()  # (an explanation: only with the setting explanations on, 2026-12-21)
+    widgets.set_explanations_shown(True)
+    assert not page.request_notes.isHidden()
     masked = wired()
     masked["request"]["wire"]["head"] += "\r\nAuthorization: Bearer " + "*" * 20
     masked["request"]["wire"]["masked"] = ["Authorization"]

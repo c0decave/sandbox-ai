@@ -113,7 +113,7 @@ def test_build_several_targets_through_the_real_command(tmp_path):
     done = subprocess.run([os.path.join(root, "sandbox-ai"), "build", "claude", "codex"], capture_output=True,
                           text=True, env=env)
     assert done.returncode == 0, done.stderr
-    builds = [json.loads(line) for line in log.read_text().splitlines()]
+    builds = [b for b in map(json.loads, log.read_text().splitlines()) if "build" in b[:3]]  # (not its look-ups)
     assert [b[b.index("--tag") + 1] for b in builds] == ["localhost/claude-sandbox:latest",
                                                          "localhost/codex-sandbox:latest"]
     assert all(b[-2] not in ("claude", "codex") for b in builds), "no target left as a podman argument"

@@ -235,6 +235,36 @@ def test_without_chromiums_sandbox_or_webengine_the_system_browser_opens(qapp, m
     assert OPENED_URLS[-1].toString() == "https://chatgpt.com/"
     assert any("needs QtWebEngine" in str(text) for _title, text, _details in widgets.SHOWN)
 
+    # Dead-end audit r2, A14 (and A13): from a window with the Terminals page the install is asked and started there
+    # - no box that only says it is missing.
+    from sandbox_ai_app import terminal
+
+    class Page:
+        installs = 0
+
+        def install_webengine(self):
+            Page.installs += 1
+
+    class Window(QtWidgets.QWidget):
+        shown = []
+
+        def show_page(self, name):
+            self.shown.append(name)
+
+        def built(self, name):
+            return Page()
+    monkeypatch.setattr(terminal, "MISSING", "No module named 'PySide6.QtWebEngineWidgets'")
+    monkeypatch.delenv("SANDBOX_AI_APP_NO_WEBENGINE", raising=False)
+    window = Window()
+    widgets.SHOWN.clear()
+    W.open_browser("https://chatgpt.com/", parent=window)
+    assert Window.shown == ["terminals"] and Page.installs == 1
+    assert len(widgets.SHOWN) == 1 and "Install QtWebEngine into the app's Python now?" in widgets.SHOWN[0][1]
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # declined: said as before, nothing installed
+    W.open_browser("", parent=window)
+    assert Page.installs == 1 and "needs QtWebEngine" in str(widgets.SHOWN[-1][1])
+    window.deleteLater()
+
 
 PAGE = b"""<!doctype html><title>start</title><script>
 async function probe() {

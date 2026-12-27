@@ -301,11 +301,12 @@ class ApiSettings:
         if body.get("for") not in (None, ""):
             start = start_name(body["for"])
             confirmed(body, "mcp-restart" if restart else "mcp-attach", f"{name} to {start}")
-            return self.json_of(params["host"], [*args, f"--for={start}", "--json", *(["--restart"] if restart else []),
-                                                 *again_words(body, restart), name], 300)
+            return self.answered(self.json_of, params["host"], [*args, f"--for={start}", "--json",
+                                                                *(["--restart"] if restart else []),
+                                                                *restart_words(body, restart), name], 300)
         if restart:
             raise Refused(400, "restart goes with for (a start)")
-        again_words(body, False)  # (an answer to a restart's question, without a start to restart: refused)
+        restart_words(body, False)  # (an answer to a restart's question, without a start to restart: refused)
         return self.done(params["host"], [*args, name], 300)
 
     def mcp_copy(self, params, body):
@@ -600,7 +601,8 @@ class ApiSettings:
             plan = None
         if not isinstance(plan, dict) or not re.fullmatch(r"[0-9a-f]{40}", str(plan.get("commit"))) or \
                 not re.fullmatch(r"[0-9a-f]{64}", str(plan.get("archive_sha256"))):
-            raise Refused(502, f"sandbox-ai mcp add --build-plan on {host}: not a build plan")
+            raise Refused(502, f"sandbox-ai mcp add --build-plan on {host}: not a build plan", code="answer-unreadable",
+                          params={"command": "sandbox-ai mcp add --build-plan", "host": host})
         facts = {key: printable(str(plan.get(key) or ""))[:300] for key in
                  ("entry", "repository", "commit", "path", "archive_sha256", "catalog_label", "signature")}
         terms, licence = plan.get("terms"), ""
@@ -865,7 +867,8 @@ class ApiSettings:
         the file says, kind, expiry, a fingerprint - never a token)."""
         found = self.json_of(params["host"], ["login", "--status", "--sessions", "--json"], 120, ok=(0,))
         if not isinstance(found, dict) or not isinstance(found.get("sessions"), list):
-            raise Refused(502, "sandbox-ai login --status --sessions: not a list of sessions")
+            raise Refused(502, "sandbox-ai login --status --sessions: not a list of sessions", code="answer-unreadable",
+                          params={"command": "sandbox-ai login --status", "host": params["host"]})
         return found
 
     def import_session_login(self, params, body):
@@ -1015,17 +1018,71 @@ class ApiSettings:
         is made): {"fixes": [{id, kind, missing, title, command, duration, unsigned, security, needed, verdict,
         why}], "questions": all|each, "mode"} - the page asks about it before it opens the start's terminal. BODY:
         the form's {agent, name, workspace, options}."""
-        query = {"agent": body.get("agent"), "name": body.get("name") or "", "workspace": body.get("workspace") or "",
-                 "options": json.dumps(strings(body.get("options", []), "options"))}
-        if not all(isinstance(query[key], str) for key in ("name", "workspace")):
-            raise Refused(400, "name and workspace are text")
-        args = [*start_args(params["host"], query, self.runner), "--fix-plan"]
-        older = newer_needed(params["host"], args)  # (a host whose sandbox-ai has no fix plan yet: said so)
+        team = body.get("team")
+        if team is not None:
+            # A team's start (dead-end round 2, W3): `team start ... --fix-plan` - what its members' starts lack, as
+            # one plan (team.fix_plan_json); TEAM is the query of its terminal (kind team-start), checked as that.
+            if not (isinstance(team, dict) and all(isinstance(key, str) and isinstance(value, str)
+                                                    for key, value in team.items())):
+                raise Refused(400, "team is the team start's query: {team, agents, workspace, options, ...}")
+            words = tool_command("team-start", {**team, "host": params["host"]}, self.runner)
+            args = [*words[:2], "--fix-plan", *words[2:]]
+        else:
+            query = {"agent": body.get("agent"), "name": body.get("name") or "",
+                     "workspace": body.get("workspace") or "",
+                     "options": json.dumps(strings(body.get("options", []), "options"))}
+            if not all(isinstance(query[key], str) for key in ("name", "workspace")):
+                raise Refused(400, "name and workspace are text")
+            args = [*start_args(params["host"], query, self.runner), "--fix-plan"]
+        return self.plan_answer(params["host"], args, team=team is not None)
+
+    def resume_fix_plan(self, params, body):
+        """What a resume or restart of the kept start NAME lacks on that host (`sandbox-ai resume NAME ... --fix-plan`,
+        0.2.87: nothing is saved, made or started), as fix_plan answers of a new start - the page asks about it before
+        it resumes. BODY: the resume's own (restart, workspaces, mounts, mcp, restart_with: resume_options; "mode": the
+        mode a restart changes to). A plan asks no confirmation: the resume it comes before does. What is offered is
+        what a terminal there does (kind "fix": sandbox-ai's own commands of this plan, fix_argv); a change of the
+        start's options is yours to make."""
+        name = start_name(params["name"])
+        asked = {**body, "confirm": True, **{key: True for key in CONFIRM_KEYS.values()}}
+        options = self.resume_options(asked, name)
+        if body.get("mode") is not None:
+            if body["mode"] not in MODE_NAMES:
+                raise Refused(400, f"mode is one of {', '.join(MODE_NAMES)}")
+            options.append(f"--mode={body['mode']}")
+        return self.plan_answer(params["host"], ["resume", *options, name, "--fix-plan"], resume=True, start=name)
+
+    def plan_answer(self, host, args, resume=False, team=False, start=None):
+        """The fix plan `sandbox-ai ARGS` prints on HOST, as the page gets it: every text one printable line, never
+        a command to run (each fix's own commands stay here, FIXES_SEEN). RESUME: a resume's plan - offered is only
+        what fix_argv runs. TEAM: a team start's plan (it takes no --fix-only: the page runs the
+        chosen fixes first, "before")."""
+        older = newer_needed(host, args)  # (a host whose sandbox-ai has no fix plan yet: said so)
         if older:
             raise older
-        plan = self.json_of(params["host"], args, 180, ok=(0,))
+        # (a team whose member the launcher refuses with nothing to fix: {"fixes": [], "error"}, exit 1 - its
+        # terminal says it)
+        plan = self.json_of(host, args, 600 if team else 180, ok=(0, 1) if team else (0,))
         if not isinstance(plan, dict) or not isinstance(plan.get("fixes"), list):
-            raise Refused(502, f"sandbox-ai on {params['host']}: not a fix plan")
+            raise Refused(502, f"sandbox-ai on {host}: not a fix plan", code="answer-unreadable",
+                          params={"command": "sandbox-ai --fix-plan", "host": host})
+
+        # (each fix's own commands, for one run in a terminal - root's, or sandbox-ai's own before a team's start or a
+        # resume: root_argv, plan_fix_argv, fix_argv - never the page's; "here": one this machine does, never run on
+        # the host)
+        FIXES_SEEN[host] = (time.monotonic(), {
+            str(item.get("id")): item["commands"] for item in plan["fixes"][:64]
+            if isinstance(item, dict) and isinstance(item.get("commands"), list)},
+            {str(item.get("id")) for item in plan["fixes"][:64] if isinstance(item, dict) and item.get("here")})
+        if start is not None:
+            # (a resume's plan is its start's too: the fix terminal of START runs its commands, never those of the
+            # last plan read of that host - another start's, whose fix of the same id names that start; weekly
+            # review 2026-12-27 R3-A, B9)
+            now = time.monotonic()
+            for key in [key for key, seen in FIXES_SEEN.items() if isinstance(key, tuple)
+                        and now - seen[0] > DOCTOR_SEEN_FOR]:
+                FIXES_SEEN.pop(key, None)
+            FIXES_SEEN[(host, start)] = FIXES_SEEN[host]
 
         def line(value, limit=600):
             return printable(" ".join(str(value if value is not None else "").split()))[:limit]
@@ -1037,14 +1094,31 @@ class ApiSettings:
                   # (a choice between ways to start: its answers share "choice"; "start": the start as it would be)
                   "choice": line(item.get("choice"), 200), "start": line(item.get("start"), 2000),
                   "verdict": item.get("verdict") if item.get("verdict") in ("offered", "manual", "refused")
-                  else "manual", "why": line(item.get("why"))}
+                  else "manual", "why": line(item.get("why")),
+                  # ("steps": how many commands of sandbox-ai's own it has, each run in a terminal of the page -
+                  # kind plan-fix - where the start cannot do it itself: a team's start, an id --fix-only refuses)
+                  "steps": plan_fix_steps(item), "members": [line(m, 40) for m in item.get("members") or []
+                                                             if isinstance(m, str)][:16]}
                  for item in plan["fixes"][:64] if isinstance(item, dict)]
-        # (only an id the terminal's --fix-only takes is one the page can ask for)
+        raw = {line(item.get("id"), 200): item for item in plan["fixes"][:64] if isinstance(item, dict)}
+        # (only an id the terminal's --fix-only takes is one the start can be asked for; another one with commands
+        # of sandbox-ai's own runs in a terminal of its own, before the start)
         for item in fixes:
             if item["verdict"] == "offered" and not FIX_ID.fullmatch(item["id"]):
-                item["verdict"], item["why"] = "manual", "run its command yourself"
-        return {"fixes": fixes, "questions": plan.get("questions") if plan.get("questions") in FIX_QUESTIONS
-                else FIX_QUESTIONS[0], "mode": line(plan.get("mode"), 40)}
+                item["verdict"], item["why"] = "manual", "" if item["steps"] else "run its command yourself"
+            elif item["verdict"] == "offered" and resume and (raw[item["id"]].get("options") or not own_fix_commands(
+                    raw[item["id"]].get("commands"))):
+                # (a resume has no --fix-only: its fixes run as commands; a change of its options is the session's)
+                item["verdict"] = "manual"
+                item["why"] = "change the start's options" if raw[item["id"]].get("options") else \
+                    "run its command yourself"
+        answer = {"fixes": fixes, "questions": plan.get("questions") if plan.get("questions") in FIX_QUESTIONS
+                  else FIX_QUESTIONS[0], "mode": line(plan.get("mode"), 40)}
+        if team:
+            answer["before"] = True  # (a team's start takes no --fix-only: the page runs the chosen fixes first)
+            if plan.get("error"):
+                answer["error"] = line(plan.get("error"), 2000)
+        return answer
 
     def preset_check(self, params, body):
         """sandbox-ai presets check NAME [--value KEY=VALUE]... [--agent AGENT]: what is missing before it starts."""
@@ -1111,7 +1185,7 @@ class ApiSettings:
 
     def llm_show(self, params, body):
         if params["name"].startswith("-"):
-            raise Refused(400, "no such server")
+            raise Refused(400, "no such server", code="no-server")
         return self.json_of(params["host"], ["llm", "show", params["name"], "--json"], 30)
 
     def vpn_show(self, params, body):
@@ -1145,7 +1219,7 @@ class ApiSettings:
         without, sandbox-ai would read the log directory of the directory it runs in, this service's own or the SSH
         login's, which nobody chose)."""
         if all(body.get(key) in (None, "") for key in ("project", "directory")):
-            raise Refused(400, "which logs? Name the log directory or the project")
+            raise Refused(400, "which logs? Name the log directory or the project", code="which-logs")
         args = ["logs", "--json"]
         if body.get("project") not in (None, ""):
             args.append(f"--project={clean_path(body['project'], 'project')}")
@@ -1159,7 +1233,7 @@ class ApiSettings:
         default), with the server's answer as parsed (show "response") or the TLS proxy's debug record (show "proxy";
         written only with the default tls_debug): {"records": [...], "note": why there are none, or None}."""
         if all(body.get(key) in (None, "") for key in ("project", "directory")):
-            raise Refused(400, "which logs? Name the log directory or the project")
+            raise Refused(400, "which logs? Name the log directory or the project", code="which-logs")
         export = body.get("export")
         if export is not None and (export not in ("curl", "python", "ruby", "hex") or not isinstance(body.get("id"), str)
                                    or not re.fullmatch(r"\d{1,12}\.\d{1,9}", body["id"])):
@@ -1287,7 +1361,8 @@ class ApiSettings:
     def outdated_post(self, params, body):
         """{"refresh": true}: the catalogs read again there (outdated --refresh --json; changes nothing); {"update":
         true} (asked first: outdated-update; "restart": also restart the updated servers' running instances): taken
-        now (outdated --update --yes --json)."""
+        now (outdated --update --yes --json --no-images: the images named are built in a terminal of the page - its
+        kind outdated-update -, where their progress is seen; no request waits for builds of minutes each)."""
         for key in ("refresh", "update", "restart"):
             if not isinstance(body.get(key, False), bool):
                 raise Refused(400, f"{key} is true or false")
@@ -1297,7 +1372,8 @@ class ApiSettings:
             return self.json_of(params["host"], ["outdated", "--refresh", "--json"], 600, ok=(0,))
         confirmed(body, "outdated-update", "what runs and has an update")
         return self.json_of(params["host"], ["outdated", "--update", "--yes", "--json",
-                                             *(["--restart"] if body.get("restart") else [])], 3600, ok=(0, 1))
+                                             *(["--restart"] if body.get("restart") else []), "--no-images"],
+                            3600, ok=(0, 1))
 
     def outdated_mode(self, params, body):
         """defaults set mcp_update_mode|toolchain_update_mode MODE, asked first (outdated-mode): "category" (mcp,
@@ -1495,7 +1571,7 @@ class ApiSettings:
         if clear:
             args.append("--clear-fragment")
         if len(args) == 3:
-            raise Refused(400, "nothing to change")
+            raise Refused(400, "nothing to change", code="nothing-to-change")
         if shown:
             confirmed(body, "image-file", f"{', '.join(shown)} into {target}")
         return self.json_of(params["host"], [*args, "--json"], 120, ok=(0,), input=fragment)

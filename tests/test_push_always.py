@@ -529,3 +529,11 @@ def test_a_push_whose_host_header_names_another_site_is_never_remembered_always(
     assert rt.push_details(f"{REPO}.git", verdict)["push"]["remember"] == [ENTRY]
     assert "remember" not in rt.push_details(f"{REPO}.git", verdict, rememberable=False)["push"]
     assert rt.origin_host("Git.Example.org.") == "git.example.org" and rt.origin_host("[::1]:8443") == "::1"
+
+
+def test_a_push_answered_for_the_run_is_keyed_by_the_checkers_whole_message_digest():
+    """Review 2026-12-21 r4 I1: the key of a push answered for the run held 64 bits of the message's digest - an agent
+    shaping both pushes could look for a collision (~2^32 work) so that a push with other warnings rode on it."""
+    import hashlib
+    kind, key = rt.ApprovalBroker.key("push", {"url": "https://git.example/me/repo.git", "message": "warnings"})
+    assert key.split()[-1] == hashlib.sha256(b"warnings").hexdigest()

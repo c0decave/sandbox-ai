@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
+from . import said_fix
 from . import bridges as BR
 from . import widgets
 from .files import printable, printable_text
@@ -311,7 +312,7 @@ class BridgeDialog(QDialog):
         if self.asking:
             lines.append(tr("Asking your hosts for their running sessions: {hosts}…",
                             hosts=", ".join(printable(h) for h in sorted(self.asking))))
-        lines += [tr("{host}: no answer", host=printable(host)) + f" ({problem})"
+        lines += [tr("{host}: no answer", host=printable(host)) + said_fix.bracketed(problem)
                   for host, problem in sorted(self.host_problems.items())]
         self.hosts_note.setText("\n".join(lines))
         self.hosts_note.setVisible(bool(lines))
@@ -488,7 +489,7 @@ class BridgeWaiter(QObject):
                                               a=printable(values["a"]), b=printable(values["b"]),
                                               error=tr("{name} did not run on {host}", name=printable(name),
                                                        host=printable(host)) +
-                                              (f" ({printable_text(error)[:200]})" if error is not None else "")),
+                                              (said_fix.bracketed(error, 200) if error is not None else "")),
              modal=False)
         if not self.pending:
             self.stop()
@@ -627,8 +628,9 @@ class BridgesBox(QGroupBox):
         # seconds at most, each host apart: made there, or a half there of one made elsewhere (listed once)
         self.local_rows, self.host_rows, self.host_reading, self.hosts_read, self.clock = [], {}, set(), None, clock
         layout = QVBoxLayout(self)
-        self.empty = plain_label(tr("No bridge between running sessions. New bridge… lets one session reach "
-                                    "another (message, ask, files, watch)."), role="secondary")
+        self.empty = plain_label(tr("No bridge between running sessions."), role="secondary")
+        self.empty.setToolTip(tr("No bridge between running sessions. New bridge… lets one session reach another "
+                                 "(message, ask, files, watch)."))
         layout.addWidget(self.empty)
         self.table = widgets.table([tr("Bridge"), tr("Between"), tr("A may"), tr("B may"), tr("State"), tr("Until"),
                                     tr("Calls")], stretch=1, numeric=(6,), compact=(0, 4, 5))
@@ -735,8 +737,7 @@ class BridgesBox(QGroupBox):
         self.table.setMaximumHeight(self.table.horizontalHeader().height() + 4 +
                                     self.table.verticalHeader().defaultSectionSize() * max(1, min(len(rows), MAX_ROWS)))
         self.empty.setText(tr("The bridges could not be read: {error}", error=self.error) if self.error else
-                           tr("No bridge between running sessions. New bridge… lets one session reach another "
-                              "(message, ask, files, watch)."))
+                           tr("No bridge between running sessions."))
         self.empty.setVisible(not rows)
         self.update_buttons()
 

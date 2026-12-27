@@ -292,9 +292,11 @@ def test_a_definition_keeps_its_choices_in_its_config():
 def test_behind_a_vpn_the_default_is_read_when_the_plan_is_made(monkeypatch):
     monkeypatch.setattr(eg, "settings", lambda read=None, path=None: {"egress": "internet", "tls_check": False})
     assert eg.egress_config({"network": "full"}, vpn=True)["kind"] == "internet"
-    assert eg.egress_config({"network": "full", "scope": "session"}, vpn=True)["kind"] == "hosts"
+    # (behind a VPN a session server asks as anywhere, through the stub of its connection's watch: d407ce699)
+    behind = eg.egress_config({"network": "full", "scope": "session"}, vpn=True)
+    assert behind["kind"] == "session" and behind["tls_check"] is False, "no TLS name check: its relay is not there"
     monkeypatch.setattr(eg, "settings", lambda read=None, path=None: {"egress": "session", "tls_check": False})
-    assert eg.egress_config({"network": "full"}, vpn=True)["kind"] == "hosts"
+    assert eg.egress_config({"network": "full"}, vpn=True)["kind"] == "session"
 
 
 # --- review 0.2.81 a ------------------------------------------------------------------------------------------------

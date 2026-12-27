@@ -8,8 +8,8 @@
 #   scripts/live_check.sh --only NAME     only that check (comma list or repeated)
 #   scripts/live_check.sh --help          every option
 #
-# On a Mac the macOS checks run (macos-doctor, macos-devices, macos-app, macos-update) and the Linux ones are
-# skipped, saying so. The app's update and rollback wants two disk images - built here (scripts/build_macos_app.sh)
+# On a Mac the macOS checks run (macos-doctor, macos-devices, macos-stop, macos-app, macos-update) and the Linux
+# ones are skipped, saying so. The app's update and rollback wants two disk images - built here (scripts/build_macos_app.sh)
 # or downloaded, each with its release's SHA256SUMS and SHA256SUMS.sig beside it:
 #
 #   scripts/live_check.sh --dmg-old ~/Downloads/sandbox-ai-0.1.154 --dmg-new ~/Downloads/sandbox-ai-0.1.155

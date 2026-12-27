@@ -59,6 +59,13 @@ class BoardImagesMixin:
             finally:
                 self.images_just_read = False
 
+    def images_changed(self, host):
+        """image_changes: images changed on HOST (None: a host nobody named) - the board's own host: your images, the
+        variants' bases and the templates are read again (a service's image built by the fix plan was "none of
+        yours" until the board was opened anew)."""
+        if (host is None or host == self.host()) and hasattr(self, "user_images"):
+            self.load_user_images()
+
     def load_user_images(self):
         """Your images, the variants' bases and sandbox-ai's own templates of the board's host, read in the background
         (set_user_images). A read of another host still under way does not hold this one up (a slow host kept the
@@ -455,8 +462,56 @@ class BoardImagesMixin:
                 update(**{key: int(text) if key == "pids" and text.isdecimal() else text})
             edit.editingFinished.connect(changed)
             self.inspector.addRow(label, edit)
+        self.service_command_rows(node_id, props, own, update)
         self.inspector.addRow(tr("Option"), plain_label("--service " + B.service_spec(self.board.node(node_id).props),
                                                         selectable=True))
+
+    def service_command_rows(self, node_id, props, own, update):
+        """The service's capabilities (cap=: for it alone, what each allows said under the field), its files folder
+        (files=), the pcap service's filter (filter=), its entrypoint and command (words as a shell splits them; no
+        shell runs them)."""
+        import shlex
+        from . import service_tools
+        caps = QLineEdit("+".join(str(cap) for cap in props.get("caps") or []))
+        caps.setPlaceholderText(tr("none; e.g. NET_RAW"))
+        caps.setToolTip(tr("Capabilities for the service alone, never for the agent: NAME+NAME (sandbox-ai checks the "
+                           "names)"))
+        caps.editingFinished.connect(lambda: update(caps=[part.strip().upper() for part in
+                                                          re.split(r"[+\s,]+", caps.text()) if part.strip()]))
+        self.inspector.addRow(tr("Capabilities"), caps)
+        meanings = service_tools.cap_meanings(self.sai, props.get("caps") or [])
+        if meanings:
+            self.inspector.addRow(plain_label(meanings, role="notice-error", selectable=True))
+        files = QLineEdit(str(props.get("files") or ""))
+        files.setPlaceholderText(tr("none; e.g. /pcap"))
+        files.setToolTip(tr("A folder of the service whose files go to a folder of the run on its host (sandbox-ai "
+                            "service files)"))
+        files.editingFinished.connect(lambda: update(files=files.text().strip() or None))
+        self.inspector.addRow(tr("Files folder"), files)
+        pcap = (getattr(self, "image_templates", None) or {}).get("pcap")
+        if props.get("filter") or (own is not None and own is pcap) or props.get("image") == "pcap":
+            capture = QLineEdit(str(props.get("filter") or ""))
+            capture.setPlaceholderText(tr("every packet; e.g. tcp port 443"))
+            capture.setToolTip(tr("What tcpdump keeps (a BPF filter)"))
+            capture.editingFinished.connect(lambda: update(filter=capture.text().strip() or None))
+            self.inspector.addRow(tr("Filter"), capture)
+        for key, label, hint in (("entrypoint", tr("Entrypoint"), tr("the image's own")),
+                                 ("cmd", tr("Command"), tr("the image's own; e.g. redis-server --port 7000"))):
+            edit = QLineEdit(shlex.join(str(word) for word in props.get(key) or []))
+            edit.setPlaceholderText(hint)
+            edit.setToolTip(tr("Words as a shell splits them; no shell runs them (no commas)"))
+
+            def command_changed(edit=edit, key=key):
+                try:
+                    words = shlex.split(edit.text())
+                except ValueError:
+                    words = None  # (an open quote: kept as it was; the field says it)
+                if words is None:
+                    edit.setToolTip(tr("An open quote: not taken"))
+                    return
+                update(**{key: words or None})
+            edit.editingFinished.connect(command_changed)
+            self.inspector.addRow(label, edit)
 
     def add_user_image(self, node_id, how):
         """Add one of your images from the service's properties (the Images page's dialogs, its command in the
@@ -575,7 +630,10 @@ class BoardImagesMixin:
                 column.addWidget(box)
                 boxes[name] = box
         if not boxes:
-            column.addWidget(plain_label(tr("No kits yet: create one on the Kits & plugins page."), role="secondary"))
+            # (the Kits & plugins page's New kit…, one click - audit r8 A8-25)
+            from . import go_to
+            column.addWidget(plain_label(tr("No kits yet."), role="secondary"))
+            column.addWidget(go_to.button(tr("New kit…"), self, "kits", action="new_button"))
         node_id = node.id
 
         def toggled(_=False):
@@ -1303,11 +1361,18 @@ class BoardImagesMixin:
         combo = UCV.fill_use_cases(QComboBox(), found, current)
         combo.setAccessibleName(tr("Use case"))
         knows = found is not None and B.launcher_knows(self.sai, UC.OPTION)
-        combo.setEnabled(knows)
-        combo.setToolTip(safe_tooltip(
+        # (too old for it: greyed, and a click on the field offers the update - widgets.set_enabled, DisabledFix)
+        old = not B.launcher_knows(self.sai, UC.OPTION)
+        from . import go_to  # (no server read yet: a click opens the LLM servers page of the board's host)
+        host = self.host()
+        set_enabled(combo, knows, tr("This sandbox-ai has no use cases yet (sandbox-ai llm recommend): update it")
+                    if old else
+                    tr("No LLM server of yours read yet (LLM servers page), or this sandbox-ai has no use cases "
+                       "(sandbox-ai llm recommend)"), fix=None if old else (lambda: go_to.open(combo, "llm",
+                                                                                               host=host)),
+                    tooltip=safe_tooltip(
             tr("Picks the model and agent sandbox-ai's local-model research found best for this kind of work among "
-               "this host's servers (what is loaded, what fits), and its settings for them: --use-case")
-            if knows else tr("This sandbox-ai has no use cases yet (sandbox-ai llm recommend): update it")))
+               "this host's servers (what is loaded, what fits), and its settings for them: --use-case")))
         chosen = next((entry for entry in found or [] if entry["use_case"] == current), None)
         holder = QWidget()
         rows = QVBoxLayout(holder)
@@ -1388,8 +1453,17 @@ class BoardImagesMixin:
             llm = self.board.first("llm")
             if llm is None or not str(llm.props.get("--llm") or "").strip():
                 raise ValueError(tr("A use case chooses among the models of a server of yours: choose an LLM "
-                                    "server first (LLM server), or add one on the LLM servers page."))
+                                    "server first."))
             llm.props[UC.OPTION] = name
+        entry = next((e for e in found if e["use_case"] == name), None) if name else None
+        llm = self.board.first("llm")
+        if name and not (entry or {}).get("choice") and (llm is None or not str(llm.props.get("--llm") or "").strip()):
+            # (no server to choose among: the LLM servers page's Add…, one click - audit r8 A8-25)
+            from . import go_to
+            go_to.said(self, tr("Use case"), tr("A use case chooses among the models of a server of yours: choose an "
+                                                "LLM server first, or add one."), tr("Add an LLM server…"), "llm",
+                       action="add_button")
+            return
         self.change(tr("Use case"), update)
 
     def remote_note_row(self, value, read_only):

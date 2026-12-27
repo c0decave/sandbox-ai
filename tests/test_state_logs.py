@@ -466,3 +466,33 @@ def test_spend_logs_stay_while_a_months_limit_counts_them(tmp_path):
     found = {item["path"] for item in sd.old_logs(tmp_path / "logs", 7, now=now)}
     assert found == {paths["spend", "last-month"], paths["connections", "last-month"],
                      paths["connections", "this-month"]}
+
+
+# -- mcp add --build: its source archives and build logs are bounded (class review round 2, R2A-5) ---------------
+
+def test_gc_removes_old_build_archives_and_logs_of_mcp_add_build_end_to_end(env, tmp_path):
+    """R2A-5: every `mcp add --build` and `--build-plan` (the Board's preparation runs one per server without a signed
+    image, also when the build is then declined) kept the repository's archive of that commit (up to 128 MiB) in
+    ~/.cache/sandbox-ai/mcp-build, and every build its whole log in state/mcp-build - nothing ever removed either.
+    gc and its daily pass remove the archives unused for 14 days (the newest of each repository stays: the catalog's
+    commit now) and the build logs by log_days; gc --dry-run and --usage name them."""
+    cache = tmp_path / "cache/sandbox-ai/mcp-build"
+    old = aged(cache / f"c0decave-sandbox-ai-mcp-{'a' * 40}.tar.gz", b"x" * 5000, 40 * DAY)
+    newest = aged(cache / f"c0decave-sandbox-ai-mcp-{'b' * 40}.tar.gz", b"y" * 5000, 20 * DAY)
+    young = aged(cache / f"other-repo-{'c' * 40}.tar.gz", b"z", 1 * DAY)
+    alone = aged(cache / f"third-repo-{'d' * 40}.tar.gz", b"w", 60 * DAY)
+    stray = aged(cache / "notes.txt", b"mine", 60 * DAY)
+    build_logs = tmp_path / "state/sandbox-ai/mcp-build"
+    log = aged(build_logs / "ghidra-0123456789ab-20261001T000000Z.log", b"build output\n" * 100, 40 * DAY)
+    fresh = aged(build_logs / "ghidra-0123456789ab-20261215T000000Z.log", b"build output\n", 1 * DAY)
+    assert run_cli(env, "defaults", "set", "log_days", "30").returncode == 0
+    dry = run_cli(env, "gc", "--dry-run")
+    assert dry.returncode == 0, dry.stderr
+    assert "would remove 1 source archive(s) of mcp add --build unused for 14 days" in dry.stdout, dry.stdout
+    assert "would remove 1 log file(s) older than 30 days" in dry.stdout and old.exists() and log.exists()
+    usage = json.loads(run_cli(env, "gc", "--usage", "--json").stdout)["would_free"]
+    assert usage["mcp_archives"]["count"] == 1 and usage["mcp_archives"]["bytes"] >= 5000, usage["mcp_archives"]
+    done = run_cli(env, "gc")
+    assert "removed 1 source archive(s) of mcp add --build" in done.stdout, done.stdout
+    assert not old.exists() and not log.exists()
+    assert newest.exists() and young.exists() and alone.exists() and stray.exists() and fresh.exists()

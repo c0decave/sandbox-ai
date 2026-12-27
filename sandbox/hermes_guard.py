@@ -35,7 +35,7 @@ import sys
 
 MESSAGE = "sandbox-ai: Hermes' telemetry is always off in sandbox-ai and cannot be turned on"
 MANAGED_DIR = "/etc/hermes"  # sandbox-ai's managed configuration (sandbox/hermes.py: MANAGED_DIR)
-OFFER_VERSION = 2  # Hermes v0.22.5's consent offer version (shared_metrics_consent.OFFER_VERSION), if unreadable
+OFFER_VERSION = 2  # the consent offer version of Hermes v0.22.5 and v0.23.6 (shared_metrics_consent), if unreadable
 # The opt-out variables (sandbox/hermes.py: TELEMETRY_ENV is this).
 PINNED_ENV = {
     "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0",  # the computer-use driver's PostHog events (tools/computer_use)
@@ -190,7 +190,7 @@ def say(stream=None):
     try:
         stream.write(MESSAGE + "\n")
         stream.flush()
-    except Exception:
+    except Exception:  # (a closed standard error: nowhere to say it)
         pass
 
 
@@ -198,7 +198,7 @@ def warn(what):
     try:
         sys.stderr.write(f"sandbox-ai: Hermes' telemetry guard could not patch {what} (telemetry stays off: "
                          "pinned in /etc/hermes, answered No thanks before every start, refused by the proxy)\n")
-    except Exception:
+    except Exception:  # (a closed standard error: nowhere to say it)
         pass
 
 
@@ -206,7 +206,7 @@ def warn_hooks(what):
     try:
         sys.stderr.write(f"sandbox-ai: the guard could not patch {what}: arguments a Hermes plugin or shell hook "
                          "changes are not asked of the rules again (the rule hooks still check every call)\n")
-    except Exception:
+    except Exception:  # (a closed standard error: nowhere to say it)
         pass
 
 
@@ -266,7 +266,7 @@ def patch_relay(module):
         def gate(*args, **kwargs):
             try:
                 original(*args, **kwargs)
-            except Exception:
+            except Exception:  # (Hermes' own gate failing: closed all the same)
                 pass
             return False
         return gate

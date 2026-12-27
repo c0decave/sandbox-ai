@@ -68,7 +68,7 @@ def test_the_name_offer_is_said_before_the_again_note(qapp):
 def answers_to(page, monkeypatch):
     calls = []
 
-    def answer(ident, decision, scope="once", name=False):
+    def answer(ident, decision, scope="once", name=False, open_only=False):
         calls.append((ident, decision, scope, name))
         return 0, "done", ""
     monkeypatch.setattr(page.sai, "answer", answer)

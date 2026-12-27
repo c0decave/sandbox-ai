@@ -37,13 +37,15 @@ def child(*argv, hold_mib=0, program=None):
 POD = "user.slice/user-1000.slice/user@1000.service/user.slice/user-libpod_pod_abc.slice"
 
 
-def cgroup(tmp_path, pids, current, limit=8 * GIB, shmem=0, oom_kill=0, leaf=None):
-    """A cgroup v2 directory as the kernel shows it; LEAF: some PIDS sit in a child cgroup."""
+def cgroup(tmp_path, pids, current, limit=8 * GIB, shmem=0, oom_kill=0, leaf=None, cache=0):
+    """A cgroup v2 directory as the kernel shows it; LEAF: some PIDS sit in a child cgroup; CACHE: of CURRENT, page
+    cache the kernel can reclaim (inactive_file)."""
     group = tmp_path / "cgroup" / POD / "libpod-abc.scope"
     group.mkdir(parents=True, exist_ok=True)
     (group / "memory.max").write_text(f"{limit}\n")
     (group / "memory.current").write_text(f"{current}\n")
-    (group / "memory.stat").write_text(f"anon {current - shmem}\nfile 0\nshmem {shmem}\n")
+    (group / "memory.stat").write_text(f"anon {current - shmem - cache}\nfile {cache}\nshmem {shmem}\n"
+                                       f"inactive_file {cache}\n")
     (group / "memory.events").write_text(f"low 0\nhigh 0\nmax 3\noom 0\noom_kill {oom_kill}\n")
     inner = [p for p in pids if leaf and p in leaf]
     (group / "cgroup.procs").write_text("".join(f"{p}\n" for p in pids if p not in inner))
@@ -503,3 +505,20 @@ def test_without_a_memory_limit_only_resources_json_is_written(tmp_path):
 
 def test_the_older_name_is_the_resource_watch():
     assert s.MemoryWatch is s.ResourceWatch
+
+
+def test_page_cache_the_kernel_can_reclaim_is_not_memory_in_use(tmp_path, processes):
+    """The user's runs (2026-12-27): "memory nearly full: ended python ..." again and again, and resources.json said 78 %
+    with half a GiB in processes - memory.current counts the page cache (files read and written: logs, builds,
+    checkpoints), which the kernel reclaims before anything runs short. The watch counts what is in use: the cache it
+    can drop (inactive_file) is left out, so nothing is ended for it and no warning is given."""
+    worker = child("pytest-worker", hold_mib=20)
+    processes.append(worker)
+    notes = []
+    group = cgroup(tmp_path, [worker.pid], current=int(7.9 * GIB), cache=int(7 * GIB))  # 99 % of it cache
+    w = watch(group, session=tmp_path, notify=lambda *a: notes.append(a))
+    state = w.tick()
+    assert state["current"] == int(0.9 * GIB) and state["usage"] == int(7.9 * GIB)
+    assert notes == [] and worker.poll() is None and w.stop() == []
+    shared = json.loads((tmp_path / "resources.json").read_text())["memory"]
+    assert shared["percent"] < 15

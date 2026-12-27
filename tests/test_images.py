@@ -68,7 +68,7 @@ def test_images_and_packages(capsys):
                         "image": "localhost/claude-sandbox:latest", "present": True, "id": "sha256abcdef",
                         "created": "2026-11-03T10:00:00", "size": 2_100_000_000, "agent_version": "2.9.1",
                         "extended": False, "extension_hash": None, "built_hash": None, "status": "current",
-                        "build_hash": None}
+                        "build_hash": None, "wanted_build_hash": im.build_hash("claude")}
     assert not found[1]["present"] and found[1]["agent"] == "codex" and found[1]["status"] == "not-built"
     assert im.packages("claude", run=fake) == [("deb", "git", "1:2.47"), ("npm", "@anthropic-ai/claude-code", "2.9.1"),
                                                ("tool", "gh", "gh version 2.80"), ("pip", "ruff", "0.6.0")]
@@ -397,6 +397,8 @@ if args[:2] == ["image", "inspect"]:
         for call in found:
             if call[:2] != ["--remote", "--url"]:
                 assert call[:len(cgroups)] == cgroups, call
+        # (not the build's look-ups of the version there and of a team image: build_image.sh present_version)
+        found = [call for call in found if not any(str(word).startswith("{{.Id}} {{index .Labels") for word in call)]
         return [call[len(cgroups):] if call[:2] != ["--remote", "--url"] else call for call in found]
     return calls
 
@@ -736,7 +738,7 @@ def test_a_start_names_the_build_of_its_own_agents_variant(config):
 def test_the_android_recipe(config):
     """`images recipe android` (the preset android-debugging): the device tools of Debian's release, and every
     analysis tool as a release file pinned by its SHA-256 - apktool 3.0.3 with its own aapt2 and framework out of its
-    own jar, baksmali and smali 3.0.10, jadx 1.5.6, Frida 17.25.2's bindings from a hash-locked requirements.txt and
+    own jar, baksmali and smali 3.0.10, jadx 1.5.7, Frida 17.31.0's bindings from a hash-locked requirements.txt and
     frida-server plus frida-gadget for every Android ABI; nothing is fetched or unpacked when the agent runs, and the
     validator accepts it."""
     lines = []
@@ -762,32 +764,32 @@ def test_the_android_recipe(config):
         "37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f"
     assert by_url["https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar"][0] == \
         "32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a"
-    assert by_url["https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip"][0] == \
-        "545ea2be9c242511bc145755cf4bda2485ade42966e096f8b4d3da2a230e8974"
+    assert by_url["https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip"][0] == \
+        "1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3"
     # frida-server and frida-gadget for all four Android ABIs, one version, as published (xz)
     frida = {url.rsplit("/", 1)[1]: target for url, (_, target) in by_url.items() if "frida" in url}
     for abi in ("arm", "arm64", "x86", "x86_64"):
-        server = f"frida-server-17.25.2-android-{abi}.xz"
-        gadget = f"frida-gadget-17.25.2-android-{abi}.so.xz"
+        server = f"frida-server-17.31.0-android-{abi}.xz"
+        gadget = f"frida-gadget-17.31.0-android-{abi}.so.xz"
         assert frida[server] == f"/opt/frida/android/{abi}/{server}", abi
         assert frida[gadget] == f"/opt/frida/android/{abi}/{gadget}", abi
     assert len(frida) == 8
-    assert all("/releases/download/17.25.2/" in url for url in by_url if "frida/frida" in url)
+    assert all("/releases/download/17.31.0/" in url for url in by_url if "frida/frida" in url)
 
     # The bindings: one version, hash-locked, the same one the binaries are; pip installs nothing else.
     requirements = (im.RECIPE_FILES / "android" / "requirements.txt").read_text()
     pins = re.findall(r"^([a-z0-9-]+)==(\S+) \\$", requirements, re.M)
-    assert pins == [("frida", "17.25.2")], pins
+    assert pins == [("frida", "17.31.0")], pins
     assert len(re.findall(r"^    --hash=sha256:[0-9a-f]{64}", requirements, re.M)) == 2
     assert "frida-tools" in requirements and "is NOT here" in requirements, "why frida-tools is left out"
     assert "pip install --no-cache-dir --require-hashes --no-deps --only-binary :all:" in fragment
-    assert "17.25.2" in im.RECIPES["android"]["description"]
+    assert "17.31.0" in im.RECIPES["android"]["description"]
 
     # Nothing is unpacked, made executable or fetched while the agent runs: apktool's aapt2 and framework are taken
     # out of its jar here and checked, and every tool must run once in the build.
     for checked in ("df312db814c018019b2b79a993b041b738d7b76f4a8f28da25bc874a026368cc  aapt2",
                     "5dd984016ed5a5eb0eef866e2c6e8cd352e1427828ec23adb18005cf5648f3d7  framework/1.apk",
-                    "fe3e12c45acf75f92369685fd02d1d7a7323385dc725680a9b98a0dac0ea554b  jadx/lib/jadx-1.5.6-all.jar"):
+                    "31d8d8add65e5c7fcc130c9acc006a45466a1345155d722fb6577e0975136ecf  jadx/lib/jadx-1.5.7-all.jar"):
         assert checked in fragment, checked
     assert fragment.count("sha256sum --check --strict") == 3
     assert "--frame-path /opt/android/framework --aapt /opt/android/aapt2" in fragment
@@ -1112,3 +1114,25 @@ def test_install_sh_says_before_a_download_that_the_space_is_too_small(tmp_path)
     assert "not enough space" in done.stderr and "x86_64-37.0_r08.zip" in done.stderr
     assert "8240 MiB" in done.stderr and "free" in done.stderr and "podman system df" in done.stderr
     assert "fetching" not in done.stdout, "nothing fetched"
+
+
+def main_py(tmp_path, *args):
+    """sandbox-ai ARGS through main.py, with folders of its own below TMP_PATH."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("SANDBOX_AI_", "XDG_"))}
+    for name, folder in (("HOME", "h"), ("XDG_CONFIG_HOME", "c"), ("XDG_STATE_HOME", "s"), ("XDG_DATA_HOME", "d"),
+                         ("XDG_CACHE_HOME", "k"), ("XDG_RUNTIME_DIR", "r")):
+        (tmp_path / folder).mkdir(mode=0o700, exist_ok=True)
+        env[name] = str(tmp_path / folder)
+    return subprocess.run([sys.executable, str(ROOT / "sandbox/main.py"), *args], capture_output=True, text=True,
+                          env=env, cwd=tmp_path, stdin=subprocess.DEVNULL, timeout=120)
+
+
+@pytest.mark.parametrize("args", [("images", "check", "claude", "--fragment"), ("images", "build-image", "x", "--file")])
+def test_class_review_r2c8_a_folder_given_for_a_file_is_named_not_its_fd(tmp_path, args):
+    """Class review R2C-8: a folder for images check --fragment or build-image --file said "[Errno 21] Is a directory:
+    3" (the descriptor's number, not the path)."""
+    folder = tmp_path / "a-folder"
+    folder.mkdir()
+    done = main_py(tmp_path, *args, str(folder))
+    assert done.returncode != 0 and f"{folder}: not a regular file" in done.stderr, done.stderr[-1000:]
+    assert "Errno" not in done.stderr

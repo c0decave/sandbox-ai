@@ -92,7 +92,9 @@ omp resolves a setting from, highest first: the variable the setting declares, r
 `omp config get`). The layer (`/etc/omp/sandbox-ai.yml`, a JSON document, which is YAML; the image holds the baseline,
 the launcher mounts the start's own read-only) is an overlay, so no project file and no `config.yml` of the agent can
 undo it. With `--llm` it also sets every model role (`default`, `smol`, `slow`, `plan`, `commit`, `tiny`, `memory`,
-`task`) to the server's model and the waits of a server of your own.
+`task`) to the server's model and the waits of a server of your own, and turns omp's setup wizard off
+(`startup.setupWizard`: in a HOME that has not run it, the interactive omp otherwise opens on "Sign in to your
+providers", 19.2.1 and 19.4.7 alike; 0.2.89).
 
 ## What the features turn on
 
@@ -127,3 +129,26 @@ and model-list downloads, plugin installs, web search and live sharing closed an
 the rules and the loop guard through sandbox-ai's extension. Open: the image build and a live run on a host with
 Podman, a login helper (`sandbox-ai login omp`: omp keeps its logins in a database, `agent.db`), and Windows-only
 and macOS-only parts of omp (not in the image).
+
+## Update to 19.4.7 (2026-12-21)
+
+| | |
+|---|---|
+| Version | `19.4.7`: npm `@oh-my-pi/pi-coding-agent@19.4.7` (and its `@oh-my-pi/*` packages at 19.4.7), published 2026-12-06 20:42 UTC, the newest release at least 14 days old (19.4.8 of 2026-12-07 and the 19.5+ line are younger) |
+| Commit | `b9b6b55799bc495990d761c4c5f9cd8043e12f9d` (`git ls-remote`: `refs/tags/v19.4.7`) |
+| Package | integrity `sha512-eYCPDbR9rFRKHgstKXygjjAJvCGWTb8aJL0ekh6OWAwvlD5/dVOttnSTOR2m2+TN1n9rmTMipB0j4xAH4NAXpg==`; the command still `dist/cli.js` (ES module), `engines.bun >=1.4.4` |
+| Bun | unchanged: 1.4.5 (Bun 1.5.0 of 2026-12-18 is younger than 14 days) |
+| Lock | `scripts/agent_npm_lock.py omp` with `--before=2026-12-07` |
+
+What changed for sandbox-ai (packages/coding-agent/CHANGELOG.md 19.3.0 to 19.4.7; the sources' settings ids, variables
+and hosts of every `@oh-my-pi` package compared with 19.2.1's):
+- Telemetry: the same switches - `dev.autoqa` (`PI_AUTO_QA`), `dev.autoqaPush.*`, `spotlight.experiment.*`
+  (`PI_SPOTLIGHT_*`, `STENCIL_SPOTLIGHT_URL`), `telemetry.otlpExportEnabled`; no new telemetry host. Every key of
+  sandbox-ai's settings layer (LAYER) still exists.
+- New settings with network use, all model or provider features and none telemetry: `speech.cloud` (off),
+  `providers.openaiExternalWebAccess` (OpenAI's own web search for OpenAI models, on), `usage.refreshInterval` (the
+  providers' usage, 5 min). New provider hosts (Kimi, Verda, Arkane Cloud, Refuseless) open only with `--allow-host`.
+- The built-in tool names are unchanged for the rules (bash, read, write, edit, glob, grep, find, web_search, task,
+  todo). Breaking changes upstream that sandbox-ai does not use: `/slow status` removed, RPC `switch_session` takes
+  `sessionId`.
+- Not verified here: the image build and a start (no Podman in this sandbox): `tests/test_omp_live.py` on a host with Podman (not in CI's `agents-live` matrix).

@@ -52,7 +52,7 @@ def test_other_failures_keep_their_codes(logged_in):
 def test_the_unlock_itself_is_never_taken_for_a_locked_refusal(logged_in):
     logged_in.svc.api.runner = lambda host, args, timeout=120, input=None: (1, "", "sandbox-ai secrets: wrong primary password\n")
     status, said = logged_in("POST", "/api/hosts/ct1/vault/unlock", {"password": "pw-not-it-12345"})
-    assert status == 403 and said.get("code") is None and "wrong primary password" in said["error"]
+    assert status == 403 and said.get("code") == "wrong-password" and "wrong primary password" in said["error"]
 
 
 
@@ -106,8 +106,7 @@ const fields = (root) => root.all().filter(n => n.tagName === "input" && "data-s
   main.append(box);
   result.text = box.textContent.slice(0, 120);
   result.buttons = box.all().filter(n => n.tagName === "button").map(n => n.textContent);
-  buttons(box, "Unlock…")[0].fire("click");
-  const field = fields(box)[0];
+  const field = fields(box)[0];  // (there at once: no "Unlock…" first - dead-end round 2, W19)
   result.field = [field.attributes.type, field.attributes.autocomplete];
   buttons(box, "Unlock")[0].fire("click"); await settle();
   result.emptyRequests = calls.filter(c => c.method === "POST").length;
@@ -123,15 +122,14 @@ const fields = (root) => root.all().filter(n => n.tagName === "input" && "data-s
   // two refusals on one page (two hosts): each has a field of its own, and its label is that field's
   const one = make("secrets-locked", "ct1"), two = make("secrets-locked", "ct2");
   main.append(one); main.append(two);
-  buttons(one, "Unlock…")[0].fire("click"); buttons(two, "Unlock…")[0].fire("click");
   const labelFor = (root) => root.all().filter(n => n.tagName === "label").map(n => n.attributes.for)[0];
   result.ids = [fields(one)[0].attributes.id, fields(two)[0].attributes.id, labelFor(one), labelFor(two)];
-  // a failure told as a toast (most actions of a page: failed(TITLE)): its Unlock… leads to that host's Secrets page
+  // a failure told as a toast (most actions of a page: failed(TITLE)): its Unlock… is right in it (the field of that
+  // host there - it led to the Secrets page, away from what was done: review 2026-12-21)
   const toastOf = (code, host) => vm.runInContext(`failed("Could not resume web")(new ApiError(502, "sandbox-ai resume on ct2: exit status 1: the secrets are locked (encrypted with the primary password): sandbox-ai secrets unlock", null, ${JSON.stringify(code)}, { host: ${JSON.stringify(host)} }))`, context);
   const lockedToast = toastOf("secrets-locked", "ct2");
-  result.toast = [lockedToast.textContent.includes("The secrets on ct2 are locked"), buttons(lockedToast, "Unlock…").length, buttons(toastOf("command-failed", "ct2"), "Unlock…").length];
-  buttons(lockedToast, "Unlock…")[0].fire("click"); await settle();
-  result.toastLed = vm.runInContext("[state.host, state.page]", context);
+  result.toast = [lockedToast.textContent.includes("The secrets on ct2 are locked"), buttons(lockedToast, "Unlock").length, buttons(toastOf("command-failed", "ct2"), "Unlock").length];
+  result.toastLed = [vm.runInContext("[state.host, state.page !== 'secrets']", context), fields(lockedToast).length];
   result.noHost = make("secrets-locked", null).all().filter(n => n.tagName === "button").map(n => n.textContent);
   result.other = ["command-failed", "busy", "timeout"].map(code => make(code, "ct1").all().filter(n => n.tagName === "button").length);
   vm.runInContext('setLanguage("de")', context);
@@ -144,8 +142,9 @@ const fields = (root) => root.all().filter(n => n.tagName === "input" && "data-s
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_a_locked_refusal_has_unlock_in_its_notice_with_a_hidden_field_and_the_password_in_the_body_only(tmp_path):
     result = run_driver(tmp_path, DRIVER, "unlock-offer")
-    assert result["text"].startswith("The secrets on ct1 are locked (encrypted with the primary password): unlock them")
-    assert result["buttons"] == ["Unlock…"]
+    assert result["text"].startswith("The secrets on ct1 are locked (encrypted with the primary password).")
+    assert "do it again" not in result["text"]
+    assert result["buttons"] == ["Show value", "Unlock"], "the password field is there at once"
     assert result["field"] == ["password", "new-password"] and result["emptyRequests"] == 0
     assert result["wrong"] == [1, "", True, 1], "a wrong password: said, the field cleared, tried again"
     assert result["sent"] == ["/api/hosts/ct1/vault/unlock", {"password": "the right one", "for": "8h"}]
@@ -153,8 +152,76 @@ def test_a_locked_refusal_has_unlock_in_its_notice_with_a_hidden_field_and_the_p
     first, second, first_label, second_label = result["ids"]
     assert first != second and (first_label, second_label) == (first, second), (
         "a label pressed must never put the cursor into another host's password field")
-    assert result["toast"] == [True, 1, 0] and result["toastLed"] == ["ct2", "secrets"], (
-        "review 0.2.81 d: a failure shown as a toast had no way to the unlock")
-    assert result["noHost"] == ["Unlock…"], "no host in the refusal: the page's own"
+    assert result["toast"] == [True, 1, 0], "review 0.2.81 d: a failure shown as a toast had no way to the unlock"
+    assert result["toastLed"] == [["local", True], 1], "unlocked in the toast: the page stays"
+    assert result["noHost"] == ["Show value", "Unlock"], "no host in the refusal: the page's own"
     assert result["other"] == [0, 0, 0]
     assert result["german"].startswith("Die Geheimnisse auf ct1 sind gesperrt")
+
+
+# -- unlocked in place, and what was refused goes on by itself (review 2026-12-21, R2-6: "do it again" after the
+# unlock, and the toast's Unlock… left the page for the Secrets page) --
+
+RESUME_DRIVER = FAKE_DOM + r"""
+const buttons = (root, text) => root.all().filter(n => n.tagName === "button" && n.textContent === text);
+const fields = (root) => root.all().filter(n => n.tagName === "input" && "data-secret-value" in n.attributes);
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.host = "local"; state.page = "starts"; state.hosts = [{ name: "local", kind: "local" }, { name: "ct2", kind: "ssh", ssh: "root@ct2", port: 22 }];', context);
+  let locked = true;
+  const resumes = [];
+  answer = (method, path, sent) => {
+    if (path === "/api/hosts/ct2/vault/unlock") {
+      if (JSON.parse(sent).password !== "the right one") return { __status: 403, __error: "wrong primary password" };
+      locked = false;
+      return { output: "unlocked for 8 hours" };
+    }
+    if (path === "/api/hosts/ct2/starts/web/resume") {
+      resumes.push(JSON.parse(sent));
+      return locked ? { __status: 502, __error: "sandbox-ai resume on ct2: exit status 1: the secrets are locked (encrypted with the primary password): sandbox-ai secrets unlock", __code: "secrets-locked", __params: { host: "ct2" } }
+        : { output: "resumed" };
+    }
+    if (path.endsWith("/review")) return { review: null };
+    if (path.endsWith("/again") || path.endsWith("/kept")) return { items: [] };
+    return { __status: 404 };
+  };
+  const button = vm.runInContext('el("button", {}, "Resume")', context);
+  main.append(button);
+  await vm.runInContext('reviewThenResume', context)(main, { name: "web", host: "ct2" }, button);
+  await settle();
+  const toasts = () => document.getElementById("toasts");
+  const box = toasts();
+  result.resumesBefore = resumes.length;
+  const unlock = buttons(box, "Unlock and go on");
+  result.unlockButtons = unlock.length;
+  result.page = vm.runInContext("state.page", context);
+  const field = fields(box)[0];
+  result.field = field ? field.attributes.type : null;
+  field.value = "the right one";
+  unlock[0].fire("click"); await settle(); await settle();
+  result.resumes = resumes.length;
+  result.sameBody = JSON.stringify(resumes[0]) === JSON.stringify(resumes[resumes.length - 1]);
+  result.resumed = box.textContent.includes("web on ct2 resumed");
+  result.doItAgain = box.textContent.includes("Secrets unlocked on ct2: do it again");
+  // an error notice whose action is known: unlocked, the action goes on
+  let again = 0;
+  const notice_ = vm.runInContext('(again) => errorNotice(new ApiError(502, "x: the secrets are locked", null, "secrets-locked", { host: "ct2" }), "", again)', context)(() => { again += 1; });
+  main.append(notice_);
+  fields(notice_)[0].value = "the right one";
+  buttons(notice_, "Unlock and go on")[0].fire("click"); await settle();
+  result.noticeAgain = again;
+  result.noticeText = notice_.textContent.includes("Secrets unlocked on ct2: do it again");
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_unlock_in_the_toast_of_a_refused_resume_sends_the_same_resume_again(tmp_path):
+    result = run_driver(tmp_path, RESUME_DRIVER, "unlock-resume")
+    assert result["resumesBefore"] == 1 and result["unlockButtons"] == 1, result
+    assert result["page"] == "starts", "unlocked where the refusal is said, not on the Secrets page"
+    assert result["field"] == "password"
+    assert result["resumes"] == 2 and result["sameBody"] is True, result
+    assert result["resumed"] is True and result["doItAgain"] is False, result
+    assert result["noticeAgain"] == 1 and result["noticeText"] is False, result

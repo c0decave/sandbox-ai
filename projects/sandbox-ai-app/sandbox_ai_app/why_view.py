@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import calendar
 import json
+import re
 import time
 
 from . import l10n
+from . import said_fix
 from .files import printable, printable_text
 from .i18n import N_, tr
 
@@ -103,14 +105,28 @@ def why_args(name):
     return ["why"] if name is None else ["why", "--hosts"] if name == "--hosts" else ["why", str(name)]
 
 
+TOO_OLD_FOR_WHY = re.compile(r"unknown command '?why\b|invalid choice: '?why\b")
+
+
 def why_text(sai, host, name):
-    """The text of `sandbox-ai why NAME` on HOST, or why it cannot be had there."""
+    """The text of `sandbox-ai why NAME` on HOST, or why it cannot be had there: the host not reached (SSH's own
+    failure), its sandbox-ai too old to know `why` (update it), else its own refusal (a start that is gone: never
+    "update it", class review R2C-5)."""
     status, out, err = sai.host_run(host or LOCAL, *why_args(name), timeout=WHY_SECONDS)
     if status == 0 and (out or "").strip():
         return printable_text(out)
     said = printable_text((err or out or "").strip())[-600:]
-    return tr("{host}: this host's sandbox-ai cannot say it - update it (sandbox-ai hosts update {host}): {error}",
-              host=printable(host or LOCAL), error=said or tr("exit status {status}", status=status))
+    shown = printable(host or LOCAL)
+    last = said_fix.ending(said).strip() \
+        or tr("exit status {status}", status=status)
+    if host not in (None, LOCAL) and (status == 255 or (status == 124 and not (out or "").strip())):
+        return tr("{host} cannot be reached: {error}", host=shown, error=last)
+    if TOO_OLD_FOR_WHY.search(said):
+        if host in (None, LOCAL):
+            return tr("This machine's sandbox-ai cannot say it - update it (sandbox-ai update): {error}", error=last)
+        return tr("{host}: this host's sandbox-ai cannot say it - update it (sandbox-ai hosts update {host}): {error}",
+                  host=shown, error=last)
+    return f"{shown}: {last}"
 
 
 def why_record(sai, host, name):
@@ -129,14 +145,14 @@ def last_line(record, name):
     if not isinstance(record, dict) or record.get("ended_by") in (None, "stop"):
         return None
     words = cause_words({"ended_by": record.get("ended_by")}) or printable(str(record.get("words") or ""))
-    return tr("[sandbox-ai: it ended: {why} - {evidence}. More: sandbox-ai why {name}]", why=words,
+    return tr("[sandbox-ai: it ended: {why} - {evidence}. More: right-click › Why…]", why=words,
               evidence=printable_text(str(record.get("evidence") or ""))[:400], name=printable(name))
 
 
 def tip_line(record, name):
     """The tooltip line of a terminal tab whose start ended (RECORD: why_record): why, and the command that says more."""
     words = cause_words({"ended_by": record.get("ended_by")}) or printable(str(record.get("words") or ""))
-    return tr("Why it ended: {why} - {evidence}. More: sandbox-ai why {name}", why=words,
+    return tr("Why it ended: {why} - {evidence}. More: right-click › Why…", why=words,
               evidence=printable_text(str(record.get("evidence") or ""))[:400], name=printable(name))
 
 

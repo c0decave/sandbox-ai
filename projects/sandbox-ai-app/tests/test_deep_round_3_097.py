@@ -21,8 +21,8 @@ def test_bridge_ended_by_a_killed_broker_or_a_silent_connection_is_said_in_germa
     assert BR.reason_text("its broker had ended without closing it (killed, or the machine restarted)") == \
         "ihr Vermittler hatte geendet, ohne sie zu schließen (beendet oder der Rechner wurde neu gestartet)"
     assert BR.reason_text("its broker is gone without closing it: sandbox-ai bridge revoke 0123abcd closes what it "
-                          "left") == "ihr Vermittler ist weg, ohne sie zu schließen: sandbox-ai bridge revoke " \
-                                     "0123abcd schließt, was er hinterlassen hat"
+                          "left") == "ihr Vermittler ist weg, ohne sie zu schließen: Zurücknehmen… schließt, was " \
+                                     "er hinterlassen hat"
     assert BR.reason_text("nothing was heard from lab1 for 76 s (the connection is gone)") == \
         "von lab1 kam 76 s lang nichts (die Verbindung ist weg)"
     record = {"kind": "bridge", "summary": "bridge 0123abcd ended: nothing was heard from the other host for 80 s "

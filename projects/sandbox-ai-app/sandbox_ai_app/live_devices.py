@@ -17,6 +17,7 @@ from . import backend, widgets
 from . import device_picker as DP
 from .files import printable, printable_text
 from .host_choice import on_host
+from .short_notices import short_notice
 from .i18n import tr
 from .widgets import plain_label, safe_tooltip, set_row_flags, set_row_heading
 
@@ -88,10 +89,6 @@ class LiveDevices(QWidget):
         self.note = plain_label("", role="secondary", selectable=True)
         self.note.hide()
         column.addWidget(self.note)
-        self.gpu_note = plain_label(tr("A GPU (--gpu) cannot be given while it runs: set it on the part and start "
-                                       "again (a restart takes it)."), role="notice-warn")
-        self.gpu_note.hide()
-        column.addWidget(self.gpu_note)
         self.timer = QTimer(self)
         self.timer.setInterval(LOCAL_POLL if self.host == LOCAL else REMOTE_POLL)
         self.timer.timeout.connect(self.poll)
@@ -191,7 +188,8 @@ class LiveDevices(QWidget):
                 group = in_group
                 self.picker.addItem(group)
                 set_row_heading(self.picker, self.picker.count() - 1)
-            label = entry["label"] + (f"  ({tr('restart needed')})" if why else "")
+            # (a GPU kind is chosen like a device: Add asks the one restart question for it)
+            label = entry["label"] + (f"  ({tr('restart needed')})" if why or entry["option"] == "--gpu" else "")
             self.picker.addItem(label, None if why else entry["value"])
             index = self.picker.count() - 1
             self.picker.setItemData(index, safe_tooltip(why or entry.get("note") or entry["value"]),
@@ -204,7 +202,6 @@ class LiveDevices(QWidget):
         text = DP.note(self.host, self.entries, error, held_count=DP.held_count(self.entries, self.listing))
         self.note.setText(text)
         self.note.setVisible(bool(text))
-        self.gpu_note.setVisible(any(entry["option"] == "--gpu" for entry in self.entries))
 
     def items(self):
         """[(label, value or None)] the picker offers (None: a group's name, or not to be chosen)."""
@@ -228,12 +225,21 @@ class LiveDevices(QWidget):
 
     # -- changing --
 
+    def terminal(self, argv, title, embedded=None):
+        """A terminal tab of the window this view is in (restart_question runs the restart there)."""
+        from .update_offer import window_of
+        window = window_of(self)
+        return bool(window is not None and window.in_terminal(argv, title, embedded=embedded))
+
     def add_now(self):
         value = self.chosen()
         title = tr("Add device") if self.host == LOCAL else tr("Add device on {host}", host=printable(self.host))
         if DP.gpu_of(value) or value in backend.GPU_KINDS:
-            widgets.inform(self, title, tr("A GPU (--gpu) cannot be given while it runs: set it on the part and start "
-                                           "again (a restart takes it)."))
+            # (a GPU's driver libraries are set when the container is made: the one restart question, then the
+            # restart in a terminal tab - never "set it on the part and start again"; dead-end audit r2 A9)
+            from . import restart_question
+            restart_question.restart_option(self, self.sai, self.host, self.run, "--gpu",
+                                            DP.gpu_of(value) or value, title=title)
             return
         if not backend.valid_device(value):
             widgets.warn(self, title, tr("A device is a path under /dev/, or usb:VENDOR:PRODUCT[:SERIAL]."))
@@ -259,7 +265,7 @@ class LiveDevices(QWidget):
             widgets.warn(self, title, text or tr("Not added"))
         else:
             self.picker.setEditText("")
-            widgets.inform(self, title, text or tr("Added"), modal=False)
+            short_notice(self, title, text or tr("Added"))
         self.reload(refresh=True)
         if not failed:
             self.added.emit(value)

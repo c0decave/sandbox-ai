@@ -57,6 +57,7 @@ class McpConnection:
         # agent, whose client ignores an id it does not wait for, or does not, never got text past the rules.
         self.cancelled = {}
         self.oversize = False  # the line the server is sending is longer than MCP_LINE_LIMIT and its start was dropped
+        self.watching = False  # a thread answers the tool calls open longer than the gateway's call_timeout (overdue)
 
     list_changed = False  # the handshake's answer said the tool list may change (tools.listChanged)
 
@@ -179,6 +180,8 @@ class McpConnection:
             if key in self.listens:
                 self.gateway.connections.add(self)
         if method == "tools/call":
+            if ident is not MISSING and self.gateway.call_timeout is not None:
+                self.watch()
             return self.call(message, ident)
         if method in self.TASKS and ident is not MISSING and self.gateway.task_tool(
                 (message.get("params") or {}).get("taskId") if isinstance(message.get("params"), dict) else None):
@@ -260,11 +263,67 @@ class McpConnection:
         allowed, reason = self.gateway.decide(tool, arguments, shown, self.client,
                                               retry=self.retrying(tool, arguments, params))
         if allowed:
+            with self.lock:
+                late = key is not None and key not in self.pending and (self.cancelled.get(key) or {}).get("timed_out")
+            if late:  # answered already (overdue) while it was asked: never run after the agent was told it ended
+                return None
             return self.forward(message)
         with self.lock:
             self.pending.pop(key, None)
         if key is not None:  # a call without id (a notification) gets no answer, and is not run either
             self.reply(ident, result=self.error_result(f"sandbox-ai: {reason}", mcp_modern(message)))
+
+    def watch(self):
+        """Start the thread that answers overdue tool calls, unless it runs (it ends when none is open)."""
+        with self.lock:
+            if self.watching:
+                return
+            self.watching = True
+        try:
+            threading.Thread(target=self.overdue, daemon=True).start()
+        except RuntimeError:  # (the sandbox's process limit: no limit then, as before)
+            with self.lock:
+                self.watching = False
+
+    def overdue(self):
+        """Each tool call open longer than the gateway's call_timeout (a server that never answers: a FIFO it reads,
+        security review R8-02 - Claude Code runs one call at a time, so one such call held the agent's every tool) is
+        answered with an error, and the server is told to stop it (notifications/cancelled). The limit is a few
+        seconds below the agent's own (mcp_relay_config): the agent hears why. A late answer of the server is read as a
+        cancelled call's (pump); a call still being asked then is never passed on (call)."""
+        limit = self.gateway.call_timeout
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                calls = [(key, request) for key, request in self.pending.items() if request["method"] == "tools/call"]
+                due = [(key, request) for key, request in calls if now - request["started"] >= limit]
+                for key, request in due:
+                    self.pending.pop(key, None)
+                    self.cancelled[key] = {**request, "timed_out": True}
+                    while len(self.cancelled) > MCP_PENDING_LIMIT:
+                        self.cancelled.pop(next(iter(self.cancelled)))
+                later = [request["started"] + limit for key, request in calls if now - request["started"] < limit]
+                if not due and not later:
+                    self.watching = False
+                    return
+            for key, request in due:
+                with contextlib.suppress(OSError, ValueError):
+                    self.cut_call(json.loads(key), request, limit)
+            if later:
+                time.sleep(max(0.05, min(later) - time.monotonic()))
+
+    def cut_call(self, ident, request, limit):
+        tool = str(request.get("tool") or "?")
+        name = str(self.name or "NAME").partition(".")[0]
+        said = (f"sandbox-ai: MCP server {name} gave no answer to {tool} within {limit:g} s: the call was cancelled "
+                f"(a server whose calls run longer: the human runs sandbox-ai mcp set {name} --tool-timeout SECONDS)")
+        self.gateway.emit("sandbox-ai-mcp-call", {"event": "result", "id": ident, "tool": tool[:200], "bytes": 0,
+                                                  "is_error": True, "timed_out": True, **self.client,
+                                                  "ms": int((time.monotonic() - request["started"]) * 1000)})
+        with contextlib.suppress(OSError, ValueError):
+            self.forward({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                          "params": {"requestId": ident, "reason": f"no answer within {limit:g} s"}})
+        self.reply(ident, result=self.error_result(said, request.get("modern", False)))
 
     @staticmethod
     def error_result(text, modern=False):
@@ -1761,6 +1820,37 @@ def seccomp_policy(profile, nested=False):
             "netlink": None if nested else sorted(NETLINK_PROTOCOLS, key=NETLINK_PROTOCOLS.get), "unknown": True}
 
 
+# The MCP servers' containers (Podman: --security-opt=seccomp=FILE, written by mcp.seccomp_profile_file): Podman's own
+# filter lets a container's process make a user namespace, and in it every capability - mount, netfilter netlink,
+# packet sockets: the kernel's attack surface most container escapes use, from any server (security review
+# 2026-12-21, G-04; the catalog's images count on it being closed: Chromium runs with --no-sandbox there). This filter
+# refuses that (clone and unshare with CLONE_NEWUSER, setns; clone3, whose flags no filter can read, as ENOSYS: the C
+# library then uses clone) and the calls of the "container" and "sandbox" lists - but for what Podman's own filter
+# gives every container and servers use (MCP_SECCOMP_KEPT: debuggers such as frida and radare2, NUMA, Linux AIO).
+# SANDBOX_AI_SYSCALL_FILTER=off (the human's switch for sandbox-ai's filters) leaves Podman's own.
+MCP_SECCOMP_KEPT = ("ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd", "personality", "mbind",
+                    "migrate_pages", "move_pages", "set_mempolicy", "io_setup", "io_destroy", "io_getevents",
+                    "io_submit", "io_cancel", "vmsplice", "remap_file_pages", "ioprio_set")
+CLONE_NEWUSER = 0x10000000
+# Linux's numbers, never the host's errno: on a Mac the profile is written by its Python (ENOSYS 78 there - for Linux
+# EREMCHG, which neither the C library nor qemu falls back from) and read by podman machine's Linux.
+LINUX_EPERM, LINUX_ENOSYS = 1, 38
+MCP_SECCOMP_ARCHES = (("SCMP_ARCH_X86_64", ("SCMP_ARCH_X86", "SCMP_ARCH_X32")), ("SCMP_ARCH_AARCH64", ("SCMP_ARCH_ARM",)))
+
+
+def mcp_seccomp_profile():
+    """The MCP servers' containers' filter (above) as an OCI seccomp profile (Podman's JSON form): every call allowed
+    but the refused ones (EPERM), a user namespace (EPERM) and clone3 (ENOSYS)."""
+    refused = sorted({*FIREJAIL_REFUSED, *SECCOMP_NEWER, *SECCOMP_CONTAINER, "setns"} - set(MCP_SECCOMP_KEPT))
+    newuser = [{"index": 0, "value": CLONE_NEWUSER, "valueTwo": CLONE_NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}]
+    return {"defaultAction": "SCMP_ACT_ALLOW",
+            "archMap": [{"architecture": arch, "subArchitectures": list(sub)} for arch, sub in MCP_SECCOMP_ARCHES],
+            "syscalls": [{"names": refused, "action": "SCMP_ACT_ERRNO", "errnoRet": LINUX_EPERM},
+                         {"names": ["clone", "unshare"], "action": "SCMP_ACT_ERRNO", "errnoRet": LINUX_EPERM,
+                          "args": newuser},
+                         {"names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": LINUX_ENOSYS}]}
+
+
 def bpf_assemble(lines):
     """The classic BPF program (bytes: struct sock_filter[]) of LINES: ("label", NAME), ("load", OFFSET in struct
     seccomp_data), ("jump", LABEL), ("if", TEST, VALUE, LABEL if so, LABEL if not; None: the next line),
@@ -2419,9 +2509,10 @@ def wait_child(child, heard=None):
             child.send_signal(sig)
             # A frozen child (a canary's or sandbox-ai pause of a bwrap sandbox: SIGSTOP) would hold the signal until
             # thawed, and this wait with it: Ctrl-C or sandbox-ai net stop would hang. Thawed, it ends. Only a stopped
-            # one: macOS's remote `podman run` client, given SIGCONT, no longer passes SIGTERM on and never ends
-            # (class review R2C-1: every stop then waited 30 s and killed the supervisor before its end ran).
-            if stopped:
+            # one, never on macOS: the child there is Podman's remote client, which passes a signal on by its number -
+            # macOS's SIGCONT (19) is Linux's SIGSTOP, and every stop waited 30 s and killed the supervisor before its
+            # end ran (class review R2C-1, live 2026-12-21). Nothing there is frozen by signals (Podman pauses the pod).
+            if stopped and sys.platform != "darwin":
                 with contextlib.suppress(ProcessLookupError):
                     child.send_signal(signal.SIGCONT)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

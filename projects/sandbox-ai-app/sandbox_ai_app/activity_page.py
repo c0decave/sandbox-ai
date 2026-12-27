@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n
+from . import said_fix
 from . import applog
 from . import backend, theme, widgets
 from . import bridges as BR
@@ -401,8 +402,10 @@ class ActivityFilter(QSortFilterProxyModel):
 
 
 class Listed(list):
-    """The starts of a host (a list of Instance) with the runs of its Canaries tab (.runs), as one answer."""
+    """The starts of a host (a list of Instance) with the runs of its Canaries tab (.runs), as one answer; this
+    machine's sources with what could not be read (.problems: said in the page's status)."""
     runs = ()
+    problems = ()
 
 
 CANARY_RUNS = 200  # runs of the Canaries tab offered at most (the newest: the command lists them so)
@@ -490,7 +493,7 @@ class ActivityPage(QWidget):
         self.since = QLineEdit()
         self.since.setPlaceholderText(tr("since (10m, 2h, 3d, 14:30)"))
         self.since.setToolTip(tr("Only events from then on (sandbox-ai activity --since)"))
-        self.since.setMaximumWidth(150)
+        widgets.fit_placeholder(self.since, 150)
         self.since.setAccessibleName(tr("Since"))
         self.since.editingFinished.connect(self.restart)
         self.follow = QCheckBox(tr("follow"))
@@ -641,12 +644,14 @@ class ActivityPage(QWidget):
         registry read asks Podman about runs whose launcher is gone, and prunes what ended): the running sandboxes, the
         sessions, the runs the Canaries tab lists that are none of those (ended ones, those of sessions gone), the
         project log folders."""
-        found = []
+        found = Listed()  # (.problems: what could not be read, said on the page - never a list that just lacks it)
+        found.problems = []
         try:
             runs = self.sai.runs()
-        except Exception as _exc:  # noqa: BLE001 - the page shows what it can
+        except Exception as _exc:  # noqa: BLE001 - the page shows what it can, and says what it could not
             applog.swallowed("activity_page", "ActivityPage.read_sources: the page shows what it can", _exc)
             runs = {}
+            found.problems.append(printable_text(_exc)[:300])
         for name, record in sorted(runs.items()):
             session = backend.session_of(record)
             if session:
@@ -658,6 +663,7 @@ class ActivityPage(QWidget):
         except Exception as _exc:  # noqa: BLE001
             applog.swallowed("activity_page", "ActivityPage.read_sources failed (went on without it)", _exc)
             sessions = []
+            found.problems.append(printable_text(_exc)[:300])
         for row in sessions:
             name, status = row[0], row[3] if len(row) > 3 else ""
             found.append((tr("Session: {name} ({status})", name=printable(name), status=printable(status)),
@@ -702,6 +708,8 @@ class ActivityPage(QWidget):
         self.local_sources = result if error is None else []
         if error is not None:
             self.status.setText(printable_text(error)[:300])
+        elif getattr(result, "problems", None):
+            self.status.setText(tr("The running starts could not be read: {error}", error="; ".join(result.problems)))
         self.fill_sources(select)
 
     def remote_listed(self, host, token, result, error):
@@ -721,7 +729,7 @@ class ActivityPage(QWidget):
         found += canary_sources(getattr(result, "runs", ()) if error is None else (), known)
         self.remote_sources = found
         if error is not None:
-            self.status.setText(tr("{host}: no answer", host=self.hosts.label(host)) + f" ({printable_text(error)[:300]})")
+            self.status.setText(tr("{host}: no answer", host=self.hosts.label(host)) + said_fix.bracketed(error, 300))
         self.fill_sources(None)
 
     def read_remote_sources(self, host):
@@ -947,7 +955,7 @@ class ActivityPage(QWidget):
         if self.buffer.strip():
             self.add_lines([self.buffer])
             self.buffer = b""
-        message = self.errors.strip().splitlines()[-1] if self.errors.strip() else ""
+        message = said_fix.ending(self.errors)
         if code != 0 and message:
             self.status.setText(printable_text(message.removeprefix("sandbox-ai activity: ")))
         else:
@@ -994,11 +1002,6 @@ class ActivityPage(QWidget):
 
     def update_buttons(self):
         record = self.current()
-        if self.host() != LOCAL:
-            why = tr("Only for this machine's sandboxes")
-            widgets.set_enabled(self.connections_button, False, why)
-            widgets.set_enabled(self.files_button, False, why)
-            return
         widgets.set_enabled(self.connections_button, record is not None and record.get("kind") == "network",
                             tr("Choose a network event"))
         widgets.set_enabled(self.files_button, record is not None and self.host_path(record) is not None,
@@ -1081,6 +1084,15 @@ class ActivityPage(QWidget):
         log_dir = self.start_of(record).get("log_dir")
         page = window.connections
         run = record.get("run")
+        if self.host() != LOCAL:  # a host's event: that host's connections of the run (or its log folder), read there
+            source = [run] if isinstance(run, str) and backend.valid_run(run) else \
+                ["--log-dir", log_dir] if isinstance(log_dir, str) and log_dir.startswith("/") else None
+            if source is None:
+                return False
+            page.open_remote(self.host(), source)
+            page.filter.setText(str(details.get("target") or details.get("host") or details.get("address") or "")[:200])
+            window.show_page("connections")
+            return True
         suffix = f"-{run}.jsonl" if isinstance(run, str) else None
         if isinstance(log_dir, str) and log_dir:
             page.refresh_directories(select=log_dir, log_suffix=suffix)  # listed in a thread: chosen there
@@ -1101,6 +1113,11 @@ class ActivityPage(QWidget):
         if found is None or window is None or not hasattr(window, "files"):
             return False
         root, relative = found
+        if self.host() != LOCAL:  # a host's file: its folder there, in the Files page over that host's SFTP
+            parts = [p for p in relative.split("/") if p]
+            details = record.get("details") if isinstance(record.get("details"), dict) else {}
+            folder = "/".join([root.rstrip("/"), *(parts[:-1] if details.get("path") else parts)])
+            return bool(window.show_local_folder(folder, self.host(), True))
         page = window.files
         from .files_page import real_folder
         real = real_folder(root)  # (read in a thread, waited for a moment: a folder on a file system that hangs held up the window)

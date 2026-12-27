@@ -8,7 +8,7 @@ CACHE_SECONDS, read again on Refresh.
   kind is offered as GPU_PREFIX + KIND and becomes the part's --gpu. A path or usb:VENDOR:PRODUCT typed by hand goes
   as before.
 - A running sandbox (the Board's live Devices part, Sessions' Add device): the same minus what the run
-  has (`devices list RUN --json`); a GPU kind is shown and not offered: --gpu cannot change while it runs."""
+  has (`devices list RUN --json`); a GPU kind is offered too: Add asks the one restart question for it."""
 from __future__ import annotations
 
 import threading
@@ -122,10 +122,11 @@ def board_items(entries):
 def problem(host, error):
     """The line said when HOST's devices could not be read (manual entry still goes)."""
     if isinstance(error, backend.DeviceScanMissing):
-        return tr("sandbox-ai on this computer cannot list its devices yet (update it): type a path or "
-                  "usb:VENDOR:PRODUCT[:SERIAL].") if here(host) else \
-            tr("sandbox-ai on {host} cannot list its devices yet (update it there): type a path or "
-               "usb:VENDOR:PRODUCT[:SERIAL].", host=host_name(host))
+        return backend.too_old(tr("sandbox-ai on this computer cannot list its devices yet: type a path or "
+                                  "usb:VENDOR:PRODUCT[:SERIAL].") if here(host) else
+                               tr("sandbox-ai on {host} cannot list its devices yet: type a path or "
+                                  "usb:VENDOR:PRODUCT[:SERIAL].", host=host_name(host)),
+                               "local" if here(host) else host)
     error = printable_text(str(error))[:300]
     return tr("The devices of this computer could not be read: {error}. Type a path or usb:VENDOR:PRODUCT[:SERIAL].",
               error=error) if here(host) else \
@@ -165,12 +166,11 @@ def has(entry, values, nodes):
 
 def live_items(entries, listing):
     """[(entry, group, why not)] of ENTRIES for a running sandbox: what the launcher refuses and what the run has
-    already (LISTING) left out; a GPU kind listed with why it is not offered (--gpu cannot change while it runs)."""
+    already (LISTING) left out; a GPU kind is offered like a device (Add asks the one restart question for it)."""
     values, nodes = held(listing)
     found = []
     for entry, group in grouped(entries, lambda entry: not entry["refused"] and not has(entry, values, nodes)):
-        why = tr("--gpu cannot change while it runs: set it on the part and start again") \
-            if entry["option"] == "--gpu" else ""
+        why = ""  # (a GPU kind: chosen like a device - Add asks the one restart question, live_devices.add_now)
         found.append((entry, group, why))
     return found
 

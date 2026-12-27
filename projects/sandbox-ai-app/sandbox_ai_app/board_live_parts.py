@@ -15,6 +15,7 @@ sandbox" are told apart (live_parts.py; `sandbox-ai session parts START --json` 
 """
 from __future__ import annotations
 
+import re
 import time
 
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
@@ -26,6 +27,7 @@ from .i18n import N_, tr
 from .widgets import background, plain_label, safe_tooltip
 
 LOCAL = "local"
+LISTED_SECONDS = 20  # how long Add now waits for the Sessions page to list the start it read again
 FRESH = 4.0  # seconds a read of the sandbox's parts is shown again without asking anew
 STATE_TEXT = {LP.LIVE: N_("● {what}: in {start} now"), LP.OPTIONS: N_("○ {what}: only in the options, not in {start}"),
               LP.RESTART: N_("◌ {what}: waits for a restart of {start} ({why})")}
@@ -182,12 +184,44 @@ class BoardLiveParts:
                 button.setToolTip(safe_tooltip(why or tr("The running browser of {start}", start=printable(start))))
                 button.clicked.connect(lambda _=False, c=callback: c())
                 layout.addWidget(button)
+        if node.kind == "service":
+            self.service_live_row(layout, known, node, start)
         if pending and (node.kind == "agent" or any(row["state"] == LP.RESTART for row in mine)):
             button = QPushButton(tr("Restart {start} with them…", start=printable(start)))
             button.setObjectName("liveRestart")
             button.setToolTip(safe_tooltip(tr("One restart gives it everything that waits for one: {what}",
                                               what=printable(", ".join(LP.shown(row) for row in pending)))))
             button.clicked.connect(lambda _=False: self.restart_with_pending())
+            layout.addWidget(button)
+
+    def service_live_row(self, layout, known, node, start):
+        """The service part of a running start: its state as sandbox-ai list says it (ready, starting, ended with its
+        code and last lines), then Logs…, Restart service and Captures… - the Sessions page's own (service_tools)."""
+        from . import service_tools
+        name = str(node.props.get("name") or "")
+        part = next((item for item in known["data"].get("components") or [] if isinstance(item, dict)
+                     and item.get("kind") == "service" and item.get("name") == name), None)
+        if part is None:
+            return
+        detail = part.get("detail") if isinstance(part.get("detail"), dict) else {}
+        said = service_tools.state_text({"state": detail.get("service_state"), "exit": detail.get("exit")})
+        if detail.get("service_state") == "exited" and part.get("why"):
+            said = printable_text(str(part["why"]))
+        if said:
+            layout.addWidget(plain_label(said, role="notice-error" if detail.get("service_state") == "exited" else
+                                         "secondary", selectable=True))
+        target = self.live_target()
+        instance, page = (target[3], target[4]) if target else (None, None)
+        if instance is None or page is None:
+            return
+        for index, (text, enabled, why, callback) in enumerate(service_tools.entries(page, self.sai, instance, name,
+                                                                                     detail)):
+            button = QPushButton(text)
+            button.setObjectName(f"liveService{index}")
+            button.setEnabled(enabled)
+            if why:
+                button.setToolTip(safe_tooltip(why))
+            button.clicked.connect(lambda _=False, c=callback: c())
             layout.addWidget(button)
 
     def tor_row(self, layout, known, start):
@@ -240,7 +274,7 @@ class BoardLiveParts:
         if page is not None and hasattr(page, "refresh_soon"):
             page.refresh_soon(again=True)
 
-    def add_now(self, row):
+    def add_now(self, row, listed=False):
         """ROW's value given to the running start now (see the module's text)."""
         target = self.live_target()
         if target is None:
@@ -265,13 +299,13 @@ class BoardLiveParts:
                                  self.notice_message(), None)
         if option in ("--git-token-secret", "--git-token-env", "--git-token-file"):
             return self.give_git_login(host, run, start, option, value)
+        if option == "--ssh-key":
+            return self.give_ssh_key(host, start, value)
         if page is None:
-            self.show_notice(tr("The Sessions page is not there: open it once, then Add now."), "notice-warn")
+            self.show_notice(tr("The Sessions page is not there."), "notice-warn")
             return False
         if option in ("--service", "--browser") and instance is None:
-            self.show_notice(tr("{start} is not listed on the Sessions page (yet): read it again there, then Add now.",
-                                start=printable(start)), "notice-warn")
-            return False
+            return self.once_listed(start, page, lambda: self.add_now(row, listed=True), listed)
         if option == "--workspace":
             return page.add_workspace_for(host, run, value)
         if option == "--toolchain":
@@ -291,6 +325,24 @@ class BoardLiveParts:
             return page.allow_for(host, run, [option, value])
         return False
 
+    def once_listed(self, start, page, then, listed=False):
+        """THEN() once the Sessions page lists START: the page reads again by itself and the action goes on (audit r3
+        A7: "… is not listed on the Sessions page (yet): read it again there, then Add now."). LISTED: it was read
+        again already - said then, nothing more to wait for."""
+        if listed or not hasattr(page, "refresh_soon"):
+            self.show_notice(tr("{start} is not listed on the Sessions page: it does not run any more.",
+                                start=printable(start)), "notice-warn")
+            return False
+        from . import live_fixes
+        self.show_notice(tr("Reading the sessions again…"), "notice")
+        page.refresh_soon(again=True)
+
+        def found():
+            target = self.live_target()
+            return target is not None and target[3] is not None
+        live_fixes.wait_then(self, found, then, seconds=LISTED_SECONDS, late=then)
+        return None
+
     def live_agents_ready(self, state, then):
         """THEN once the running start's agents are read (STATE: board_agents_live); else said why not - a read that
         failed or a start that does not run any more is no silent button."""
@@ -302,7 +354,7 @@ class BoardLiveParts:
                                            "notice-warn")
         return None
 
-    def remove_now(self, item):
+    def remove_now(self, item, listed=False):
         target = self.live_target()
         if target is None:
             return False
@@ -318,7 +370,7 @@ class BoardLiveParts:
         if option == "--secret-env":  # (from new shells: secrets revoke RUN NAME, asked first)
             return self.revoke_variable(host, run, start, str(value).partition("=")[0])
         if page is None:
-            self.show_notice(tr("The Sessions page is not there: open it once, then Remove now."), "notice-warn")
+            self.show_notice(tr("The Sessions page is not there."), "notice-warn")
             return False
         if option == "--workspace":
             return page.detach_workspace(host, run, value, tr("Remove workspace"))
@@ -330,9 +382,7 @@ class BoardLiveParts:
             return page.detach_chosen(host, start, value)
         if option == "--service":
             if instance is None:
-                self.show_notice(tr("{start} is not listed on the Sessions page (yet): read it again there, then "
-                                    "Remove now.", start=printable(start)), "notice-warn")
-                return False
+                return self.once_listed(start, page, lambda: self.remove_now(item, listed=True), listed)
             return page.remove_service(instance, value.partition(":")[0])
         if option in LP.NET:
             return page.allow_for(host, run, [option, value], op="revoke")
@@ -362,6 +412,34 @@ class BoardLiveParts:
             return False
         return give_api_key(self, self.sai, host, run, secret or name, key_host, name, False, printable(start),
                             self.notice_message(), None)
+
+    def give_ssh_key(self, host, start, value):
+        """--ssh-key NAME given to the running START now (`sandbox-ai ssh-keys attach START NAME` on HOST: its MCP
+        server joins the sandbox; the start keeps it for its later starts), asked first as an MCP attach is - a button
+        where a line to copy was (audit G1 A7)."""
+        from .widgets import ask_first, warn
+        from .short_notices import short_notice
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", str(value or "")) or not backend.valid_run(start):
+            return False
+        title = tr("Give the SSH key")
+        text = tr("Give {start} the SSH key {name} now, while it runs (its MCP server joins the sandbox), and at its "
+                  "later starts?", start=printable(start), name=printable(value))
+        if host != LOCAL:
+            text = tr("On {host}: {text}", host=printable(host), text=text)
+        if not ask_first(self, "mcp-attach", title, text, tr("Give")):
+            return False
+
+        def done(result, error):
+            status, out, err = result if error is None else (1, "", printable_text(error))
+            said = "\n".join(part.strip() for part in (err, out) if part.strip())
+            if status == 0:
+                short_notice(self, title, printable_text(said)[-1500:] or tr("Given."))
+                self.after_live_part()
+            else:
+                warn(self, title, printable_text(said)[-1500:] or tr("exit status {status}", status=status))
+        background(lambda: self.sai.host_run(host, "ssh-keys", "attach", start, str(value), timeout=630), owner=self,
+                   work=True, timeout=700, done=done)
+        return True
 
     def give_git_login(self, host, run, start, option, value):
         """--git-token-secret|env|file URL=VALUE: the Credentials page's give of a Git login, asked as it asks."""

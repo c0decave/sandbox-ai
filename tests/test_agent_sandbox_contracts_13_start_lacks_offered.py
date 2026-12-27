@@ -86,8 +86,10 @@ def test_toolchain_fix(scenario):
         assert item["verdict"] == "offered" and not item["unsigned"]
     elif scenario == "sad":  # never anything but the signed catalog's add: no --unsigned, no --catalog
         assert "--unsigned" not in s.toolchain_fix("go")["commands"][0]
-    else:
+    else:  # one the catalog has not for this machine: said, no add offered (audit 3 G17, audit 5 F3)
         assert s.toolchain_fix("jdk@21.0.9")["commands"] == [["sandbox-ai", "toolchain", "add", "jdk@21.0.9"]]
+        item = s.toolchain_fix("pyside6", "the catalog has pyside6 for x86_64, not for this machine (aarch64)")
+        assert item["verdict"] == "refused" and item["commands"] == [] and "not for this machine (aarch64)" in item["why"]
 
 
 def test_check_mcp_name(scenario):
@@ -212,10 +214,16 @@ def test_mcp_fixes(scenario, monkeypatch, tmp_path):
     elif scenario == "sad":
         mcp = _catalog_mcp([("mcp", {"name": "two", "_signature": signed}), ("hub", {"name": "two", "_signature": signed}),
                             ("mcp", {"name": "bad", "digest": "sha256:x", "_signature": {"state": "bad"}})])
-        nowhere, two, bad = s.mcp_fixes(a, mcp, ["nowhere", "two", "bad"])
-        assert [item["verdict"] for item in (nowhere, two, bad)] == ["manual"] * 3
-        assert "no catalog lists it" in nowhere["why"] and "mcp:two" in two["why"] and "hub:two" in two["why"]
-        assert "does not verify" in bad["why"] and not any(item["commands"] for item in (nowhere, two, bad))
+        nowhere, two_mcp, two_hub, bad = s.mcp_fixes(a, mcp, ["nowhere", "two", "bad"])
+        assert [item["verdict"] for item in (nowhere, bad)] == ["manual"] * 2
+        assert "no catalog lists it" in nowhere["why"] and "does not verify" in bad["why"]
+        assert not any(item["commands"] for item in (nowhere, bad))
+        # in two catalogs: one question, each catalog's add an answer of it (audit 5 F11: no "choose one" line)
+        assert [item["commands"] for item in (two_mcp, two_hub)] == [[["sandbox-ai", "mcp", "add", "mcp:two"]],
+                                                                     [["sandbox-ai", "mcp", "add", "hub:two"]]]
+        assert two_mcp["choice"] == two_hub["choice"] == "catalog:mcp:two"
+        assert [two_mcp["id"], two_hub["id"]] == ["mcp:mcp:two", "mcp:hub:two"]
+        assert [item["verdict"] for item in (two_mcp, two_hub)] == ["offered"] * 2
         mcp.catalog_entries = lambda: (_ for _ in ()).throw(OSError("unreadable"))
         assert s.mcp_fixes(a, mcp, ["time"]) == []  # the catalogs cannot be read: the refusal stands as it is
     else:
@@ -273,6 +281,37 @@ def test_plugin_fix(scenario, monkeypatch):
         assert s.plugin_fix(a) is None
         monkeypatch.setattr(s, "kit_plan", lambda a: {"plugins": {"npm": ["x"]}})
         assert s.plugin_fix(a) is None
+
+
+def test_hook_fixes(scenario, tmp_path, monkeypatch):
+    """The kits' hooks that are not approved are part of the start's plan (not needed: the start goes on, they do not
+    run): `kits trust-hooks KIT --agent AGENT` in this terminal, which shows them and asks."""
+    kits = s.load_kits_module()
+    monkeypatch.setattr(s, "load_kits_module", lambda: kits)
+    a = SimpleNamespace(agent="claude", probe=False, mcp_socket_dir=None)
+    folder = tmp_path / "kits" / "mine" / "claude" / "hooks"
+    monkeypatch.setattr(kits, "sources", lambda a: [("kit mine", tmp_path / "kits" / "mine" / "claude")])
+    monkeypatch.setattr(kits, "kit_hook_sources", lambda agent, sources: [("kit mine", folder)])
+    monkeypatch.setattr(kits, "trust_records", lambda path=None: [])
+    read = {"errors": [], "hooks": ["PreToolUse: check.sh", "Stop: bye.sh"], "sha256": "ab" * 32}
+    monkeypatch.setattr(kits, "read_hooks", lambda agent, directory: dict(read))
+    if scenario == "happy":
+        monkeypatch.setattr(kits, "hooks_trusted", lambda agent, sha, kit, records=None: False)
+        (item,) = s.hook_fixes(a)
+        assert item["commands"] == [["sandbox-ai", "kits", "trust-hooks", "mine", "--agent", "claude"]]
+        assert item["terminal"] and item["needed"] is False and item["id"] == "kit-hooks:mine"
+        assert "2 hook(s) for claude not approved" in item["missing"]
+    elif scenario == "sad":  # approved, unreadable (the note says why) or none: nothing to offer
+        monkeypatch.setattr(kits, "hooks_trusted", lambda agent, sha, kit, records=None: True)
+        assert s.hook_fixes(a) == []
+        monkeypatch.setattr(kits, "hooks_trusted", lambda agent, sha, kit, records=None: False)
+        read["errors"] = ["hooks.json: not JSON"]
+        assert s.hook_fixes(a) == []
+        read["errors"], read["hooks"] = [], []
+        assert s.hook_fixes(a) == []
+    else:  # a probe takes no kits
+        a.probe = True
+        assert s.hook_fixes(a) == []
 
 
 def test_login_problem(scenario, tmp_path, monkeypatch):
@@ -539,6 +578,50 @@ def test_offer_fixes(scenario, monkeypatch):
         with pytest.raises(ValueError) as refused:
             s.offer_fixes(error, mode="paranoid", terminal=True, read=lambda _p: pytest.fail("asked"))
         assert "not offered in the security mode paranoid" in str(refused.value)
+
+
+def test_live_refusal(scenario):
+    if scenario == "happy":  # what makes what it lacks: its fixes as the plan says them, the message without copy lines
+        error = ValueError("the toolchain go is not in the store")
+        error.fixes = [s.toolchain_fix("go")]
+        data = s.live_refusal(error, mode="medium")
+        assert data["ok"] is False and data["code"] == "fixes" and data["refused"] == data["error"]
+        assert data["fixes"][0]["id"] == "toolchain:go" and data["fixes"][0]["command"] == "sandbox-ai toolchain add go"
+        assert data["restart"] is None and data["resume"] is None
+    elif scenario == "sad":  # nothing makes it: refused; a strict mode's judgement is in the fixes
+        assert s.live_refusal(ValueError("no such run"))["code"] == "refused"
+        error = ValueError("x")
+        error.fixes = [s.FIXES.fix("mcp", "x", "not added", "build it", [["sandbox-ai", "mcp", "add", "x"]],
+                                   unsigned=True)]
+        assert s.live_refusal(error, mode="paranoid")["fixes"][0]["verdict"] == "refused"
+    else:  # mcp.NotLive's reasons: paused (resumed first), too-old (only a restart: the caller's words)
+        paused = ValueError("s1 is paused: resume it first")
+        paused.reason, paused.resume = "paused", "s1"
+        assert s.live_refusal(paused)["code"] == "paused" and s.live_refusal(paused)["resume"] == "s1"
+        old = ValueError("started by an older sandbox-ai")
+        old.reason = "too-old"
+        data = s.live_refusal(old, restart=["resume", "s1", "--restart", "--mcp", "x"])
+        assert data["code"] == "restart" and data["restart"] == ["resume", "s1", "--restart", "--mcp", "x"]
+        assert s.live_refusal(ValueError("other"), restart=["resume", "s1", "--restart"])["code"] == "refused"
+
+
+def test_live_refused(scenario):
+    said = []
+    if scenario == "happy":
+        assert s.live_refused(ValueError("no"), out=said.append) == 1
+        assert json.loads(said[0])["code"] == "refused"
+    elif scenario == "sad":  # one line, whatever the message holds (the app reads the last lines of stdout)
+        s.live_refused(ValueError("a\nb"), out=said.append)
+        assert "\n" not in said[0] and json.loads(said[0])["refused"]
+    else:  # the refusal offer_fixes made of a declined offer still carries the fixes and the first message
+        error = ValueError("the toolchain go is not in the store")
+        error.fixes = [s.toolchain_fix("go")]
+        with pytest.raises(ValueError) as refused:
+            s.offer_fixes(error, terminal=False, again="attach it again")
+        assert "copy these lines" in str(refused.value)
+        s.live_refused(refused.value, out=said.append)
+        data = json.loads(said[0])
+        assert data["refused"] == "the toolchain go is not in the store" and data["fixes"][0]["id"] == "toolchain:go"
 
 
 def test_publish_login_fix(scenario, monkeypatch):
@@ -1373,10 +1456,12 @@ def test_again_at_resume_default(scenario, tmp_path, monkeypatch):
 
 
 def test_load_keep_module(scenario, monkeypatch):
-    monkeypatch.setitem(sys.modules, s.__name__, s)  # as when it runs (python -I agent_sandbox.py: __main__)
     keep = s.load_keep_module()
-    if scenario == "happy":  # its net uses this launcher: none loaded twice
-        assert keep.module("net").launcher() is s
+    if scenario == "happy":  # its net uses this launcher (RunningLauncher: its names, as patched): none loaded twice
+        launcher = keep.module("net").launcher()
+        assert launcher.load_keep_module is s.load_keep_module and launcher.__version__ == s.__version__
+        monkeypatch.setattr(s, "KEEP_AT_STOP", "patched")
+        assert launcher.KEEP_AT_STOP == "patched"
     elif scenario == "sad":  # a fresh module each time: no state left from another run's question
         assert s.load_keep_module() is not keep
     else:
@@ -1395,16 +1480,22 @@ def test_keep_at_end(scenario, tmp_path, monkeypatch):
     elif scenario == "sad":  # a session (tmux's terminal), an MCP server, a probe, a start that did not run: never
         for other in (dict(tmux_socket_dir="/t"), dict(mcp_socket_dir="/m"), dict(probe=True)):
             assert s.keep_at_end(SimpleNamespace(**{**vars(a), **other}), 0) is None
-        assert s.keep_at_end(a, None) is None and asked == []
         # User 2026-12-01 (new network approvals lost at a restart): a session whose agent ended by itself was asked
         # nothing and kept nothing - what its run released for the run is kept for its next resume, asked there.
         assert remembered == [tmp_path], "a session only, no question and no terminal needed"
+        remembered.clear()
+        # Review 2026-12-21 R2-1: an abnormal end (no exit status: an exception, a signal) asks nothing but keeps
+        # what the run released, as a session's end does (a start that did not run released nothing to keep).
+        assert s.keep_at_end(a, None) is None and asked == [] and remembered == [tmp_path]
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
         remembered.clear()
         assert s.keep_at_end(SimpleNamespace(**{**vars(a), "tmux_socket_dir": "/t"}), 0) is None
         assert remembered == [tmp_path]
         assert s.keep_at_end(SimpleNamespace(**{**vars(a), "tmux_socket_dir": "/t"}), None) is None
-        assert remembered == [tmp_path], "a start that did not run: nothing"
+        assert remembered == [tmp_path] * 2, "an abnormal end of a session: kept too"
+        remembered.clear()
+        assert s.keep_at_end(a, 0) is None and asked == [] and remembered == [tmp_path], \
+            "a terminal start with no terminal to ask on: kept for its resume, nothing asked"
     else:  # Ctrl-C at the question: nothing saved, the end of the run goes on
         def interrupted(directory):
             raise KeyboardInterrupt

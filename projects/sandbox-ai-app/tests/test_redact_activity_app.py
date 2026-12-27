@@ -166,8 +166,11 @@ def test_a_host_older_than_0_2_76_says_so_when_the_view_chosen_is_shown_as_recor
     monkeypatch.setattr(sai, "host_run", host_run)
     document, _raw = page.fetch(["llm", "traffic", "run-1", "--request", "4", "--json", "--as-sent"], "ct1")
     assert [h for h, _ in answers] == ["ct1", "ct1"] and answers[-1][1][-1] == "--json"
-    assert "ct1" in str(document.get("older_host")) and "update" in str(document.get("older_host")).lower()
+    assert "ct1" in str(document.get("older_host")) and "older than 0.2.76" in str(document.get("older_host"))
     page.detail_token = 7
     page.fetched(7, (document, "{}"), None)
-    assert "update" in page.heading.text().lower() or "update" in page.heading.toolTip().lower()
+    # (0.2.87: the words name no update to copy - the heading that says it has "Update sandbox-ai on ct1" beside it)
+    assert "older than 0.2.76" in page.heading.text() and backend.too_old_said(page.heading.text()) == ("ct1", False)
+    offer = page.heading.__dict__.get("update_offer")
+    assert offer is not None and offer.target == "ct1" and not offer.isHidden() and "ct1" in offer.text()
     page.deleteLater()

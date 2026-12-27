@@ -46,12 +46,13 @@ def test_model_choices_list_every_server(scenario):
         assert values == ["", "ollama", "ollama:qwen3", "studio", "gpu"], "every registered server"
         hints = {value: hint for _, value, hint in choices}
         assert hints["ollama"] == "" and hints["gpu"] == "", "its only model, its default model: --llm NAME starts"
-        assert "No models known yet" in hints["studio"] and "sandbox-ai llm check studio" in hints["studio"]
+        assert "No models known yet" in hints["studio"] and "Check on the LLM servers page" in hints["studio"]
         assert "no models known" in [label for label, value, _ in choices if value == "studio"][0]
     elif scenario == "sad":
         # It was asked and did not answer: said so, with what to do.
         hint = {value: hint for _, value, hint in WL.model_choices([{**DOWN, "answered": False}], "codex")}["studio"]
-        assert hint == ("No models known: the server did not answer - start it, or: sandbox-ai llm check studio")
+        assert hint == ("No models known: the server did not answer - start it, then Check on the LLM servers page "
+                        "reads its models")
         # The agent cannot use it at all: that reason comes first.
         claude = {**DOWN, "agents": ["codex", "opencode"]}
         assert "Anthropic" in {v: h for _, v, h in WL.model_choices([claude], "claude")}["studio"]

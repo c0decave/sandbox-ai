@@ -281,8 +281,14 @@ def test_a_run_behind_tor_never_opens_its_page_here(terminal, web, wait, setting
         assert wait(lambda: device_window.window_for(view) is not None, 20)
         window = device_window.window_for(view)
         assert opened_since(before) == [], "its page would be reached with this computer's own address"
-        assert "runs through Tor" in window.lead.text() and not window.open_button.isEnabled()
+        assert "runs through Tor" in window.lead.text()
         assert window.code_label.text() == "ABCD-12345" and "Open again" not in view.bar.choices()
+        # (weekly review R3-B, B11: never by itself, but the human may - in the window and on the bar)
+        assert window.open_button.isEnabled() and window.open_button.text() == "Open anyway, past the VPN or Tor"
+        assert "Open anyway, past Tor" in view.bar.choices()
+        assert opened_since(before) == []
+        window.open_button.click()
+        assert len(opened_since(before)) == 1, "asked explicitly: opened"
     finally:
         view.close_terminal()
         device_window.close_all()

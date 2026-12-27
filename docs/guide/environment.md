@@ -165,9 +165,11 @@ time: the server ends its own when it ends. While the agent drives it,
 `--gui`); `high` refuses a folder of yours as the profile of a browser the
 agent drives. The administrator's policy can forbid `--browser` or one of its
 values. On macOS (podman machine) the socket lives in the machine's VM, which
-macOS cannot connect to through a shared folder: the live view is Linux-only
-for now, and only `--browser-control agent` is taken there. Tor Browser does not
-run on macOS at all: no Tor start there opens its SocksPort.
+macOS cannot connect to through a shared folder: a helper process of the start
+relays the view out of the VM (`podman exec` into the browser's container, one
+per viewer) and ends with the start, so the app, the web interface and a viewer
+of yours connect as on Linux. Tor Browser does not run on macOS at all: no Tor
+start there opens its SocksPort.
 
 **While it runs.** A start begun without `--browser` gets it later, the same
 container in its pod - the same checks, image, network, CA, display socket,
@@ -556,7 +558,7 @@ replugged at will, because the service, not the sandbox, opens it.
 **The Android image.** `sandbox-ai images recipe android --from AGENT` makes the variant `android` and
 `sandbox-ai build android` builds it: adb and fastboot, aapt, zipalign and apksigner from Debian, and - each a
 release file pinned by its SHA-256, fetched only while the image is built - apktool 3.0.3 with its own aapt2 and
-framework, baksmali and smali 3.0.10, jadx 1.5.6 and Frida 17.25.2's Python bindings, with `frida-server` and
+framework, baksmali and smali 3.0.10, jadx 1.5.7 and Frida 17.31.0's Python bindings, with `frida-server` and
 `frida-gadget` for every Android ABI in `/opt/frida/android` (about 140 MB, as published). The same versions as the
 MCP servers `smali` and `frida`, so the agent sees the same tools either way. `frida-tools` is not included
 (`sandbox/recipes/android/requirements.txt` says why, and how to add it). The preset `android-debugging` uses this

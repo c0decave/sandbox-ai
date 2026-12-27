@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import time
 import sys
 
 import pytest
@@ -60,7 +61,7 @@ def test_doctor_shows_the_copys_age_and_warns_without_one_or_with_an_old_one(hom
     doctor.packages_module().sync_osv([dump], out=lambda line: None)
     status, _, detail, hint = doctor.check_packages()
     assert status == "ok" and hint == ""
-    assert "known malicious packages: 8 entries, 0 days old (made 20" in detail
+    assert "known malicious packages: 9 entries, 0 days old (made 20" in detail
     assert "not signed (built here from OSV's dumps)" in detail
     info = doctor.packages_module().status()
     status, _, detail, hint = doctor.check_packages({**info, "age_days": 20, "stale": True, "signed": True})
@@ -96,20 +97,22 @@ def test_an_update_syncs_the_copy_along_and_never_fails_for_it(tmp_path, home, d
     (tmp_path / "empty").mkdir()
     assert pk.sync_with_update(said.append, source=tmp_path / "empty") is None and said == []
     # the signed copy: taken, one line
-    folder = published(tmp_path, dump, key)
+    # (made a day ago: a signed copy older than OLD_DAYS is not taken by a sync, O11)
+    made, before = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)) for days in (1, 9))
+    folder = published(tmp_path, dump, key, generated=made)
     info = pk.sync_with_update(said.append, source=folder)
-    assert info["signed"] and info["total"] == 8
-    assert said == ["sandbox-ai: synced the known malicious packages: 8 entries, made 2026-11-10T00:00:00Z"]
+    assert info["signed"] and info["total"] == 9  # (format 2: the Maven advisory too)
+    assert said == [f"sandbox-ai: synced the known malicious packages: 9 entries, made {made}"]
     # at most once a day
     del said[:]
     assert pk.sync_with_update(said.append, source=folder) is None and said == []
     # a copy that cannot be trusted: one line, the copy here stays, nothing raises
     state = pk.data_dir() / pk.STATE
     state.write_text(json.dumps({**json.loads(state.read_text()), "synced": "2020-01-01T00:00:00Z"}))
-    older = published(tmp_path, dump, key, "older", generated="2026-11-01T00:00:00Z")
+    older = published(tmp_path, dump, key, "older", generated=before)
     assert pk.sync_with_update(said.append, source=older) is None
     assert len(said) == 1 and "was not synced" in said[0] and "older" in said[0] and "sandbox-ai packages sync" in said[0]
-    assert pk.status()["generated"] == "2026-11-10T00:00:00Z"
+    assert pk.status()["generated"] == made
     # updates.py hands it the update's own source and swallows whatever goes wrong
     seen = []
     monkeypatch.setattr(pk, "sync_with_update", lambda out, base=None: seen.append(base) or "status")
@@ -307,7 +310,8 @@ def test_the_web_interface_says_what_a_package_question_means_and_caps_its_answe
     result = json.loads(run.stdout)
     assert result["none"] is None and result["hostile"] is None and result["once"] is None
     assert "status-bad" in result["malicious"][0] and "MAL-2025-1" in result["malicious"][1]
-    assert "sandbox-ai packages allow npm:left-pad@1.3.2" in result["young"][1]
+    # (the allow is the answer buttons' to do: no command to copy in the text - no dead ends, 0.2.87)
+    assert "sandbox-ai packages allow" not in result["young"][1]
     assert result["youngRun"] is None and result["youngAlways"] is None  # (always: the exact version, every project)
     if language == "en":
         assert result["run"].startswith("A known malicious package version is allowed for this one download at most")
@@ -353,7 +357,8 @@ def test_the_report_of_a_run_through_the_real_command(tmp_path):
 def test_the_blocked_list_says_it_was_the_package_guard():
     entry = {"kind": "rule", "rule": "min-age", "ruleset": "package-guard", "question": None}
     assert approvals.blocked_why(entry) == ("the package guard (a version younger than the minimum release age) "
-                                            "refuses this download; sandbox-ai packages says what would allow it")
+                                            "refuses this download by the run's decision for its kind: sandbox-ai approvals "
+                                            "kinds RUN young-packages=ask asks about each one instead")  # r9 (r8 L8-2)
     waiting = approvals.blocked_why({"kind": "unanswered", "rule": "malicious", "ruleset": "package-guard",
                                      "question": "1795000000-1-1"})
     assert waiting.startswith("the package guard (a known malicious package version) asks before it, and nobody "

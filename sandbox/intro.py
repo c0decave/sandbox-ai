@@ -132,10 +132,22 @@ def server_folders(a, name, launcher, mcp=None):
     return found
 
 
+def server_needs_of(a, name, mcp):
+    """What MCP server NAME is made for and is not given at the start A (mcp.server_needs: "a device", "Tor"), or None:
+    its definition, the start's --mcp-env and the VPN it runs behind (its own, else the start's)."""
+    definition = mcp.definitions(getattr(a, "project_document", None)).get(name)
+    if not isinstance(definition, dict) or not hasattr(mcp, "server_needs"):
+        return None
+    profile = definition.get("vpn") or getattr(a, "vpn", None)
+    return mcp.server_needs(definition, behind=mcp.vpn_type(profile) if profile else None,
+                            given=mcp.start_env(a).get(name, {}))
+
+
 def resources(a, launcher):
     """What the start A gives its agent, as the file lists it (LAUNCHER: agent_sandbox). Sandbox paths only."""
-    mode = "ro" if getattr(a, "workspace_ro", False) else "rw"
-    folders = [{"sandbox": dest, "mode": mode, "kind": "project" if index == 0 else "workspace"}
+    # (each folder's own mode - --workspace-ro, a strict mode's other folders, --workspace-read-only DIR: r8, live)
+    folders = [{"sandbox": dest, "mode": launcher.workspace_mode(a, index),
+                "kind": "project" if index == 0 else "workspace"}
                for index, (_host, dest) in enumerate(launcher.workspace_targets(a))]
     for value in getattr(a, "mount", None) or []:
         with contextlib.suppress(ValueError):
@@ -165,9 +177,14 @@ def resources(a, launcher):
             # time to read a server's definition - about 40 ms of a start with an MCP server)
             loaded = loaded or (getattr(launcher, "load_mcp_module", None) or (lambda: module("mcp")))()
             mounted = server_folders(a, name, launcher, loaded)
-        items.append({"name": name, **({"folders": mounted} if mounted else {}),
+        needs = None
+        with contextlib.suppress(Exception):  # (what it is made for and is not given: a device, Tor - a word)
+            needs = server_needs_of(a, name, loaded)
+        items.append({"name": name, **({"folders": mounted} if mounted else {}), **({"needs": needs} if needs else {}),
                       **({"ssh": True} if name in (getattr(a, "ssh_key_servers", None) or {}).values() else {})})
-    services = [{"name": service["name"], "reachable_at": [f"localhost:{port}" for port in service.get("ports") or []]}
+    services = [{"name": service["name"], "reachable_at": [f"localhost:{port}" for port in service.get("ports") or []],
+                 # (a workbench: --service bench, sandbox-ai's own image - what it is for, said in its line)
+                 **({"bench": True} if (service.get("record") or {}).get("builtin") == "bench" else {})}
                 for service in getattr(a, "services", None) or []]
     try:
         devices = [{"path": path, "kind": kind} for path, kind in launcher.devices(a)]
@@ -241,7 +258,8 @@ def text(state):
             lines += ["A server works in its own sandbox: a path you pass to a server's tool is read in the server's "
                       "own container, where only the folders named below are - give it the path the server sees.",
                       ""]
-        lines += [f"- {plain(item['name'])}" + server_folders_text(item) for item in servers] + [""]
+        lines += [f"- {plain(item['name'])}" + (f" (needs {plain(item['needs'])})" if item.get("needs") else "")
+                  + server_folders_text(item) for item in servers] + [""]
     services = state.get("services") or []
     if services:
         lines += ["## Services", "",
@@ -249,7 +267,8 @@ def text(state):
                   "`$SANDBOX_AI_SERVICES` lists those of your start (one added while you run is only here).", ""]
         for item in services:
             where = ", ".join(plain(address) for address in item.get("reachable_at") or []) or "no port"
-            lines.append(f"- {plain(item['name'])}: {where}")
+            lines.append(module("bench").intro_text(plain(item["name"]), where) if item.get("bench") is True else
+                         f"- {plain(item['name'])}: {where}")
         lines.append("")
     devices = state.get("devices") or []
     if devices or state.get("gpu"):
@@ -378,14 +397,16 @@ def current(record, state, loaders=None):
             ssh = {item.get("name") for item in run.get("mcp_added") or []
                    if isinstance(item, dict) and isinstance(item.get("ssh_key"), str)}
             now["mcp"] = [{"name": name, **({"folders": known[name]["folders"]} if known.get(name, {}).get("folders")
-                                            else {}), **({"ssh": True} if known.get(name, {}).get("ssh") or name in ssh
+                                            else {}),
+                           **({"needs": known[name]["needs"]} if known.get(name, {}).get("needs") else {}), **({"ssh": True} if known.get(name, {}).get("ssh") or name in ssh
                                                          else {})} for name in run["mcp_servers"] if isinstance(name, str)]
         if "browser" in run:  # the browser it has now (a start's, or one added or stopped while it runs)
             now["browser"] = browser_item(run.get("browser"))
         if any(isinstance(item, dict) and item.get("live") for item in run.get("services") or []):
             # the services it has now: the start's and those added while it runs (sandbox-ai service add)
             now["services"] = [{"name": str(item.get("name")), "reachable_at": [
-                f"localhost:{port}" for port in item.get("ports") or [] if isinstance(port, int)]}
+                f"localhost:{port}" for port in item.get("ports") or [] if isinstance(port, int)],
+                **({"bench": True} if item.get("bench") is True else {})}
                 for item in run["services"] if isinstance(item, dict) and isinstance(item.get("name"), str)]
     with contextlib.suppress(Exception):  # the variables given while it runs (secret_env_live: their names only)
         now["variables"] = [item["name"] for item in (loaders.get("variables") or

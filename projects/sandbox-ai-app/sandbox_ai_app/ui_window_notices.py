@@ -13,6 +13,7 @@ from PySide6.QtCore import QProcess, Qt
 from .i18n import N_, tr
 from . import applog, backend, storage_hosts, theme
 from .widgets import plain_label, safe_tooltip
+from .updates_view import update_question, what_text
 from .files import printable, printable_text
 
 from .ui_common import LOCAL
@@ -175,7 +176,8 @@ class WindowNoticesMixin:
         return [*allow, *named,
                 (tr("Deny for this run"), lambda k=key: self.answer_question(k, "deny", "run")),
                 *kinds,
-                (tr("Block always"), lambda k=key: self.answer_question(k, "deny", "always")),
+                *([(tr("Block always"), lambda k=key: self.answer_question(k, "deny", "always"))]
+                  if entry is not None and approvals.answer_rules(entry)["block"] is None else []),
                 open_page]
 
     def answer_question(self, key, decision, scope, name=False, all_of_kind=False, keep_host=False):
@@ -251,10 +253,24 @@ class WindowNoticesMixin:
         if hasattr(self.approvals, "show_questions"):
             self.approvals.show_questions()
 
-    def safeguard_popup(self, level, title, text):
+    def safeguard_popup(self, level, title, text, entry=None):
         """A safeguard refused or ended something in a running sandbox: a warning (an error for a canary, an
-        out-of-memory kill, a failed check), with the way to the Safeguards tab."""
+        out-of-memory kill, a failed check), with the way to the Safeguards tab - or, for a single record ENTRY whose
+        fix the app can do, that fix (Allow… / Restart with it, safeguards_view.apply_fix, asked first)."""
+        from . import safeguards_view
+        label = safeguards_view.fix_button_text(entry) if entry else ""
+        if label:
+            self.notify(title, text, level=level, action=(label, lambda: safeguards_view.apply_fix(
+                self, self.sai, entry.get("host") or "local", entry)))
+            return
         self.notify(title, text, level=level, action=(tr("Show safeguards"), self.show_safeguards))
+
+    def safeguard_hosts(self):
+        """The hosts of sandbox-ai hosts with a running start, as the Sessions page read them last: their safeguard
+        records are announced too (SafeguardAlerts)."""
+        page = self.built("sandboxes")
+        return [] if page is None else sorted(name for name, found in getattr(page, "remote", {}).items()
+                                              if any(i.state in ("running", "paused") for i in found))
 
     def safeguards_arrived(self, records):
         """New safeguard records: into the Safeguards tab when the Activity page was made (else it reads them
@@ -445,7 +461,8 @@ class WindowNoticesMixin:
             return  # (unreadable: nothing unasked; Help > Check for updates still asks)
         self.refresh_malicious_packages()  # (as often as the update mode is read: at the start, then about once a day)
         if data.get("mode") == "off":
-            self.show_update_text(tr("Update checks are off (Settings › Updates)."))
+            self.show_update_text(tr("Update checks are off."), offer=(tr("Update settings…"),
+                                                                        lambda: self.open_settings(updates=True)))
             return
         result = data.get("result") if isinstance(data.get("result"), dict) else {}
         if result.get("newer") and isinstance(result.get("available"), str):
@@ -518,15 +535,22 @@ class WindowNoticesMixin:
         if self.state.get(UPDATE_ANNOUNCED, "", str) == available:
             return
         self.state.set(UPDATE_ANNOUNCED, available)
-        if self.update_offer is not None:
+        if self.update_offer is not None and self.update_offer[2] in ("user", "root", "self"):
             self.notify(tr("sandbox-ai {available} is available", available=available),
                         tr("installed: {installed}; Update now… in the status line installs it, signed and checked",
                            installed=installed),
                         level="info", action=(tr("Update now…"), self.update_now))
             return
-        way = getattr(self, "update_why", "") or tr("see Settings › Updates")
+        if self.update_offer is not None:  # (a checkout, a pip installation, a package: its own way, one click)
+            self.notify(tr("sandbox-ai {available} is available", available=available),
+                        tr("installed: {installed}", installed=installed), level="info",
+                        action=(self.update_now_button.text(), self.update_now))
+            return
+        way = getattr(self, "update_why", "")
         self.notify(tr("sandbox-ai {available} is available", available=available),
-                    tr("installed: {installed}; {way}", installed=installed, way=way), level="info")
+                    tr("installed: {installed}; {way}", installed=installed, way=way) if way else
+                    tr("installed: {installed}", installed=installed), level="info",
+                    action=(tr("Update settings…"), lambda: self.open_settings(updates=True)))
 
     # -- what runs here and has an update (sandbox-ai outdated) --
 
@@ -541,6 +565,11 @@ class WindowNoticesMixin:
         self.outdated_button.clicked.connect(lambda _=False: self.open_settings(updates=True))
         self.outdated_button.hide()
         self.statusBar().addPermanentWidget(self.outdated_button)
+
+    def images_changed(self, _host=None):
+        """A build or an update of the app ended (image_changes): what is outdated is read anew, not at its next hour."""
+        self.outdated_known_until = 0
+        self.start_outdated_check()
 
     def start_outdated_check(self):
         if self.outdated_running or not getattr(self.sai, "has_outdated", lambda: False)():
@@ -562,41 +591,27 @@ class WindowNoticesMixin:
         read = data.get("read")
         self.outdated_known_until = read + OUTDATED_READ_EVERY if isinstance(read, (int, float)) and \
             "auto" not in data["modes"].values() and not data["waiting"] else 0
-        if data["told"]:
-            self.notify(tr("New updates: {count}", count=len(data["told"])),
-                        "; ".join(f"{item['name']}: {item['what']}" for item in data["told"][:6]), level="info",
+        if data["told"]:  # (the count is the list's and the status line's - never another number; the new ones named)
+            self.notify(tr("New updates: {count}", count=len(data["items"]) or len(data["told"])),
+                        "; ".join(f"{item['name']}: {what_text(item)}" for item in data["told"][:6]), level="info",
                         action=(tr("Show…"), lambda: self.open_settings(updates=True)))
         if data["taken"]:
             self.notify(tr("Updated what runs here"), ", ".join(data["taken"][:12]), level="success")
         asked = set(self.state.get(OUTDATED_ASKED, [], list))
-        askable = [item for item in data["items"] if data["modes"].get(item["category"]) == "ask"
-                   and item["kind"] != "image" and item["key"] not in asked]
+        modes = data["modes"]  # (an image follows no mode of its own: asked where either mode asks)
+        askable = [item for item in data["items"] if item["key"] not in asked and
+                   (modes.get(item["category"]) == "ask" or item["kind"] == "image" and "ask" in modes.values())]
         if not askable:
             return
         self.state.set(OUTDATED_ASKED, sorted(asked | {item["key"] for item in askable})[-500:])
-        if not ask_first(self, "outdated-update", tr("New updates"),
-                         tr("Update now: {list}? MCP servers get the newer image their catalog pins, toolchains the "
-                            "newest version of their line (each signature checked again).",
-                            list="; ".join(f"{item['name']} ({item['what']})" for item in askable[:12])),
-                         tr("Update")):
-            return
-        background(self.sai.outdated_update, owner=self, work=True, timeout=3700, what="outdated --update",
-                   done=lambda result, error: self.outdated_updated(result, error))
-
-    def outdated_updated(self, result, error):
-        if error is not None:
-            self.notify(tr("New updates"), printable_text(str(error))[:600], level="error")
-            return
-        data, errors = result
-        self.outdated_found(data)
-        self.notify(tr("New updates"), "; ".join(errors) if errors else tr("Done."),
-                    level="error" if errors else "success")
+        if ask_first(self, "outdated-update", tr("New updates"), update_question(data["items"]), tr("Update")):
+            self.open_settings(updates=True, take=True)  # taken where the progress and each result are seen
 
     def outdated_found(self, data):
         """The status line's count of what runs here and has an update (DATA: backend.outdated_data)."""
         count = len(data.get("items") or [])
         self.outdated_button.setText(tr("New updates: {count}", count=count))
-        self.outdated_button.setToolTip(safe_tooltip("\n".join(f"{item['name']}: {item['what']}"
+        self.outdated_button.setToolTip(safe_tooltip("\n".join(f"{item['name']}: {what_text(item)}"
                                                                for item in (data.get("items") or [])[:20])))
         self.outdated_button.setVisible(count > 0)
 
@@ -649,11 +664,16 @@ class WindowNoticesMixin:
         """The status line's notice: "Update now…" beside what the check found when ROUTE (backend.update_route; WHERE:
         the installation's folder) is one that `sandbox-ai update` takes; else HINT, its tooltip saying why there is
         no button. Nothing given: no notice (but "Restart the app" after an update). The menu's entry follows."""
-        offered = available is not None and route in ("user", "root", "self")
+        # (every route has its button: a checkout git pull, a pip installation pip install -U - in a terminal tab -,
+        # a package that cannot replace itself its release page; user 2026-12-23: "immer direkt aus der App")
+        offered = available is not None and route in ("user", "root", "self", "checkout", "other", "package")
         self.update_offer = (installed, available, route, where) if offered else None
+        why = ""
         if offered:
             text = tr("sandbox-ai {available} is available (installed: {installed})", available=available,
                       installed=installed)
+            blocker = backend.update_blocker(self.sai.directory) if route in ("package", "other") else None
+            self.update_now_button.setText(tr("Open the release page") if route == "package" else tr("Update now…"))
             self.update_now_button.setToolTip(safe_tooltip(
                 tr("Installed for every user in {path}: sudo sandbox-ai update runs in a terminal, where sudo asks "
                    "for your password (the app never sees it)", path=printable(where)) if route == "root" else
@@ -661,21 +681,16 @@ class WindowNoticesMixin:
                    "checked against SHA256SUMS and its signature, replaces {path}; the version "
                    "before is kept", path=printable(where))
                 if route == "self" else
+                tr("This sandbox-ai is a git checkout ({path}): git pull runs in a terminal.", path=printable(where))
+                if route == "checkout" else
+                tr("A pip installation: pip install -U sandbox-ai-app runs in a terminal.") +
+                (" " + printable_text(blocker) if blocker else "") if route == "other" else
+                tr("This sandbox-ai runs from a package that does not replace itself: download the new one from the "
+                   "release page.") + (" " + printable_text(blocker) if blocker else "") if route == "package" else
                 tr("Update to the newest signed release in a terminal (sandbox-ai update); the version before is "
                    "kept")))
-            why = ""
         else:
             text = hint if available is not None else ""
-            # A package or a pip installation that cannot replace itself: sandbox-ai's own words say the command
-            # that updates it (a folder that is not writable: sudo ... update).
-            blocker = backend.update_blocker(self.sai.directory) if route in ("package", "other") else None
-            why = tr("This copy does not replace itself: {why}", why=printable_text(blocker)) if blocker else \
-                  {"package": tr("This sandbox-ai runs from a package (the AppImage, the macOS app or the .pyz): it "
-                                 "does not update itself. Download the new one from the release page."),
-                   "checkout": tr("This sandbox-ai is a git checkout ({path}): update it with git pull.",
-                                  path=printable(where or "")),
-                   "other": tr("This sandbox-ai was not installed with install.sh: a pip installation updates "
-                               "with pip install -U sandbox-ai-app.")}.get(route, "")
         if not text and self.updated_to is not None:
             text = tr("sandbox-ai updated to {version}: restart the app to use it", version=self.updated_to)
         self.update_label.setText(text)
@@ -696,8 +711,11 @@ class WindowNoticesMixin:
         if offer is None or self.update_running:
             return
         installed, available, route, where = offer
+        if route == "package":  # (the AppImage, the macOS app, the .pyz that cannot replace itself: the new file)
+            self.open_release_page()
+            return
         try:
-            argv = backend.self_update_command(self.sai, route)
+            argv = backend.self_update_command(self.sai, route, where=where)
         except backend.NoSudo as exc:
             warn(self, tr("Update sandbox-ai"), tr(
                 "sandbox-ai is installed for every user ({path}): only root can update it, and there is no sudo "
@@ -719,6 +737,19 @@ class WindowNoticesMixin:
         if not self.in_terminal(argv, title, ended=lambda status: self.update_ended(available, status)):
             self.update_running = False
             self.offer_update(*offer)
+
+    def open_release_page(self):
+        """The release page of sandbox-ai (SANDBOX_AI_SOURCE or GitHub) in the browser: a package's new file."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from . import videos
+        try:
+            url = videos.repository_base(videos.source()) + "/releases/latest"
+        except Exception as exc:  # noqa: BLE001 - (a SANDBOX_AI_SOURCE that is no repository address)
+            warn(self, tr("Update sandbox-ai"), printable_text(exc))
+            return
+        if not QDesktopServices.openUrl(QUrl(url)):
+            warn(self, tr("Update sandbox-ai"), tr("No browser opened it: {url}", url=url))
 
     def update_ended(self, available, status):
         """The update's command has ended: 0 - a notification with "Restart the app" (the status line keeps that
@@ -757,9 +788,12 @@ class WindowNoticesMixin:
         applog.write(f"{applog.header('INFO' if ok else 'ERROR', 'restart')}\n  "
                      f"{'started' if ok else 'could not start'}: {shlex.join(argv)}\n")
 
-    def show_update_text(self, text):
-        """What the update check says, on the System page (one made later shows it then)."""
-        self.update_said = text
+    def show_update_text(self, text, offer=None):
+        """What the update check says, on the System page (one made later shows it then); OFFER: (words, what does
+        it) beside it - the way on as a button, never "Settings › …" in words (audit r8 A8-25)."""
+        self.update_said, self.update_said_offer = text, offer
         system = self.built("system")
         if system is not None:
             system.update_text.setText(text)
+            if offer is not None:
+                system.update_text.offer(*offer)

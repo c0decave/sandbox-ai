@@ -12,7 +12,7 @@ import re
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
                                QLineEdit, QRadioButton, QVBoxLayout)
 
-from . import applog, backend, stop_keep
+from . import applog, backend, stop_keep, team_build
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .widgets import ask_first, background, choose, exec_dropped, explanation, inform, warn
@@ -51,13 +51,53 @@ def refused_text(error):
 
 def member_notes(notes):
     """The notes of a member's dry run (team add-member --dry-run) that its question says: each but the launcher's
-    "would start", without sandbox-ai's own prefix."""
+    "would start" and what it takes from its lead (said in the question's details, in the app's language), without
+    sandbox-ai's own prefix."""
     found = []
     for note in notes:
         text = re.sub(r"^(sandbox-ai team: )?(note: )?", "", str(note)).strip()
-        if text and not re.search(r"\bwould start\b", text):
+        if text and not re.search(r"\bwould start\b", text) and not re.match(r"\S+ takes from its lead ", text):
             found.append(text)
     return found
+
+
+def model_where(where):
+    """Where a member's model runs (team add-member's "where": "its provider: HOSTS" or "local: SERVER[:MODEL]"), in
+    the app's language."""
+    where = printable(str(where or ""))
+    if where.startswith("its provider: "):
+        return tr("its own provider ({hosts})", hosts=where[len("its provider: "):])
+    if where.startswith("local: "):
+        return tr("the LLM server {server}", server=where[len("local: "):])
+    return where
+
+
+def member_question(agent, team, plan, provider=False):
+    """The question before a new member starts (PLAN: its dry run's answer): (text, details). TEXT says in one short
+    line what happens, then what needs you - your choice of its own provider, a login it lacks, what its dry run
+    warns of; DETAILS (behind Show Details) what it takes from its lead and where its model runs."""
+    text = tr("{agent} joins team {team} in a sandbox of its own on the team's workspace, as {session}.",
+              agent=title(agent), team=printable(team), session=printable(str(plan.get("session") or "")))
+    if provider:
+        text += " " + tr("Your choice: it uses its own provider - what it reads of the workspace and what it is "
+                         "told goes to that provider, although the team uses its local LLM server; behind Tor or a "
+                         "VPN your account's login names you to that provider.")
+    if plan.get("logins"):
+        text += " " + tr("It has no login here: it asks for one in its own terminal.")
+    listed = plan.get("notes") if isinstance(plan.get("notes"), list) else []
+    said = member_notes([printable_text(str(note)) for note in listed][:20])
+    if said:  # (a note of its dry run - the members' modes differ - is part of the question, not a detail)
+        text += "\n\n" + "\n".join(said)
+    details = []
+    inherited = [printable(word) for word in plan.get("inherited") or [] if isinstance(word, str)]
+    if inherited:  # (what decides that it reaches the lead's model server the same way: team.lead_inherited)
+        details.append(tr("It takes from its lead: {options}.", options=" ".join(inherited)))
+        if "--vpn-bypass-tcp" in inherited or "--vpn-bypass-host-ports" in inherited:
+            details.append(tr("The same way past Tor to the same LLM server: no new destination, but one more "
+                              "sandbox that can use it."))
+    if plan.get("where"):
+        details.append(tr("Its model: {where}.", where=model_where(plan["where"])))
+    return text, "\n\n".join(details) or None
 
 
 class AddAgentDialog(QDialog):
@@ -405,8 +445,15 @@ class Agents:
                                                       "conversation continues; the team image is built if it is not "
                                                       "there).", agent=title(agent), start=printable(start)),
                          tr("Restart with it")):
-                argv = self.sai.agents_restart_argv(host, start, agent)
-                self.page.terminal(argv, tr("restart: {name}", name=printable(start)), embedded=True)
+                def restart_with(again):
+                    # The team image it needs is built first where the host lacks it (team_build: asked, one tab).
+                    argv = self.sai.agents_restart_argv(host, start, agent, again)
+                    team_build.restart(self.page, self.sai, host, start, [agent], argv, lambda argv: self.page.terminal(
+                        argv, tr("restart: {name}", name=printable(start)), embedded=True),
+                                       lead=listed.get("host_agent"), held=self.held())
+                # Asked first, as every restart: what its run released for the run, what you kept 'always' (R2-2).
+                stop_keep.again_before(self.page, self.sai, host, start, restart_with, runner=background, kept=True,
+                                       command="agents")
             return self.finish(done, None)
         # A companion now: what it opens is said first (its dry run), then it joins.
         return background(self.sai.agents_check, host, start, agent, **self.held(),
@@ -538,11 +585,16 @@ class Agents:
         if not ask_first(self.page, "start-restart", tr("Swap agent"), swap_question(start, old, agent, plan),
                          tr("Swap to {agent}", agent=title(agent)), reject=tr("Keep {agent}", agent=title(old))):
             return self.finish(done, None)
-        argv = self.sai.agents_swap_argv(host, start, agent)
-        label = tr("{agent} in {start}", agent=title(agent), start=printable(start))
-        self.page.terminal(argv, label if host == "local" else f"{printable(host)}: {label}", embedded=True)
-        self.refresh()
-        return self.finish(done, plan)
+        def swap_with(again):
+            argv = self.sai.agents_swap_argv(host, start, agent, again)
+            label = tr("{agent} in {start}", agent=title(agent), start=printable(start))
+            self.page.terminal(argv, label if host == "local" else f"{printable(host)}: {label}", embedded=True)
+            self.refresh()
+            self.finish(done, plan)
+        # Asked first, as every restart: what its run released for the run, what you kept 'always' (R2-2).
+        stop_keep.again_before(self.page, self.sai, host, start, swap_with, runner=background, kept=True,
+                               command="agents")
+        return plan
 
     # -- Make it a team… --
 
@@ -578,7 +630,10 @@ class Agents:
 
     # -- Add member… / Remove member… --
 
-    def team_of(self, instance, then, heading):
+    def team_of(self, instance, then, heading, make=False):
+        """THEN(host, start, team) with the team INSTANCE leads. MAKE (Add member…): a start that leads none is made
+        a team here (Make it a team…, asked as there) and THEN goes on - no "Make it a team… first" (dead-end audit
+        r2, A16)."""
         target = self.target(instance)
         if target is None:
             return
@@ -588,8 +643,11 @@ class Agents:
             if error is not None:
                 return self.refused(heading, error)
             team = found.get("team")
+            if (not team or team.get("role") != "lead") and make:
+                return self.make_team_now(host, start, done=lambda result: result is not None and self.team_of(
+                    instance, then, heading))
             if not team or team.get("role") != "lead":
-                return inform(self.page, heading, tr("{start} leads no team: Agents › Make it a team… first.",
+                return inform(self.page, heading, tr("{start} leads no team: there is no member to remove.",
                                                      start=printable(start)))
             if not team.get("live_members"):
                 return inform(self.page, heading, tr("The team {team} was started by an older sandbox-ai: its "
@@ -598,7 +656,7 @@ class Agents:
         background(self.sai.agents_list, host, start, **self.held(), what=f"agents list {start}", done=listed)
 
     def add_member(self, instance):
-        self.team_of(instance, self.choose_member, tr("Add member"))
+        self.team_of(instance, self.choose_member, tr("Add member"), make=True)
 
     def choose_member(self, host, start, team):
         dialog = MemberDialog(self.page, team["name"], team.get("members") or [])
@@ -622,27 +680,8 @@ class Agents:
         if error is not None:
             self.refused(tr("Add member"), error)
             return self.finish(done, None)
-        notes = [printable_text(n) for n in plan.get("notes") or []]
-        text = tr("{agent} joins team {team} in a sandbox of its own on the team's workspace, as {session}.",
-                  agent=title(agent), team=printable(team["name"]), session=printable(plan.get("session") or ""))
-        inherited = [printable(word) for word in plan.get("inherited") or [] if isinstance(word, str)]
-        if inherited:  # (what decides that it reaches the lead's model server the same way: team.lead_inherited)
-            text += " " + tr("It takes from its lead: {options}.", options=" ".join(inherited))
-            if "--vpn-bypass-tcp" in inherited or "--vpn-bypass-host-ports" in inherited:
-                text += " " + tr("The same way past Tor to the same LLM server: no new destination, but one more "
-                                 "sandbox that can use it.")
-        if plan.get("where"):  # where its model runs: "local: NAME:MODEL" or "its provider: HOSTS"
-            text += " " + tr("Its model: {where}.", where=printable(plan["where"]))
-        if provider:
-            text += " " + tr("Your choice: it uses its own provider - what it reads of the workspace and what it is "
-                             "told goes to that provider, although the team uses its local LLM server; behind Tor or a "
-                             "VPN your account's login names you to that provider.")
-        if plan.get("logins"):
-            text += " " + tr("It has no login here: it asks for one in its own terminal.")
-        said = member_notes(notes)
-        if said:  # (a note of its dry run - the members' modes differ - is part of the question, not a detail)
-            text += "\n\n" + "\n".join(said)
-        if not ask_first(self.page, "team-member-add", tr("Add member"), text, tr("Add")):
+        text, details = member_question(agent, team["name"], plan, provider)
+        if not ask_first(self.page, "team-member-add", tr("Add member"), text, tr("Add"), details=details):
             return self.finish(done, None)
         # (what its dry run said it asks - another model on the lead's LM Studio - is in the question just answered)
         yes = bool(plan.get("asks"))
@@ -686,7 +725,7 @@ class Agents:
                 host, team, member, done, intro, lists), runner=background)
         text = tr("{agent} stops and leaves team {team}.", agent=title(member), team=printable(team["name"])) + " " + \
             tr("Its tasks not done yet are closed on the task board. Its session {session} and its HOME are "
-               "kept, stopped: `sandbox-ai delete {session} --yes` deletes them.", session=printable(session))
+               "kept, stopped: Delete… on the Sessions page deletes them.", session=printable(session))
         answer = ask_first(self.page, "team-member-remove", tr("Remove member"), " ".join(filter(None, [intro, text])),
                            tr("Remove"), **({"keep": found} if found else {}))
         if not answer:

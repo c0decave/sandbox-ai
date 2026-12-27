@@ -247,7 +247,7 @@ def test_a_hosts_install_is_chosen_asked_and_sent_as_chosen(tmp_path):
                                       "version": "0.1.79", "expected": {"ssh": "admin@ct1", "port": 22},
                                       "confirm": True}
     assert result["password"] == ["sandbox-ai hosts install ct1 --system --prefix=/opt/sai --download --version=0.1.79",
-                                  False], "no terminals in this page: the command to run, no terminal button"
+                                  True], "no terminals in this page yet: the button still there (it offers to fetch xterm.js)"
     assert result["query"] == {"mode": "system", "source": "download", "prefix": "/opt/sai", "version": "0.1.79",
                                "sudo": "1", "confirm": "1"}
     assert result["rootForm"][1:] == [True, True]
@@ -897,7 +897,9 @@ def test_a_running_starts_mcp_servers_and_workspaces_in_its_resources_card(tmp_p
     assert result["message"] and result["restartOffered"]
     ask, before = result["restartAsk"]
     assert before == 0 and "web on ct1" in ask and "continues its conversation" in ask, ask
-    assert result["restartPost"] == [["/api/hosts/ct1/starts/web/resume", {"restart": True, "confirm": True}]]
+    assert result["restartPost"] == [  # (what the restart lacks there is asked first: audit 4 F11, test_web_resume_fix_plan)
+        ["/api/hosts/ct1/starts/web/fix-plan", {"restart": True}],
+        ["/api/hosts/ct1/starts/web/resume", {"restart": True, "confirm": True}]]
     assert result["restartGone"]
     assert result["insideOffered"] == [True, 0], "the restart inside its sandbox only"
     assert result["insidePost"] == [["/api/hosts/ct1/starts/web/agent-restart", {"confirm": True}]]

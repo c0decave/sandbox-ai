@@ -192,13 +192,11 @@ def test_regression_qwen_codes_thought_detection_does_not_stop_a_thinking_local_
     to true to disable." - with Laguna-S twice of two runs and with Qwen3.6-35B; its detector compares the first
     200 characters of the last three "thoughts", and a local server streams one thought in many pieces. The setting
     switches Qwen Code's heuristics off (thoughts, repeated sentences, read loops); its protection against a
-    repeated tool call stays (loopProtection), and sandbox-ai's own guard holds on the wire as for every agent."""
-    settings = llm.qwen_settings(start("qwen"))
-    assert settings["model"]["skipLoopDetection"] is True
-    assert settings["model"]["loopProtection"] == "stop"
-    # The loop guard off: Qwen Code's tool-call protection is its own again; its heuristics stay off for --llm.
-    off = llm.qwen_settings(start("qwen", "loop_guard.enabled=false"))
-    assert off["model"]["skipLoopDetection"] is True and "loopProtection" not in off["model"]
+    repeated tool call stays (loopProtection), and sandbox-ai's own guard holds on the wire as for every agent.
+    Qwen Code 0.29 removed its loop detection with both settings ("loop detection no longer exists") and warns at
+    every start about a settings file that still names them: sandbox-ai's settings name neither."""
+    for settings in (llm.qwen_settings(start("qwen")), llm.qwen_settings(start("qwen", "loop_guard.enabled=false"))):
+        assert "skipLoopDetection" not in settings["model"] and "loopProtection" not in settings["model"]
 
 
 # --- Qwen Code: its tool for MCP resources, taken for the way to an MCP server's tools ---------------------------------

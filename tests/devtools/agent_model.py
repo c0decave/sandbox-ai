@@ -17,6 +17,10 @@ not; /v1/messages/count_tokens), which Claude Code uses (Cairn's workers):
   request without such a tool whose messages carry that reminder and that offers Letta's shell (exec_command, or
   Bash) is answered with a shell call of `letta mcp call mcp__SERVER__WORD --args '{}'` (SERVER: the listed one
   that holds "demo", else the first);
+- nanobot 0.5.0 and Mistral Vibe 3.2 offer MCP tools only through a discovery tool (DISCOVERY): the request is
+  answered with the search (tool_search {"query": WORD}; search_tool_functions in mode best_match), then with the call
+  of the tool it found (call_tool {"name", "arguments"}; run_typescript calling tools.GROUP.FUNCTION), then with text;
+- each tool call of a conversation has an id of its own (call_live_N, toolu_live_N);
 - every other request is answered with text: ANSWER, then what the last tool result said (its first 300 characters)
   or "no tool".
 
@@ -126,14 +130,81 @@ def shell_call(names, messages, word):
     return shell, {SHELLS[shell]: command, "description": f"Call the {server} MCP server's {word} tool"}
 
 
+def calls_made(messages):
+    """The names of the tools the assistant called in MESSAGES, in order (OpenAI's tool_calls, Anthropic's tool_use
+    parts)."""
+    found = []
+    for message in messages if isinstance(messages, list) else []:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") if isinstance(call, dict) else None
+            if isinstance(function, dict) and isinstance(function.get("name"), str):
+                found.append(function["name"])
+        for part in message.get("content") if isinstance(message.get("content"), list) else []:
+            if isinstance(part, dict) and part.get("type") == "tool_use" and isinstance(part.get("name"), str):
+                found.append(part["name"])
+    return found
+
+
+def searched_names(result):
+    """The tool names a discovery tool's RESULT lists: nanobot's tool_search ({"tools": [{"name"}]}), Mistral Vibe's
+    search_tool_functions (a ranked list "1. GROUP.FUNCTION - SCORE")."""
+    try:
+        value = json.loads(result or "")
+    except ValueError:
+        value = None
+    if isinstance(value, dict) and isinstance(value.get("tools"), list):
+        return [tool["name"] for tool in value["tools"] if isinstance(tool, dict) and isinstance(tool.get("name"), str)]
+    return re.findall(r"(?m)^\s*\d+\.\s+([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)", result or "")
+
+
+# Agents that offer MCP tools only through a discovery tool and a caller: (search tool, caller) - nanobot 0.5.0
+# (nanobot/agent/tools/tool_search.py: every MCP tool deferred behind tool_search, run with call_tool) and Mistral
+# Vibe 3.2 (its harness: search_tool_functions finds tools.GROUP.FUNCTION, run_typescript calls it).
+DISCOVERY = (("tool_search", "call_tool"), ("search_tool_functions", "run_typescript"))
+
+
+def discovery_call(names, messages, result, word):
+    """(tool, arguments) of the next step of finding WORD's tool through an agent's discovery tool (DISCOVERY) in a
+    request offering NAMES: the search first, then the call of what it found (holding WORD, "demo" preferred), then
+    nothing (the answer); None when NAMES offer no discovery or the search found nothing."""
+    pair = next((pair for pair in DISCOVERY if set(pair) <= set(names)), None)
+    if pair is None:
+        return None
+    search, caller = pair
+    called = calls_made(messages)
+    if caller in called:
+        return None
+    if search not in called:
+        return (search, {"query": word}) if search == "tool_search" else \
+            (search, {"mode": "best_match", "query": word})
+    found = chosen_tool(searched_names(result), word)
+    if found is None:
+        return None
+    if caller == "call_tool":
+        return caller, {"name": found, "arguments": {}}
+    return caller, {"code": f"async function main() {{ const result = await tools.{found}({{}}); "
+                            f"console.log(JSON.stringify(result)); return result; }}"}
+
+
+def call_id(prefix, messages):
+    """An id of its own for each tool call of a conversation (PREFIX_1, _2, ...: one more than the calls in MESSAGES).
+    nanobot 0.5.0 drops a second call under an id it has seen: its turn never reached the conversation."""
+    return f"{prefix}_{len(calls_made(messages)) + 1}"
+
+
 def decide(body, word):
     """(tool to call or None, its arguments, the answer's text, the tool result seen or None) for a request BODY."""
-    result = tool_result(body.get("messages"))
+    messages = body.get("messages")
+    result = tool_result(messages)
     names = tool_names(body.get("tools"))
     tool = chosen_tool(names, word) if result is None else None
     arguments = {}
     if result is None and tool is None:
-        tool, arguments = shell_call(names, body.get("messages"), word) or (None, {})
+        tool, arguments = shell_call(names, messages, word) or (None, {})
+    if tool is None:
+        tool, arguments = discovery_call(names, messages, result, word) or (None, {})
     text = f"{ANSWER} " + (f"the tool said: {result[:300]}" if result is not None else "no tool")
     return tool, arguments, text, result
 
@@ -224,8 +295,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.options.model
         usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         encoded = json.dumps(arguments or {})
-        call = {"id": "call_live_1", "type": "function", "function": {"name": tool, "arguments": encoded}} if tool \
-            else None
+        call = {"id": call_id("call_live", body.get("messages")), "type": "function",
+                "function": {"name": tool, "arguments": encoded}} if tool else None
         if not body.get("stream"):
             message = {"role": "assistant", "content": None if call else text, **({"tool_calls": [call]} if call else {})}
             return self.send_json(200, {"id": ident, "object": "chat.completion", "created": created, "model": model,
@@ -252,8 +323,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def anthropic(self, body, tool, text, arguments=None):
         ident, model = f"msg_live_{time.time_ns()}", body.get("model") or self.options.model
         usage = {"input_tokens": 10, "output_tokens": 5}
-        block = {"type": "tool_use", "id": "toolu_live_1", "name": tool, "input": arguments or {}} if tool else \
-            {"type": "text", "text": text}
+        block = {"type": "tool_use", "id": call_id("toolu_live", body.get("messages")), "name": tool,
+                 "input": arguments or {}} if tool else {"type": "text", "text": text}
         stop = "tool_use" if tool else "end_turn"
         if not body.get("stream"):
             return self.send_json(200, {"id": ident, "type": "message", "role": "assistant", "model": model,

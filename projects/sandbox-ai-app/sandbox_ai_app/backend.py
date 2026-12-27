@@ -40,7 +40,8 @@ import zlib
 
 from . import l10n
 from . import applog
-from .files import printable, printable_text
+from . import said_fix
+from .files import error_words, printable, printable_text
 from .i18n import N_
 
 # Fallbacks only, for the moments before an installation is loaded; SandboxAI reads the real values from
@@ -108,13 +109,13 @@ GROUPS = {
                 "--frontier", "--no-provider-defaults", "--dns", "--nameserver", "--egress-all-allow", "--offline",
                 "--network", "--ip", "--ip6", "--subnet", "--subnet6", "--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp", "--llm", "--llm-via", "--llm-translate", "--use-case", "--llm-models", "--llm-param", "--llm-tools", "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"],
     "Proxy & privacy": ["--mode", "--mode-at-least", "--no-proxy", "--no-inspect", "--upstream-ca", "--rules", "--privacy-check", "--privacy-rules",
-                        "--privacy-writes", "--address-by-name", "--canaries", "--no-canaries", "--allow-package", "--no-package-guard", "--decide", "--pentest-profile", "--pentest-all", "--pentest-scope", "--pentest-rate", "--pentest-window", "--dns-lists", "--no-dns-lists",
+                        "--privacy-writes", "--address-by-name", "--canaries", "--no-canaries", "--allow-package", "--package-registry", "--no-package-guard", "--decide", "--pentest-profile", "--pentest-all", "--pentest-scope", "--pentest-rate", "--pentest-window", "--dns-lists", "--no-dns-lists",
                         "--allow-send",
                         "--telemetry", "--redact-activity", "--no-redact-activity",
                         "--log-dir", "--log-debug", "--budget"],
     "Git": ["--identity", "--git-identity", "--git-token-env", "--git-token-file", "--git-token-secret", "--git-logins",
             "--token-proxy", "--git-credentials"],
-    "Agent": ["--model", "--effort", "--show-thinking", "--preset", "--preset-value", "--dangerously-skip-permissions", "--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--service", "--helper", "--ssh-key", "--with", "--no-companion-tabs", "--kit", "--kit-dir", "--skip-kit", "--no-default-kit",
+    "Agent": ["--model", "--effort", "--show-thinking", "--preset", "--preset-value", "--dangerously-skip-permissions", "--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--claude-connectors", "--service", "--helper", "--ssh-key", "--with", "--no-companion-tabs", "--kit", "--kit-dir", "--skip-kit", "--no-default-kit",
               "--no-memory", "--no-plugins", "--intro", "--no-intro", "--instructions", "--prompt", "--local-config", "--env", "--secret-env",
               "--api-key", "--publish",
               "--hermes-enable", "--qwen-enable", "--goose-enable", "--openhands-enable", "--nanobot-enable", "--letta-enable",
@@ -144,6 +145,14 @@ HIDDEN = {"--session", "--dry-run", "--help", "--version", "--yes", "--fix", "--
 AS_GIVEN = "--workspaces-as-given"
 REDACT_OPTION = "--redact-activity"  # a start with the records redacted (the setting redact_activity)
 REDACT_SINCE = (0, 2, 76)  # the release whose launcher takes it
+# Which answers of a restart's questions (stop_keep.again_words: "again" --again, --again-only, --no-again; "kept"
+# --take-kept, --no-take-kept) which command takes since which release (bug class B2: sent to an older host, its
+# parser refuses the restart). RESTART_ANSWERS_SINCE: mode and mcp's kept, agents add|swap's both - set by the lead at
+# the merge (sandbox-ai's hosts.RESTART_ANSWERS_SINCE marks a copy that takes them all).
+RESTART_ANSWERS_SINCE = (0, 2, 89)
+ANSWERS_SINCE = {"mode": {"again": (0, 2, 55), "kept": RESTART_ANSWERS_SINCE},
+                 "mcp": {"again": (0, 2, 55), "kept": RESTART_ANSWERS_SINCE},
+                 "agents": {"again": RESTART_ANSWERS_SINCE, "kept": RESTART_ANSWERS_SINCE}}
 SCOPES = ("once", "run", "always")
 REMOTE_QUESTION_WAIT = 30  # seconds a host may take to list its open questions (over SSH)
 # The options of `approvals allow|deny` newer sandbox-ai versions brought: sent to another host only where its --help lists them.
@@ -198,6 +207,18 @@ def forbidden_of(policy):
         option, equals, value = str(entry).partition("=")
         found.setdefault(option, set()).add(value if equals else None)
     return found
+
+
+
+def holds_sandbox_ai(path):
+    """Whether the folder PATH is a sandbox-ai checkout or installation: agent_sandbox.py and main.py, there or in its
+    sandbox/ folder (what $SANDBOX_AI_HOME and the setting sandbox_ai_home must name)."""
+    try:
+        home = Path(str(path)).expanduser()
+        return any((candidate / "agent_sandbox.py").is_file() and (candidate / "main.py").is_file()
+                   for candidate in (home / "sandbox", home))
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def locate(which=shutil.which, run=subprocess.run, forbidden=None, package=None):
@@ -352,7 +373,8 @@ class LlmTunnel:
                 process.wait(timeout=3)
         for stream in (process.stdout, process.stderr):
             with contextlib.suppress(OSError, ValueError):
-                stream.close()
+                if stream is not None:  # (an ARTEX console's tunnel has no stdout: DEVNULL)
+                    stream.close()
         with self.sai._signal_lock:
             self.sai._processes.discard(process)
 

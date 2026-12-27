@@ -18,7 +18,7 @@ Vibe has no offline switch of its own: what it opens by itself (usage events and
 reports on Sentry, the model catalog, the connector list, the account and plan lookups, the update check on PyPI) is
 closed by those variables and, for the rest, by the connection proxy (telemetry_rules).
 
-The review behind every default here: docs/VIBE_REVIEW.md (Mistral Vibe 3.1.5).
+The review behind every default here: docs/VIBE_REVIEW.md (Mistral Vibe 3.1.5, updated to 3.2.1).
 
 Standard library only.
 """
@@ -26,16 +26,16 @@ import json
 import re
 
 # The release reviewed and built into localhost/vibe-sandbox (Containerfile.vibe): the newest one at least 14 days old
-# when it was taken in (PyPI upload 2026-11-24 16:50 UTC, GitHub release 2026-11-24 16:19 UTC; 3.2.0 came out 2026-12-01,
-# 11 days before the review of 2026-12-12). PACKAGE==VERSION from PyPI with its dependencies (all exact pins of its own
-# metadata) hash-locked from files published before LOCK_BEFORE (scripts/vibe_lock.py, Containerfile.vibe.lock): at least
-# 14 days before the review. Wheels only: the wheel carries the terminal client and the harness' native module.
+# when it was taken in (3.1.5 on 2026-12-12; updated 2026-12-21 to 3.2.1, PyPI and GitHub release 2026-12-03; 3.2.2 and
+# later are younger than 14 days). PACKAGE==VERSION from PyPI with its dependencies (all exact pins of its own metadata)
+# hash-locked from files published before LOCK_BEFORE (scripts/vibe_lock.py, Containerfile.vibe.lock): at least 14 days
+# before the update. Wheels only: the wheel carries the terminal client and the harness' native module.
 PACKAGE = "mistral-vibe"
-VERSION = "3.1.5"
-PUBLISHED = "2026-11-24"
-COMMIT = "fb7511a791f80516a57b06525707215b6a00ebd1"
+VERSION = "3.2.1"
+PUBLISHED = "2026-12-03"
+COMMIT = "0634fdb8368ad71b1f52597c2ad82339f5163d87"
 PYTHON = "3.14"  # Vibe's documented one (uv's own CPython build); it needs a GIL build of 3.12 or later
-LOCK_BEFORE = "2026-11-28T00:00:00Z"
+LOCK_BEFORE = "2026-12-07T00:00:00Z"
 REPOSITORY = "https://github.com/mistralai/mistral-vibe"
 NAME = "Mistral Vibe"
 HOME_DIR = ".vibe"  # Vibe's folder in the HOME (VIBE_HOME): config.toml, .env, AGENTS.md, skills, logs and its sessions
@@ -203,7 +203,7 @@ def check(a, hooks_active=False, companions=()):
     names = parse(getattr(a, "vibe_enable", None)) if a.agent == "vibe" or "vibe" in companions else []
     if hooks_active:
         raise ValueError("rules for the agent's own tools (a ruleset's \"tool\" rules, the security mode paranoid's) "
-                         "cannot be enforced for Mistral Vibe: version 3.1.5 reads hooks only from hooks.toml files of "
+                         "cannot be enforced for Mistral Vibe: version 3.2.1 reads hooks only from hooks.toml files of "
                          "the user's home and of the project (the agent can change both) and from plugins, no layer "
                          "a start can install; start without them, in the mode high or laxer (the network, MCP and "
                          "device rules hold as for every agent: its web fetches meet the HTTP rules at the connection "

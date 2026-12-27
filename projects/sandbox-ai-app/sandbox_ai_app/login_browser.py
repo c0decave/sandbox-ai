@@ -649,11 +649,17 @@ def open_login(url, hosts, target=None, code=None, title="", parent=None, check=
     background(chromium.check, done=ready, owner=parent)
 
 
-def forget():
+def forget(close=False):
     """Settings > Forget the login browser's data: its cookies, storage and cache (the app's browser's too: the same
     profile). Refused (ValueError) while a login or browser window is open; with the profile made in this run its
     cookies and cache are cleared, else the folder goes."""
-    if windows() or browsers():
+    still = windows() + browsers()
+    if close:
+        from shiboken6 import isValid
+        for window in still:
+            window.close()
+        still = [window for window in still if isValid(window) and window.isVisible()]
+    if still:
         raise ValueError(tr("Close the sign-in windows first."))
     if _profile:
         made = _profile[0]

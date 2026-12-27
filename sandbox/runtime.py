@@ -495,6 +495,7 @@ PARTS = (
     "runtime_18_quic.py",
     "runtime_19_name_follow.py",
     "runtime_20_publish_check.py",
+    "runtime_21_package_guard.py",
 )
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import os
 import re
 
 from PySide6.QtWidgets import QInputDialog
@@ -16,8 +17,8 @@ from .i18n import tr
 
 from .ui_common import LOCAL
 from .ui_sessions_data import (
-    detail_lines, gc_lines, gc_pending_lines, history_details, history_time, START_NAME, STATE_TITLES,
-    STOP_ALL_STATES, STOP_WAIT, usage_lines,
+    damaged_folders, damaged_lines, detail_lines, gc_lines, gc_pending_lines, history_details, history_time,
+    remove_damaged, START_NAME, STATE_TITLES, STOP_ALL_STATES, STOP_WAIT, usage_lines,
 )
 from .ui_hooks import ask_first, background, inform, short_notice, warn
 
@@ -26,17 +27,16 @@ class SessionToolsMixin:
     """The Sessions page's storage, inspect, export, browser, restart, rename, history, report, disk usage and stop."""
 
     def update_transfer_buttons(self, instance, why=None):
-        """Copy to host… and Move to host…: a session of this machine (sandbox-ai session copy|move here); Export…: a
+        """Copy to host… and Move to host…, Duplicate…, Export with state…: a session of this machine or of a host
+        (a host's goes to another host or to this machine, relayed here; the others run where it is); Export…: a
         session of this machine or a host (export_why)."""
         given = why
         if why is None:
             state = getattr(instance, "state", None)
+            remote = instance is not None and getattr(instance, "host", LOCAL) != LOCAL
             why = (self.no_start() if instance is None else
-                   tr("A session of {host}: only a session of this machine is copied or moved from here ({command} "
-                      "runs where the session is).", host=printable(instance.host), command="sandbox-ai session copy")
-                   if getattr(instance, "host", LOCAL) != LOCAL else
                    tr("Only for sessions: a run without a kept start has no configuration to start again elsewhere.")
-                   if instance.kind != "session" or not instance.session else
+                   if instance.kind != "session" or not (instance.session or remote) else
                    None if state in ("running", "paused", "stopped") else
                    tr("Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state))))
         for key, button in self.transfer_buttons.items():
@@ -67,7 +67,7 @@ class SessionToolsMixin:
         if getattr(instance, "state", None) == "damaged":
             return tr("Not while the session is {state}.", state=tr(STATE_TITLES.get("damaged", "damaged")))
         if getattr(instance, "host", LOCAL) != LOCAL and self.stale(instance) is not None:
-            return tr("{host} does not answer.", host=printable(instance.host))
+            return self.unanswered(instance.host, tr("{host} does not answer.", host=printable(instance.host)))
         return None
 
     def open_storage(self, instance=None):
@@ -127,11 +127,10 @@ class SessionToolsMixin:
             return
         host = getattr(instance, "host", LOCAL)
         name = instance.session if host == LOCAL and instance.session else instance.name
-        exportable = host == LOCAL and instance.kind == "session" and bool(instance.session)
-        export_why = None if exportable else (
-            tr("A start of {host}: its archive is written there ({command} on that host, or the web interface).",
-               host=printable(host), command="sandbox-ai session export") if host != LOCAL else
-            tr("Only a kept start (a session) has a folder to export: a run without one keeps nothing."))
+        # (a host's kept start too: its archive is written there, at a place chosen on that host)
+        exportable = instance.kind == "session" and (host != LOCAL or bool(instance.session))
+        export_why = None if exportable else tr(
+            "Only a kept start (a session) has a folder to export: a run without one keeps nothing.")
         self.log_asked("memory" if kind == "memory" else "session-files", instance)
         from .session_inspect_dialog import open_dialog
         open_dialog(self, self.sai, name, kind, host=host, exportable=exportable, export_why=export_why, owner=self)
@@ -163,7 +162,8 @@ class SessionToolsMixin:
         self.log_asked("checkpoints", instance)
         from .checkpoints_dialog import CheckpointsDialog
         dialog = CheckpointsDialog(self, self.sai, name, host=host,
-                                   running=getattr(instance, "state", None) in ("running", "paused"), owner=self)
+                                   running=getattr(instance, "state", None) in ("running", "paused"), owner=self,
+                                   state=getattr(instance, "state", None))
         dialog.exec()
         dialog.deleteLater()
 
@@ -210,11 +210,14 @@ class SessionToolsMixin:
         why = self.browser_why(instance) if instance is not None else self.no_start()
         # A running kept start without one (the user, 2026-11-27): a click offers to start it now.
         startable = browser_start.can_start(instance)
+        restart = vnc_view.browser_record(instance) is None and browser_start.restartable(instance)
         has = instance is not None and (vnc_view.browser_record(instance) is not None or self.wants_browser(instance)
-                                        or startable)
-        set_enabled(button, has, None if startable else why)
+                                        or startable or restart)
+        set_enabled(button, has, None if startable or restart else why)
         if startable:
             button.setToolTip(safe_tooltip(tr("It has no browser yet: a click offers to start it now.")))
+        elif restart:
+            button.setToolTip(safe_tooltip(tr("It has no browser: a click offers to restart it with one.")))
         elif has and why is not None:
             button.setToolTip(safe_tooltip(tr("Not now: {why}", why=why)))
 
@@ -244,7 +247,7 @@ class SessionToolsMixin:
             return None
         if vnc_view.browser_record(instance) is None and self.wants_browser(instance):
             if instance.state not in ("running", "paused"):
-                return tr("It does not run: its browser starts with it (Resume).")
+                return self.stopped_why(instance, tr("It does not run: its browser starts with it (Resume)."))
             from . import browser_start
             return browser_start.why_not_now(instance) or tr(
                 "This session's options have the browser, but this run was started without it: Start its browser "
@@ -261,8 +264,7 @@ class SessionToolsMixin:
             # Started without it: Start its browser now (asked: the default, or another), then its live view.
             return self.start_browser(instance)
         why = self.browser_why(instance)
-        if why is not None and vnc_view.browser_record(instance) is None and self.wants_browser(instance) and \
-                getattr(instance, "state", None) == "running" and instance.kind == "session":
+        if why is not None and vnc_view.browser_record(instance) is None and browser_start.restartable(instance):
             applog.log("WARNING", "browser", f"the browser of {name} is not opened: {applog.redact(why)}")
             return browser_start.restart_offer(self, instance)  # (an older sandbox-ai runs it: Restart with it)
         if why is not None:
@@ -283,6 +285,15 @@ class SessionToolsMixin:
                        if kind != "session" else None if state in ("running", "paused") else
                        tr("It does not run: Resume starts it."))
         return why is None, why
+
+    def restart_titled(self, instance):
+        """Restart is Restart with it while the selected session runs on an older image than its name has now (its
+        row: "newer image"): the same restart, which takes the newer one."""
+        from . import restart_question
+        text = tr("Restart with it") if restart_question.newer_image(instance) else tr("Restart")
+        if self.restart_button.label != text:
+            self.restart_button.setText(text)
+            self.restart_button.setAccessibleName(text)
 
     def restart_start(self):
         """Restart: the selected running or paused session started again as it is (restart_question.restart_now)."""
@@ -349,7 +360,7 @@ class SessionToolsMixin:
         elif getattr(instance, "state", None) == "running":
             other_why = browser_start.why_not_now(instance)
         else:
-            other_why = tr("It does not run.")
+            other_why = self.stopped_why(instance, tr("It does not run."))
         stop_why = None if running else tr("It has no browser now.") if getattr(instance, "state", None) == "running" \
             else tr("It does not run.")
         return [(tr("Open its browser") if has else tr("Start its browser…"), can_open, open_why,
@@ -425,9 +436,12 @@ class SessionToolsMixin:
             why = (tr("An MCP server's sandbox: a server is attached to an agent's start.") if instance.kind == "mcp"
                    else tr("Only for kept starts (sessions): a run without one keeps nothing to check the server "
                            "against.") if instance.kind != "session" else
-                   tr("It is paused: resume it first.") if instance.state == "paused" else
-                   None if instance.state == "running" else tr("Not while its state is {state}.", state=state))
-        set_enabled(self.run_named["add-mcp"], why is None, why)
+                   self.paused_why(instance, tr("It is paused: resume it first.")) if instance.state == "paused"
+                   else None if instance.state == "running" else
+                   self.stopped_why(instance, tr("Not while its state is {state}.", state=state)))
+        paused = not given and instance is not None and instance.kind == "session" and instance.state == "paused"
+        set_enabled(self.run_named["add-mcp"], why is None, why,
+                    fix=self.start_fix(instance, self.run_named["add-mcp"], why) if paused else None)
         # Skills and plugins for a running kept start (kits attach), more agents and a team made of it (Agents ▸):
         # the same choice as an MCP server's.
         for key in ("add-kits", "remove-kits", "add-service", "remove-service", "restart-with"):
@@ -480,7 +494,7 @@ class SessionToolsMixin:
         host = self.clean_host(instance)
         stale_host = host not in (None, LOCAL) and host in self.remote_problems
         why = tr("Choose a host above (or select a start of the host to clean up on).") if host is None else \
-            tr("{host} does not answer.", host=printable(host)) if stale_host else None
+            self.unanswered(host, tr("{host} does not answer.", host=printable(host))) if stale_host else None
         set_enabled(self.manage_buttons["clean"], why is None, why)
         set_enabled(self.manage_buttons["usage"], why is None, why)
         set_enabled(self.manage_buttons["optimize"], why is None, why)
@@ -594,7 +608,7 @@ class SessionToolsMixin:
     def report_why(self, instance):
         """Why INSTANCE has no report here (None: it has; a start of another host too - made there)."""
         if getattr(instance, "host", LOCAL) != LOCAL and self.stale(instance) is not None:
-            return tr("{host} does not answer.", host=printable(instance.host))
+            return self.unanswered(instance.host, tr("{host} does not answer.", host=printable(instance.host)))
         if instance.kind == "unregistered":
             return tr("It has not registered with sandbox-ai (yet).")
         if not backend.valid_run(self.report_name(instance)):
@@ -716,6 +730,8 @@ class SessionToolsMixin:
                                      "shows it again."), modal=False)
             elif error_ is not None:
                 warn(self, title, printable_text(error_), modal=False)
+            elif damaged_folders(found):
+                self.remove_damaged(host, title, damaged_folders(found), gc_lines(result, damaged=False))
             else:
                 lines = gc_lines(result)
                 short_notice(self, title, tr("Removed:") + "\n" + "\n".join(lines) if lines else
@@ -727,6 +743,57 @@ class SessionToolsMixin:
         remove = functools.partial(self.sai.collect_as_shown, caches=True) if caches else self.sai.collect_as_shown
         background(remove, host, found, owner=self, source=list(self.manage_buttons.values()), work=True,
                    timeout=1830, done=done)
+
+    def remove_damaged(self, host, title, folders, lines):
+        """The damaged session FOLDERS the clean-up's question listed go too (asked there: clean_previewed), after
+        `sandbox-ai gc` removed LINES: on this machine by the app (ui_sessions_data.remove_damaged), on HOST by
+        sandbox-ai there (`sandbox-ai delete NAME --damaged --yes`, each by its name)."""
+        if host in (None, LOCAL):
+            def removed(result, error):
+                gone, failed = result if error is None else ([], [(", ".join(folders), str(error))])
+                said = [*lines, *damaged_lines(gone)]
+                if failed:  # (what failed is the warning; what went is said as every removal is: a short notice)
+                    if said:
+                        short_notice(self, title, tr("Removed:") + "\n" + "\n".join(said))
+                    warn(self, title, "\n".join(
+                        tr("Not removed: {path}: {why}", path=printable(path), why=printable_text(why))
+                        for path, why in failed), modal=False)
+                else:
+                    short_notice(self, title, tr("Removed:") + "\n" + "\n".join(said) if said else
+                                 tr("Nothing to remove."))
+                self.refresh_soon(again=True)
+            background(remove_damaged, folders, owner=self, source=list(self.manage_buttons.values()), work=True,
+                       timeout=600, done=removed)
+            return
+        def delete():  # (its thread) each by its name, as sandbox-ai there deletes a damaged start
+            gone, failed = [], []
+            for path in folders:
+                name = os.path.basename(path)
+                if not backend.valid_run(name):
+                    failed.append((path, "not a start's name"))
+                    continue
+                status, out, err = self.sai.host_run(host, "delete", name, "--damaged", "--yes", timeout=300)
+                if status == 0:
+                    gone.append(path)
+                else:
+                    failed.append((path, (err or out).strip()[-600:] or f"exit status {status}"))
+            return gone, failed
+
+        def removed(result, error):
+            gone, failed = result if error is None else ([], [(", ".join(folders), str(error))])
+            said = [*lines, *damaged_lines(gone)]
+            if failed:  # (an older sandbox-ai there: its words name the update, offered beside them)
+                if said:  # (what went is said as every removal is: a short notice; the warning is what failed)
+                    short_notice(self, title, tr("Removed:") + "\n" + "\n".join(said))
+                warn(self, title, "\n".join(
+                    tr("Not removed: {path}: {why}", path=printable(path), why=printable_text(why))
+                    for path, why in failed), modal=False)
+            else:
+                short_notice(self, title, tr("Removed:") + "\n" + "\n".join(said) if said else
+                             tr("Nothing to remove."))
+            self.refresh_remote([host])
+        background(delete, owner=self, source=list(self.manage_buttons.values()), work=True, timeout=1200,
+                   done=removed)
 
     def stop_all_targets(self):
         """{host: [Instance]} of what Stop all… stops: the starts (not the MCP servers) that run, are paused or
@@ -807,6 +874,25 @@ class SessionToolsMixin:
                    done=done)
         return True
 
+    def end_unregistered(self, instance, asked=False):
+        """Stop a start that has not registered with sandbox-ai (still starting, or started by an older one): there
+        is no name `sandbox-ai net stop` could take, so its launcher process is ended as its own terminal would
+        (backend.end_launcher: SIGTERM - it stops its sandbox and cleans up), asked first. Before, Stop was greyed
+        with "End it in its terminal." (dead-end audit r2 S4)."""
+        pid = instance.pid
+        self.log_asked("stop", instance, f"its launcher process {pid}")
+        text = tr("Stop the start with process {pid}? It has not registered with sandbox-ai (yet), so its launcher "
+                  "is ended as in its terminal: its agent ends; what it did not save is lost.", pid=pid)
+        if not asked and not ask_first(self, "start-stop", tr("Stop"), text, tr("Stop")):
+            return
+
+        def ended(_result, error):
+            if error is not None:
+                warn(self, tr("Stop"), tr("Not stopped: {error}", error=printable_text(error)))
+            self.refresh_soon()
+        background(self.sai.end_launcher, pid, owner=self, work=True, source=[self.stop_button], timeout=30,
+                   done=ended, what=f"ending the launcher process {pid} (a start that has not registered)")
+
     def stop(self, instance=None, asked=False, found=None):
         """Stop the selected start (several: each), or INSTANCE; asked first unless ASKED (the human chose Stop
         session in a question of its own already: a terminal tab's Close). FOUND: what it got during its run that its
@@ -820,6 +906,9 @@ class SessionToolsMixin:
             return
         host = getattr(instance, "host", LOCAL)
         sources = [self.stop_button, *self.session_buttons.values(), *self.run_buttons]
+        if instance.kind == "unregistered":
+            self.end_unregistered(instance, asked)
+            return
         if instance.kind != "mcp" and found is None:
             stop_keep.with_lists(self, self.sai, [(host, instance.name)],
                                  lambda lists: self.stop(instance, asked, lists), source=sources,

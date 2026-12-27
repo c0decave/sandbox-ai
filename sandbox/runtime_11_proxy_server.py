@@ -10,6 +10,7 @@ class ProxyServer(ProxyServerExchange):
     exfil_list = relay_list = None  # the URL guard's lists (GuardList), made in __init__ from proxy.json "url_guard"
     kind_list = None  # what hosts are (GuardList of host_kinds.json: a label in the log, no verdict reads it)
     probe = None  # dial first (SynProbe), when the firewall has the chain "probe" (proxy.json "dial_first")
+    connectors = None  # claude.ai's connectors switch (ClaudeConnectors), proxy.json "claude_connectors"
 
     def __init__(self, config, log_fd, checker=None, run_dir=PROXY_RUN, destination=original_destination,
                  upstream=None, asker=None, who=None, connect=None, package_lists=None, dns_lists=None):
@@ -97,6 +98,8 @@ class ProxyServer(ProxyServerExchange):
         # give them): a name or an address on one is refused before anything is asked.
         self.dns_lists = dns_lists if dns_lists is not None else (
             DnsBlocklists(config["dns_lists"]) if isinstance(config.get("dns_lists"), dict) else None)
+        if isinstance(config.get("claude_connectors"), dict):  # (G-05: claude.ai's MCP proxy while they are off)
+            self.connectors = ClaudeConnectors(config["claude_connectors"])
         # The URL guard's lists (proxy.json "url_guard", from sandbox/relay_hosts.json and exfil_hosts.json): relay
         # services and exfiltration or tunnel services, refused whoever allowed the host, unless the run's decisions say.
         guard = self.guard_settings()
@@ -1350,6 +1353,13 @@ class ProxyServer(ProxyServerExchange):
                     self.observe(Ruleset.request(name or f"{address}:{port}", "GET", "/", [], address), any_path=True)
                     counts = [0, 0]
                     relay(client, upstream, counts)
+                    guard = self.__dict__.get("packages")
+                    ecosystem = guard.ecosystem([name]) if guard is not None and name else None
+                    if ecosystem:
+                        # A registry's TLS passes unopened (--no-inspect, the start's or net allow's): the package
+                        # guard sees none of its downloads - said in the record, once per run and host as a safeguard.
+                        record["package"] = {"ecosystem": ecosystem, "unseen": True, "registry": name,
+                                             **({"unseen_first": True} if guard.first(("unseen", name)) else {})}
                     self.log({**record, "event": "tls-passthrough", "bytes_out": counts[0], "bytes_in": counts[1],
                               "ms": int((time.monotonic() - started) * 1000)})
                     return
@@ -1476,7 +1486,9 @@ class ProxyServer(ProxyServerExchange):
         # (of the kind address-names: an answer for the whole kind allows every new name on ADDRESS for the run)
         question = {"destination": record.get("destination") or f"{address}:{port}", "address": address, "port": port,
                     "name": printable_text(name, 253), "protocol": "tls" if first[:1] == b"\x16" else "http",
-                    "category": "address-names", **self.asked_by(record)}
+                    "category": "address-names", **self.asked_by(record),
+                    # (on a connection allowed once, its address in no list: an answer holds for it alone - r2 L4)
+                    **({"once_connection": True} if not self.directly_open(address, port) else {})}
         answer = self.asker("name", question)
         record["approval"] = approval_record(answer)
         if isinstance(answer, dict) and answer.get("decision") == "allow":
@@ -1709,6 +1721,9 @@ class ProxyServer(ProxyServerExchange):
         """What a connection that names HOST or goes to ADDRESS carries into its record when a DNS blocklist the human
         ticked holds it ({"reason", "dns_list", "ruleset", "host"}); None when none does or the human lets it pass.
         Before anything is asked: no allow rule, no question, no certificate."""
+        refused = self.connectors.refusal(host) if self.connectors is not None and host else None
+        if refused:  # claude.ai's connectors are off: their MCP proxy, by its name (G-05), before anything else
+            return {"reason": refused, "rule": "claude-connectors", "ruleset": "sandbox-ai", "host": question_name(host)}
         lists = self.dns_lists
         found, shown = (lists.find(host), host) if lists and host else (None, None)
         if lists and found is None and address:
@@ -2170,7 +2185,8 @@ class ProxyServer(ProxyServerExchange):
         host = (name or address).lower()
         by_name = record.get("by_name")
         # (one that passed by a name below a domain the human allowed: the domain allow wins - as any allowed host's)
-        if isinstance(by_name, dict) and by_name.get("checked") != "domain" or self.strict_upstream(host, port):
+        if isinstance(by_name, dict) and by_name.get("checked") != "domain" or \
+                self.strict_upstream(host, port) and not self.untrusted_lifted(host):
             return None
         why = certificate_failure(exc)
         try:
@@ -2205,7 +2221,7 @@ class ProxyServer(ProxyServerExchange):
                                       if k in facts}})
             approval = approval_record(answer)
             value = "allow" if answer.get("decision") == "allow" else "deny"
-        allowed = value == "allow"
+        allowed = value in UNTRUSTED_ALLOWS
         record["upstream_certificate"] = {"verified": False, "why": why, "decided": key,
                                           "allowed" if allowed else "mirrored": True, "certificate": facts,
                                           **({"approval": approval} if approval else {}),
@@ -2368,7 +2384,8 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     os.chown(PROXY_RUN, PROXY_UID, PROXY_UID)
     # The package guard's lists of malicious packages (the launcher's read-only mount): opened here, while this
     # process may read them; mapped, so they cost the proxy no memory of its own.
-    package_lists = open_package_lists() if isinstance(config.get("packages"), dict) else None
+    package_lists = open_package_lists(copy=config["packages"].get("copy")) \
+        if isinstance(config.get("packages"), dict) else None
     dns_lists = DnsBlocklists(config["dns_lists"]) if isinstance(config.get("dns_lists"), dict) else None
     # The HTTP/3 gateway's spawner, while this process may still change users: it becomes QUIC_UID (runtime_18_quic).
     spawner = quic_spawner() if isinstance(config.get("quic"), dict) and quic_ready(QUIC_EXTRAS) else None
@@ -2437,7 +2454,7 @@ def run_names(cfg, network, proxy_config, mode, broker=None, canaries=None):
                         no_inspect=proxy_config.get("no_inspect", []), mode=mode, resolve=resolve, canary=canary,
                         pending=pending)
     if broker is not None:
-        broker.names = names
+        broker.names, names.broker = names, broker  # (its denies hold for what passes by name too: r2 L2)
     return names
 
 

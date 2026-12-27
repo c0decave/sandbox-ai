@@ -7,7 +7,7 @@ import os
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
-from sandbox_ai_app import backend, widgets  # noqa: E402
+from sandbox_ai_app import backend, update_offer, widgets  # noqa: E402
 from sandbox_ai_app.hosts_page import HostsPage  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
@@ -362,8 +362,14 @@ def test_versions_update_and_update_all(qapp, env, monkeypatch):
     page.update_all()
     assert [name for name, _ in asked] == ["ct1", "ct2"]
     assert "2 hosts: 1 updated, 0 up to date, 1 not updated" in page.updates.toPlainText()
+    # (Update all: ct2's root installation is updated in a terminal tab, where sudo asks - not only a line here)
+    assert opened[1:] == [(["ssh", "-tt", "ct2", "sudo"], "ct2: update")], opened
     choose(page, "local")
-    page.update_host()  # this machine: not over SSH
+    ran = []
+    monkeypatch.setattr(update_offer, "run_here", lambda parent, sai, then=None: ran.append(parent) or True)
+    page.update_host()  # this machine: not over SSH - its own update at once, in a terminal tab (update_offer)
+    page.update_from_here()
+    assert ran == [page, page]
     page.close()
 
 
@@ -450,7 +456,8 @@ def test_update_from_this_machines_copy_asks_first_and_is_offered_when_no_releas
     page.update_host()
     assert asked == [("ct1", None, False)] and page.updates.toPlainText().count("no published release") == 1
     choose(page, "local")
-    assert not page.from_here_button.isEnabled(), "this machine updates with sandbox-ai update"
+    # this machine updates on the System page: the click goes there (audit r8 A8-24)
+    assert widgets.fix_of(page.from_here_button) is not None and "System page" in page.from_here_button.toolTip()
     page.close()
 
 
@@ -465,6 +472,45 @@ def test_host_update_from_here_is_the_launchers_option():
     assert calls == [("hosts", "update", "ct1", "--json", "--sudo", "--from-here"), ("hosts", "update", "ct1", "--json")]
     with pytest.raises(ValueError):
         sai.host_update("local", from_here=True)
+
+
+def test_update_all_collects_what_this_machines_copy_fixes_and_asks_once(qapp, env, monkeypatch):
+    """Round 3, A17: with several hosts the pane showed "{host}: not updated: …" with the CLI's words and no offer.
+    The hosts no release is published for are asked about once at the end, then updated from this machine's copy."""
+    sai = backend.SandboxAI()
+    if not sai.hosts_supported() or not sai.host_update_from_here_supported():
+        pytest.skip("this sandbox-ai cannot update hosts from its own copy")
+    for name, address in (("ct1", "admin@192.0.2.10"), ("ct2", "admin@192.0.2.11"), ("ct3", "admin@192.0.2.12")):
+        sai.host_add(name, address, 22, "", "")
+    monkeypatch.setattr(sai, "host_statuses", lambda refresh=False, cached=True: {})
+    monkeypatch.setattr(sai, "host_run", lambda name, *args, timeout=120: (0, "{}", ""))
+    asked = []
+    none = {"before": "0.1.60", "after": None, "error": "update check: no published release; update it with this "
+            "machine's copy instead: sandbox-ai hosts update NAME --from-here"}
+
+    def host_update(name, sudo=None, from_here=False, **extra):
+        asked.append((name, from_here))
+        if from_here or name == "ct2":
+            return {"name": name, "before": "0.1.60", "after": "0.2.87", "changed": True, "error": None}
+        return {"name": name, **none}
+    monkeypatch.setattr(sai, "host_update", host_update)
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    page = HostsPage(sai, lambda argv, title: None)
+    page.results, page.queue, page.queue_installations = [], ["ct1", "ct2", "ct3"], []
+    page.queue_sudo, page.queue_from_here = None, False
+    page.next_update()
+    assert asked == [("ct1", False), ("ct2", False), ("ct3", False)]
+    assert page.from_here_wanted == ["ct1", "ct3"] and not widgets.SHOWN, "no question per host in the queue"
+    for _ in range(3):
+        qapp.processEvents()
+    questions = [text for _title, text, *_ in widgets.SHOWN]
+    assert len(questions) == 1 and "ct1" in questions[0] and "ct3" in questions[0] and "ct2" not in questions[0]
+    assert asked[3:] == [("ct1", True), ("ct3", True)], "then their update from this machine's copy"
+    assert "2 hosts: 2 updated" in page.updates.toPlainText()
+    for _ in range(3):
+        qapp.processEvents()
+    assert len(widgets.SHOWN) == 1, "asked once"
+    page.close()
 
 
 def test_update_all_counts_the_hosts_as_everything_else_does(qapp, env, monkeypatch):
@@ -722,7 +768,19 @@ def test_a_host_with_two_installations_names_both_and_uninstalls_the_one_chosen(
     page.uninstall()
     assert opened and opened[-1][1] == "ct1: uninstall" and opened[-1][0][:4] == ["ssh", "-tt", "ct1", "sudo"]
     choose(page, "local")
-    assert not page.uninstall_button.isEnabled(), "this machine: sandbox-ai uninstall in a terminal"
+    # Dead-end audit r2, A17: this machine's own was "remove it in a terminal with sandbox-ai uninstall" - asked
+    # once here, then run in a terminal tab of the app (its table and y/N are there).
+    assert page.uninstall_button.isEnabled()
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", "purge")
+    monkeypatch.setattr(backend, "update_route", lambda directory: ("user", None))
+    widgets.SHOWN.clear()
+    page.uninstall()
+    assert "Remove this machine's sandbox-ai?" in widgets.SHOWN[-1][1]
+    assert opened[-1][1] == "Uninstall sandbox-ai" and opened[-1][0][-2:] == ["uninstall", "--purge"]
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
+    count = len(opened)
+    page.uninstall()
+    assert len(opened) == count, "Cancel: nothing runs"
     page.close()
 
 
@@ -815,3 +873,70 @@ def test_local_address_never_sends_anything_and_says_none_when_there_is_none(mon
     hosts_page.local_address.cache_clear()
     assert hosts_page.local_address() is None
     hosts_page.local_address.cache_clear()
+
+
+def test_update_of_a_host_without_sandbox_ai_or_with_a_checkout_offers_the_install(qapp, env, monkeypatch):
+    """Live audit 2026-12-25, R17 and R18: Update on a host that has no sandbox-ai said "...install it (sandbox-ai
+    hosts install macbare)", on a host whose sandbox-ai is a checkout "update it with git there ..." - both a line in
+    the pane. The install from here is offered at once (asked), on that host."""
+    from sandbox_ai_app import ssh_offer
+    sai = backend.SandboxAI()
+    if not sai.hosts_supported():
+        pytest.skip("this sandbox-ai has no hosts.py")
+    sai.host_add("ct1", "admin@192.0.2.10", 22, "", "")
+    monkeypatch.setattr(sai, "host_statuses", lambda refresh=False, cached=True: {"ct1": {"version": None}})
+    monkeypatch.setattr(sai, "host_run", lambda name, *args, timeout=120: (0, "{}", ""))
+    answers, offered, installs = [], [], []
+    monkeypatch.setattr(sai, "host_update", lambda name, sudo=None, from_here=False, **kw: answers.pop(0))
+    monkeypatch.setattr(ssh_offer, "offer", lambda parent, sai_, host, problem, then=None: offered.append(
+        (host, problem, callable(then))))
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    page = HostsPage(sai, lambda argv, title: None)
+    monkeypatch.setattr(page, "install", lambda: installs.append(page.host()))
+    choose(page, "ct1")
+    answers.append({"name": "ct1", "error": "no sandbox-ai there to update: install it (sandbox-ai hosts install ct1)"})
+    page.update_host()
+    qapp.processEvents()
+    assert offered == [("ct1", "not-installed", True)] and installs == []
+    assert "sandbox-ai hosts install" not in page.updates.toPlainText()
+    answers.append({"name": "ct1", "before": "0.2.85", "error": "ct1: sandbox-ai there is a checkout (/home/u/sai): "
+                    "update it with git there (git pull), or install it there with install.sh (see the README)"})
+    page.update_host()
+    qapp.processEvents()
+    assert installs == ["ct1"] and "is a checkout" in widgets.SHOWN[-1][1] and "git pull" not in widgets.SHOWN[-1][1]
+    page.close()
+
+
+def test_roll_back_of_a_hosts_sandbox_ai_runs_there_in_a_terminal_after_a_question(qapp, env, monkeypatch):
+    """0.2.87 (remote parity P21): Settings > Updates > Roll back… was this machine's only; the Hosts page offers the
+    same for the host chosen - `sandbox-ai update --rollback` there, in a terminal tab (it asks what it must there)."""
+    sai = backend.SandboxAI()
+    if not sai.hosts_supported():
+        pytest.skip("this sandbox-ai has no hosts.py")
+    sai.host_add("ct1", "admin@192.0.2.10", 2222, "", "")
+    monkeypatch.setattr(sai, "host_run", lambda name, *args, **kw: (0, "{}", ""))
+    monkeypatch.setattr(sai, "host_terminal", lambda name, *args: ["ssh", "-tt", name, "sandbox-ai", *args])
+    opened, asked = [], []
+    page = HostsPage(sai, lambda argv, title: opened.append((argv, title)))
+    import sandbox_ai_app.hosts_page as hp
+    monkeypatch.setattr(hp, "ask_first", lambda parent, key, title, text, *a, **k: asked.append((key, text)) or False)
+    choose(page, "ct1")
+    assert page.rollback_button.isEnabled()
+    page.rollback_button.click()
+    assert asked[-1][0] == "update-rollback" and "ct1" in asked[-1][1] and opened == [], "asked first; a no: nothing"
+    monkeypatch.setattr(hp, "ask_first", lambda *a, **k: True)
+    page.rollback_button.click()
+    assert opened[-1][0] == ["ssh", "-tt", "ct1", "sandbox-ai", "update", "--rollback"] and "ct1" in opened[-1][1]
+    # (P22) Details…: `version --verbose` of the host chosen
+    monkeypatch.setattr(sai, "version_details", lambda name="local": (0, f"sandbox-ai 0.2.87 at /opt of {name}", ""))
+    widgets.SHOWN.clear() if hasattr(widgets, "SHOWN") else None
+    shown = []
+    monkeypatch.setattr(widgets, "show_text", lambda parent, title, text, **k: shown.append((title, text)))
+    page.details_button.click()
+    assert shown and "ct1" in shown[-1][0] and "at /opt of ct1" in shown[-1][1]
+    choose(page, "local")
+    # this machine's roll back: its click opens the Settings at Updates (a fix of its own, also before the page is in
+    # its window - audit r8)
+    assert widgets.fix_of(page.rollback_button) is not None and "Settings" in page.rollback_button.toolTip()
+    page.deleteLater()

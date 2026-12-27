@@ -5,16 +5,19 @@
 # its own (Containerfile.tor, `sandbox-ai build tor`).
 ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-slim
 # wireguard-go is built from source (Debian has no package), pinned to a release (override with --build-arg
-# WIREGUARD_GO_VERSION=v0.0.YYYYMMDD, or =none to leave it out). It is only the fallback where the host has no
-# WireGuard module loaded: when it cannot be built (no network for Go's module proxy; --build-arg GOPROXY=URL
-# names another), the image is built without it and says so.
-ARG GO_IMAGE=docker.io/library/golang:1.22-bookworm
-# Tailscale's own static binaries, from its official image, pinned to a release at least 14 days old (v1.104.2,
-# published 2026-10-21; checked 2026-11-10); another with --build-arg TAILSCALE_IMAGE=...:vX.Y.Z.
-ARG TAILSCALE_IMAGE=docker.io/tailscale/tailscale:v1.104.2
+# WIREGUARD_GO_VERSION=v0.0.YYYYMMDD or a module pseudo-version, or =none to leave it out). It is only the fallback
+# where the host has no WireGuard module loaded: when it cannot be built (no network for Go's module proxy;
+# --build-arg GOPROXY=URL names another), the image is built without it and says so. The release: tag 0.0.20250522
+# (commit f333402bd9cb; upstream's tag has no "v", so Go's module proxy knows it by its pseudo-version), which needs
+# Go 1.23.1 or later. Go: 1.27.4 (2026-11-24, the newest at least 14 days old on 2026-12-21), by tag and index digest.
+ARG GO_IMAGE=docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+# Tailscale's own static binaries, from its official image, pinned to a release at least 14 days old (v1.106.4,
+# published 2026-12-04; checked 2026-12-21; the digest is Docker Hub's of the tag's multi-arch index); another with
+# --build-arg TAILSCALE_IMAGE=...:vX.Y.Z.
+ARG TAILSCALE_IMAGE=docker.io/tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c
 
 FROM ${GO_IMAGE} AS wireguard-go
-ARG WIREGUARD_GO_VERSION=v0.0.20231211
+ARG WIREGUARD_GO_VERSION=v0.0.0-20250521234502-f333402bd9cb
 ARG GOPROXY=https://proxy.golang.org,direct
 # /out/status says what became of it; /out/wireguard-go exists only when it was built.
 RUN mkdir -p /out \

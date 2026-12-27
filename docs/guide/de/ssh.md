@@ -22,6 +22,7 @@ Ein mit `sandbox-ai ssh-keys` verwahrter SSH-Schlüssel bleibt im Speicher eines
 | `agent` | einen SSH-Agent-Socket ([Schlüssel-Container](mcp.md#ssh-schlüssel-modus-agent-ein-schlüssel-container-mit-agent-socket-nur-auf-wunsch)) | jede Signatur; nicht die Sitzung (sie ist verschlüsselt) |
 
 - Ein vor 0.2.78 verwahrter Schlüssel behält seinen Modus; ein Eintrag ohne Modus bekommt `proxy`. Ändern: `ssh-keys add ... --replace --mode ...`.
+- `ssh-keys add NAME --secret GEHEIMNIS --for ZIEL --key-file DATEI` legt die Datei des Schlüssels selbst als dieses Geheimnis ab (kein `base64 … | secrets set` vorher); ein schon vorhandenes Geheimnis dieses Namens wird abgelehnt.
 - Der Modus ist eine Wahl pro Schlüssel; ein Start kann Schlüssel verschiedener Modi benutzen.
 
 ## Schnellstart
@@ -52,7 +53,7 @@ sandbox-ai claude --ssh-key deploy                                      # darin:
 ## Zusehen, tippen, beenden: live
 
 ```bash
-sandbox-ai ssh-keys sessions brisk-otter-lantern                  # laufende und beendete Sitzungen (auch eines beendeten Laufs)
+sandbox-ai ssh-keys sessions brisk-otter-lantern                  # laufende und beendete Sitzungen (auch eines beendeten Laufs; ohne Namen: jede laufende Sandbox)
 sandbox-ai ssh-keys watch brisk-otter-lantern s0001               # was die Sitzung zeigt, von Anfang an, dann live
 sandbox-ai ssh-keys watch brisk-otter-lantern s0001 --type        # ... und was Sie tippen, geht hinein (Strg-] beendet)
 sandbox-ai ssh-keys inject brisk-otter-lantern s0001 "ls -l" --enter
@@ -61,7 +62,7 @@ sandbox-ai ssh-keys replay brisk-otter-lantern s0001 --speed 2    # oder --text:
 ```
 
 - Was Sie tippen, ist in der Aufzeichnung **als Ihres markiert** (eine Markierung davor; `replay --text` sagt „human typed").
-- Die Seite Sitzungen der App hat ein Feld **SSH-Sitzungen** (sichtbar, solange eine laufende Sandbox einen SSH-Proxy mit Sitzungen hat): Zusehen und Zusehen und tippen und Abspielen öffnen je einen Terminal-Tab der App, Tippen… schreibt eine Zeile in die Sitzung, Sitzung beenden… beendet sie; das Rechtsklick-Menü hat dieselben Befehle. Die Weboberfläche hat die Seite **SSH-Sitzungen**: sie listet die Sitzungen und spielt eine Aufzeichnung ab (als Text, ohne Steuersequenzen); Tippen und Beenden gibt es dort nicht.
+- Die Seite Sitzungen der App hat ein Feld **SSH-Sitzungen** (sichtbar, solange eine laufende Sandbox einen SSH-Proxy mit Sitzungen hat): Zusehen und Zusehen und tippen und Abspielen öffnen je einen Terminal-Tab der App, Tippen… schreibt eine Zeile in die Sitzung, Sitzung beenden… beendet sie; das Rechtsklick-Menü hat dieselben Befehle. Die Weboberfläche hat die Seite **SSH-Sitzungen**: sie listet die Sitzungen und spielt eine Aufzeichnung ab (als Text, ohne Steuersequenzen); Zusehen und Zusehen und tippen öffnen einen Terminal-Tab der Seite, Tippen… und Beenden… gibt es dort auch.
 - Ein Abspielen schreibt den aufgezeichneten Text ohne die Sequenzen, die ein Terminal etwas tun lassen (Titel, Zwischenablage), in Ihr Terminal; `--raw` schreibt ihn unverändert.
 - Eine Sitzung beenden schließt das ssh des Agenten (er sieht eine geschlossene Verbindung); nichts zu beenden lässt alles wie es war.
 

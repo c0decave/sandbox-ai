@@ -139,9 +139,6 @@ TEXTS = {
     'No LLM traffic recorded yet: it is written while a sandbox with --llm runs (or with --llm-traffic all).': {
         'en': 'No LLM traffic recorded yet: it is written while a sandbox with --llm runs (or with --llm-traffic all).',
         'de': 'Noch kein LLM-Verkehr aufgezeichnet: Er wird geschrieben, während eine Sandbox mit --llm läuft (oder mit --llm-traffic all).'},
-    '(cut here: Export… holds all of it)': {
-        'en': '(cut here: Export… holds all of it)',
-        'de': '(hier gekürzt: Exportieren… enthält alles)'},
     'Choose a request first.': {
         'en': 'Choose a request first.',
         'de': 'Wählen Sie zuerst eine Anfrage.'},
@@ -676,9 +673,9 @@ TEXTS = {
     'No images of yours yet: add one from a registry or a Containerfile.': {
         'en': 'No images of yours yet: add one from a registry or a Containerfile.',
         'de': 'Noch keine eigenen Images: Fügen Sie eines aus einer Registry oder einem Containerfile hinzu.'},
-    '{name} is added, pinned. {unchecked}': {
-        'en': '{name} is added, pinned. {unchecked}',
-        'de': '{name} ist hinzugefügt und gepinnt. {unchecked}'},
+    '{name} is added, pinned (UNCHECKED).': {
+        'en': '{name} is added, pinned (UNCHECKED).',
+        'de': '{name} ist hinzugefügt und gepinnt (UNCHECKED).'},
     'Removing {name}…': {
         'en': 'Removing {name}…',
         'de': '{name} wird entfernt…'},
@@ -948,18 +945,12 @@ TEXTS = {
     'The marketplaces are not read yet: Refresh.': {
         'en': 'The marketplaces are not read yet: Refresh.',
         'de': 'Die Marktplätze sind noch nicht gelesen: Neu laden.'},
-    'The sandbox-ai on {host} has no marketplace browser yet (it came with 0.1.78): update the host (Hosts › Update sandbox-ai). Its kits on the tab Kits work as before.': {
-        'en': 'The sandbox-ai on {host} has no marketplace browser yet (it came with 0.1.78): update the host (Hosts › Update sandbox-ai). Its kits on the tab Kits work as before.',
-        'de': 'Das sandbox-ai auf {host} hat noch keinen Marktplatz-Browser (er kam mit 0.1.78): Aktualisieren Sie den Host (Hosts › sandbox-ai aktualisieren). Seine Kits auf dem Reiter Kits funktionieren wie bisher.'},
     'This host has no marketplace browser yet: update it.': {
         'en': 'This host has no marketplace browser yet: update it.',
         'de': 'Dieser Host hat noch keinen Marktplatz-Browser: Aktualisieren Sie ihn.'},
     'This kit': {
         'en': 'This kit',
         'de': 'Dieses Kit'},
-    'This sandbox-ai has no marketplace browser yet (it came with 0.1.78); update it with: sandbox-ai update': {
-        'en': 'This sandbox-ai has no marketplace browser yet (it came with 0.1.78); update it with: sandbox-ai update',
-        'de': 'Dieses sandbox-ai hat noch keinen Marktplatz-Browser (er kam mit 0.1.78); aktualisieren Sie es mit: sandbox-ai update'},
     'Turn {plugin} off in every start with {kit} on {host}, though the default kit enables it?': {
         'en': 'Turn {plugin} off in every start with {kit} on {host}, though the default kit enables it?',
         'de': '{plugin} in jedem Start mit {kit} auf {host} ausschalten, obwohl das Standard-Kit es einschaltet?'},
@@ -1288,9 +1279,6 @@ TEXTS = {
     'Now: {status}': {
         'en': 'Now: {status}',
         'de': 'Jetzt: {status}'},
-    'The sandbox-ai there does not know llm status yet: update the host (Hosts › Update sandbox-ai).': {
-        'en': 'The sandbox-ai there does not know llm status yet: update the host (Hosts › Update sandbox-ai).',
-        'de': 'Das sandbox-ai dort kennt llm status noch nicht: Aktualisieren Sie den Host (Hosts › sandbox-ai aktualisieren).'},
     'What the servers have loaded and use now': {
         'en': 'What the servers have loaded and use now',
         'de': 'Was die Server jetzt geladen haben und belegen'},
@@ -1544,12 +1532,6 @@ TEXTS = {
     'On this computer: {text}': {
         'en': 'On this computer: {text}',
         'de': 'Auf diesem Rechner: {text}'},
-    "The kits shown are {old}'s, not {host}'s: Refresh first.": {
-        'en': "The kits shown are {old}'s, not {host}'s: Refresh first.",
-        'de': 'Die angezeigten Kits sind die von {old}, nicht die von {host}: Laden Sie zuerst neu.'},
-    "The teams shown are {old}'s, not {host}'s: Refresh first.": {
-        'en': "The teams shown are {old}'s, not {host}'s: Refresh first.",
-        'de': 'Die angezeigten Teams sind die von {old}, nicht die von {host}: Laden Sie zuerst neu.'},
     'Listing {path}…': {
         'en': 'Listing {path}…',
         'de': '{path} wird aufgelistet…'},
@@ -1623,9 +1605,6 @@ TEXTS = {
     'Start on {host}': {
         'en': 'Start on {host}',
         'de': 'Auf {host} starten'},
-    'The board comes from {path}, which is not trusted. Apply (write and trust) is for this machine only, so on {host} the board starts as it is shown, without any project file (--no-config). Look at every part of the board first: whoever could write that folder chose it. Start it on {host} as shown?': {
-        'en': 'The board comes from {path}, which is not trusted. Apply (write and trust) is for this machine only, so on {host} the board starts as it is shown, without any project file (--no-config). Look at every part of the board first: whoever could write that folder chose it. Start it on {host} as shown?',
-        'de': 'Das Board stammt aus {path}, dem nicht vertraut wird. Übernehmen (schreiben und vertrauen) gibt es nur für diesen Rechner, daher startet das Board auf {host} so, wie es angezeigt wird, ohne Projektdatei (--no-config). Sehen Sie sich zuerst jedes Teil des Boards an: Wer diesen Ordner schreiben konnte, hat ihn gewählt. Auf {host} so starten, wie angezeigt?'},
     'Start as shown': {
         'en': 'Start as shown',
         'de': 'Wie angezeigt starten'},
@@ -1668,12 +1647,6 @@ TEXTS = {
     "Use the agent's provider": {
         'en': "Use the agent's provider",
         'de': 'Den Anbieter des Agenten nutzen'},
-    'The Board starts on {host}, but this wizard sets up a project on this machine (its folder, LLM servers and project file). For a project on {host}, use the Board.': {
-        'en': 'The Board starts on {host}, but this wizard sets up a project on this machine (its folder, LLM servers and project file). For a project on {host}, use the Board.',
-        'de': 'Das Board startet auf {host}, aber dieser Assistent richtet ein Projekt auf diesem Rechner ein (seinen Ordner, seine LLM-Server und seine Projektdatei). Für ein Projekt auf {host} nutzen Sie das Board.'},
-    'This wizard sets up a project on this machine (its folder, LLM servers and project file). For a project on another host (sandbox-ai hosts), use the Board: choose the host there.': {
-        'en': 'This wizard sets up a project on this machine (its folder, LLM servers and project file). For a project on another host (sandbox-ai hosts), use the Board: choose the host there.',
-        'de': 'Dieser Assistent richtet ein Projekt auf diesem Rechner ein (seinen Ordner, seine LLM-Server und seine Projektdatei). Für ein Projekt auf einem anderen Host (sandbox-ai hosts) nutzen Sie das Board: Wählen Sie den Host dort.'},
     'Use the Board for a host': {
         'en': 'Use the Board for a host',
         'de': 'Das Board für einen Host nutzen'},
@@ -1828,9 +1801,6 @@ TEXTS = {
     'If /mcp does not list it, restart the agent.': {
         'en': 'If /mcp does not list it, restart the agent.',
         'de': 'Steht er nicht unter /mcp, starten Sie den Agenten neu.'},
-    'Choose a log folder first (a start whose project is not known has none here).': {
-        'en': 'Choose a log folder first (a start whose project is not known has none here).',
-        'de': 'Wählen Sie zuerst einen Protokollordner (ein Start, dessen Projekt nicht bekannt ist, hat hier keinen).'},
     'The servers there could not be read: {error}': {
         'en': 'The servers there could not be read: {error}',
         'de': 'Die Server dort konnten nicht gelesen werden: {error}'},
@@ -2055,9 +2025,6 @@ TEXTS = {
     'A path on that host': {
         'en': 'A path on that host',
         'de': 'Ein Pfad auf jenem Host'},
-    'The current project is on this machine: choose this machine as the host.': {
-        'en': 'The current project is on this machine: choose this machine as the host.',
-        'de': 'Das aktuelle Projekt liegt auf diesem Rechner: Wählen Sie diesen Rechner als Host.'},
     'No hook of this kit is approved.': {
         'en': 'No hook of this kit is approved.',
         'de': 'Kein Hook dieses Kits ist freigegeben.'},
@@ -2229,9 +2196,6 @@ TEXTS = {
     'Only events from then on (sandbox-ai activity --since)': {
         'en': 'Only events from then on (sandbox-ai activity --since)',
         'de': 'Nur Ereignisse ab dann (sandbox-ai activity --since)'},
-    "Only for this machine's sandboxes": {
-        'en': "Only for this machine's sandboxes",
-        'de': 'Nur für die Sandboxen dieses Rechners'},
     'Since: 10m, 2h, 3d, 14:30 or a date such as 2026-11-04.': {
         'en': 'Since: 10m, 2h, 3d, 14:30 or a date such as 2026-11-04.',
         'de': 'Seit: 10m, 2h, 3d, 14:30 oder ein Datum wie 2026-11-04.'},

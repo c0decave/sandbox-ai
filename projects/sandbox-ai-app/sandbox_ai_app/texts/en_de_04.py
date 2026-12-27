@@ -327,20 +327,15 @@ TEXTS = {
     'A change is running: wait for it, or cancel it.': {
         'en': 'A change is running: wait for it, or cancel it.',
         'de': 'Eine Änderung läuft: Warten Sie darauf, oder brechen Sie sie ab.'},
-    '{title}: not started - another change began while it was asked about. Start it again once that one has ended.': {
-        'en': '{title}: not started - another change began while it was asked about. Start it again once that one '
-              'has ended.',
-        'de': '{title}: nicht gestartet - eine andere Änderung begann, während danach gefragt wurde. Starten Sie es '
-              'erneut, sobald diese beendet ist.'},
     'A removal is running: wait for it.': {
         'en': 'A removal is running: wait for it.',
         'de': 'Ein Entfernen läuft: Warten Sie darauf.'},
     'Another extension is edited now: {path} was not added.': {
         'en': 'Another extension is edited now: {path} was not added.',
         'de': 'Inzwischen wird eine andere Erweiterung bearbeitet: {path} wurde nicht hinzugefügt.'},
-    '{title}: cancelled. What sandbox-ai did up to then stays; Refresh shows the kits.': {
-        'en': '{title}: cancelled. What sandbox-ai did up to then stays; Refresh shows the kits.',
-        'de': '{title}: abgebrochen. Was sandbox-ai bis dahin getan hat, bleibt; Neu laden zeigt die Kits.'},
+    '{title}: cancelled. What sandbox-ai did up to then stays; the kits are read again.': {
+        'en': '{title}: cancelled. What sandbox-ai did up to then stays; the kits are read again.',
+        'de': '{title}: abgebrochen. Was sandbox-ai bis dahin getan hat, bleibt; die Kits werden neu gelesen.'},
     'Update or installation running': {
         'en': 'Update or installation running',
         'de': 'Aktualisierung oder Installation läuft'},
@@ -524,9 +519,9 @@ TEXTS = {
     'Nothing is allowed always.': {
         'en': 'Nothing is allowed always.',
         'de': 'Nichts ist immer erlaubt.'},
-    "Forget {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now keep what they already allowed until they end (take it back there with Sessions › Revoke…, sandbox-ai net revoke).": {
-        'en': "Forget {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now keep what they already allowed until they end (take it back there with Sessions › Revoke…, sandbox-ai net revoke).",
-        'de': '{entry} für {project} vergessen? Die nächsten Sandboxen des Projekts fragen wieder. Laufende Sandboxen behalten, was sie schon erlaubt bekommen haben, bis sie enden (dort zurücknehmen mit Sitzungen › Zurücknehmen…, sandbox-ai net revoke).'},
+    "Forget {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now keep what they already allowed until they end (take it back there with Sessions › Revoke…).": {
+        'en': "Forget {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now keep what they already allowed until they end (take it back there with Sessions › Revoke…).",
+        'de': '{entry} für {project} vergessen? Die nächsten Sandboxen des Projekts fragen wieder. Laufende Sandboxen behalten, was sie schon erlaubt bekommen haben, bis sie enden (dort zurücknehmen mit Sitzungen › Zurücknehmen…).'},
     'Not written: the app runs from {path}, inside {folder}, which a sandbox can write (it could change what starts at your next login). Install the app outside sandbox folders.': {
         'en': 'Not written: the app runs from {path}, inside {folder}, which a sandbox can write (it could change what starts at your next login). Install the app outside sandbox folders.',
         'de': 'Nicht geschrieben: die App läuft aus {path}, in {folder}, den eine Sandbox beschreiben kann (sie könnte ändern, was bei der nächsten Anmeldung startet). Installieren Sie die App außerhalb von Sandbox-Ordnern.'},
@@ -888,9 +883,6 @@ TEXTS = {
     'Choose an agent': {
         'en': 'Choose an agent',
         'de': 'Einen Agenten wählen'},
-    "the sandbox-ai on {host} is too old to take the project's ruleset (sandbox-ai rules receive, 0.2.53): update it there (sandbox-ai hosts update {host})": {
-        'en': "the sandbox-ai on {host} is too old to take the project's ruleset (sandbox-ai rules receive, 0.2.53): update it there (sandbox-ai hosts update {host})",
-        'de': 'das sandbox-ai auf {host} ist zu alt, um das Regelwerk des Projekts anzunehmen (sandbox-ai rules receive, 0.2.53): Aktualisieren Sie es dort (sandbox-ai hosts update {host})'},
     "The project's ruleset could not be copied to {host}: {error}": {
         'en': "The project's ruleset could not be copied to {host}: {error}",
         'de': 'Das Regelwerk des Projekts konnte nicht nach {host} kopiert werden: {error}'},
@@ -1709,15 +1701,9 @@ TEXTS = {
     'Save': {
         'en': 'Save',
         'de': 'Speichern'},
-    'Save the extension first: a build uses what is saved.': {
-        'en': 'Save the extension first: a build uses what is saved.',
-        'de': 'Speichern Sie zuerst die Erweiterung: Ein Build nimmt, was gespeichert ist.'},
     'Save the extension through sandbox-ai images extend': {
         'en': 'Save the extension through sandbox-ai images extend',
         'de': 'Die Erweiterung über sandbox-ai images extend speichern'},
-    'Saved. Build it to use it: {command}': {
-        'en': 'Saved. Build it to use it: {command}',
-        'de': 'Gespeichert. Bauen Sie sie, um sie zu verwenden: {command}'},
     'Saving the extension of {name}…': {
         'en': 'Saving the extension of {name}…',
         'de': 'Die Erweiterung von {name} wird gespeichert…'},
@@ -1917,9 +1903,9 @@ TEXTS = {
     'It does not run.': {
         'en': 'It does not run.',
         'de': 'Sie läuft nicht.'},
-    'It has not registered with sandbox-ai (yet): starting, or started by an older sandbox-ai. End it in its terminal.': {
-        'en': 'It has not registered with sandbox-ai (yet): starting, or started by an older sandbox-ai. End it in its terminal.',
-        'de': 'Sie hat sich (noch) nicht bei sandbox-ai registriert: Sie startet gerade oder kam von einem älteren sandbox-ai. Beenden Sie sie in ihrem Terminal.'},
+    'It has not registered with sandbox-ai (yet): starting, or started by an older sandbox-ai.': {
+        'en': 'It has not registered with sandbox-ai (yet): starting, or started by an older sandbox-ai.',
+        'de': 'Sie hat sich (noch) nicht bei sandbox-ai registriert: Sie startet gerade oder kam von einem älteren sandbox-ai.'},
     'Keep them': {
         'en': 'Keep them',
         'de': 'Behalten'},

@@ -4,19 +4,18 @@ from __future__ import annotations
 import contextlib
 import time
 
-from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt
 
 from .start_tree import id_host, ID_ROLE, KEY_ROLE, KIND_ROLE, row_id
 from .i18n import N_, tr
 from .widgets import ago, busy, report_each, run_each, safe_tooltip, set_enabled, several
-from . import applog, backend, board_follow, l10n, stop_keep, widgets
+from . import applog, backend, board_follow, canary_pause, l10n, stop_keep, widgets
 from .files import printable, printable_text
 
 from .ui_common import LOCAL
 from .ui_sessions_data import (
     ACTION_TITLES, ACTIVE_STATES, ASKS_SUPERVISOR, BULK_ACTIONS, CUT_CHOICES, GROUPS_KEPT, NO_AGENT, STATE_TITLES,
-    STOP_WAIT, TERMINAL_ACTIONS, terminal_of,
+    STOP_WAIT, TERMINAL_ACTIONS, attach_why_of, terminal_of,
 )
 from .ui_hooks import ask_first, background, confirm, inform, short_notice
 
@@ -169,7 +168,7 @@ class SessionActionsMixin:
         if instance.key.startswith("ended:"):
             return tr("It ended: History… shows what happened to it.")
         if remote and self.stale(instance) is not None:
-            return tr("{host} does not answer.", host=printable(instance.host))
+            return self.unanswered(instance.host, tr("{host} does not answer.", host=printable(instance.host)))
         if kind == "unregistered":
             return tr("It has not registered with sandbox-ai (yet).")
         if action == "stop":
@@ -189,6 +188,8 @@ class SessionActionsMixin:
         else:
             if state == "stopped" and kind == "session":
                 return tr("Stopped: resume it alone (its HOME is reviewed first).")
+            if canary_pause.by_canary(instance):
+                return tr("A canary paused it: resume it alone (it asks about the canary first).")
             ok = state == "paused"
         return None if ok else tr("Not while its state is {state}.", state=shown)
 
@@ -346,7 +347,7 @@ class SessionActionsMixin:
         if instance.key.startswith("ended:"):
             return tr("It ended: History… shows what happened to it.")
         if getattr(instance, "host", LOCAL) != LOCAL and self.stale(instance) is not None:
-            return tr("{host} does not answer.", host=printable(instance.host))
+            return self.unanswered(instance.host, tr("{host} does not answer.", host=printable(instance.host)))
         if instance.kind == "unregistered":
             return tr("It has not registered with sandbox-ai (yet).")
         # An orphaned start runs too (its supervisor gone, its pod on): net cut reaches it - its control socket, else
@@ -591,21 +592,30 @@ class SessionActionsMixin:
         reach, its workspaces, devices and limits (sandbox-ai there does it, with its own checks); its connection log
         is on that host."""
         host = printable(instance.host)
-        state, attachable = instance.state, bool((instance.record or {}).get("attachable"))
+        from . import terminal
+        # (an older sandbox-ai there says no "attachable": a running session is attached as ever - audit r5 S18)
+        state, attachable = instance.state, terminal.attachable(
+            {**(instance.record or {}), "kind": instance.kind, "state": instance.state})
         running = state in ("running", "paused")
         shown_state = tr(STATE_TITLES.get(state, state))
         stale = self.stale(instance)
         # A host that does not answer: what its rows say is what was seen then; nothing is sent to it from them.
-        gone = None if stale is None else tr("{host} does not answer (last seen {ago}): its state now is not "
-                                             "known.", host=host, ago=ago(stale))
+        gone = None if stale is None else self.unanswered(instance.host, tr(
+            "{host} does not answer (last seen {ago}): its state now is not known.", host=host, ago=ago(stale)))
         if gone is None and instance.key.startswith("ended:"):
             gone = tr("It ended: History… shows what happened to it.")
         mcp = instance.kind == "mcp"
         for key, button in self.run_named.items():
             why = gone or (tr("An MCP server's sandbox: it only stops (sandbox-ai stop there).") if mcp else
-                           None if running or key == "log" else tr("Not while its state on {host} is {state}.",
-                                                                   state=shown_state, host=host))
-            set_enabled(button, why is None, why)
+                           None if running or key == "log" else self.stopped_why(instance, tr(
+                               "Not while its state on {host} is {state}.", state=shown_state, host=host)))
+            # a paused sandbox's supervisor answers nothing (sandbox-ai there: "the sandbox is paused: resume it
+            # first"): what asks it resumes it after one question, then does the button's own - as on this machine
+            # (live audit r6 G4: Allow… opened its dialog for a paused start of a host)
+            paused = why is None and state == "paused" and not mcp and key in ASKS_SUPERVISOR
+            if paused:
+                why = tr("It is paused: resume it first.")
+            set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why) if paused else None)
         self.update_browser_button(instance)
         self.update_mcp_buttons(instance, gone)
         # As sandbox-ai there takes them (starts.act): an MCP server only stops; a run without a kept start pauses
@@ -615,8 +625,9 @@ class SessionActionsMixin:
                  "delete": state == "stopped" and instance.kind == "session"}
         for action, button in self.session_buttons.items():
             why = gone or (tr("An MCP server's sandbox: it only stops (sandbox-ai stop there).") if mcp else
-                           None if rules.get(action) else tr("Not while its state on {host} is {state}.", state=shown_state,
-                                                             host=host))
+                           None if rules.get(action) else
+                           self.terminal_why(instance, action, tr("Not while its state on {host} is {state}.",
+                                                                  state=shown_state, host=host)))
             set_enabled(button, why is None, why)
         stoppable = state in ("running", "paused")
         why = gone or (None if stoppable else tr("It does not run."))
@@ -626,6 +637,7 @@ class SessionActionsMixin:
                        tr("Only for kept starts (sessions)."))
         set_enabled(self.resume_with_button, why is None, why)
         set_enabled(self.restart_button, *self.restart_why(instance, instance.kind, state, gone))
+        self.restart_titled(instance)
         self.update_transfer_buttons(instance)
         self.update_manage_buttons(instance, gone)
 
@@ -664,6 +676,8 @@ class SessionActionsMixin:
         title = tr("{action} on {host}", action=tr(ACTION_TITLES.get(action, action)), host=printable(instance.host))
 
         def done(result, error):
+            if self.canary_refused(instance, action, result, error):
+                return
             self.command_done(title, result, error)
             self.refresh_remote([instance.host])  # a fresh read of that host, also when one runs already
             stop_keep.said(self)
@@ -725,6 +739,8 @@ class SessionActionsMixin:
         part = self.part_menu(self.table.selected_item()) if not self.several() else None
         if part is not None:  # a part that runs for a start: what its kind has elsewhere (session_components)
             return part
+        fix = self.host_fix_entry(self.menu_host())  # (a host that does not answer: what fixes that, first)
+        fix = [fix, None] if fix is not None else []
         session, transfer, manage, run = (self.session_buttons, self.transfer_buttons, self.manage_buttons,
                                           self.run_named)
 
@@ -732,6 +748,7 @@ class SessionActionsMixin:
             return [buttons[key] for key in keys if key in buttons]
         group = widgets.MenuGroup
         return [
+            *fix,
             self.board_button,  # (the ways to it: first the Board with this session's tab and project)
             self.operator_button,
             *pick(session, "attach", "attach-app", "shell"), *pick(run, "browser"),
@@ -751,6 +768,12 @@ class SessionActionsMixin:
             group(tr("Manage"), [*pick(manage, "rename"), *pick(session, "delete"), self.stop_all_button, None,
                                  *pick(manage, "usage", "clean", "optimize")]),
             None, self.refresh_button]
+
+    def menu_host(self):
+        """The host of the row the menu is for: the selected row's (a host's own row, a start, a part of it)."""
+        from .start_tree import ID_ROLE, id_host
+        item = self.table.selected_item()
+        return id_host(item.data(0, ID_ROLE)) if item is not None and item.data(0, ID_ROLE) else None
 
     def new_from_group(self, instance=None):
         """New from this sandbox ▸ (the right click on a session, and a terminal tab's): a new sandbox with its
@@ -800,6 +823,54 @@ class SessionActionsMixin:
         except (AttributeError, OSError, ValueError):
             return None
 
+    def paused_why(self, instance, text):
+        """TEXT (INSTANCE is paused: something waits for its resume) with the resume as its fix (live_fixes.reason:
+        asked once, resumed on its host, then the action)."""
+        from . import live_fixes
+        return live_fixes.reason(text, getattr(instance, "host", LOCAL) or LOCAL, getattr(instance, "name", None))
+
+    def runs_now(self, instance):
+        """Whether the start INSTANCE stands for is listed as running now (after its resume)."""
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        return any(found.name == instance.name and found.kind == instance.kind and found.state == "running"
+                   and (getattr(found, "host", LOCAL) or LOCAL) == host for found in self.instances.values())
+
+    def stopped_why(self, instance, text):
+        """TEXT (something cannot act on INSTANCE because it does not run) with the resume as its fix where INSTANCE is
+        a stopped kept start: asked once, resumed by this page's own Resume (its HOME's review, what its start
+        lacks, on its host), and once it runs the action itself (live_fixes.stopped_reason). Audit r3 A5, R13: "It
+        does not run." on every button of a stopped session."""
+        if instance is None or instance.kind != "session" or instance.state != "stopped":
+            return text
+        from . import live_fixes
+
+        def resume():
+            self.session("resume", instance)
+            self.refresh_soon(again=True)
+        return live_fixes.stopped_reason(text, instance.name, getattr(instance, "host", LOCAL) or LOCAL, resume,
+                                         lambda: self.runs_now(instance))
+
+    def terminal_why(self, instance, action, text):
+        """Why ACTION (Attach, Attach in the app, Shell: TERMINAL_ACTIONS) cannot act on the session INSTANCE now, with
+        what fixes it from here - the reason TEXT for anything else. A paused session is resumed on its host after
+        one question, a stopped one by this page's own Resume, a host's start that runs without its terminal is
+        restarted (attach_why_of: its own reason, never "its state is running") - then the action itself. Audit r4
+        P2: plainly greyed beside buttons that resume first."""
+        if action not in TERMINAL_ACTIONS or instance is None or instance.kind != "session":
+            return text
+        if instance.state == "stopped":
+            return self.stopped_why(instance, text)
+        if instance.state in ("paused", "running"):
+            return attach_why_of(instance) or text
+        return text
+
+    def start_fix(self, instance, button, why, restart=False):
+        """What a click on BUTTON does while INSTANCE cannot take its action for WHY: resume it (RESTART: restart
+        it) on its host after one question, then the action (live_fixes.button_fix)."""
+        from . import live_fixes
+        return live_fixes.button_fix(self, self.sai, getattr(instance, "host", LOCAL) or LOCAL, instance.name, button,
+                                     why, restart=restart)
+
     @staticmethod
     def has_folders(instance):
         """Whether INSTANCE may have folders to open: a start that is registered - a kept session also when it ended (its
@@ -845,9 +916,13 @@ class SessionActionsMixin:
                                 lambda p=path: self.open_folder(instance, p)))
             else:
                 why = self.FOLDER_WHY.get(item.get("why"))
-                if kept and kind == "run-dir" and folder:  # (on a host: its path is known, the Files page cannot open it)
+                if kept and kind == "run-dir" and folder:
+                    # (on a host: its path is known - opened there as a folder of the host, r3 A15)
                     name = tr("Session folder: {path}", path=printable(folder if len(folder) <= 70 else
                                                                        folder[:30] + "…" + folder[-39:]))
+                    if item.get("why") == "run-dir-host":
+                        entries.append((name, True, None, lambda p=folder: self.open_folder(instance, p, True)))
+                        continue
                 entries.append((name, False, tr(why) if why else tr("Not there."), None))
         if folder:
             host = getattr(instance, "host", "local") or "local"
@@ -862,8 +937,9 @@ class SessionActionsMixin:
         folder = self.folder_of(instance)
         if not folder:
             return None
-        QApplication.clipboard().setText(folder)
-        short_notice(self, tr("Session folder"), tr("Copied: {command}", command=printable(folder)[:300]))
+        from .widgets import copy_to_clipboard, not_copied
+        short_notice(self, tr("Session folder"), tr("Copied: {command}", command=printable(folder)[:300])
+                     if copy_to_clipboard(folder) else not_copied())
         return folder
 
     def read_folders(self, instance):
@@ -886,11 +962,12 @@ class SessionActionsMixin:
         background(self.sai.start_folders, instance, self.folders_scan, what="sandbox-ai list --folders", done=done,
                    timeout=90)
 
-    def open_folder(self, instance, path):
-        """The Files page on PATH, a folder of INSTANCE's host (this machine, or over SSH)."""
+    def open_folder(self, instance, path, anywhere=False):
+        """The Files page on PATH, a folder of INSTANCE's host (this machine, or over SSH). ANYWHERE: a folder of
+        that host that is no sandbox's workspace or HOME (a session's folder there)."""
         self.log_asked("file-manager", instance, detail=printable(path))
         if self.folder_request is not None:
-            self.folder_request(path, getattr(instance, "host", LOCAL) or LOCAL)
+            self.folder_request(path, getattr(instance, "host", LOCAL) or LOCAL, *([True] if anywhere else []))
 
     def open_run_log(self, instance, which):
         """The log WHICH of INSTANCE in its viewer (run_logs.open_viewer: one per start and log, raised if open)."""
@@ -1017,14 +1094,15 @@ class SessionActionsMixin:
         kind = instance.kind if instance else None
         state = instance.state if instance else None
         run_why = (none if instance is None else
-                   tr("It has not registered with sandbox-ai (yet): starting, or started by an older sandbox-ai. "
-                      "End it in its terminal.") if kind == "unregistered" else
-                   tr("It does not run.") if not instance.run else None)
+                   tr("It has not registered with sandbox-ai (yet): starting, or started by an older sandbox-ai.")
+                   if kind == "unregistered" else
+                   self.stopped_why(instance, tr("It does not run.")) if not instance.run else None)
         for key, button in self.run_named.items():
             # a paused sandbox's supervisor answers nothing: what asks it waits for the resume (sandbox-ai refuses)
-            why = run_why or (tr("It is paused: resume it first.") if state == "paused" and key in ASKS_SUPERVISOR
-                              else None)
-            set_enabled(button, why is None, why)
+            paused = run_why is None and state == "paused" and key in ASKS_SUPERVISOR
+            why = run_why or (tr("It is paused: resume it first.") if paused else None)
+            # (paused: a click resumes it after one question, then does the button's own - live_fixes.button_fix)
+            set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why) if paused else None)
         self.update_browser_button(instance)
         self.update_mcp_buttons(instance, run_why)
         rules = {"attach": state == "running", "attach-app": state == "running", "shell": state == "running",
@@ -1048,25 +1126,29 @@ class SessionActionsMixin:
                     tr("It runs without its terminal (its start did not make one): stop it and start it again. The "
                        "end of its log:")) + "\n" + printable_text((instance.record or {}).get("terminal_log") or "")
                    if no_terminal and action in TERMINAL_ACTIONS else
-                   None if rules[action] else tr("Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state))))
-            set_enabled(button, why is None, why)
+                   None if rules[action] else self.terminal_why(instance, action, tr(
+                       "Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state)))))
+            # (no terminal, or its agent ended: a click restarts the session after the one restart question)
+            set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why, restart=True)
+                        if why and kind == "session" and no_terminal and action in TERMINAL_ACTIONS else None)
         why = (none if instance is None else tr("Only for kept starts (sessions).") if kind != "session" else
                None if state in ("running", "paused", "stopped") else
                tr("Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state))))
         set_enabled(self.resume_with_button, why is None, why)
         set_enabled(self.restart_button, *self.restart_why(instance, kind, state, none))
+        self.restart_titled(instance)
         self.update_transfer_buttons(instance)
         if instance is None:
             why = none
         elif kind == "unregistered":
-            why = run_why
+            # (no name `net stop` could take: Stop ends its launcher process - its own stop, as in its terminal)
+            why = None if instance.pid else run_why
         elif kind == "session":
             why = None if state in ("running", "paused") else tr("The session does not run.")
         elif kind == "mcp":
             why = None
         elif not self.stoppable:
-            why = tr("This sandbox-ai cannot stop a run from outside (sandbox-ai net stop is missing; update it). End "
-                     "the run in its terminal.")
+            why = tr("This sandbox-ai cannot stop a run from outside (sandbox-ai net stop is missing; update it).")
         else:
             why = None
         set_enabled(self.stop_button, why is None, why, tooltip=tr("End the selected sandbox: a session (its state is "

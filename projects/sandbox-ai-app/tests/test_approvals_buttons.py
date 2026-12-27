@@ -68,7 +68,7 @@ def page(qapp, env):
 def answers_to(page, monkeypatch):
     calls = []
 
-    def answer(ident, decision, scope="once"):
+    def answer(ident, decision, scope="once", open_only=False):
         calls.append((ident, decision, scope))
         return 0, "done", ""
     monkeypatch.setattr(page.sai, "answer", answer)
@@ -346,7 +346,8 @@ def test_a_toast_leaves_out_a_scope_the_caps_forbid(window, env, qapp):
     question(directory, "1763500000-9-5", **HTTP)
     window.approvals.poll()
     _, buttons = toast_of(window, ("local", "opencode-1", "1763500000-9-5"))
-    assert list(buttons) == ["Allow once", "Allow for this run", "Deny for this run", "Block always", "Open approvals"]
+    # (a request is never blocked always: no dead Block always button, r3 M4)
+    assert list(buttons) == ["Allow once", "Allow for this run", "Deny for this run", "Open approvals"]
 
 
 @pytest.mark.parametrize("language", ["en", "de"])

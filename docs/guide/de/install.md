@@ -25,6 +25,7 @@ Voraussetzungen, die vier Wege zur Installation, Updates, der Befehl `sandbox-ai
 - **Zuerst, immer:** `sandbox-ai doctor` sagt, was auf diesem Host fehlt, und den Befehl, der es behebt.
 - **Dann:** `sandbox-ai build claude` baut das Image eines Agenten (oder `codex`, `opencode`, `all`; [Images](#images-bauen-und-aktualisieren)).
 - **Updates:** `sandbox-ai update --check` schaut nur nach, `sandbox-ai update` installiert, `sandbox-ai update --rollback` geht zurück ([Updates](#updates-für-jede-art-der-installation)).
+- **Ein Git-Checkout:** `sandbox-ai update` fragt im Terminal und führt dann `git pull --ff-only` und `./install.sh --from .` aus; `--yes` tut beides ungefragt.
 
 ## Voraussetzungen
 
@@ -188,6 +189,14 @@ veröffentlicht werden, steht in [RELEASING.md](../../../RELEASING.md).
 | ein anderer Host | `sandbox-ai hosts update NAME` startet das eigene Update dieses Hosts | was seine Art lädt | auf dem Host |
 | ein Git-Checkout (nicht installiert) | `git pull` (`./sandbox-ai update --check` zeigt das neueste Release) | nichts | git |
 
+- `sandbox-ai update --all` erledigt alles in einem Zug - zuerst der Plan, einmal gefragt (`--yes`: ohne Frage; `--dry-run`: nur der Plan; `--json` für Programme, mit `--yes` oder `--dry-run`):
+  1. sandbox-ai selbst, das neueste signierte Release; die neue Version erledigt dann den Rest (ein Git-Checkout oder eine Systeminstallation, die Sie nicht schreiben können, wird genannt und ausgelassen).
+  2. Die Kataloge jetzt gelesen, Signaturen geprüft; die hier installierten MCP-Server und Toolchains aktualisiert.
+  3. Nur die Images in Benutzung: hier gebaut und von einem Start genannt, der läuft oder aufbewahrt ist (Agent, Variante, team, browser, torbrowser, artex, cairn, ssh, vpn, tor) - nie `build all`. Agenten im geprüften Release und nur, wenn ein Neubau angeraten ist (`--newest`: Claude Code, Codex, OpenCode und team im neuesten npm-Release); Browser immer neu.
+  4. `--hosts` (`--hosts mac,nas`, oder allein für alle): dasselbe auf diesen Hosts, mit ihrem eigenen Update.
+  5. Die laufenden Sitzungen, die noch ein älteres Image nutzen, werden aufgelistet und einmal erfragt (`--no-restart`: bleiben; `--yes`: ohne Frage neu gestartet) - `resume NAME --restart`.
+  - Ein fehlgeschlagener Schritt wird zuerst genannt, die anderen laufen trotzdem; am Ende steht, was aktualisiert wurde, fehlschlug und ausgelassen wurde; Exit-Status 1, wenn etwas fehlschlug.
+  - Die App: Einstellungen > Updates, Alles aktualisieren… (der Plan, eine Frage, der Fortschritt je Schritt, die Neustart-Frage, eine Host-Auswahl).
 - `sandbox-ai update --check` sieht nur nach; `--version X.Y.Z` nimmt dieses Release; `--install` ist, was Jetzt installieren… der App ausführt (laden, prüfen, installieren; nie, während eine Sandbox oder Sitzung läuft, außer mit `--while-running`).
 - Ein neues Paket wird einmal gestartet (`--version`), bevor es den Platz des alten einnimmt; eine Datei, die nicht läuft, ersetzt also nichts.
 - Eine Kopie in einem Ordner, den Sie nicht schreiben können, nennt den Befehl, der es kann (`sudo -H /opt/sandbox-ai-x86_64.AppImage cli update`, `sudo -H .../venv/bin/sandbox-ai update`); ein entpacktes AppImage und ein Paket für eine Maschine, für die keines gebaut wird, sagen, was herunterzuladen ist.
@@ -229,7 +238,7 @@ sandbox-ai uninstall            # dasselbe mit dem installierten Befehl; --purge
   - Es läuft als Sie, also nicht in einer `--system`-Installation; ein Fehler ist eine Zeile, nie ein Fehler der Installation: `sandbox-ai install --all` macht, was übrig ist.
   - Es lässt aus, was eine Entscheidung von Ihnen braucht: das Image des Tor Browsers, MCP-Server, die ein Geheimnis brauchen, und alles unter einer Lizenz (CodeQL, das Android SDK), außer Sie sagen `--accept-license codeql`.
 
-**Deinstallieren.** `sandbox-ai uninstall` entfernt die Installation, aus der es läuft (Ihre eigene; eine System-Installation als root), genau wie `install.sh --uninstall`:
+**Deinstallieren.** `sandbox-ai uninstall` entfernt die Installation, aus der es läuft (Ihre eigene; eine System-Installation als root, was ein Terminal mit sudo anbietet), genau wie `install.sh --uninstall`:
 
 - Es entfernt die installierten Versionen, Befehlslinks, den `PATH`-Block, die Tab-Vervollständigung, den Menüeintrag und den Login-Eintrag der App.
 - Der Timer der Zeitpläne (`sandbox-ai schedule enable`: systemd-Benutzertimer oder LaunchAgent) wird zuerst abgeschaltet und seine Dateien entfernt (nur die, die sandbox-ai schrieb; die Zeitpläne selbst bleiben, außer mit `--purge`). Der Update-Timer (`sandbox-ai update mode`) geht genauso, mit einem geladenen Release-`download` (`update-pending`).
@@ -244,9 +253,9 @@ sandbox-ai uninstall --purge --mcp-data   # auch die eigenen Ordner der MCP-Serv
 
 - `--purge` entfernt auch sandbox-ais eigene Daten Ihres Benutzers: behaltene Starts und ihre HOMEs, Logs und Zustand (`~/.local/state/sandbox-ai`), Kits, Plugins und andere Daten (`~/.local/share/sandbox-ai`), Einstellungen (`~/.config/sandbox-ai`), Caches, Laufverzeichnisse, die Dateien der Weboberfläche und die Podman-Images, -Volumes, -Netze und gestoppten Container, die sandbox-ai gebaut oder markiert hat (nie die eines anderen Programms).
 - Secrets und Logins bleiben, außer Sie fügen `--secrets` hinzu: die Einträge des Schlüsselbunds (macOS: Keychain) und der Dateispeicher, Git- und Registry-Logins, die Logins der Agenten, VPN-Profile und -Schlüssel, der Login-Browser der App.
-- Laufende Starts lehnen die Deinstallation ab (sie werden aufgelistet), außer `--stop-running` stoppt sie zuerst.
+- Laufende Starts lehnen die Deinstallation ab (sie werden aufgelistet), außer `--stop-running` stoppt sie zuerst; ein Terminal fragt einmal, ob es sie stoppen soll.
 - Nie angefasst: Ihre Workspaces und gemounteten Ordner, alles außerhalb von sandbox-ais Ordnern (einer, der einen gemounteten Ordner enthält oder ein Link anderswohin ist, bleibt und wird genannt) und andere Hosts (`sandbox-ai hosts` listet sie; dort deinstallieren).
-- Eine pip- oder pipx-Installation und die Pakete (AppImage, macOS-App, `.pyz`) entfernt es nicht: schlicht sagt es wie und entfernt nichts; mit `--purge` entfernt es die Daten (eine daneben liegende install.sh-Installation bleibt) und sagt genau, wie man das Programm selbst entfernt (`/pfad/python -m pip uninstall sandbox-ai-app`, `pipx uninstall sandbox-ai-app`, `rm` des Pfads von AppImage oder `.pyz` und der Links darauf). Ein Checkout sagt, was zu tun ist, und entfernt nichts, auch mit `--purge` nicht.
+- Eine pip- oder pipx-Installation und die Pakete (AppImage, macOS-App, `.pyz`) entfernt es nicht: schlicht sagt es wie und entfernt nichts; mit `--purge` entfernt es die Daten (eine daneben liegende install.sh-Installation bleibt) und nennt, wie das Programm selbst geht (`/pfad/python -m pip uninstall sandbox-ai-app`, `pipx uninstall sandbox-ai-app`, `rm` des Pfads von AppImage oder `.pyz` und der Links darauf); ein Terminal fragt einmal und entfernt es. Ein Checkout sagt, was zu tun ist, und entfernt nichts, auch mit `--purge` nicht.
 
 - **Quelle:** `https://github.com/c0decave/sandbox-ai`, außer `--source URL` oder `SANDBOX_AI_SOURCE` nennt ein anderes Gitea-, Forgejo- oder GitHub-Repository.
 - Der Installer lädt `sandbox-ai-bundle-X.Y.Z.tar.gz`, `SHA256SUMS` und `SHA256SUMS.sig`, prüft die Signatur, lehnt eine abweichende Prüfsumme ab, entpackt nur reguläre Dateien unterhalb eines Verzeichnisses und schaltet den Link `current` atomar um; die vorherige Version bleibt für ein Zurückrollen.
@@ -288,7 +297,8 @@ sandbox-ai update mode auto --at 02:00-04:00  # neue signierte Releases nachts i
 sandbox-ai update --apply                     # installieren, was download geholt hat (vorher erneut geprüft)
 sandbox-ai update --install                   # das neueste signierte Release jetzt laden, prüfen, installieren
 sandbox-ai update --rollback                  # zurück zur vorher behaltenen Version (die letzten 2 bleiben)
-sandbox-ai update mode off                    # nie von selbst nachsehen (der Timer bleibt für die tägliche Auffrischung der bösartigen Pakete, außer packages_sync ist aus)
+sandbox-ai update mode off                    # nie von selbst nachsehen (der Timer bleibt für die täglichen Auffrischungen, außer packages_sync und images_refresh sind aus)
+sandbox-ai defaults set images_refresh off    # die benutzten Images nur auf Ihr Wort neu bauen
 ```
 
 Nie ein Downgrade, nie unsigniert, nie an `require_signed_updates` vorbei: Ein Update nimmt nur den signierten Weg (`install.sh --fetch`, dann `install.sh --from BUNDLE --verify`), führt keinen Code aus einem Workspace aus, und die Prüfung spricht nur mit der Release-Quelle (`--source URL`, sonst `SANDBOX_AI_SOURCE`, sonst GitHub).
@@ -296,8 +306,14 @@ Nie ein Downgrade, nie unsigniert, nie an `require_signed_updates` vorbei: Ein U
 - `--apply` und `--rollback` lehnen ab, solange etwas dieser Installation läuft (sie nennen es; `--while-running` macht trotzdem weiter: Was läuft, läuft mit der Version weiter, mit der es startete). Eine Version, von der zurückgerollt wurde, nehmen `download` oder `auto` nicht wieder.
 - **Der Update-Timer:** `update mode` legt einen Timer neben dem der Zeitpläne an, dieselbe Maschinerie: ein systemd-Benutzertimer oder ein LaunchAgent (`sandbox-ai-update`, alle 15 Minuten, als Sie; nie root für Ihre Installation), der `sandbox-ai update --scheduled` ausführt. `sandbox-ai uninstall` entfernt ihn; `sandbox-ai doctor` meldet ihn.
   - **Derselbe Timer-Lauf frischt die Kopie der bekannt bösartigen Pakete des Paketwächters einmal am Tag auf:** Die Einstellung `packages_sync`, `daily` (Vorgabe) oder `off`, gilt, welcher Update-Modus auch gesetzt ist.
-  - `update mode off` beendet das Nachsehen nach Releases; der Timer bleibt für diese Auffrischung, außer `packages_sync` ist aus.
-  - Ohne Timer (`notify` nie gesetzt) laufen die Tagesprüfung und diese Auffrischung, wenn sandbox-ai in einem Terminal benutzt wird oder die App startet.
+  - **Er baut auch die benutzten Images neu, sobald sie veraltet sind:** die Einstellung `images_refresh`, `daily` (Vorgabe) oder `off` (auch in `sandbox-ai update mode`, in der App unter Einstellungen > Updates, im Web auf der Doctor-Seite).
+    - Nur die Agent-Images, Varianten und das Image von ARTEX, die ein aufbewahrter oder laufender Start nutzt und die `sandbox-ai outdated` nennt (Build-Hash, Erweiterung, Basis); nie `build all`, nie `--newest`, im geprüften Release.
+    - Höchstens einmal am Tag je Image, nie während es gerade gebaut wird; jeder Schritt in `~/.local/state/sandbox-ai/image-refresh.log`.
+    - Ein gescheiterter Build lässt das alte Image stehen und wird einmal gesagt; `doctor`, `outdated`, die App und das Web zeigen ihn.
+    - Das ersetzte Image wird entfernt, sobald kein Container es mehr nutzt.
+    - Eine laufende Sitzung behält ihr Image bis zu ihrem Neustart: `sandbox-ai list` sagt „runs on an older image“ (`older_image` in `--json`), App und Web haben **Damit neu starten**.
+  - `update mode off` beendet das Nachsehen nach Releases; der Timer bleibt für diese Auffrischungen, außer `packages_sync` und `images_refresh` sind aus.
+  - Ohne Timer (`notify` nie gesetzt) laufen die Tagesprüfung und diese Auffrischungen, wenn sandbox-ai in einem Terminal benutzt wird oder die App startet.
 - `download` und `auto` sind für eine Kopie, die sich selbst ersetzt: eine eigene Installation von `install.sh`, das `.pyz`, das AppImage, die macOS-App und eine pip- oder pipx-Installation, jeweils in einem Ordner, den Sie schreiben dürfen (ihr Timer führt die Datei des Pakets selbst aus).
 - Ein Git-Checkout und eine Kopie, die Sie nicht schreiben können, erhalten `notify`, das den Befehl nennt, der sie aktualisiert (`git pull` und `./install.sh --from .`, `sudo -H ... update`; von PyPI: `pipx upgrade sandbox-ai-app`). Eine Systeminstallation ist Sache von root (`sudo sandbox-ai update`) und erhält `notify` für jeden Benutzer.
 - Releases markieren keine Vorabversionen (jedes veröffentlichte Release ist stabil): Es gibt keinen Kanal zu wählen.
@@ -317,7 +333,15 @@ sie jetzt, jede Signatur geprüft; `--json` für Programme):
 | Burp-Erweiterung | das Jar, das Ihr Burp geladen hat, vom Image vor dem Update des Servers ist | `sandbox-ai mcp burp extension` |
 
 `sandbox-ai outdated --update` nimmt alles auf einmal (vorher gefragt, `--yes` für Skripte; `--restart` startet die
-laufenden Instanzen der aktualisierten Server neu); ein Image wird nur genannt, ein Build dauert. Zwei Einstellungen
+laufenden Instanzen der aktualisierten Server und die Sitzungen auf einem neu gebauten Image neu) und baut jedes
+aufgeführte Image neu, eines nach dem anderen (je einige Minuten; eine laufende Sitzung behält ihr Image und wird
+genannt, ein Terminal fragt einmal, ob sie neu starten; `--no-images` lässt die Images aus). Danach liest es die Liste
+erneut. Im Terminal fragt `sandbox-ai outdated` am Ende, ob es sie jetzt nehmen soll, und zuerst, ob es nie gelesene
+Kataloge lesen soll. `--only mcp,toolchain,image` nimmt nur diese Arten; `--hosts HOST[,HOST|all]` listet und aktualisiert auch
+andere Hosts (jeder über `hosts run`, einmal für alle gefragt; einem zu alten Host wird zuerst sein Update angeboten).
+Alle aktualisieren… in der App (Einstellungen > Updates, darüber ein Host gewählt; auf der Seite Hosts Aktualisieren,
+was dort läuft…, auf der Seite Images Veraltete neu bauen (N)…) und in der Weboberfläche (Seite Doctor; Hosts, Images)
+tun dasselbe und zeigen den Fortschritt jedes Images (Image 3 von 14) und das Gescheiterte zuerst. Zwei Einstellungen
 entscheiden, was von selbst geschieht, `mcp_update_mode` und `toolchain_update_mode` in Ihren Defaults
 (`sandbox-ai defaults set mcp_update_mode auto`; die App: Einstellungen > Updates; die Weboberfläche: die Seite
 Doctor):
@@ -327,7 +351,7 @@ Doctor):
 | `off` | nichts wird gelesen oder gesagt, außer auf Nachfrage |
 | `notify` (Voreinstellung) | eine Desktop-Benachrichtigung je neuer Version, die Statuszeile der App, `sandbox-ai doctor` |
 | `ask` | dasselbe und die Frage "jetzt aktualisieren?" - im Terminal (`outdated --check`) und in der App |
-| `auto` | im Update-Fenster genommen (`update_window`, voreingestellt `03:00-05:00`), wenn nichts es nutzt: ein MCP-Server, sobald keine seiner Instanzen läuft (sein letzter Start endete), eine Toolchain neben der alten Version, die entfernt wird, sobald keine Sandbox sie eingehängt hat. Nie in den Sicherheitsmodi high und paranoid, nie unsigniert, nie bei schlechter Signatur; ein Image wird nie von selbst neu gebaut |
+| `auto` | im Update-Fenster genommen (`update_window`, voreingestellt `03:00-05:00`), wenn nichts es nutzt: ein MCP-Server, sobald keine seiner Instanzen läuft (sein letzter Start endete), eine Toolchain neben der alten Version, die entfernt wird, sobald keine Sandbox sie eingehängt hat. Nie in den Sicherheitsmodi high und paranoid, nie unsigniert, nie bei schlechter Signatur; ein Image nur vom Update-Timer (`images_refresh`) |
 
 Es zählt nur, was die signierten Kataloge pinnen, wie bei `mcp update` und `toolchain add`: Ein Eintrag, dessen
 Signatur nicht stimmt, wird nie angeboten, einer eines unsignierten Katalogs nur für das, was unsigniert hinzugefügt
@@ -340,7 +364,10 @@ list` zeigt sie je Host, `sandbox-ai hosts run HOST -- outdated` listet die eine
 ```bash
 sandbox-ai outdated                          # was ein Update hat (wie die Kataloge zuletzt gelesen wurden)
 sandbox-ai outdated --refresh                # vorher die Kataloge jetzt lesen
-sandbox-ai outdated --update                 # alles nehmen (vorher gefragt)
+sandbox-ai outdated --update                 # alles nehmen, die aufgeführten Images neu gebaut (vorher gefragt)
+sandbox-ai outdated --update --hosts all     # hier und auf jedem Host von sandbox-ai hosts (einmal gefragt)
+sandbox-ai outdated --update --only image    # nur die veralteten Images
+sandbox-ai update --all                      # auch sandbox-ai, die genutzten Images neu gebaut, Sitzungen neu gestartet
 sandbox-ai defaults set mcp_update_mode auto # MCP-Server nachts aktualisiert, sobald keine Instanz läuft
 0 */6 * * *  sandbox-ai outdated --check     # (crontab) die Prüfung im Hintergrund ohne die App
 ```
@@ -434,7 +461,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai session memory NAME [--file F \| --all] [--from auto\|home\|store] [--raw] [--show-secret] [--hide-secrets] [--json] [--host HOST]` | | das Gedächtnis des Agenten eines Starts: seine Gedächtnisdatei und sein Auto-Gedächtnis - die lebende Kopie, solange er läuft, sonst was in den Gedächtnisspeicher des Projekts zurückging; [Gedächtnis und Dateien einer Sitzung](hosts.md#gedaechtnis-und-dateien-einer-sitzung) |
 | `sandbox-ai session files NAME [--file F [--full]] [--raw] [--show-secret] [--hide-secrets] [--json] [--host HOST]`, `session files NAME --search MUSTER [--text TEXT] [--case]`, `session export NAME AUS [--with-workspace] [--no-checkpoints] [--include-caches] [--include-secrets [--yes]] [--json] [--progress MODUS] [--host HOST]` | | die Sitzungsdateien der Agenten in seinem HOME, eine als Gespräch gezeigt (Logins und Schlüssel gelistet und markiert, mit `--show-secret` gezeigt); der Start mit seinem Zustand als ein tar.gz mit Manifest (Logins und Schlüssel ausgelassen und genannt, außer mit `--include-secrets`) |
 | `sandbox-ai board export (--session NAME \| --board DATEI\|NAME\|-) AUS [--images] [--host HOST]` | | eine Sitzung (laufend oder nicht) oder ein Board als eine eigenständige Datei: nie der Wert eines Geheimnisses; [Ein Board oder eine Sitzung als eine Datei](hosts.md#ein-board-oder-eine-sitzung-als-eine-datei) |
-| `sandbox-ai board import DATEI [--check] [--as NAME] [--map ALT=NEU] [--value NAME=WERT] [--rename ART:ALT=NEU] [--replace ART:NAME] [--images] [--pull] [--yes] [--host HOST]` | | eine solche Datei übernommen: zuerst ihr Plan, dann ihre Teile geschrieben und das Board behalten (nie gestartet); `board list`, `board show NAME [--check]`, `board delete NAME` |
+| `sandbox-ai board import DATEI [--check] [--as NAME] [--map ALT=NEU] [--value NAME=WERT] [--rename ART:ALT=NEU] [--replace ART:NAME] [--images] [--pull] [--yes] [--host HOST]` | | eine solche Datei übernommen: zuerst ihr Plan, dann ihre Teile geschrieben und das Board behalten (im Terminal wird danach nach seinem Start gefragt); `board list`, `board show NAME [--check]`, `board delete NAME` |
 | `sandbox-ai schedule add NAME (--every SPEC \| --at ZEIT \| --cron SPEC) [--on-push REPO] [--prompt TEXT] ... -- AGENT [OPTIONEN]` | | ein Agent nach Zeitplan oder auf ein Ereignis hin gestartet, mit einem Bericht jedes Laufs; `schedule list\|show\|history\|report\|pause\|resume\|run-now\|remove`, `schedule enable\|disable` (der Timer des Benutzers); [Geplante Läufe](observe.md#geplante-läufe) |
 | `sandbox-ai mcp list\|catalog\|add\|set\|show\|check\|update\|restart\|start\|stop\|attach\|detach\|copy\|export\|import …` | | MCP-Server in eigenen Sandboxen: aus den Katalogen oder Ihre eigenen, geprüft, aktualisiert, an einen laufenden Start gehängt ([Lokale MCP-Server](mcp.md#lokale-mcp-server)) |
 | `sandbox-ai bridge add\|list\|show\|revoke\|resume …` | | eine laufende Sitzung eine andere erreichen lassen (message, ask, files, watch); [eine Brücke zwischen zwei laufenden Sitzungen](mcp.md#eine-brücke-zwischen-zwei-laufenden-sitzungen) |
@@ -448,7 +475,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai install [--list] [--plan] [--all] [--groups G] [--only N] [--skip N] [--accept-license N] [--progress json] [ITEM...] [--dry-run] [--json]` | | Agenten-Images, MCP-Server, Toolchains und was ein Preset braucht: alles, nichts oder einen Teil ([Installieren](#installieren-alles-nichts-oder-einen-teil)) |
 | `sandbox-ai doctor [--backend podman\|bwrap\|both] [--plain] [--no-color] [--json] [--fix]` | | eine Tabelle nach Abschnitt (System, Engine, Agenten, Projekt), im Terminal farbig (`--no-color` oder `NO_COLOR` ohne; `--plain` eine Zeile je Prüfung). Zuerst sandbox-ai selbst (Version, wo und wie installiert, sein Python; in `--json` der erste Eintrag `"id": "sandbox-ai-version"`), dann der Host: Benutzer, Python, User-Namespaces, Podman (rootless), pasta, catatonit, subuid/subgid, Images mit Agent-Versionen, Bubblewrap-Werkzeuge, TIOCSTI, Host-Logins (nur Ablauf), Kits, Claude-Plugins, Projektgedächtnis, Git-Identität, Projektvertrauen, beschädigte Einstellungsdateien und behaltene Sitzungen. Jedes Problem kommt mit dem Befehl, der es behebt, und alle als ein Block zum Kopieren (ein fehlendes Host-Paket als Befehl Ihrer Distribution, nie für Sie installiert); `--fix` (`-f`) baut die nicht gebauten Images ohne Rückfrage (in `--json` hat eine solche Prüfung ein `"fix"`); Exit 1 bei einem Fehler |
 | `sandbox-ai logs [VERZ\|--project P] [--json]` | | blockierte Verbindungen und Dateizugriffe eines Log-Verzeichnisses (jeder Start hat eines) zusammenfassen und je blockiertem Ziel die passende Option vorschlagen (`--allow-pypi`, `--allow-host`, `--allow-tcp`, `--allow-host-port` …) |
-| `sandbox-ai logs NAME --supervisor\|--launcher\|--mcp-calls [-f\|--follow] [-n\|--lines N] [--since BYTES] [--json]`, `sandbox-ai logs [VERZ] --connections [--wire\|--parsed\|--as-sent\|--upstream\|--response\|--proxy] [--part P] [--grep TEXT] [--host H] [--method M] [--status S] [-n N]`, `sandbox-ai logs [VERZ] --connections --as curl\|python\|ruby [--id ID]`, `sandbox-ai logs NAME --list [--json]` | | eines der eigenen Logs eines Starts: sein supervisor.log, das launcher.log dieses Rechners oder seine MCP-Tool-Aufrufe als Zeilen - die neuesten Zeilen der letzten 8 MiB, Geheimnisse maskiert, Steuerzeichen maskiert dargestellt, beim Wachsen verfolgt ([die eigenen Logs eines Starts](observe.md#die-eigenen-logs-eines-starts)) |
+| `sandbox-ai logs NAME --supervisor\|--launcher\|--mcp-calls [--errors] [-f\|--follow] [-n\|--lines N] [--since BYTES] [--json]`, `sandbox-ai logs [VERZ] --connections [--wire\|--parsed\|--as-sent\|--upstream\|--response\|--proxy] [--part P] [--grep TEXT] [--host H] [--method M] [--status S] [-n N]`, `sandbox-ai logs [VERZ] --connections --as curl\|python\|ruby [--id ID]`, `sandbox-ai logs NAME --list [--json]` | | eines der eigenen Logs eines Starts: sein supervisor.log, das launcher.log dieses Rechners oder seine MCP-Tool-Aufrufe als Zeilen - die neuesten Zeilen der letzten 8 MiB, Geheimnisse maskiert, Steuerzeichen maskiert dargestellt, beim Wachsen verfolgt ([die eigenen Logs eines Starts](observe.md#die-eigenen-logs-eines-starts)) |
 | `sandbox-ai activity [LAUF\|--session NAME\|--project P\|--log-dir VERZ] [-f] [--since Z] [-k ART] [--json]` | | was die Agenten getan haben: Eingaben, Antworten, Tool-Aufrufe, Befehle, Dateiänderungen, Netzwerk, Rückfragen, Tokens ([Aktivität der Agenten](observe.md#aktivität-der-agenten)) |
 | `sandbox-ai net list\|show\|allow\|revoke\|untaint\|cut …` | | ändern, was eine laufende Sandbox erreichen darf ([Netzwerkänderungen](network.md#netzwerk-einer-laufenden-sandbox-ändern)), es sofort kappen ([der Kill-Switch](network.md#der-kill-switch-das-netz-einer-laufenden-sandbox-kappen)); beendet wird sie mit `sandbox-ai stop NAME` |
 | `sandbox-ai toolchain catalog\|add\|list\|show\|remove\|update NAME[@VERSION]`, `toolchain attach\|detach [LAUF] NAME` | | Toolchains (Go, Rust, ein JDK ...) aus dem signierten Katalog, nur lesbar in eine Sandbox eingehängt; ältere Versionen als `jdk@17`; das Android SDK (`android-sdk`) auf Ihrem Rechner aus Googles Downloads gebaut, sobald Sie deren Lizenz akzeptiert haben ([Toolchains](environment.md#toolchains-bauwerkzeuge-zum-einhängen)) |
@@ -494,7 +521,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai images [packages\|extend\|check\|recipe\|new\|remove\|history\|pull\|build-image\|list\|os\|search\|derive] [--json]` | | die Agent-Images und Varianten mit Agent-Version, Alter, Größe und ob sie zu ihrer Erweiterung passen ([Erweiterungen](#erweiterungen-und-varianten)) |
 | `sandbox-ai update [--check] [--version X.Y.Z] [--allow-downgrade]` | `sandbox-ai-update` | diese Installation aktualisieren, welcher Art sie auch ist (install.sh, `.pyz`, AppImage, macOS-App, pip); nur signierte Releases ([Updates](#updates-für-jede-art-der-installation)) |
 | `sandbox-ai update mode [off\|notify\|download\|auto] [--at HH:MM-HH:MM]`, `update --apply`, `update --rollback` | - | der Update-Modus (voreingestellt einmal am Tag eine Prüfung), installieren, was er geladen hat, zurückgehen ([Installation](#installation-und-updates)) |
-| `sandbox-ai outdated [--refresh\|--check\|--update [--yes] [--restart]] [--no-images] [--json]` | - | was läuft und ein Update hat: MCP-Server, ältere Instanzen, Toolchains, Images, das Burp-Jar; die Modi `mcp_update_mode` und `toolchain_update_mode` ([was läuft](#was-läuft-mcp-server-toolchains-images-sandbox-ai-outdated)) |
+| `sandbox-ai outdated [--refresh\|--check\|--update [--yes] [--restart]] [--no-images] [--only KINDS] [--hosts [HOSTS]] [--json]` | - | was läuft und ein Update hat: MCP-Server, ältere Instanzen, Toolchains, Images, das Burp-Jar; die Modi `mcp_update_mode` und `toolchain_update_mode` ([was läuft](#was-läuft-mcp-server-toolchains-images-sandbox-ai-outdated)) |
 | `sandbox-ai uninstall [--dry-run] [--purge [--secrets] [--mcp-data]] [--stop-running] [--yes]` | | diese Installation entfernen; `--purge`: auch ihre Daten ([Deinstallieren](#installsh)) |
 | `sandbox-ai privacy-check [PATH ...] [--all]` | | was der nächste Push veröffentlichen würde, das privat bleiben soll ([Datenschutzprüfung](observe.md#datenschutzprüfung-vor-dem-veröffentlichen)) |
 | `sandbox-ai version [--verbose]` | `-V`, `--version` | Version; `--verbose`: wo es installiert ist und die Fingerabdrücke der vertrauten Release-Schlüssel |
@@ -520,12 +547,19 @@ nicht mit `SANDBOX_AI_NO_AUTO_BUILD=1`; ein Build, der scheitert, oder jedes
 andere fehlende Image ist ein Problem, das der Start mit seiner Abhilfe nennt,
 bevor etwas angelegt wird (mit dem Image-Speicher und Benutzer von Podman, denn
 rootless Podman hat einen Speicher je Benutzer: `sandbox-ai build` als root baut
-in den Speicher von root, was es sagt). `./sandbox-ai build vpn`
+in den Speicher von root, was es sagt).
+Ein veraltetes Image (was `sandbox-ai outdated` nennt) hält keinen Start auf: Er macht mit dem vorhandenen Image
+weiter, sagt in einer Zeile, dass ein neueres gebaut wird, und baut es im Hintergrund (unter derselben Sperre wie der
+Update-Timer); der nächste Neustart nimmt es. Unter `sudo` bauen `build`, `outdated --update` und `update --all` in
+Ihren eigenen Speicher (als `SUDO_USER`), nie in den von root; wo diese Kopie nicht als Sie laufen kann, wird nichts
+gebaut, und sie bietet an, es als Sie auszuführen.
+
+`./sandbox-ai build vpn`
 baut `localhost/sandbox-ai-vpn:latest` aus `sandbox/Containerfile.vpn`, den
 Container von [`--vpn`](network.md#vpn) mit einem WireGuard-, Mullvad-, OpenVPN- oder
 Tailscale-Profil (Debian mit WireGuard-Werkzeugen, OpenVPN und nftables,
 wireguard-go v0.0.20231211 aus den Quellen gebaut, die Programme von Tailscale
-aus dessen offiziellem Image, fest auf v1.104.2: `--build-arg
+aus dessen offiziellem Image, fest auf v1.106.4: `--build-arg
 TAILSCALE_IMAGE=…:vX.Y.Z` für eine andere). wireguard-go ist nur der Ersatz für einen Host
 ohne das Kernel-Modul `wireguard`: Ist Gos Modul-Proxy nicht erreichbar, wird
 das Image ohne es gebaut, und der Bau sagt es am Ende (dann das Modul laden
@@ -728,7 +762,7 @@ Build läuft auf diesem Rechner -, außer `--trust-agent-written` sagt, dass Sie
 es geprüft haben (der Eintrag hält beides fest). `--replace` pinnt ein Image
 dieses Namens neu. `images build-image NAME --builtin VORLAGE` baut eines der eigenen
 Containerfiles von sandbox-ai (`sandbox/service-images/VORLAGE`, sein Ordner als
-Kontext) genauso, ungeprüft wie Ihre (`showcase-web`, `android-emulator`, `adb`: die Tabelle
+Kontext) genauso, ungeprüft wie Ihre (`showcase-web`, `android-emulator`, `adb`, `pcap`: die Tabelle
 unten); `images templates [--json]` listet sie mit den
 Images von Ihnen, die aus jedem gebaut sind. Das Board der App bietet sie in
 der Image-Liste eines Service auf dem Host des Boards an („eigenes von
@@ -763,6 +797,10 @@ den options einer Projektdatei und auf dem Board):
 | `read-only=no` | ein beschreibbares Root-Dateisystem (Standard: schreibgeschützt) |
 | `memory=`, `cpus=`, `pids=` | seine Limits (Standard `512m`, `1`, `256`) |
 | `device=GERÄT` | ein Gerät dieses Rechners **nur für den Service** - die Sandbox des Agenten bekommt es nicht (wiederholbar): ein Pfad unter `/dev` oder `usb:VENDOR:PRODUCT[:SERIAL]`, geprüft wie `--device` |
+| `cap=CAP[+CAP...]` | Linux-Capabilities **nur für den Service** (`podman --cap-add` nach `--cap-drop=ALL`; der Container des Agenten bekommt sie nie), jede aus `man 7 capabilities` oder `ALL`, mit oder ohne `CAP_`; keine wird wegen dessen abgelehnt, was sie erlaubt - der Start, `service add`, die App und das Web sagen einmal, was jede erlaubt (`NET_RAW`: jedes Paket des Netzes der Sandbox, und rohe Pakete an ihrer Firewall vorbei); ein Name, der keine ist, wird mit den ähnlichen abgelehnt; `sandbox-ai list --json` und der Plan nennen sie |
+| `files=PFAD` | ein Ordner des Service, dessen Dateien in einen Ordner des Laufs auf diesem Rechner gehen (`LOGDIR/service-files/START/NAME-DATUM-ZEIT`, bleibt nach dem Lauf): `sandbox-ai service files START`, `service get START DATEI [--to PFAD\|-]` |
+| `cmd=WÖRTER`, `entrypoint=WÖRTER` | Kommando (oder Entrypoint) des Images ersetzt: Wörter, wie eine Shell sie trennt (`cmd=redis-server --port 7000`), keine Shell führt sie aus, keine Kommas |
+| `filter=BPF` | der Mitschnitt-Filter des Service `pcap` (`pcap:filter=tcp port 443`) |
 
 Werte enthalten keine Kommas. Ein Service ist ein Container **im Podman-Pod
 der Sandbox**: er teilt ihren Netzwerk-Namespace, also trifft alles, was er
@@ -781,8 +819,17 @@ läuft), und erst, wenn geprüft ist, dass er im User-Namespace des Pods liegt
 (mit `--vpn` auch im Netzwerk-Namespace des VPNs mit dessen Kill Switch): Er
 wird zuerst angelegt und initialisiert, nichts aus seinem Image läuft vorher;
 er wird mit dem Lauf entfernt; seine Ausgabe bleibt im Log-Verzeichnis
-(`service-NAME-LAUF.log`; während er läuft: `podman logs POD-service-NAME`),
-und `sandbox-ai list` zeigt ihn. Er läuft mit `--cap-drop=ALL`,
+(`service-NAME-LAUF.log`); `sandbox-ai logs START --service NAME [--follow]
+[--lines N] [--json]` zeigt sie (während er läuft: `podman logs`, auf dem Rechner
+des Starts). `sandbox-ai list` zeigt ihn mit seinem Zustand - `starting`,
+`ready`, `exited` mit seinem Code (und seinen letzten Zeilen in den Teilen des
+Starts), `restarting`, `gone` -; `sandbox-ai service restart START NAME`
+startet seinen Container neu und wartet auf seinen Ready-Port. Die App (die
+Zeile eines Service auf der Seite Sitzungen, sein Teil auf dem Board, während
+er läuft) und das Web (die Teile des Starts) bieten Protokolle…, Service neu
+starten und, mit `files=`, Mitschnitte… (Ordner öffnen, speichern unter,
+Wireshark, wenn installiert; die Datei eines Hosts wird erst geholt). Er läuft
+mit `--cap-drop=ALL` (nur `cap=` fügt welche hinzu),
 `no-new-privileges`, schreibgeschütztem Root, den Volumes des Images als
 tmpfs, eigenen Limits und immer mit einem numerischen Benutzer, der keine der
 IDs ist, die die Firewall an ihren Prüfungen vorbeilässt (die des Proxys, des
@@ -809,6 +856,8 @@ für Schlüssel.
 |---|---|---|
 | `android-emulator` | Der Android-Emulator ohne Fenster (API 37, x86_64) mit `/dev/kvm` **nur für sich**: die Sandbox des Agenten bekommt kein Gerät. Der Agent startet, sobald Android gebootet hat, und erreicht ihn mit `adb connect android-emulator:5555` (der Name eines Service ist in der Sandbox das Loopback, wie `localhost`; mit `--allow-host-port 5037` daneben: `adb -P 5038 connect android-emulator:5555`, ein eigener adb-Server der Sandbox). Sein eigener adb-Server bleibt an Port 5039, mit dem Emulator darauf (`adb -P 5039 devices`; ein damit verbundener MCP-Server: `--mcp-service`). Sein AVD liegt in `/avd`: weg mit dem Lauf, oder mit einem behaltenen Start behalten (`keep=yes`). Sein Image wird aus Googles Emulator, einem Systemabbild und den platform-tools gebaut - die Pins aus `sandbox/recipes/android-dev/sdk.lock`, vom Build von `dl.google.com` geladen, etwa 2,7 GB - unter dem Android Software Development Kit License Agreement, das Sie beim Bauen akzeptieren (gefragt im Terminal und in der App; `--accept-android-sdk-license` für ein Skript; in den Modi `high` und `paranoid` wird nie gefragt). Nur x86_64-Rechner mit KVM: Google veröffentlicht in seinem SDK-Repository keinen Emulator für Linux arm64, und `podman machine` (macOS) hat kein `/dev/kvm` - dort ein Gerät verwenden, oder den Emulator des Rechners selbst über dessen adb-Server (`--allow-host-port 5037`) | `port=5555,port=5554,port=5550,port=5039,ready=5550,ready-timeout=600,data=/avd,memory=6g,cpus=2,pids=1024,device=/dev/kvm` |
 | `adb` | Ein adb-Server für das USB-Gerät, das Sie ihm geben: `--service adb:device=usb:VENDOR:PRODUCT` (`sandbox-ai devices scan` zeigt sie). Der Agent bekommt `adb devices` unter `localhost:5037`, nie das USB-Gerät. Debians eigenes adb: nichts aus Googles SDK, keine Lizenz zu akzeptieren. Sein Schlüssel (den das Telefon Sie erlauben lässt) ist bei jedem Start neu, außer der Start wird behalten (`keep=yes`). Nicht zusammen mit `--allow-host-port 5037`; neben dem adb-Server des Rechners einen anderen Port geben: `--service adb:port=5038,env=ADB_PORT=5038,device=...`, dann `adb -P 5038 devices` | `port=5037,data=/adb,memory=256m,pids=128` |
+| `pcap` | tcpdump 4.99.3 (Debian 12.12) neben dem Agenten: jedes Paket des Netzes der Sandbox (`-i any`, ohne Promiscuous-Modus) in rotierenden pcap-Dateien im Ordner des Laufs - `sandbox-ai service files START`, Mitschnitte… der App (Wireshark), der Download im Web. Läuft als eigener Benutzer (10001) nur mit `NET_RAW`, das ihm auch erlaubt, rohe Pakete an der Firewall vorbei zu senden. Größe: die Einstellung `pcap_limit` (MiB insgesamt, Standard 100, in höchstens 10 Dateien; `sandbox-ai defaults set pcap_limit 500`); `filter=` sein BPF-Filter; ein Neustart beginnt neue Dateien. Die Dateien enthalten, was über die Leitung ging: TLS bleibt verschlüsselt (was der Verbindungs-Proxy geöffnet hat, steht in seinem Verbindungs-Log, nicht hier) | `cap=NET_RAW,files=/pcap,memory=256m,pids=64` |
+| `bench` | Eine Werkbank: Debian 13 (trixie, slim) mit root in einem eigenen Container, in der der Agent alles installiert, was seiner Sandbox fehlt - `apt-get install -y`, `pip install`, `npm install -g`, `cargo`. Der Agent erreicht sie mit `ssh bench` (auch `scp`, `sftp`, `rsync` nach `bench:`): sandbox-ai erzeugt für jeden Start ein Schlüsselpaar und einen Host-Schlüssel, legt den privaten Schlüssel, einen Eintrag `Host bench` und den festgelegten Host-Schlüssel in `~/.ssh` des Agenten (bei jedem Start neu geschrieben; der Rest der Dateien bleibt Ihrer) und den öffentlichen Schlüssel in den Service - kein Passwort, keine Agent-Weiterleitung, keine Port-Weiterleitung (dropbear, unter `127.0.0.1:2222`). `/work` ist dort der Workspace des Agenten, eingebunden wie beim Agenten (schreibgeschützt bleibt schreibgeschützt, `--hide` verbirgt auch dort). Ihr Netz ist genau das des Agenten: Firewall, Proxy (die CA des Laufs gilt dort), Freigaben, Notaus, VPN; eine Frage nach einer Paketquelle (Debian, PyPI, npm, crates.io) bietet **Die Paketquellen für diesen Lauf erlauben** - alle Quellen in einem Schritt (`sandbox-ai approvals allow ID --mirrors`, die App, das Web). Was installiert ist, bleibt bei einem behaltenen Start (Volumes über `/etc`, `/usr`, `/var`, `/opt`, `/root`, `/home`, `/srv`; `sandbox-ai delete START` entfernt sie); sonst geht es mit dem Lauf. root nur seines eigenen User-Namespaces, mit `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID` und ohne `SETUID`/`SETGID` (damit könnte er zum Benutzer des Proxys werden, an der Firewall vorbei): apt läuft als root, ein Paket-Skript, das den Benutzer wechselt, scheitert (fügen Sie `cap=SETUID+SETGID` selbst hinzu, wenn Sie das hinnehmen) | `port=2222,keep=yes,read-only=no,memory=2g,cpus=2,pids=1024,cap=CHOWN+DAC_OVERRIDE+FOWNER+FSETID,data=/var,data=/opt,data=/root,data=/home,data=/srv` |
 | `showcase-web` | nginx 1.28.0 für die Showcase-Presets | - |
 
 **Eine Variante auf einem eigenen Basis-Image** (`images new NAME --from

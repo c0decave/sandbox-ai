@@ -108,11 +108,30 @@ def _status(window, title, text):
         pass
 
 
+def fix_said(parent, text):
+    """Whether TEXT names something the app fixes from where it is said: a too-old sandbox-ai (backend.too_old_said)
+    or a host's SSH failure (ssh_offer.problem_of)."""
+    try:
+        from . import backend, said_fix, ssh_offer
+        return bool(text) and (backend.too_old_said(text) is not None or ssh_offer.problem_of(text) is not None
+                               or said_fix.carries(text))
+    except Exception as _exc:  # noqa: BLE001 - said as a notice then
+        applog.swallowed("notice", "fix_said: said as a notice", _exc)
+        return False
+
+
 def short_notice(parent, title_text, text, details=None, modal=None, warning=False, error=False):
     """Say TEXT (TITLE_TEXT: what it is about) briefly in PARENT's window; it goes by itself. Takes what inform()
     takes (MODAL means nothing here: a notice never waits). ERROR: what failed, in the error colour, a little longer
     (lifetime). Returns the Notice shown, or None (setting off, or no window)."""
     title_text, text = str(title_text or ""), printable_text(str(text or "")).strip()
+    if fix_said(parent, text):
+        # (a notice goes by itself and holds no button: one that says a sandbox-ai is too old, or a host's SSH
+        # failure with a fix from here, is the warning with that fix instead - "Update sandbox-ai on HOST" beside OK,
+        # the SSH fix's question; audit r3 A9: "… Update it on the page Hosts." in a toast)
+        from . import widgets
+        widgets.warn(parent if _alive(parent) else None, title_text, text, details=details, modal=False)
+        return None
     applog.log("ERROR" if error else "WARNING" if warning else "INFO", "notice",
                (f"{title_text}: {text}" if title_text else text)  # (its lines kept: a list of what was removed)
                + (f"\n{printable_text(details)}" if details else ""))

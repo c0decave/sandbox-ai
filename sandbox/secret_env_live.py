@@ -170,12 +170,13 @@ def taken(record):
 
 def target(start):
     """(entry, record): the running agent start START and its run; Refused when it cannot take a variable now."""
-    entry = module("starts").find(start)
+    entry = module("starts").find_awake(start, "the variable")
     name = printable(entry["name"])
     if entry.get("kind") == "mcp":
         raise Refused(f"{name} is an MCP server's sandbox: a variable is for an agent's start")
-    if entry.get("state") == "paused":
-        raise Refused(f"{name} is paused: resume it first (sandbox-ai resume {name})", "paused")
+    if entry.get("state") == "paused":  # (the human's pause or a canary's: fixes.paused_refusal)
+        paused = module("fixes").paused_refusal(entry.get("directory"), name)
+        raise Refused(str(paused), paused.code)
     record = net().running().get(entry.get("run") or "")
     if record is None or entry.get("state") != "running":
         raise Refused(f"{name} does not run: its next start gets the variable with --secret-env", "not-running")

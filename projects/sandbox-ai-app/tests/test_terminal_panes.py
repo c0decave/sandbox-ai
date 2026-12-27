@@ -317,7 +317,7 @@ def test_the_keys_split_close_and_move_the_focus_and_no_other_key_of_the_app_is_
     for sequence in P.KEYS.values():
         found = []
         for path in sorted((HERE.parent / "sandbox_ai_app").glob("*.py")):
-            if path.name in ("terminal_panes.py",) or path.parent.name == "lang":
+            if path.name in ("terminal_panes.py", "pane_tree.py") or path.parent.name == "lang":  # (KEYS: pane_tree)
                 continue
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if re.search(r"(QShortcut|QKeySequence|setShortcut|action\(|_KEY|KEYS?)\b.*[\"']" + re.escape(sequence)

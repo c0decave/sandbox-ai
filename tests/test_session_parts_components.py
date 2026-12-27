@@ -188,3 +188,24 @@ def test_r4_artex_names_its_console_s_port_on_this_computer_and_says_when_it_end
     item = by_kind(parts.read("codex-1234abcd"))[("artex", "ARTEX")]
     assert item["state"] == "not running", item
     assert "ARTEX ended (exit 69" in item["why"] and "/logs/service-artex-x.log" in item["why"], item
+
+
+def test_a_service_that_ended_says_its_exit_status_and_last_words_and_its_capabilities(parts, run):  # noqa: F811
+    podman_run(run, start_options=["--service", "pcap"],
+               services=[{"name": "pcap", "image": "pcap", "ports": [], "container": f"{POD}-service-pcap",
+                          "caps": ["NET_RAW"], "files": "/logs/service-files/x/pcap-20261226-100000"}])
+
+    def runner(command, **_):
+        if command[:4] == ["podman", "ps", "-a", "--filter"] and command[4] == f"pod={POD}":
+            rows = [{"Names": [f"{POD}-service-pcap"], "State": "exited", "IsInfra": False, "Labels": {}}]
+        elif command[1:2] == ["ps"]:
+            rows = [{"Names": [f"{POD}-service-pcap"], "State": "exited", "ExitCode": 1}]
+        else:
+            assert command[1:2] == ["logs"]
+            return subprocess.CompletedProcess(command, 0, b"", b"tcpdump: any: You don't have permission\n")
+        return subprocess.CompletedProcess(command, 0, json.dumps(rows), "")
+    parts.RUNNER = runner
+    found = by_kind(parts.read("codex-1234abcd"))[("service", "pcap")]
+    assert found["state"] == "not running" and found["why"] == "it ended (exit 1): tcpdump: any: You don't have permission"
+    assert found["detail"]["caps"] == ["NET_RAW"] and found["detail"]["exit"] == 1
+    assert found["detail"]["service_state"] == "exited" and found["detail"]["files"].endswith("pcap-20261226-100000")

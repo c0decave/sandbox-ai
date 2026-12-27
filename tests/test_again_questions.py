@@ -93,16 +93,19 @@ def test_a_port_a_name_cannot_open_says_the_address_has_to_be_allowed(host):
     second.join(5)
 
 
-def test_the_name_offer_comes_before_what_allow_always_remembers():
+def test_the_question_text_leaves_the_name_offer_and_allow_always_to_their_buttons():
     """F12: the app cuts a cell after 300 characters - the name offer came last, after the again note and Allow
-    always, and was never seen."""
+    always, and was never seen. Since r3 M5 the question says what is asked; Allow the name and Allow always say
+    what they keep themselves (the app's row and tooltips, the web's buttons, approvals show), so the text stays
+    short and its again note is seen."""
     one = {"kind": "connect", "destination": f"{ADDRESS}:443", "address": ADDRESS, "port": 443, "protocol": "tls",
            "host": NAME, "name_offer": {"name": NAME, "proof": "certificate", "claimed": "sni"},
            "again": {"name": NAME, "count": 5, "addresses": 5, "here": 1},
            "remembers": {"tcp": f"{ADDRESS}:443", "host": NAME, "verified": "on connection"}}
     said = ap.describe(one)
-    assert said.index("Allow the name:") < said.index(" again, at another address") < said.index("Allow always:")
-    assert said.index("Allow the name:") < 200
+    assert "Allow the name:" not in said and "Allow always:" not in said
+    assert said.index(" again, at another address") < 200 and len(said) < 300
+    assert ap.name_note(one) and ap.always(one), "said by the buttons instead"
 
 
 def test_an_older_again_without_its_destinations_still_reads_right():

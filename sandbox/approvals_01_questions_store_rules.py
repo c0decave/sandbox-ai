@@ -140,12 +140,30 @@ def policy_forbid_decide():
 
 WATCHER_STALE = 15  # seconds: a watcher's heartbeat older than this counts no more
 WATCHER_REFRESH = 5  # seconds between the refreshes of a watcher's heartbeat (the app, the web interface)
-WATCHER_KINDS = ("app", "web")
+WATCHER_KINDS = ("app", "web", "remote")
+# A watcher over SSH (the app showing this host's questions: `approvals watch --json`, a new process for each long
+# poll): one file, alive while it is fresh - so that this host's launcher leaves the questions to it (review 2026-12-21
+# r3 L7: a host with a desktop showed its own notification for every question the app showed too).
+REMOTE_WATCHER = 1
 
 
 def watchers_dir():
     """Where the watchers of the questions (the desktop app, the web interface) keep their heartbeats."""
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "approvals-watchers"
+
+
+def watchers_dirs(reading=False):
+    """Where heartbeats are written: watchers_dir, and beside the runs ($XDG_RUNTIME_DIR, which the login session
+    gives the desktop and every terminal alike: whoever sees the questions sees the watcher); READING: also the
+    default ~/.local/state. An app started from the desktop and a launcher from a terminal whose ~/.bashrc exports
+    XDG_STATE_HOME see each other (review 2026-12-21 r3 M2: the launcher showed its boxes for every question the
+    open app asked)."""
+    found = [watchers_dir()]
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        found.append(Path(os.environ["XDG_RUNTIME_DIR"]) / "sandbox-ai" / "approvals-watchers")
+    if reading:
+        found.append(Path.home() / ".local/state" / "sandbox-ai" / "approvals-watchers")
+    return [d for i, d in enumerate(found) if os.path.realpath(d) not in {os.path.realpath(e) for e in found[:i]}]
 
 
 def heartbeat(kind, pid=None):
@@ -155,20 +173,28 @@ def heartbeat(kind, pid=None):
     if kind not in WATCHER_KINDS:
         raise ValueError(f"a watcher is one of {', '.join(WATCHER_KINDS)}")
     pid = int(pid or os.getpid())
-    directory = watchers_dir()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = directory / f".{pid}.{threading.get_ident()}.json"
-    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as file:
-        json.dump({"pid": pid, "kind": kind, "time": time.time()}, file)
-    path = directory / f"{pid}.json"
-    os.replace(temporary, path)
-    return path
+    written = None
+    for directory in watchers_dirs():
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            temporary = directory / f".{pid}.{threading.get_ident()}.json"
+            with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600),
+                           "w") as file:
+                json.dump({"pid": pid, "kind": kind, "time": time.time()}, file)
+            path = directory / f"{pid}.json"
+            os.replace(temporary, path)
+            written = written or path
+        except OSError:
+            if written is None and directory == watchers_dir():
+                raise
+    return written
 
 
 def end_heartbeat(pid=None):
     """Remove the heartbeat of process PID (this one): the watcher quits."""
-    with contextlib.suppress(OSError):
-        (watchers_dir() / f"{int(pid or os.getpid())}.json").unlink()
+    for directory in watchers_dirs(reading=True):
+        with contextlib.suppress(OSError):
+            (directory / f"{int(pid or os.getpid())}.json").unlink()
 
 
 def process_alive(pid):
@@ -185,12 +211,14 @@ def watchers(now=None):
     """[{"pid", "kind", "time"}] of the watchers whose heartbeat is fresh (at most WATCHER_STALE seconds old) and
     whose process is still there."""
     now = time.time() if now is None else now
-    try:
-        files = sorted(watchers_dir().glob("*.json"))
-    except OSError:
-        return []
-    found = []
+    files = []
+    for directory in watchers_dirs(reading=True):
+        with contextlib.suppress(OSError):
+            files += sorted(directory.glob("*.json"))
+    found, pids = [], set()
     for path in files:
+        if path.stem in pids:
+            continue
         if not path.stem.isascii() or not path.stem.isdigit() or len(path.stem) > 10:
             continue
         try:
@@ -200,8 +228,10 @@ def watchers(now=None):
         if not isinstance(record, dict) or record.get("pid") != int(path.stem) or \
                 record.get("kind") not in WATCHER_KINDS or not isinstance(record.get("time"), (int, float)):
             continue
-        if abs(now - record["time"]) <= WATCHER_STALE and process_alive(record["pid"]):
+        if abs(now - record["time"]) <= WATCHER_STALE and (
+                process_alive(record["pid"]) if record["kind"] != "remote" else record["pid"] == REMOTE_WATCHER):
             found.append(record)
+            pids.add(path.stem)
     return found
 
 
@@ -402,6 +432,34 @@ OWN_CHOICES = {"browser": (("allow", "once", "Open"), ("deny", "once", "Ignore")
 SCOPE_WORDS = {"once": "once", "run": "for the run", "always": "always"}
 
 
+# A new name on a connection the human allowed once (its address is in no list): what is allowed holds for that
+# connection alone - "for this run" would hold once (review 2026-12-21 r2 L4).
+ONCE_CONNECTION = "its connection was allowed once: a name on it is allowed for that connection only"
+
+
+def block_refused(question, record=None, widest=None):
+    """Why "Block always" (deny --scope always) is not possible for QUESTION of the run RECORD, as (reason, why), or
+    None: names and addresses only, and only where the administrator's policy (WIDEST, default policy_scope()) and
+    the run's security mode keep answers "always" - a block is remembered for the project as an allow always is.
+    The one rule of every surface: the prompt's choices, the lists' actions (entry_actions: the app and the web),
+    and answer() itself (r3 M3)."""
+    if (question or {}).get("kind") not in ("connect", "dns"):
+        return "block-kind", "only names and addresses are blocked always"
+    if (question or {}).get("this_host") is True:  # (never kept for the project, a block neither: r4 M4)
+        return "this-host", "this computer itself is never kept for the project"
+    if widest not in SCOPES:
+        try:
+            widest = policy_scope()
+        except (OSError, ValueError):
+            widest = "once"
+    if widest != "always":
+        return "policy", f"capped by the administrator's policy (at most {SCOPE_WORDS.get(widest, widest)})"
+    mode = record.get("mode") if isinstance(record, dict) and isinstance(record.get("mode"), dict) else {}
+    if mode.get("approval_scope") in SCOPES and mode["approval_scope"] != "always":
+        return "mode", f"capped by the security mode {shown(mode.get('name') or '?', 20)}"
+    return None
+
+
 def choices(question, record=None, widest=None):
     """The answers to QUESTION, as the buttons of a prompt: [{"decision", "scope", "label", "enabled", "why",
     "reason"}], every one of CHOICES, with the caps answer() applies: the administrator's policy (WIDEST, default
@@ -445,6 +503,8 @@ def choices(question, record=None, widest=None):
                 pass  # remembered for the project (answer: approved.json "push_warnings")
             elif scope != "once" and malicious_package(question):
                 reason, why = "malicious-package", MALICIOUS_ONCE
+            elif scope != "once" and kind == "name" and question.get("once_connection") is True:
+                reason, why = "once-connection", ONCE_CONNECTION
             elif scope == "always" and package_remembers(question) and (
                     SCOPES.index(scope) > SCOPES.index(widest) or SCOPES.index(scope) > SCOPES.index(cap)):
                 reason, why = by_policy if SCOPES.index(scope) > SCOPES.index(widest) else by_mode
@@ -480,6 +540,8 @@ def choices(question, record=None, widest=None):
             elif scope == "always" and kind in ("http", "mcp", "tool"):
                 reason, why = "request", "requests and tool calls are approved at most for the run; to allow them " \
                                          "always, write a rule"
+            elif scope == "always" and question.get("this_host") is True:
+                reason, why = "this-host", "this computer itself is allowed at most for the run"
             elif scope == "always" and kind == "device":
                 reason, why = "device", "a device is approved at most for the run; to allow it always, write a " \
                                         "device rule"
@@ -488,12 +550,7 @@ def choices(question, record=None, widest=None):
             elif SCOPES.index(scope) > SCOPES.index(cap):
                 reason, why = by_mode
         elif scope == "always":
-            if kind not in ("connect", "dns"):
-                reason, why = "block-kind", "only names and addresses are blocked always"
-            elif widest != "always":
-                reason, why = by_policy
-            elif cap != "always":
-                reason, why = by_mode
+            reason, why = block_refused(question, record, widest) or ("", "")
         enabled = not reason
         if enabled and decision == "allow" and scope == "once" and kind == "dns":
             reason, why = "dns-pinned", f"a name stays pinned for the run; {DNS_RELEASE}"
@@ -771,6 +828,32 @@ def pins_module():
         spec.loader.exec_module(loaded)
         _pins.append(loaded)
     return _pins[0]
+
+
+_bench = []
+
+
+def bench_module():
+    """bench.py: the workbench (--service bench) - its package mirrors, offered in one step in a question of its run."""
+    if not _bench:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_bench_for_approvals", HERE / "bench.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _bench.append(loaded)
+    return _bench[0]
+
+
+def mirrors_offer(question, record):
+    """{"hosts", "sets"} of the package mirrors (bench.MIRRORS) an open question about one of them offers to allow for
+    the run in one step - in a run with a workbench (--service bench), where the agent installs packages -, else
+    None (approvals allow ID --mirrors; the app's and the web page's button)."""
+    try:
+        loaded = bench_module()
+        if not loaded.mirror_question(question, record):
+            return None
+        return {"hosts": list(loaded.MIRROR_HOSTS), "sets": loaded.mirrors_text()}
+    except Exception:  # noqa: BLE001 - an offer, never a reason a question is not listed
+        return None
 
 
 def approved_file():
@@ -1466,7 +1549,9 @@ def package_of(question):
     return package if isinstance(package, dict) and package.get("name") else None
 
 
-PACKAGE_SPEC = LazyRegex(r"(npm|pypi|crates|go):[^\s@]{1,214}(?:@[^\s@]{1,128})?|npm:@[^\s@]{1,214}@[^\s@]{1,128}")
+# (runtime.PACKAGE_ECOSYSTEMS; a Go module path and a Maven groupId:artifactId may be longer than other names)
+PACKAGE_SPEC = LazyRegex(r"(npm|pypi|crates|rubygems|nuget|packagist):[^\s@]{1,214}(?:@[^\s@]{1,128})?"
+                         r"|(go|maven):[^\s@]{1,1024}(?:@[^\s@]{1,128})?|npm:@[^\s@]{1,214}@[^\s@]{1,128}")
 
 
 def package_remembers(question):
@@ -1493,11 +1578,19 @@ def package_text(package):
     days = lambda value: f"{value} day{'' if value == 1 else 's'} ago"  # noqa: E731
     number = lambda value: isinstance(value, int) and not isinstance(value, bool)  # noqa: E731
     text = f"download the {shown(package.get('ecosystem'), 10)} package {shown(package.get('name'), 214)}" + \
-        (f" {shown(package['version'], 128)}" if package.get("version") else "") + ": "
+        (f" {shown(package['version'], 128)}" if package.get("version") else "") + \
+        ("" if package.get("form") != "vcs" else " (its repository, not the module proxy: every version)"
+         if package.get("ecosystem") == "go" else " (its repository, by Git: every version)") + ": "
     facts = []
     if package.get("malicious"):
         advisory = shown(package["malicious"], 64)
-        facts.append(f"KNOWN MALICIOUS (advisory {advisory}, https://osv.dev/vulnerability/{advisory})")
+        # Where the verdict comes from: an advisory of osv.dev, or Datadog's malicious-software-packages-dataset.
+        facts.append("KNOWN MALICIOUS (listed in Datadog's malicious-software-packages-dataset)"
+                     if package.get("source") == "datadog" else
+                     f"KNOWN MALICIOUS (advisory {advisory}, https://osv.dev/vulnerability/{advisory})")
+    if package.get("malicious_checked") is False:
+        facts.append("NOT looked up in the known malicious packages (" +
+                     shown(package.get("unchecked") or "no list", 60) + ")")
     facts.append(f"released {days(package['age_days'])}" if number(package.get("age_days")) else "release age unknown")
     if number(package.get("new_name_days")):
         facts.append(f"first release {days(package['new_name_days'])}: possibly a hallucinated or slopsquatted name")
@@ -1715,12 +1808,15 @@ def what(question, kinds=True):
         return f"security mode {shown(question.get('was'), 20)} -> {shown(question.get('mode'), 20)}"
     if kind == "connect":
         host, protocol = question.get("host"), question.get("protocol")
-        text = f"connect to {shown(question.get('destination'))}"
+        # (the host computer itself - macOS: the Mac's own services through podman machine's address -, said first)
+        text = f"connect to {'THIS COMPUTER (its own services) at ' if question.get('this_host') is True else ''}" \
+               f"{shown(question.get('destination'))}"
         if protocol and protocol != "tcp":
             text += f" ({shown(protocol, 10)})"
-        # (the name offer before the rest: a list that cuts its cells after 300 characters still shows it)
-        return text + (f", named {shown(host)}{kind_tag(question, kinds)} by the agent (not verified)" if host else "") + name_note(question) + \
-            again_note(question) + ports_note(question) + dns_hint_note(question) + https_only(question) + always(question)
+        # (what Allow the name and Allow always keep is said by their buttons - the app's and the web's tooltips,
+        # approvals show, the list's "always" -, not in the question again: r3 M5)
+        return text + (f", named {shown(host)}{kind_tag(question, kinds)} by the agent (not verified)" if host else "") + \
+            again_note(question) + ports_note(question) + dns_hint_note(question) + https_only(question)
     if kind == "mcp-egress":  # an MCP server of a session wants a destination its session may not reach
         who = f" of session {shown(question.get('session'), 80)}" if question.get("session") else " (started on its own)"
         return (f"MCP server {shown(question.get('server'), 64)}{who} wants {shown(question.get('destination'), 300)}"

@@ -9,7 +9,7 @@ import os
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
-from sandbox_ai_app import backend, secret_copy, short_notices, widgets  # noqa: E402
+from sandbox_ai_app import backend, secret_copy, short_notices, team_build, widgets  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -55,17 +55,18 @@ def ui(qapp, sai, monkeypatch):
     from sandbox_ai_app import board_view, ui as module
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     monkeypatch.setattr(widgets, "SHOWN", [])
-    asked = []
+    asked, details_of = [], {}
 
     def ask_first(parent, action, title, text, accept, detail=None, details=None, reject=None, keep=None):
         if backend.needs_confirm(action, detail) is None:  # as widgets.ask_first: nothing to confirm
             return True
         asked.append((action, text, accept))
+        details_of[action] = details  # (the question's details: behind its Show Details)
         return module.answer_yes
     for target in (module, board_view):
         monkeypatch.setattr(target, "ask_first", ask_first)
         monkeypatch.setattr(target, "background", at_once)
-    module.asked, module.answer_yes = asked, True
+    module.asked, module.details_of, module.answer_yes = asked, details_of, True
     return module
 
 
@@ -80,6 +81,13 @@ def page_on(ui, sai, monkeypatch, instance):
     # A restart asks about the secrets its saved options name first, read in the background (secret_copy, since
     # 2026-12-12; tested in test_secret_copy_app): the tests of these pages look at the tab it opens, so nothing is asked.
     monkeypatch.setattr(secret_copy, "gate", lambda *args, **kwargs: False)
+    # ... and, for a restart with other agents (added, or saved with --with), whether the host has their team image
+    # (team_build, read in the background; tested in test_team_image_restart_app): read at once here.
+    monkeypatch.setattr(team_build, "background", at_once)
+    # ... and (0.2.87) what the restart's new start lacks on its host (`resume --restart NAME --fix-plan`, fix_step.before:
+    # read in widgets.background, asked once, made there; tested in test_fix_step_resume): read at once here - the
+    # stand-in's empty answer is no plan, so the restart goes on as before.
+    monkeypatch.setattr(widgets, "background", at_once)
     return page
 
 
@@ -103,7 +111,7 @@ def test_add_mcp_server_to_a_running_start_here_and_restart_the_agent(ui, sai, m
     monkeypatch.setattr(ui.LiveMcpDialog, "exec", choose)
     sai.answers[("mcp", "attach")] = attached("maybe")
     page.add_mcp()
-    assert seen[0] == ["fetch (running)", "web (stopped)", "From another host…", "Claude Code as a helper", "Codex as a helper",
+    assert seen[0] == ["fetch (running)", "web (stopped)", "From the catalog…", "From another host…", "Claude Code as a helper", "Codex as a helper",
                        "OpenCode as a helper", "OpenCode 2 as a helper", "Hermes Agent as a helper", "DeepSeek Harness as a helper",
                        "Qwen Code as a helper", "Goose as a helper",
                        "OpenHands as a helper", "nanobot as a helper",
@@ -112,6 +120,7 @@ def test_add_mcp_server_to_a_running_start_here_and_restart_the_agent(ui, sai, m
     assert [action for action, *_ in ui.asked] == ["mcp-attach", "start-restart"]
     assert "reaches the MCP server now. As said there." in ui.asked[1][1], "sandbox-ai's message, as it is"
     assert ui.asked[1][2] == "Restart the start (its sandbox starts again)", "no restart_in_place said: said honestly"
+    assert ("local", "resume", "--restart", "api", "--fix-plan") in sai.asked, "what the restart lacks is read first"
     assert ran(sai, "local", "resume") == ("local", "resume", "--restart", "api")
     # Declined: nothing restarts, and nothing attaches when the attach itself is declined.
     sai.asked.clear()
@@ -188,7 +197,9 @@ def test_the_buttons_say_why_not(ui, sai, monkeypatch):
         page = page_on(ui, sai, monkeypatch, instance)
         page.update_buttons()
         button = page.run_named["add-mcp"]
-        assert not button.isEnabled() and why in button.toolTip(), (kind, button.toolTip())
+        # (a paused session: the click resumes it, then adds - live_fixes.button_fix; the others stay greyed)
+        assert (widgets.fix_of(button) if state == "paused" else not button.isEnabled()) and why in button.toolTip(), \
+            (kind, button.toolTip())
         page.close()
 
 
@@ -256,7 +267,7 @@ def test_the_workspace_dialog_takes_a_file_or_a_folder_and_a_name(ui, sai, monke
     monkeypatch.setattr(ui.WorkspaceDialog, "exec", fill)
     page.add_workspace()
     assert ran(sai, "ct1", "workspace", "add") == ("ct1", "workspace", "add", "api", "/srv/notes.txt", "--ro",
-                                                   "--name=notes")
+                                                   "--name=notes", "--json")
     assert ui.asked == [], "read-only: nothing to confirm"
     assert ui.workspace_label({"sandbox": "/workspaces/notes", "host": "/srv/notes.txt", "kind": "file", "named": True,
                                "mode": "ro"}) == "/workspaces/notes ← /srv/notes.txt (file, named, read-only)"

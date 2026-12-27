@@ -566,7 +566,9 @@ def test_intro_asks_the_running_launcher_for_mcp_py_not_a_second_launcher(monkey
         @staticmethod
         def definitions(project=None):
             return {}
+    # (as launcher_namespace() hands it to intro: each folder's own mode included - r8's read-only intro fix)
     launcher = SimpleNamespace(workspace_targets=lambda a: [("/x", "/work")], parse_mount=lambda value: None,
+                               workspace_mode=lambda a, index: "ro" if a.workspace_ro else "rw",
                                strict_mode=lambda a: False, devices=lambda a: [],
                                dns_lists_plan=lambda a: {"settings": None}, load_mcp_module=lambda: asked.append(1) or Mcp)
     monkeypatch.setattr(intro, "module", lambda name: (_ for _ in ()).throw(AssertionError(f"module({name})")))

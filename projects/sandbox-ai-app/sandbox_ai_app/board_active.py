@@ -22,6 +22,7 @@ import time
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QVBoxLayout
 
 from . import applog, backend, board as B, live_parts as LP
+from . import said_fix
 from .files import printable, printable_text
 from .i18n import tr
 from .widgets import background, plain_label, safe_tooltip, single_shot
@@ -182,7 +183,7 @@ class BoardActive:
                 why = tr("sandbox-ai on {host} does not report what a session runs with (an older version): the "
                          "saved board is shown.", host=printable(host)) if isinstance(error, backend.HostTooOld) \
                     else tr("What {name} runs with could not be read ({error}): the saved board is shown.",
-                            name=printable(target["name"]), error=printable_text(error)[:300])
+                            name=printable(target["name"]), error=said_fix.inside(error, 300)) + said_fix.block_after(error)
                 applog.log("INFO", "board", f"the active board of {printable(target['name'])} not read: "
                                             f"{applog.error_text(error)}")
                 self.active = None

@@ -302,15 +302,6 @@ TEXTS = {
     'Restart {start} with them…': {
         'en': 'Restart {start} with them…',
         'de': '{start} damit neu starten…'},
-    'The Sessions page is not there: open it once, then Add now.': {
-        'en': 'The Sessions page is not there: open it once, then Add now.',
-        'de': 'Die Seite Sitzungen ist nicht da: einmal öffnen, dann Jetzt hinzufügen.'},
-    '{start} is not listed on the Sessions page (yet): read it again there, then Add now.': {
-        'en': '{start} is not listed on the Sessions page (yet): read it again there, then Add now.',
-        'de': '{start} steht (noch) nicht auf der Seite Sitzungen: dort neu einlesen, dann Jetzt hinzufügen.'},
-    'The Sessions page is not there: open it once, then Remove now.': {
-        'en': 'The Sessions page is not there: open it once, then Remove now.',
-        'de': 'Die Seite Sitzungen ist nicht da: einmal öffnen, dann Jetzt entfernen.'},
     "{start} runs this project now: {live} of the Board's values are in its sandbox, {options} only in the options, {restart} wait for a restart.": {
         'en': "{start} runs this project now: {live} of the Board's values are in its sandbox, {options} only in the options, {restart} wait for a restart.",
         'de': '{start} führt dieses Projekt jetzt aus: {live} der Werte des Boards sind in seiner Sandbox, {options} nur in den Optionen, {restart} warten auf einen Neustart.'},
@@ -485,9 +476,9 @@ TEXTS = {
     'Give the variable': {
         'en': 'Give the variable',
         'de': 'Die Variable übergeben'},
-    "{run} has the variable {name} for new shells now (the value is not shown); the running agent's own environment cannot change. To take it back from new shells: sandbox-ai secrets revoke {id} {name}": {
-        'en': "{run} has the variable {name} for new shells now (the value is not shown); the running agent's own environment cannot change. To take it back from new shells: sandbox-ai secrets revoke {id} {name}",
-        'de': '{run} hat die Variable {name} jetzt für neue Shells (der Wert wird nicht gezeigt); die eigene Umgebung des laufenden Agenten kann sich nicht ändern. Um sie den neuen Shells wieder wegzunehmen: sandbox-ai secrets revoke {id} {name}'},
+    "{run} has the variable {name} for new shells now (the value is not shown); the running agent's own environment cannot change.": {
+        'en': "{run} has the variable {name} for new shells now (the value is not shown); the running agent's own environment cannot change.",
+        'de': '{run} hat die Variable {name} jetzt für neue Shells (der Wert wird nicht gezeigt); die eigene Umgebung des laufenden Agenten kann sich nicht ändern.'},
     'As a variable with its real value, for new shells (--secret-env)': {
         'en': 'As a variable with its real value, for new shells (--secret-env)',
         'de': 'Als Variable mit dem echten Wert, für neue Shells (--secret-env)'},
@@ -799,9 +790,9 @@ TEXTS = {
     'Named by {option} ({how})': {
         'en': 'Named by {option} ({how})',
         'de': 'Genannt von {option} ({how})'},
-    'It runs, but no option of its start names it and none was added: look at it (`sandbox-ai session parts`).': {
-        'en': 'It runs, but no option of its start names it and none was added: look at it (`sandbox-ai session parts`).',
-        'de': 'Es läuft, aber keine Option seines Starts nennt es und keine kam hinzu: Sehen Sie es sich an (`sandbox-ai session parts`).'},
+    'It runs, but no option of its start names it and none was added.': {
+        'en': 'It runs, but no option of its start names it and none was added.',
+        'de': 'Es läuft, aber keine Option seines Starts nennt es und keine kam hinzu.'},
     'Its container: {name}': {
         'en': 'Its container: {name}',
         'de': 'Sein Container: {name}'},
@@ -961,9 +952,6 @@ TEXTS = {
     "Its browser runs as the pod's root (without capabilities), not as its own user: {why}": {
         'en': "Its browser runs as the pod's root (without capabilities), not as its own user: {why}",
         'de': 'Sein Browser läuft als root des Pods (ohne Capabilities), nicht als eigener Benutzer: {why}'},
-    'Its browser does not run: {why}. Stop it and start it again (right click).': {
-        'en': 'Its browser does not run: {why}. Stop it and start it again (right click).',
-        'de': 'Sein Browser läuft nicht: {why}. Stoppen und neu starten (Rechtsklick).'},
     'Its browser ended ({why}); it starts again.': {
         'en': 'Its browser ended ({why}); it starts again.',
         'de': 'Sein Browser wurde beendet ({why}); er startet neu.'},
@@ -1154,9 +1142,6 @@ TEXTS = {
     'its own terminal': {
         'en': 'its own terminal',
         'de': 'eigenes Terminal'},
-    '{agent} in the sandbox of {name}: the same workspace, rules and network, used in a terminal of its own (sandbox-ai attach {name} --agent {agent})': {
-        'en': '{agent} in the sandbox of {name}: the same workspace, rules and network, used in a terminal of its own (sandbox-ai attach {name} --agent {agent})',
-        'de': '{agent} in der Sandbox von {name}: derselbe Arbeitsordner, dieselben Regeln und dasselbe Netz, bedient in einem eigenen Terminal (sandbox-ai attach {name} --agent {agent})'},
     'It has a terminal of its own: double-click (or right-click, Open its terminal) opens it in a tab.': {
         'en': 'It has a terminal of its own: double-click (or right-click, Open its terminal) opens it in a tab.',
         'de': 'Er hat ein eigenes Terminal: Ein Doppelklick (oder Rechtsklick, Sein Terminal öffnen) öffnet es in einem Tab.'},
@@ -1488,9 +1473,9 @@ TEXTS = {
     'Deny all of this kind': {
         'en': 'Deny all of this kind',
         'de': 'Alle dieser Art ablehnen'},
-    'Every question of this kind, now and for the rest of this run, without a question; each one is recorded. sandbox-ai approvals kinds takes it back.': {
-        'en': 'Every question of this kind, now and for the rest of this run, without a question; each one is recorded. sandbox-ai approvals kinds takes it back.',
-        'de': 'Jede Frage dieser Art, jetzt und für den Rest dieses Laufs, ohne Frage; jede wird festgehalten. sandbox-ai approvals kinds nimmt es zurück.'},
+    'Every question of this kind, now and for the rest of this run, without a question; each one is recorded. Ask again about everything new takes it back.': {
+        'en': 'Every question of this kind, now and for the rest of this run, without a question; each one is recorded. Ask again about everything new takes it back.',
+        'de': 'Jede Frage dieser Art, jetzt und für den Rest dieses Laufs, ohne Frage; jede wird festgehalten. Zu allem Neuen wieder fragen nimmt es zurück.'},
     'A known malicious package is always its own question.': {
         'en': 'A known malicious package is always its own question.',
         'de': 'Ein bekannt bösartiges Paket ist immer eine eigene Frage.'},
@@ -2013,9 +1998,6 @@ TEXTS = {
     'No lockfile, manifest or CI file found in the project.': {
         'en': 'No lockfile, manifest or CI file found in the project.',
         'de': 'Im Projekt wurde keine Lock-, Manifest- oder CI-Datei gefunden.'},
-    'No project chosen: open a project to check its supply chain.': {
-        'en': 'No project chosen: open a project to check its supply chain.',
-        'de': 'Kein Projekt gewählt: Öffnen Sie ein Projekt, um seine Lieferkette zu prüfen.'},
     'Notes only': {
         'en': 'Notes only',
         'de': 'Nur Hinweise'},
@@ -2334,66 +2316,15 @@ TEXTS = {
     'Binary, {size} bytes: shown as a hex dump.': {
         'en': 'Binary, {size} bytes: shown as a hex dump.',
         'de': 'Binär, {size} Bytes: als Hex-Dump gezeigt.'},
-    'host': {
-        'en': 'host',
-        'de': 'Host'},
-    'Only requests to this host; *.example.org: it and every name below it': {
-        'en': 'Only requests to this host; *.example.org: it and every name below it',
-        'de': 'Nur Anfragen an diesen Host; *.example.org: er und jeder Name darunter'},
-    'method': {
-        'en': 'method',
-        'de': 'Methode'},
-    'Only requests of this method': {
-        'en': 'Only requests of this method',
-        'de': 'Nur Anfragen mit dieser Methode'},
-    'status': {
-        'en': 'status',
-        'de': 'Status'},
-    'Only answers of this status: 404, a class like 4xx, none (no answer) or refused; several with commas': {
-        'en': 'Only answers of this status: 404, a class like 4xx, none (no answer) or refused; several with commas',
-        'de': 'Nur Antworten mit diesem Status: 404, eine Klasse wie 4xx, none (keine Antwort) oder refused; mehrere mit Kommas'},
     'Outcome': {
         'en': 'Outcome',
         'de': 'Ergebnis'},
     'Only requests the proxy let through, refused, asked a human about, let through because of pentest-all, or that ended in an error': {
         'en': 'Only requests the proxy let through, refused, asked a human about, let through because of pentest-all, or that ended in an error',
         'de': 'Nur Anfragen, die der Proxy durchließ, ablehnte, bei denen er einen Menschen fragte, die er wegen pentest-all durchließ oder die mit einem Fehler endeten'},
-    'content type': {
-        'en': 'content type',
-        'de': 'Inhaltstyp'},
     'Only answers whose media type holds this (image, json …)': {
         'en': 'Only answers whose media type holds this (image, json …)',
         'de': 'Nur Antworten, deren Medientyp dies enthält (image, json …)'},
-    'min. size': {
-        'en': 'min. size',
-        'de': 'min. Größe'},
-    'Only requests of at least this many bytes in and out (10k, 2M)': {
-        'en': 'Only requests of at least this many bytes in and out (10k, 2M)',
-        'de': 'Nur Anfragen mit mindestens so vielen Bytes hin und zurück (10k, 2M)'},
-    'max. size': {
-        'en': 'max. size',
-        'de': 'max. Größe'},
-    'Only requests of at most this many bytes in and out (10k, 2M)': {
-        'en': 'Only requests of at most this many bytes in and out (10k, 2M)',
-        'de': 'Nur Anfragen mit höchstens so vielen Bytes hin und zurück (10k, 2M)'},
-    'from': {
-        'en': 'from',
-        'de': 'von'},
-    'Only requests from this time on: 10:15, 2026-12-19, 2026-12-19T10:15': {
-        'en': 'Only requests from this time on: 10:15, 2026-12-19, 2026-12-19T10:15',
-        'de': 'Nur Anfragen ab dieser Zeit: 10:15, 2026-12-19, 2026-12-19T10:15'},
-    'to': {
-        'en': 'to',
-        'de': 'bis'},
-    'Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15': {
-        'en': 'Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15',
-        'de': 'Nur Anfragen bis zu dieser Zeit: 10:15, 2026-12-19, 2026-12-19T10:15'},
-    'Clear filters': {
-        'en': 'Clear filters',
-        'de': 'Filter leeren'},
-    'Show every request again: all filters emptied': {
-        'en': 'Show every request again: all filters emptied',
-        'de': 'Wieder jede Anfrage zeigen: alle Filter geleert'},
     'search in requests and answers': {
         'en': 'search in requests and answers',
         'de': 'in Anfragen und Antworten suchen'},
@@ -2424,9 +2355,6 @@ TEXTS = {
     'not a regular expression': {
         'en': 'not a regular expression',
         'de': 'kein regulärer Ausdruck'},
-    '{at} of {count}': {
-        'en': '{at} of {count}',
-        'de': '{at} von {count}'},
     'any outcome': {
         'en': 'any outcome',
         'de': 'jedes Ergebnis'},

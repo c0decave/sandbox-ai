@@ -118,10 +118,12 @@ def test_only_your_kits_can_be_changed_and_why(fake, env):
     assert "read-only" in page.remove_button.toolTip() and "read-only" in page.delete_button.toolTip()
     assert all(b.isEnabled() for b in page.add_buttons), "adding goes to a kit of yours, chosen first"
     assert "read-only" in page.add_hint.text() and "a kit of yours" in page.add_hint.text()
-    assert not page.use_button.isEnabled() and "Choose a project first" in page.use_button.toolTip()
+    # (audit r4 P17: no project yet - a click opens the project chooser, then uses the kit; tests/test_r4_low.py)
+    assert page.use_button.isEnabled() and widgets.fix_of(page.use_button) is not None
+    assert "No project is chosen yet." in page.use_button.toolTip()
     fake.set_project(project(env, "p"))
     select_kit(page, "builtin", "egm")
-    assert page.use_button.isEnabled()
+    assert page.use_button.isEnabled() and widgets.fix_of(page.use_button) is None
     select_kit(page, "default", "default")
     assert page.remove_button.isEnabled(), "the default kit's plugins can be removed"
     assert not page.delete_button.isEnabled() and "not deleted" in page.delete_button.toolTip()

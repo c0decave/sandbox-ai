@@ -35,6 +35,10 @@ AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "
 LIMIT = 1800          # seconds a task may run
 LOCK = Path(os.environ.get("HOME") or "/root") / ".cache" / "sandbox-ai-helper.lock"
 ANSWER_LIMIT = 200 << 10  # characters of an answer; the rest is cut, and the answer says so
+# Characters of one tool result: a longer answer comes in parts (answer_part gives the others). Claude Code refuses or
+# cuts an MCP result above MAX_MCP_OUTPUT_TOKENS (25,000 tokens by default in its docs); the catalog servers answer in
+# parts of this size for the same reason (llm.OPENCODE_TOOL_OUTPUT's note).
+PART = 24_000
 PROMPT_LIMIT = 256 << 10
 WORK = "/work"
 # The agents' own switch to work without asking: given only with --skip-permissions, which the launcher passes
@@ -119,7 +123,25 @@ def tools(agent):
              "inputSchema": {"type": "object", "required": ["prompt"],
                              "properties": {"prompt": {"type": "string", "description": "The task"},
                                             "continue": {"type": "boolean",
-                                                         "description": "Go on in the last conversation"}}}}]
+                                                         "description": "Go on in the last conversation"}}}},
+            {"name": "answer_part",
+             "description": f"A part of {agent}'s last answer: one longer than {PART} characters comes in parts, the "
+                            "first from ask.",
+             "inputSchema": {"type": "object", "required": ["part"],
+                             "properties": {"part": {"type": "integer", "minimum": 1,
+                                                     "description": "Which part (ask's answer says how many)"}}}}]
+
+
+def part_of(text, part):
+    """PART (from 1) of TEXT in parts of PART characters, with a note of which and how to get the next; TEXT as it is
+    when it is one part. ValueError beyond the last."""
+    parts = max(1, -(-len(text) // PART))
+    if not isinstance(part, int) or isinstance(part, bool) or not 1 <= part <= parts:
+        raise ValueError(f"part is a number from 1 to {parts}")
+    if parts == 1:
+        return text
+    more = f": answer_part with part {part + 1} gives the next" if part < parts else ""
+    return text[(part - 1) * PART:part * PART] + f"\n[part {part} of {parts} of the answer{more}]"
 
 
 def command(agent, prompt, resume=False, skip=False, last_message=None, options=()):
@@ -228,6 +250,7 @@ class Helper:
         self.lock_path = Path(lock or LOCK)
         self.lock = threading.Lock()  # this connection's calls; the file lock holds across connections
         self.process = None  # the task that runs now (its process group ends with this server: end_task)
+        self.answer = None   # the last answer, whole: its parts (answer_part)
 
     def ask(self, prompt, resume=False):
         if not isinstance(prompt, str) or not prompt.strip():
@@ -306,11 +329,17 @@ class Helper:
         elif method == "tools/call":
             arguments = params.get("arguments") or {}
             try:
-                if params.get("name") != "ask":
+                if params.get("name") not in ("ask", "answer_part"):
                     raise ValueError(f"Unknown tool: {params.get('name')}")
                 if not isinstance(arguments, dict):
                     raise ValueError("arguments must be an object")
-                text, failed = self.ask(arguments.get("prompt"), arguments.get("continue", False)), False
+                if params.get("name") == "answer_part":
+                    if self.answer is None:
+                        raise ValueError("no answer yet: ask first")
+                    text, failed = part_of(self.answer, arguments.get("part")), False
+                else:
+                    self.answer = self.ask(arguments.get("prompt"), arguments.get("continue", False))
+                    text, failed = part_of(self.answer, 1), False
             except (OSError, ValueError) as exc:
                 text, failed = str(exc), True
             result = {"content": [{"type": "text", "text": text}], "isError": failed}

@@ -186,7 +186,7 @@ def test_declining_to_write_the_project_file_refuses_the_start_with_the_reason(p
     project = tmp_path / "p"
     project.mkdir()
     page.directory = str(project)
-    page.new_from_preset("research")
+    page.new_from_preset("research", start=False)  # (loaded only: the Start below is what is declined)
     monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
     assert page.start(embedded=True) is False and page.started == []
     title, text, _ = widgets.SHOWN[-1]
@@ -348,8 +348,10 @@ def test_the_wizard_for_the_boards_own_folder_asks_before_dropping_its_changes(p
             class Emitter(QObject):
                 written = Signal(object, str)
                 board_wanted = Signal()
+                terminal_wanted = Signal(str)  # (0.2.87, P9: a host's wizard runs in a terminal tab there)
             self.emitter = Emitter()
             self.written, self.board_wanted = self.emitter.written, self.emitter.board_wanted
+            self.terminal_wanted = self.emitter.terminal_wanted
 
         def exec(self):
             self.written.emit(B.from_argv(page.sai, "codex", [], workspaces=[str(folder)]), str(folder))

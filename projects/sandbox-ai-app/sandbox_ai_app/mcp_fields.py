@@ -153,9 +153,9 @@ class ReleaseTargetDialog(QDialog):
         self.setWindowTitle(tr("Release a target for {name}", name=printable(name)) if host == "local" else
                             tr("Release a target for {name} on {host}", name=printable(name), host=printable(host)))
         form = QFormLayout(self)
-        form.addRow(explanation(tr("The server reaches only what you release (and never a cloud's metadata service). "
-                                   "A running server reaches it within a second, until it stops; Keep puts it into "
-                                   "its definition for every start.")))
+        form.addRow(explanation(tr("The server reaches only what you release (a cloud's metadata service only as an "
+                                   "address and port you name). A running server reaches it within a second, until it "
+                                   "stops; Keep puts it into its definition for every start.")))
         self.kind = QComboBox()
         for kind, label, _example in self.KINDS:
             self.kind.addItem(tr(label), kind)
@@ -193,12 +193,25 @@ class ReleaseTargetDialog(QDialog):
             return tr(self.FORMS[self.kind.currentData()])
         return None
 
+    def risk(self):
+        """The warning of a cloud's metadata service named as ADDRESS:PORT (sandbox-ai opens it so, and only so): it
+        hands the server this host's cloud credentials. None for anything else."""
+        if self.kind.currentData() != "tcp" or self.problem():
+            return None
+        text = self.value.text().strip()
+        address = text.rpartition(":")[0].strip("[]")
+        if address.lower() not in METADATA_ADDRESSES:
+            return None
+        return tr("Warning: {target} is a cloud's metadata service: the server can take this host's cloud "
+                  "credentials there (its instance role, tokens).", target=printable(text))
+
     def update_state(self):
         example = next(e for k, _label, e in self.KINDS if k == self.kind.currentData())
         self.value.setPlaceholderText(example)
         why = (self.problem() if self.value.text().strip() else "") or self.failed
-        self.reason.setText(why or "")
-        self.reason.setVisible(bool(why))
+        shown = why or self.risk()  # (a risk is said, the human decides: Release stays)
+        self.reason.setText(shown or "")
+        self.reason.setVisible(bool(shown))
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.value.text().strip()) and not why)
 
     def release(self):
@@ -215,6 +228,9 @@ class ReleaseTargetDialog(QDialog):
         self.accept()
 
 
+# The clouds' metadata services (sandbox-ai's EGRESS_METADATA): released only as ADDRESS:PORT, with the warning
+METADATA_ADDRESSES = ("169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200", "fd00:ec2::254",
+                      "fd00:ec2::23")
 LIMIT_FIELDS = (
     ("memory", N_("Memory"), N_("a whole number with m or g, like 512m or 2g"), "--memory"),
     ("cpus", N_("CPUs"), N_("a number of CPUs from 0.01 to 1024, like 2 or 1.5"), "--cpus"),
@@ -618,14 +634,20 @@ class ExchangeFolder(QWidget):
         size = ("" if row.get("complete") else tr("at least ")) + size_words(row.get("bytes") or 0)
         title = tr("Exchange folder") if row["kind"] == "exchange" else tr("Empty folder")
         self.label.setText(f"{title}: {row['path']} - {size} ({where}{free})")
-        self.open_button.setVisible(self.host == "local")
+        self.open_button.setVisible(self.host == "local" or self.host_opener() is not None)
         self.open_button.setToolTip(safe_tooltip(tr("Opens the folder in the file manager")))
         self.empty_button.setToolTip(safe_tooltip(tr("Removes what is in the folder (the server's and your copies); the "
                                                      "folder itself stays")))
 
+    def host_opener(self):
+        """The window's way to the Files page on a folder of another host (show_local_folder), None without one."""
+        return getattr(self.window(), "show_local_folder", None)
+
     def open_it(self):
         if self.rows and self.host == "local":
             self.opener(self.rows[0]["path"])
+        elif self.rows and self.host_opener() is not None:  # a host's: the Files page, over that host's SFTP
+            self.host_opener()(self.rows[0]["path"], self.host, True)
 
     def empty_it(self):
         if not self.rows:
@@ -1035,8 +1057,7 @@ class ServerPropertiesDialog(QDialog):
             writable.toggled.connect(lambda _on, t=target: self.check_mount(t))
             self.mounts[target], self.mount_reasons[target] = (edit, writable), reason
         if entry is None and kind != "command":
-            form.addRow(plain_label(tr("Reload catalogs offers the folders its catalog entry takes besides these."),
-                                    role="secondary"))
+            form.addRow(explanation(tr("Reload catalogs offers the folders its catalog entry takes besides these.")))
         rows = variable_rows(entry, definition)
         if values and values.get("variables"):  # the board's own: a value or a secret in place of the server's
             given = {row["name"]: row for row in board_rows(rows, values["variables"]) if row["source"] != "own"}
@@ -1046,13 +1067,12 @@ class ServerPropertiesDialog(QDialog):
         self.env.changed.connect(self.update_state)
         form.addRow(tr("Variables"), self.env)
         if entry is None and kind != "command" and not rows:
-            form.addRow(plain_label(tr("Reload catalogs shows the variables its catalog entry takes."),
-                                    role="secondary"))
+            form.addRow(explanation(tr("Reload catalogs shows the variables its catalog entry takes.")))
         if kind == "command":
             for widget in (self.network, self.vpn, self.env):
                 widget.setEnabled(False)
-            form.addRow(plain_label(tr("A server that runs a command: its network, folders, VPN and variables are its "
-                                       "options in mcp.json; here only its limits."), role="secondary"))
+            form.addRow(explanation(tr("A server that runs a command: its network, folders, VPN and variables are its "
+                                       "options in mcp.json; here only its limits.")))
         self.stop = QCheckBox(tr("Stop it now: its next start uses the change (agents that use it lose it until "
                                  "then)"))
         running = info.get("status") == "running"

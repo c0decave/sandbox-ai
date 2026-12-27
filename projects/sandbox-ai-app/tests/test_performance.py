@@ -770,6 +770,9 @@ def test_a_blocked_list_read_again_unchanged_is_not_filled_again(qapp, monkeypat
 
         def run(self):
             return "claude-a"
+
+        def remote_target(self):  # (round 4: what lifts a refusal runs on the host of the start shown - this one's)
+            return None
     entries = [{"time": f"2026-11-11T10:00:{k:02d}Z", "run": "claude-a", "kind": "network", "what": f"h{k}.org:443",
                 "count": 1, "actions": ["allow-run"]} for k in range(30)]
     section = sections.BlockedSection(backend.SandboxAI(), Header())
@@ -908,8 +911,8 @@ def test_a_board_step_draws_again_only_what_changed(qapp, tmp_path, monkeypatch)
         page.add_node("limits")
         judged = []
         sensitive = B.sensitive
-        monkeypatch.setattr(B, "sensitive", lambda path, launcher=None: judged.append(str(path)) or
-                            sensitive(path, launcher))
+        monkeypatch.setattr(B, "sensitive", lambda path, launcher=None, *rest: judged.append(str(path)) or
+                            sensitive(path, launcher, *rest))  # (rest: HOST, its HOME - f2a6c0b07)
         changes = []
         page.palette.model().dataChanged.connect(lambda *_: changes.append(1))
         items = [page.findings.item(r) for r in range(page.findings.count())]

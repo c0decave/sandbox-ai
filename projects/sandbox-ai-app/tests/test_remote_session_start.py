@@ -534,6 +534,24 @@ def test_a_login_that_ends_without_one_or_is_cancelled_starts_nothing(fleet, mon
     assert "The login of codex on ct1 did not end with a login (exit status 1): not started." in shown[-1][1][0][0]
 
 
+def test_start_again_once_the_board_changed_says_why_instead_of_nothing(fleet, monkeypatch):
+    """Review 2026-12-21 (R2-8): the panel's Start again of a start held for its login did nothing at all - no word,
+    no log line - once the page showed another board. It says why now (and what starts it)."""
+    page = with_login_terminal(make_board(fleet, monkeypatch, "codex"))
+    shown = []
+    page.show_missing = lambda text, rows, role="notice-warn": shown.append((text, rows))
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # Cancel
+    assert page.start(embedded=True, session="c1") is False
+    (label, ((button, start_again),)), = shown[-1][1]
+    assert button == "Start again"
+    page.set_board(B.from_argv(page.sai, "claude", [], [], workspaces=[str(fleet.of("ct1").workspace)]),
+                   fleet.of("ct1").workspace)
+    shown.clear()
+    start_again()
+    assert page.started == []
+    assert shown and shown[-1][0].startswith("Not started: the page shows another start now"), shown
+
+
 def test_a_login_configured_otherwise_is_not_asked_for(fleet, monkeypatch):
     needs = prerequisites.login_needs
     assert needs("codex", ["--workspace", "/w"]) == ["codex"]

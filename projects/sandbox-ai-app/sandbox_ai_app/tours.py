@@ -410,15 +410,6 @@ AREA_TOURS = {
               "erlauben, Geräte, MCP-Server, Toolchains."),
              ("Ctrl-b d detaches from a session: it keeps running.", "Strg-b d trennt sich von einer Sitzung: Sie "
               "läuft weiter.")),
-        step("starts", ("Sessions", "Sitzungen"),
-             ("Below the terminals, folded until you open it: what runs on this machine (or a host), however it was "
-              "started: the command line, the app, the web interface. A start in tmux opens with one click; the "
-              "others say why there is nothing to attach.",
-              "Unter den Terminals, zugeklappt, bis Sie es öffnen: was auf diesem Rechner (oder einem Host) läuft, "
-              "gleich wie es gestartet wurde: Befehlszeile, App, Weboberfläche. Ein Start in tmux öffnet sich mit "
-              "einem Klick; die anderen sagen, warum es nichts zum Verbinden gibt."),
-             ("Open the terminal of a start you began in a terminal.",
-              "Öffnen Sie das Terminal eines Starts, den Sie in einem Terminal begonnen haben.")),
         step("fetch", ("No terminal tabs?", "Keine Terminal-Tabs?"),
              ("The tabs need xterm.js, fetched once and checked against its pinned digest; without it commands open "
               "in a terminal window.",
@@ -432,15 +423,17 @@ AREA_TOURS = {
               "Jede Verbindung, die der Proxy sah, aus dem Protokollordner eines Projekts oder aller Läufe."),
              ("Pick the project you work on.", "Wählen Sie das Projekt, an dem Sie arbeiten.")),
         step("filter", ("Find a host", "Einen Host finden"),
-             ("Filter by host, path or method; “only refused and errors” shows only what was not let through or "
-              "failed.",
-              "Filtern Sie nach Host, Pfad oder Methode; „nur Abgelehntes und Fehler“ zeigt nur, was nicht "
-              "durchgelassen wurde oder scheiterte."),
+             ("Filter by host, URL or any text; -word hides, *.example.org finds a host and the names below it. "
+              "Outcome › problems shows only what was not let through or failed.",
+              "Filtern Sie nach Host, URL oder beliebigem Text; -wort blendet aus, *.example.org findet einen Host "
+              "und die Namen darunter. Ergebnis › Probleme zeigt nur, was nicht durchgelassen wurde oder "
+              "scheiterte."),
              ("Type a host your agent used.", "Geben Sie einen Host ein, den Ihr Agent nutzte.")),
-        step("refused", ("What was refused", "Was abgewiesen wurde"),
+        step("f_outcome", ("What was refused", "Was abgewiesen wurde"),
              ("Each refusal comes with the option that would allow it.",
               "Jede Abweisung kommt mit der Option, die sie erlauben würde."),
-             ("Switch it on after a failed download.", "Schalten Sie es nach einem fehlgeschlagenen Download ein.")),
+             ("Choose problems after a failed download.",
+              "Wählen Sie nach einem fehlgeschlagenen Download „Probleme“.")),
         step("detail", ("One request", "Eine Anfrage"),
              ("Method, URL, headers and bodies (credentials redacted), the rule that decided and the answer.",
               "Methode, URL, Header und Bodies (Anmeldedaten geschwärzt), die Regel, die entschied, und die Antwort."),
@@ -1068,12 +1061,12 @@ TASK_TOURS = {tour.id: tour for tour in (
               "entzieht einen Host, bis sie endet (sandbox-ai net allow)."),
              ("Allow a host for a running sandbox.", "Erlauben Sie einen Host für eine laufende Sandbox."),
              "page:sandboxes"),
-        task("connections", "refused", ("What was refused", "Was abgewiesen wurde"),
+        task("connections", "f_outcome", ("What was refused", "Was abgewiesen wurde"),
              ("Each refused connection comes with the option that would allow it, so the next start needs no "
               "question.",
               "Jede abgelehnte Verbindung kommt mit der Option, die sie erlauben würde, damit der nächste Start keine"
               " Frage braucht."),
-             ("Tick “only refused and errors”.", "Haken Sie „nur Abgelehntes und Fehler“ an."), "page:connections"),
+             ("Choose Outcome › problems.", "Wählen Sie Ergebnis › Probleme."), "page:connections"),
         task("approvals", "always", ("Standing answers", "Dauerhafte Antworten"),
              ("Inspection › Remembered: what you allowed always, per project. Forget one and it is asked again.",
               "Inspektion › Gemerkt: was Sie immer erlaubt haben, pro Projekt. Nach Vergessen… wird wieder gefragt."

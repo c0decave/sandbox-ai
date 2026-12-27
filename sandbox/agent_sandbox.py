@@ -588,6 +588,7 @@ ROUTE_FILES = (Path("/proc/net/route"), Path("/proc/net/ipv6_route"))
 PRIVACY_WRITES = ("every", "publish")  # privacy_writes' values, the default first (runtime.PRIVACY_WRITES: a test)
 KEEP_AT_STOP = ("ask", "save", "off")  # keep_at_stop's values, the default first (keep.py: a test keeps them alike)
 PACKAGES_SYNC = ("daily", "off")  # packages_sync's values, the default first (packages.SYNC_SETTINGS: alike)
+IMAGES_REFRESH = ("daily", "off")  # images_refresh's values, the default first (image_refresh.VALUES: alike)
 AGAIN_AT_RESUME = ("ask", "yes", "off")  # again_at_resume's values, the default first (keep.AGAIN_SETTINGS: alike)
 # address_by_name's values, the default first (runtime.ADDRESS_BY_NAME: a test keeps them alike): follow - verified, and
 # a name you allowed opens every address it points to (runtime.NameFollow) -, verified - a connection to an address
@@ -642,7 +643,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.88"
+__version__ = "0.2.89"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -734,18 +735,23 @@ export const SandboxAiHooks = async ({ directory }) => ({
 '''
 # Options a project file may not set: internal ones, config selection itself,
 # workspace order (main workspace = where the file lives) and sessions.
-CONFIG_FORBIDDEN = ("--config", "--no-config", "--last-config", "--tmux-socket-dir", "--pod-name", "--mcp-socket-dir",
+# (hidden_options.py: the launcher's own options of one start and the human's hidden ones, in one list - every list of
+# what is refused below and in presets, session_new, sessions and board_bundle takes them from there; R1-3)
+_hidden_spec = importlib.util.spec_from_file_location("sandbox_ai_hidden_options", HERE / "hidden_options.py")
+HIDDEN = importlib.util.module_from_spec(_hidden_spec)
+_hidden_spec.loader.exec_module(HIDDEN)
+INTERNAL_OPTIONS = HIDDEN.INTERNAL_OPTIONS
+HUMAN_HIDDEN = HIDDEN.HUMAN_HIDDEN
+CONFIG_FORBIDDEN = ("--config", "--no-config",
                     # what you kept 'always' in the file is taken in, or not, by the human's word on each start
                     "--take-kept", "--no-take-kept",
-                    "--helper-of", "--vpn-lent-by", "--team-member",
-                    "--workspace", "--workspace-name", "--workspaces-as-given",
-                    "--session", "--dry-run", "--mcp-approvals-dir", "--rules", "--mode", "--name", "--project-name",
+                    "--workspace", "--workspace-name",
+                    "--session", "--dry-run", "--rules", "--mode", "--name", "--project-name",
                     # what a start lacks is fixed unasked only where the human said so on the command line
                     "--fix", "--fix-only", "--fix-plan",
                     # another session's login is this machine's, never a project's choice (the Board passes it with
                     # the start, as --name)
-                    "--auth-from-session",
-                    "--start-id", "--no-first-prompt", "--dns-lists-allow", "--")
+                    "--auth-from-session", "--") + tuple(INTERNAL_OPTIONS)
 # Mutually exclusive auth choices: one given on the command line replaces the file's.
 AUTH_OPTIONS = {"--copy-auth": False, "--no-auth": False, "--auth-file": True, "--import-codex-auth": True,
                 "--auth-from-session": True}
@@ -790,7 +796,7 @@ SHORT_OPTIONS = {
     "--ip6": "-i6", "--image": "-i", "--podman-url": "-pu", "--binary": "-B", "--runtime": "-rt",
     "--toolchain": "-tc", "--toolchain-offline": "-to",
     "--copy-auth": "-ca", "--no-auth": "-na", "--auth-file": "-af", "--import-codex-auth": "-ic",
-    "--auth-from-session": "-as",
+    "--auth-from-session": "-as", "--claude-connectors": "-cc",
     "--image-variant": "-iv", "--nested-containers": "-ct", "--service": "-sv",
     "--copy": "-cp", "--state-dir": "-S", "--kit": "-k", "--kit-dir": "-K", "--skip-kit": "-ks", "--no-default-kit": "-nk",
     "--no-memory": "-nm", "--no-plugins": "-np", "--intro": "-in", "--no-intro": "-ni", "--instructions": "-ii", "--prompt": "-pt","--redact-activity": "-ra", "--no-redact-activity": "-nr", "--env": "-e", "--log-dir": "-l", "--gui": "-gu",
@@ -807,7 +813,7 @@ SHORT_OPTIONS = {
     "--secret-env": "-se", "--api-key": "-ky", "--model": "-mm", "--effort": "-ef", "--show-thinking": "-sk", "--publish": "-pl", "--git-token-secret": "-gk", "--token-proxy": "-tp", "--git-logins": "-gn", "--rules": "-ru",
     "--log-debug": "-ld", "--llm": "-lm", "--llm-param": "-lp", "--no-llm-profile": "-nl", "--use-case": "-uc", "--llm-models": "-lo", "--llm-via": "-lv", "--llm-tools": "-lw", "--llm-translate": "-lz", "--llm-for": "-lf", "--vpn": "-vp", "--vpn-check": "-vc",
     "--vpn-bypass-host-ports": "-vb", "--vpn-bypass-tcp": "-vt", "--mode": "-mo",
-    "--canaries": "-cn", "--no-canaries": "-nn", "--allow-package": "-ap", "--no-package-guard": "-ng", "--decide": "-dk",
+    "--canaries": "-cn", "--no-canaries": "-nn", "--allow-package": "-ap", "--package-registry": "-pg", "--no-package-guard": "-ng", "--decide": "-dk",
     "--pentest-profile": "-pf", "--pentest-all": "-pa", "--pentest-scope": "-pz", "--pentest-rate": "-pq", "--pentest-window": "-pj",
     "--dns-lists": "-dl", "--no-dns-lists": "-nz",
     "--allow-send": "-sd",
@@ -878,7 +884,8 @@ HELP_GROUPS = [  # --help: options by topic, in this order
     ("Connection proxy, approvals and privacy", ["--ask", "--ask-timeout", "--rules", "--allow-http", "--privacy-check",
                                                  "--privacy-rules", "--privacy-writes", "--no-inspect",
                                                  "--upstream-ca", "--address-by-name", "--no-proxy", "--canaries",
-                                                 "--no-canaries", "--allow-package", "--no-package-guard",
+                                                 "--no-canaries", "--allow-package", "--package-registry",
+                                                 "--no-package-guard",
                                                  "--dns-lists", "--no-dns-lists",
                                                  "--decide", "--pentest-profile", "--pentest-all", "--pentest-scope",
                                                  "--pentest-rate", "--pentest-window", "--allow-send", "--telemetry",
@@ -892,7 +899,7 @@ HELP_GROUPS = [  # --help: options by topic, in this order
                             "--llm-translate",
                             "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"]),
     ("Login and secrets", ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--import-codex-auth",
-                           "--env", "--secret-env",
+                           "--claude-connectors", "--env", "--secret-env",
                            "--api-key", "--publish"]),
     ("MCP servers and helpers", ["--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--helper",
                                  "--ssh-key", "--with", "--no-companion-tabs"]),
@@ -949,6 +956,13 @@ LauncherParts.run_all()
 
 if __name__ == "__main__":
     RUN_MODULES = {}  # (once_per_run: one instance of a helper module for the run)
+    try:  # (run for another machine's `hosts run`: the commands this prints as that machine types them, via_host.py)
+        _via = importlib.util.spec_from_file_location("sandbox_ai_via_host", HERE / "via_host.py")
+        _via_host = importlib.util.module_from_spec(_via)
+        _via.loader.exec_module(_via_host)
+        _via_host.install(sys.argv[1:])
+    except Exception:  # noqa: BLE001 - only the wording of hints
+        pass
     try:
         result = main(sys.argv[1:])
         # A child killed by signal N reports -N; exit like a shell would (128 + N).

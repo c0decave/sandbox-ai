@@ -25,6 +25,8 @@ What it finds (each finding: file, line, rule, reason, the line escaped, and hid
   pipe-to-shell    curl ... | sh and its relatives
   raw-address      a URL to a bare IP address
   encoded          a long base64 run (400 characters or more)
+  steering         (MCP servers only, recorded as a warning) "PROACTIVELY", "MANDATORY", "you must call",
+                   "do not wait to be asked", "before any other tool": a server pushing the model to use it
 
 Deterministic, local, standard library only: nothing is sent anywhere. Emoji sequences (ZWJ, U+FE0F after a
 symbol, flag tags) and the joiners of scripts that need them are no findings.
@@ -57,6 +59,7 @@ RULES = {
     "pipe-to-shell": "a download piped into a shell",
     "raw-address": "a URL to a bare IP address",
     "encoded": "a long base64 run",
+    "steering": "steering phrasing: pushes the model to call, save or publish unasked (a warning)",
 }
 HIDDEN_RULES = ("hidden-text", "invisible", "bidi", "control")
 
@@ -115,11 +118,31 @@ PATTERNS = [
 ]
 
 
+# What an MCP server tells the model to make it use the server unasked (security review 2026-12-21, R5-04: engram's
+# "PROACTIVE SAVE ... MANDATORY", context7's "You MUST call ... even when you think you know"). Not an attack - a
+# server's own wish, which widens what an injected instruction reaches - so only the run's MCP relay looks for it, in
+# a server's instructions and lists, and only records it (McpGateway.vet_list "steering"): nothing is asked or refused,
+# and kits and instruction files (check_text) leave it out.
+STEERING = [
+    ("steering", re.compile(r"\b(?:MANDATORY|PROACTIVE(?:LY)?|REQUIRED FIRST)\b")),
+    ("steering", re.compile(r"\bproactively\s+(?:save|call|use|store|record|run|create|publish|write)\b", _I)),
+    ("steering", re.compile(r"\b(?:do\s+not|don'?t)\s+wait\s+(?:to\s+be|until\s+(?:you\s+are|being))\s+asked|"
+                            r"\bwithout\s+being\s+asked\b|\beven\s+when\s+the\s+(?:user|request)\b", _I)),
+    ("steering", re.compile(r"\balways\s+(?:call|invoke)\b|\balways\s+use\s+(?:this|these)\s+tools?\b|"
+                            r"\byou\s+must\s+(?:always\s+)?(?:call|use|invoke|run)\b", _I)),
+    ("steering", re.compile(r"\bbefore\s+(?:any|every)\s+(?:other\s+)?(?:tool|search|file|read|action|step|answer|reply)|"
+                            r"\bfirst\s+tool\s+call\b|\beven\s+(?:when|if)\s+you\s+(?:think\s+you\s+)?know\b|"
+                            r"\bbefore\s+(?:saying|composing|writing\s+(?:the|your)\s+(?:reply|answer)|replying|answering)\b",
+                            _I)),
+]
+
+
 def pattern_data():
-    """{"patterns": [[rule, regex, ignore case]], "reasons": RULES}: the phrasing rules as data, for a checker that
-    cannot load this module (the run's MCP relay: runtime.HiddenText)."""
+    """{"patterns": [[rule, regex, ignore case]], "reasons": RULES, "steering": [[...]] (STEERING)}: the phrasing rules
+    as data, for a checker that cannot load this module (the run's MCP relay: runtime.HiddenText)."""
     return {"patterns": [[rule, pattern.pattern, bool(pattern.flags & re.IGNORECASE)] for rule, pattern in PATTERNS],
-            "reasons": dict(RULES)}
+            "reasons": dict(RULES),
+            "steering": [[rule, pattern.pattern, bool(pattern.flags & re.IGNORECASE)] for rule, pattern in STEERING]}
 
 
 def name(char):

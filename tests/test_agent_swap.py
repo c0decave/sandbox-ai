@@ -53,7 +53,7 @@ def started(monkeypatch):
     monkeypatch.setattr(m, "check_start", lambda name, data, **kw: found["checked"].append(dict(data)))
     monkeypatch.setattr(m, "space_problem_for_restart", lambda name, data: None)
     monkeypatch.setattr(m, "resume", lambda name, *a, **kw: found["resumed"].append(m.load(name)) or 0)
-    monkeypatch.setattr(m, "stop", lambda name, timeout=30, by=None: found["stopped"].append(by) or 0)
+    monkeypatch.setattr(m, "stop", lambda name, timeout=30, by=None, canary=None: found["stopped"].append(by) or 0)
     return found
 
 

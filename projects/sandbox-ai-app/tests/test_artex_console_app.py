@@ -80,17 +80,60 @@ def test_the_artex_row_offers_its_console_and_shows_its_password_and_opens_it_he
     assert opened == ["http://127.0.0.1:8788"], "on this computer it opens in the desktop's browser"
 
 
-def test_on_another_host_it_says_how_to_reach_it_and_opens_nothing(qapp, monkeypatch):
+class Tunnel:
+    """A tunnel the app holds (backend.LlmTunnel): its local port, its process alive until closed."""
+
+    def __init__(self, port):
+        self.port, self.closed = port, False
+        self.process = self
+
+    def poll(self):
+        return 0 if self.closed else None
+
+    def close(self):
+        self.closed = True
+
+
+def test_on_another_host_the_app_makes_the_tunnel_and_opens_the_console_here(qapp, monkeypatch):
+    """User 2026-12-25 (ARTEX, customer priority): no `ssh -N -L ...` / `hosts run --artex-tunnel` to copy - the app
+    makes the SSH tunnel to the host's 127.0.0.1:PORT itself, holds it, and opens the console through it."""
+    from sandbox_ai_app import artex_open
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     monkeypatch.setattr(widgets, "SHOWN", [])
-    sai, opened = FakeSai(), []
+    monkeypatch.setattr(artex_open, "TUNNELS", {})
+    sai, opened, tunnels = FakeSai(), [], []
+    sai.open_artex_tunnel = lambda host, port: tunnels.append((host, port)) or Tunnel(18788)
     page = Page(sai, instance(host="lab-box"))
     page.open_artex_console(page.inst, opener=opened.append)
     assert wait_for(qapp, lambda: widgets.SHOWN)
-    assert sai.asked == [("lab-box", "lab")]
+    assert sai.asked == [("lab-box", "lab")] and tunnels == [("lab-box", 8788)]
+    assert opened == ["http://127.0.0.1:18788"], "opened here, through the tunnel"
     text = widgets.SHOWN[-1][1]
-    assert "Password: pw-0123456789abcdef" in text and "ssh -N -L 8788:127.0.0.1:8788 USER@ADDRESS" in text, \
-        "a sandbox-ai without the host's command: the placeholder"
+    assert "Address: http://127.0.0.1:18788" in text and "Password: pw-0123456789abcdef" in text
+    assert "lab-box" in text and "ssh " not in text and "hosts run" not in text, text
+    widgets.SHOWN.clear()
+    page.open_artex_console(page.inst, opener=opened.append)
+    assert wait_for(qapp, lambda: widgets.SHOWN)
+    assert tunnels == [("lab-box", 8788)], "the tunnel that holds is used again"
+    artex_open.close_all()
+    assert artex_open.TUNNELS == {}
+
+
+def test_a_tunnel_that_cannot_be_made_is_said_and_nothing_opens(qapp, monkeypatch):
+    from sandbox_ai_app import artex_open
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    monkeypatch.setattr(artex_open, "TUNNELS", {})
+    sai, opened = FakeSai(), []
+
+    def refused(host, port):
+        raise ValueError("ssh: connect to host lab-box port 22: Connection refused")
+    sai.open_artex_tunnel = refused
+    page = Page(sai, instance(host="lab-box"))
+    page.open_artex_console(page.inst, opener=opened.append)
+    assert wait_for(qapp, lambda: widgets.SHOWN)
+    title, text = widgets.SHOWN[-1][0], widgets.SHOWN[-1][1]
+    assert title == "ARTEX's console" and "Connection refused" in text and "pw-0123" not in text
     assert opened == []
 
 
@@ -138,7 +181,7 @@ def test_its_words_in_every_language(language):
                             ("Password: {password}", {"password": "x"})):
             assert i18n.tr(key, **values) != key.format(**values), (language, key)
         text = SC.artex_console_text(CONSOLE, "lab-box")
-        assert "pw-0123456789abcdef" in text and "-L 8788:127.0.0.1:8788" in text, (language, text)
+        assert "pw-0123456789abcdef" in text and "lab-box" in text and "ssh " not in text, (language, text)
     finally:
         i18n.set_language("en")
 
@@ -274,25 +317,6 @@ def test_r4_10_the_part_row_names_its_console_s_port_on_its_host(language):
         i18n.set_language("en")
 
 
-HINT = "ssh -N -L 8788:127.0.0.1:8788 -p 2222 -o 'UserKnownHostsFile=\"/cfg/known_hosts\" \"~/.ssh/known_hosts\"' " \
-       "tester@192.0.2.10"
-
-
-def test_r4_6_on_another_host_the_window_names_the_real_ssh_command(qapp, monkeypatch):
-    """Review round 4 of 0.2.84, finding 6: the window said `ssh -L PORT:127.0.0.1:PORT USER@ADDRESS`; sandbox-ai
-    knows the host's address, port, key and its own known_hosts (hosts.artex_ssh_hint): that command, ready to run."""
-    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
-    monkeypatch.setattr(widgets, "SHOWN", [])
-    sai, asked = FakeSai(), []
-    sai.artex_ssh_hint = lambda host, port: asked.append((host, port)) or HINT
-    page = Page(sai, instance(host="lab-box"))
-    page.open_artex_console(page.inst, opener=lambda url: pytest.fail("nothing opened here"))
-    assert wait_for(qapp, lambda: widgets.SHOWN)
-    text = widgets.SHOWN[-1][1]
-    assert HINT in text and "USER@ADDRESS" not in text and asked == [("lab-box", 8788)], text
-    assert "sandbox-ai hosts run lab-box --artex-tunnel -- artex console lab" in text, text
-
-
 def test_r4_6_the_backend_takes_the_command_from_sandbox_ai_s_hosts(monkeypatch):
     sai = backend.SandboxAI()
     hosts = type("Hosts", (), {})()
@@ -326,3 +350,107 @@ def test_r4_10_the_german_words_of_artex_are_right_and_artex_is_always_neuter():
             assert "ihre Ziele" not in said and "ihre Konsole" not in said and "seine Ziele" in said, said
     finally:
         i18n.set_language("en")
+
+
+def test_the_backend_tunnel_is_ssh_with_the_hosts_settings_and_waits_until_it_answers(monkeypatch, tmp_path):
+    import subprocess
+    sai = backend.SandboxAI()
+    hosts = sai.module("hosts")
+    monkeypatch.setattr(hosts, "load", lambda *a, **k: {"lab-box": {"ssh": "me@lab.example", "port": 2222}})
+    monkeypatch.setattr(hosts, "known_hosts_file", lambda: tmp_path / "known_hosts")
+    started = []
+
+    class Process:
+        pid, returncode = 999999, None
+
+        def __init__(self):
+            import io
+            self.stdout, self.stderr = None, io.BytesIO()  # (stdout DEVNULL: live on the Mac, close() met None)
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return 0
+
+    def popen(argv, **kwargs):
+        started.append(argv)
+        return Process()
+    monkeypatch.setattr(backend.subprocess, "Popen", popen)
+    monkeypatch.setattr(backend.os, "killpg", lambda *a: None)
+    tries = []
+    tunnel = sai.open_artex_tunnel("lab-box", 8788, connect=lambda: tries.append(1) if len(tries) >= 2 else (
+        tries.append(1), (_ for _ in ()).throw(OSError("not yet")))[1])
+    argv = started[0]
+    assert argv[0] == "ssh" and "-N" in argv and "ExitOnForwardFailure=yes" in argv and argv[-1] == "me@lab.example"
+    assert f"127.0.0.1:{tunnel.port}:127.0.0.1:8788" in argv and "2222" in argv and len(tries) == 3
+    tunnel.close()
+    with pytest.raises(ValueError):
+        sai.open_artex_tunnel("local", 8788)
+    with pytest.raises(ValueError):
+        sai.open_artex_tunnel("nohost", 8788)
+    del subprocess
+
+
+def test_an_artex_tunnel_begun_while_the_app_closes_is_ended_not_left_behind(monkeypatch, tmp_path):
+    """Weekly review R3-B (B6): the ARTEX console's tunnel was made in a worker; the app closing meanwhile
+    (stop_commands(closing=True) had ended what it held) left the ssh -N it then started running after the app ended.
+    As the LLM tunnel and every command: a process begun after the close is ended at once, and no tunnel is given."""
+    sai = backend.SandboxAI()
+    hosts = sai.module("hosts")
+    monkeypatch.setattr(hosts, "load", lambda *a, **k: {"lab-box": {"ssh": "me@lab.example", "port": 2222}})
+    monkeypatch.setattr(hosts, "known_hosts_file", lambda: tmp_path / "known_hosts")
+    signalled = []
+
+    class Process:
+        pid, returncode = 999998, None
+
+        def __init__(self):
+            import io
+            self.stdout, self.stderr = None, io.BytesIO()
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            self.returncode = -15
+            return self.returncode
+    monkeypatch.setattr(backend.subprocess, "Popen", lambda argv, **kwargs: Process())
+    monkeypatch.setattr(backend.os, "killpg", lambda pid, sig: signalled.append((pid, sig)))
+    monkeypatch.setattr(sai, "end_groups", lambda processes, grace=3: signalled.extend((p.pid, "ended") for p in processes))
+    sai.stop_commands(closing=True)
+    with pytest.raises(ValueError):
+        sai.open_artex_tunnel("lab-box", 8788, connect=lambda: None)
+    assert signalled and all(pid == 999998 for pid, _ in signalled), signalled
+    assert not [p for p in sai._processes if p.pid == 999998]
+
+
+def test_two_quick_opens_of_one_console_make_one_tunnel(monkeypatch):
+    """Weekly review R3-B (B6): Open its console… twice in a row - two workers each found no tunnel held and each
+    made one; the second replaced the first in TUNNELS, whose ssh then ran unseen until the app ended. One tunnel per
+    host, start and port: a second asker waits for the first one's and takes it."""
+    import threading
+    from sandbox_ai_app import artex_open
+    monkeypatch.setattr(artex_open, "TUNNELS", {})
+    made, gate = [], threading.Event()
+
+    class Slow:
+        def artex_console(self, host, start):
+            return {"url": "http://127.0.0.1:8788"}
+
+        def open_artex_tunnel(self, host, port):
+            made.append(port)
+            gate.wait(5)
+            return Tunnel(18788 + len(made))
+    sai, got = Slow(), []
+    workers = [threading.Thread(target=lambda: got.append(artex_open.console_and_tunnel(sai, "lab-box", "lab")))
+               for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    time.sleep(0.3)
+    gate.set()
+    for worker in workers:
+        worker.join(10)
+    assert made == [8788], "a second tunnel was made for the same console"
+    assert [url for _, url in got] == ["http://127.0.0.1:18789"] * 2
+    artex_open.close_all()

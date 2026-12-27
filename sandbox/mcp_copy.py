@@ -1037,11 +1037,13 @@ class TooOld(ValueError):
                             "sandbox-ai hosts list --refresh)" if remembered else ""))
 
 
-def too_old(status, err):
-    """Whether an answer (STATUS, stderr ERR) is an older sandbox-ai's that does not know the command or its
-    options (argparse's usage error)."""
-    return status == 2 and bool(re.search(r"invalid choice: '(?:export|import|copy|image-load)'|unrecognized "
-                                          r"arguments", err or ""))
+def too_old(status, err, host):
+    """Whether an answer (STATUS, stderr ERR) of HOST is an older sandbox-ai's that does not know the command or its
+    options: in a sandbox-ai's words of that, from a sandbox-ai older than this one (hosts.too_old_there: its
+    version, never the words alone; this machine's sandbox-ai on PATH, which may be an older installation than this
+    copy: its words)."""
+    hosts = hosts_module()
+    return hosts.too_old_answer(status, "", err) if host == hosts.LOCAL else hosts.too_old_there(host, status, "", err)
 
 
 def host_label(host):
@@ -1050,21 +1052,27 @@ def host_label(host):
 
 def run_on(host, args, input=None, timeout=EXPORT_TIMEOUT):
     """(status, out, err) of `sandbox-ai ARGS` on HOST (local: this machine's sandbox-ai, as a command too)."""
-    return hosts_module().run(host, list(args), input=input, timeout=timeout)
+    # (an older sandbox-ai there: its update offered right here, then the same command - hosts.run_updated, r8 C8-4)
+    return hosts_module().run_updated(host, list(args), input=input, timeout=timeout, again="copy on")
 
 
 def check_version(host):
-    """TooOld when the last status of HOST found a sandbox-ai older than COPY_SINCE (not asked here)."""
+    """TooOld when the last status of HOST found a sandbox-ai older than COPY_SINCE (one kept longer than STATUS_TTL
+    asked again first)."""
     if host == hosts_module().LOCAL:
         return
-    if hosts_module().older_than(host, COPY_SINCE):
-        raise TooOld(host, "copy", remembered=True)
+    if hosts_module().older_than(host, COPY_SINCE, verify=True):  # (a stale status asked again: R2B-2)
+        refused = TooOld(host, "copy", remembered=True)
+        # (its update offered right here, then the copy goes on - r8 C8-4: before, only the line to copy)
+        if not (hosts_module().update_offered(host, str(refused), again="copy") and
+                not hosts_module().older_than(host, COPY_SINCE, verify=True)):
+            raise refused
 
 
 def export_from(host, name):
     """The export document of server NAME of HOST."""
     status, out, err = run_on(host, ["mcp", "export", name, "--json"])
-    if too_old(status, err):
+    if too_old(status, err, host):
         raise TooOld(host, "export")
     if status != 0:
         raise ValueError(f"{host_label(host)}: sandbox-ai mcp export {name}: "
@@ -1149,7 +1157,7 @@ def import_on(host, document, a, dry_run, replace_yes=False):
     """The plan (dry run) or result of the import of DOCUMENT on HOST: (plan dict, exit status)."""
     status, out, err = run_on(host, import_args(document, a, dry_run, replace_yes), input=json.dumps(document),
                               timeout=EXPORT_TIMEOUT if dry_run else IMPORT_TIMEOUT)
-    if too_old(status, err):
+    if too_old(status, err, host):
         raise TooOld(host, "import")
     try:
         plan = received_plan(json.loads(out))
@@ -1203,12 +1211,12 @@ def copy_image(source, target, document, out=print, popen=subprocess.Popen):
         sender_said.seek(max(0, sender_said.seek(0, os.SEEK_END) - (64 << 10)))  # (its end says why)
         sender_err = sender_said.read()
     if sender.returncode != 0:
-        if too_old(sender.returncode, sender_err.decode(errors="replace")):
+        if too_old(sender.returncode, sender_err.decode(errors="replace"), source):
             raise TooOld(source, "export --image")
         raise ValueError(f"{host_label(source)}: the image could not be saved: "
                          f"{shown(sender_err.decode(errors='replace').strip()[-400:], 400)}")
     if receiver.returncode != 0:
-        if too_old(receiver.returncode, problem_text.decode(errors="replace")):
+        if too_old(receiver.returncode, problem_text.decode(errors="replace"), target):
             raise TooOld(target, "image-load")
         raise ValueError(f"{host_label(target)}: {shown(problem_text.decode(errors='replace').strip()[-600:], 600)}")
     return said
@@ -1303,13 +1311,49 @@ def copy_text(result):
     return "\n".join(lines)
 
 
-def copy_main(a, out=print):
+MISSING_SECRET = re.compile(r"has no secret (?P<name>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}) \(")
+
+
+def secrets_brought(a, result):
+    """A copy blocked by the secrets the target keeps none of, and by nothing else (plan_import's "secret" problems):
+    on a terminal they are offered there once - the source's sent (asked on its own, No first), one nobody keeps typed
+    in this terminal and kept there (hosts.secret_fixes) - True when they are kept now: the copy runs again (dead-end
+    r9; before, "sandbox-ai secrets set NAME there" to copy). False without a terminal, declined, or otherwise."""
+    hosts = hosts_module()
+    problems = [item for plan in result["servers"] for item in plan["problems"]]
+    names = [MISSING_SECRET.search(str(item.get("text") or "")) for item in problems]
+    if a.json or a.dry_run or not problems or not all(item.get("kind") == "secret" for item in problems) or \
+            not all(names) or not hosts.FIXES().on_terminal():
+        return False
+    names = list(dict.fromkeys(match["name"] for match in names))
+    if a.target == hosts.LOCAL:  # (typed here, kept here)
+        return all(hosts.FIXES().secret_offered(name, "an MCP server copied here") for name in names)
+    source = None if a.source == hosts.LOCAL else a.source
+    try:
+        kept = secret_names() if source is None else set(m.secret_store_module().remote_names(hosts, source))
+    except (ValueError, OSError):
+        kept = None
+    missing = [(name, f"MCP server {', '.join(plan['server'] for plan in result['servers'])}",
+                bool(kept) and name in kept) for name in names]
+    try:
+        hosts.fix_there(a.target, f"{host_label(a.target)} keeps no secret the MCP server needs",
+                        hosts.secret_fixes(a.target, missing, source=source if any(k for _, _, k in missing) else None),
+                        again="copy again", flag=None, terminal=True, about=f"the copy to {host_label(a.target)}")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return False
+    return True
+
+
+def copy_main(a, out=print, again=True):
     result = copy(a, out=(lambda text: print(text, file=sys.stderr)) if a.json else out)
     if a.json:
         print(json.dumps(result, indent=2))
     else:
         out(copy_text(result))
     blocked = any(plan["problems"] for plan in result["servers"])
+    if blocked and again and secrets_brought(a, result):
+        return copy_main(a, out, again=False)  # (what the target lacked is kept there now: the copy once more)
     failed = any(entry.get("error") for entry in result["attached"])
     return 1 if blocked or failed else 0
 

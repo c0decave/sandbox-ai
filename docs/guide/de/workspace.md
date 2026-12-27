@@ -406,7 +406,7 @@ Ein Login, der *in* einer Sandbox gestartet wird (in ihrem Terminal getippt oder
 - `codex login` (ohne `--device-auth`, `--with-api-key` oder `--with-access-token`) führt in einer Sandbox Codex' Device-Code-Login aus und sagt das in einer Zeile auf stderr. `SANDBOX_AI_LOGIN_CALLBACK=1 codex login` behält den Browser-Login (sein Callback wird wie unten weitergeleitet).
 - `gh auth login` und Qwen-OAuth sind schon Device-Logins; OpenCodes `auth login` und Hermes wählen, wo vorhanden, die Device- oder "headless"-Methode eines Providers.
 
-**Der eine weitergeleitete Callback.** Eine Login-Seite, die der Agent mit `xdg-open` öffnet (eine Browser-Frage, siehe Freigaben), deren URL den Browser zurück an `http://127.0.0.1|localhost|[::1]:PORT/PATH` schickt (ein Parameter `redirect_uri`, `redirect_url` oder `callback`): Die Frage sagt es, und wenn Sie erlauben, startet sandbox-ai einen Einmal-Fänger auf der Maschine, auf der der Browser öffnet (CLI und App hier; *Hier öffnen* der App für die Sandbox eines anderen Hosts auf der Maschine der App; die Weboberfläche nur für einen Browser auf ihrer eigenen Maschine).
+**Der eine weitergeleitete Callback.** Eine Login-Seite, die der Agent mit `xdg-open` öffnet (eine Browser-Frage, siehe Freigaben), deren URL den Browser zurück an `http://127.0.0.1|localhost|[::1]:PORT/PATH` schickt (ein Parameter `redirect_uri`, `redirect_url` oder `callback`): Die Frage sagt es, und wenn Sie erlauben, startet sandbox-ai einen Einmal-Fänger auf der Maschine, auf der der Browser öffnet (CLI und App hier; *Hier öffnen* der App für die Sandbox eines anderen Hosts auf der Maschine der App; die Weboberfläche für einen Browser auf ihrer eigenen Maschine; für einen Browser auf einer anderen Maschine fragt die Weboberfläche nach der Adresse, auf der der Browser gelandet ist, und gibt diese eine Anfrage an die Sandbox, genauso geprüft).
 
 - Er lauscht nur auf `127.0.0.1:PORT` und nimmt genau eine Anfrage an `PATH` innerhalb von 10 Minuten: eine Top-Level-Navigation mit dem richtigen `Host` und, wenn die Login-URL eines hat, dem eigenen `state` des Logins. Andere Pfade, Skript-Anfragen, ein anderer State und eine zweite Anfrage werden abgelehnt, und er wartet weiter auf die des Logins (nichts anderes kann ihn aufbrauchen).
 - Er reicht die Anfrage nur an diese Sandbox weiter, über den Control-Socket des Laufs (anderer Host: `sandbox-ai approvals callback ID` über dessen SSH-Verbindung), der sie an `127.0.0.1:PORT` der Sandbox sendet und den eigenen Redirects des Agenten dort folgt. Er zeigt die Seite des Agenten (inert: kein Skript läuft; die Cookies des Browsers gehen nie hinein) und schließt dann.
@@ -558,7 +558,7 @@ sandbox-ai kits show hyperframes                    # what it brings per agent
 ```bash
 sandbox-ai images recipe hyperframes --from claude && sandbox-ai build hyperframes   # the hyperframes CLI 0.8.214
 sandbox-ai claude --image-variant hyperframes --kit hyperframes                      # (and hallmark's render tier)
-sandbox-ai images recipe playwright --from claude && sandbox-ai build playwright     # Playwright 1.64.1
+sandbox-ai images recipe playwright --from claude && sandbox-ai build playwright     # Playwright 1.65.2
 sandbox-ai claude --image-variant playwright --kit playwright-skill
 ```
 
@@ -598,7 +598,7 @@ sandbox-ai plugins opencode2 trust-hooks superpowers@sandbox-ai  # an OpenCode 2
 - Mit `--telemetry strict` (und dem Modus `paranoid`) ist Codex' Plugin-System aus (`features.plugins`), und damit auch die Plugins der Kits.
 - Slash-Befehle, die ein Plugin mitbringt, werden für Codex nicht umgewandelt (Codex tut das nur, wenn es ein Plugin selbst installiert).
 
-**OpenCode 2** (gegen 2.2.5 geprüft): Ein Plugin ist ein V2-Plugin-Ordner, dessen Modul `server` oder `index` (oder `package.json` `exports`) OpenCode 2 in seinem eigenen Prozess mit dem ganzen Plugin-Kontext lädt (Tools und ihre Hooks, Skills, Sitzungen, MCP-Server, die Shell).
+**OpenCode 2** (gegen 2.5.1 geprüft): Ein Plugin ist ein V2-Plugin-Ordner, dessen Modul `server` oder `index` (oder `package.json` `exports`) OpenCode 2 in seinem eigenen Prozess mit dem ganzen Plugin-Kontext lädt (Tools und ihre Hooks, Skills, Sitzungen, MCP-Server, die Shell).
 
 - Das **ganze Plugin** läuft daher erst nach Ihrer Freigabe: `sandbox-ai plugins opencode2 trust-hooks PLUGIN` zeigt das Modul und die Dateien, die es importiert, vollständig; jede Änderung nimmt die Freigabe weg.
 - Ein freigegebenes Plugin wird schreibgeschützt unter `/sandbox/plugins/MARKETPLACE/NAME` gemountet und in `OPENCODE_CONFIG_CONTENT` nach dem Regel-Plugin von sandbox-ai genannt: Die Regeln prüfen jeden Aufruf zuerst und frieren ihn ein, und jedes Plugin ist eine eigene Aktivierung, eines, das scheitert, wird also allein abgeschaltet, nie das Regel-Plugin.

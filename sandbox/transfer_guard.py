@@ -9,7 +9,8 @@
 - transfer_lock(DIRECTORY, WHAT) allows one transfer of a session at a time - an flock, so that it is never stale: a
   process that died holds nothing.
 - terminable() turns SIGTERM and SIGHUP into an exception (Interrupted) for the duration of a transfer, so that its
-  finally blocks run: the pause is undone, the partial files removed, the connection ended.
+  finally blocks run: the pause is undone, the partial files removed, the connection ended. Only the first signal:
+  one that follows while the clean-up runs is ignored.
 - folder_problem(PATH, create) says which folder stops PATH from being used and why - not "[Errno 13] Permission
   denied: '/mnt/ext'" for a folder far above the one that was meant.
 - room(NEEDS) measures what each disk is asked to hold against what it has free, and no_space(EXC, FOLDER) says a full
@@ -204,7 +205,12 @@ def terminable():
         yield None
         return
 
+    seen = []
+
     def handler(number, _frame):
+        if seen:
+            return  # (a second signal - sshd ending the session after the hangup - never ends the clean-up)
+        seen.append(number)
         raise Interrupted(f"ended by {signal.Signals(number).name}")
     previous = {number: signal.signal(number, handler) for number in (signal.SIGTERM, signal.SIGHUP)}
     try:

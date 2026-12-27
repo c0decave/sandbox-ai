@@ -2038,7 +2038,7 @@ def top_data(project=None, sort="cpu", measure=True, sleep=time.sleep):
 
 def on_host(host, argv, out=print, err=None):
     """`sandbox-ai ARGV` on host HOST (sandbox-ai hosts): its output; its exit status."""
-    status, stdout, stderr = module("hosts").run(host, argv, timeout=120)
+    status, stdout, stderr = module("hosts").run_reached(host, argv, timeout=120)
     if stdout:
         out(stdout.rstrip("\n"))
     if stderr:

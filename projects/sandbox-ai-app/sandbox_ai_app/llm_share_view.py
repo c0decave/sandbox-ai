@@ -147,9 +147,9 @@ class ShareDialog(QDialog):
     HOSTS (the hosts of that host's sandbox-ai hosts: what llm list --json named, else the app's own list for this
     machine) and each host's state. wanted() gives (shared, [hosts the key goes to])."""
 
-    def __init__(self, parent, entry, host_label, hosts):
+    def __init__(self, parent, entry, host_label, hosts, unlock=None):
         super().__init__(parent)
-        self.entry = entry
+        self.entry, self.unlock, self.unlock_buttons = entry, unlock, {}
         name = printable(entry.get("name") or "")
         self.setWindowTitle(tr("For all hosts: {name} on {host}", name=name, host=host_label))
         layout = QVBoxLayout(self)
@@ -185,19 +185,33 @@ class ShareDialog(QDialog):
             grid.addWidget(label, row, 0)
             grid.addWidget(tick, row, 1)
             grid.addWidget(state, row, 2)
+            if unlock is not None and (states.get(host) or {}).get("key") == "locked":
+                # (its secret store is locked: unlocked from here, and OK sends the key - dead-end audit r2, A10)
+                button = QPushButton(tr("Unlock…"))
+                button.setAccessibleName(tr("Unlock the secrets on {host}", host=printable(host)))
+                button.clicked.connect(lambda _=False, h=host: self.unlock(h, lambda: self.unlocked(h)))
+                grid.addWidget(button, row, 3)
+                self.unlock_buttons[host] = button
             self.ticks[host], self.states[host] = tick, state
         box = QWidget()
         box.setLayout(grid)
         layout.addWidget(box)
         if not hosts:
-            layout.addWidget(plain_label(tr("No host in sandbox-ai hosts yet: a host added later gets the copy (and "
-                                            "its key once it is ticked here)."), role="secondary"))
+            layout.addWidget(plain_label(tr("No other host yet: a host added later gets the copy (and its key once it "
+                                            "is ticked here)."), role="secondary"))
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self.flag.toggled.connect(lambda *_: self.update_ticks())
         self.update_ticks()
+
+    def unlocked(self, host):
+        """HOST's secrets are unlocked: said in its row, its key ticked - OK sends it."""
+        if host in self.unlock_buttons:
+            self.unlock_buttons.pop(host).hide()
+            self.states[host].setText(tr("The secrets are unlocked."))
+            self.ticks[host].setChecked(bool(self.names) and self.flag.isChecked())
 
     def update_ticks(self):
         for tick in self.ticks.values():

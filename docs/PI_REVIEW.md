@@ -245,3 +245,27 @@ given with `-e` load first and also with `--no-extensions` (`resource-loader.ts`
   release cadence is fast (the 14-day rule pins a release three behind); `/share` and Radius are on-demand uploads we
   refuse or leave closed rather than switch off in Pi; not live-tested in a sandbox when reviewed; it has been since (see above). The
   review is repeated for every release taken in.
+
+## Update to 1.8.0 (2026-12-21)
+
+| | |
+|---|---|
+| Version | `1.8.0`: npm `@earendil-works/pi-coding-agent@1.8.0`, published 2026-12-03 12:40 UTC, the newest release at least 14 days old (1.9.0 and 1.10.0 are younger) |
+| Commit | `867444aa64f64a5dd69efe74a620530fa5fd37ea` (`git ls-remote`: `refs/tags/v1.8.0`, a lightweight tag) |
+| Package | integrity `sha512-0ZsEDc+/Gl/ag6TNpPGecIWfC0DGsaVJonAT/8erGfBbSBwd8y/MQHZ+27uKT6SdWRsNjORQgcOz+dBILLep5g==`; `"type": "module"`, the command still `dist/bundle/cli.js` (now an ES module that loads `cli-runtime.js` after its imports, so the telemetry guard is still imported first) |
+| Lock | `scripts/agent_npm_lock.py pi` with `--before=2026-12-07` |
+
+What changed for sandbox-ai (packages/coding-agent/CHANGELOG.md 1.5.0 to 1.8.0, the bundle's hosts and variables
+compared with 1.4.0's, the extension API in docs/extensions.md):
+- Telemetry: 1.8.0 removed the install report (`/api/report-install`), the setting `enableInstallTelemetry` and
+  `PI_TELEMETRY` (breaking change upstream; still set here, harmless). Its provider attribution headers no longer
+  follow any switch: `HTTP-Referer`, `X-OpenRouter-Title`, `X-OpenRouter-Categories` (OpenRouter),
+  `X-BILLING-INVOKE-ORIGIN` (NVIDIA NIM), `x-opencode-client` (OpenCode). Adapted: sandbox-ai's extension sets each
+  to null in `before_provider_headers`, which removes it from every request (EXTENSION_SCRIPT). `PI_OFFLINE` and
+  `PI_SKIP_VERSION_CHECK` are read as before; /bug's upload to radius.pi.dev is still there and still refused.
+- The extension API sandbox-ai uses is unchanged: `registerProvider`, `registerMcpServer`, `tool_call`,
+  `tool_result`, `before_agent_start` (`systemPromptOptions.sections`), `agent_start`, `turn_end`, `ctx.abort`.
+  The built-in tools keep their names (bash, read, write, edit, find, grep, ls).
+- Other breaking changes upstream that sandbox-ai does not use: `openrouter-images` renamed, `showCacheMissNotices`
+  replaced by `notices.*`.
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (pi)` runs it.

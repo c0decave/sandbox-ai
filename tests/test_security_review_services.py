@@ -619,12 +619,14 @@ def test_doctor_says_what_landlock_holds_on_this_kernel():
     status, title, detail, fix = doctor.check_landlock(lambda: {"abi": 4, "fs": 0, "unix": False, "scope": 0})
     assert status == "warn" and detail == "ABI 4: files and other processes' memory"
     assert "signals to the agent's processes (Linux 6.12)" in fix and "Unix sockets of its terminal" in fix
+    assert "the agent can reach the shell window" in fix
 
     def none():
         raise OSError(38, "this kernel has no Landlock (Function not implemented)")
     status, title, detail, fix = doctor.check_landlock(none)
     assert status == "warn" and "not available" in detail
     assert "--untrusted refuses to run" in fix and "cat /sys/kernel/security/lsm" in fix and "lsm=landlock" in fix
+    assert "the agent can reach the shell window" in fix  # (G-01 of the review 2026-12-21: no Landlock, no confinement)
     assert doctor.group_of(title) == "System"
     # In the table of a Linux host, with whatever this kernel has.
     assert doctor.check_landlock()[1] == "Landlock (--untrusted)"

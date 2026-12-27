@@ -638,3 +638,50 @@ def test_the_providers_host_says_what_it_is_where_the_list_knows_it():
         "its last answer from api.anthropic.com [model provider (Anthropic)] was 429 (a rate or usage limit)"
     assert E.provider_side(entries[1:], ["api.example.com"]) == \
         "its last answer from api.example.com was 429 (a rate or usage limit)"
+
+
+def sandbox_ai(tmp_path, *args):
+    """sandbox-ai ARGS through main.py, with folders of its own below TMP_PATH."""
+    import os
+    import subprocess
+    import sys
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("SANDBOX_AI_", "XDG_"))}
+    for name, folder in (("HOME", "h"), ("XDG_CONFIG_HOME", "c"), ("XDG_STATE_HOME", "s"), ("XDG_DATA_HOME", "d"),
+                         ("XDG_CACHE_HOME", "k"), ("XDG_RUNTIME_DIR", "r")):
+        (tmp_path / folder).mkdir(mode=0o700, exist_ok=True)
+        env[name] = str(tmp_path / folder)
+    return subprocess.run([sys.executable, str(ROOT / "sandbox/main.py"), *args], capture_output=True, text=True,
+                          env=env, cwd=tmp_path, stdin=subprocess.DEVNULL, timeout=120)
+
+
+def test_class_review_r2c5_why_of_a_name_that_is_not_there_says_it_in_one_line(tmp_path):
+    """Class review R2C-5: `sandbox-ai why NAME` for a name that is not there (deleted, renamed, a typo) ended in a
+    Python traceback (starts.find's ValueError, not caught); the app's Why window and the web showed it."""
+    done = sandbox_ai(tmp_path, "why", "nosuch")
+    assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr[-1500:]
+    assert done.stderr.strip() == "sandbox-ai why: nothing named nosuch runs or is kept (see: sandbox-ai list)"
+    done = sandbox_ai(tmp_path, "why", "nosuch", "--json")
+    assert done.returncode == 1 and "Traceback" not in done.stderr and done.stdout == ""
+
+
+def test_class_review_r2c5_the_web_s_why_of_a_name_that_is_not_there_says_it_in_one_line(tmp_path, monkeypatch):
+    """The same through the web interface (GET /api/hosts/local/starts/NAME/why, this machine's real sandbox-ai):
+    its refusal is the command's one line, never a traceback."""
+    import sys
+    sys.path.insert(0, str(ROOT / "tests"))
+    spec = importlib.util.spec_from_file_location("test_web_for_why_r2c5", ROOT / "tests" / "test_web.py")
+    T = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(T)
+    for name, folder in (("HOME", "h"), ("XDG_CONFIG_HOME", "c"), ("XDG_STATE_HOME", "s"), ("XDG_DATA_HOME", "d"),
+                         ("XDG_CACHE_HOME", "k"), ("XDG_RUNTIME_DIR", "r")):
+        (tmp_path / folder).mkdir(mode=0o700, exist_ok=True)
+        monkeypatch.setenv(name, str(tmp_path / folder))
+    monkeypatch.setattr(T.w, "SCRYPT", T.FAST)
+    secret = T.add_user()
+    svc = T.w.Service({"localhost:8443"}, api=T.w.Api())  # (its runner: hosts.run, this machine's sandbox-ai)
+    _, headers, body = T.login(svc, secret)
+    ok = {**T.HEADERS, "Cookie": T.cookie_of(headers), "X-CSRF-Token": body["csrf"]}
+    status, _, out = svc.handle("GET", "/api/hosts/local/starts/nosuch/why", ok, b"", "192.0.2.1")
+    error = json.loads(out)["error"]
+    assert status >= 400 and "Traceback" not in error and 'File "' not in error, error
+    assert "nothing named nosuch runs or is kept" in error and "\n" not in error, error

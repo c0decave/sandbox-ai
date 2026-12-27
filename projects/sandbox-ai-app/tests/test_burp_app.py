@@ -120,10 +120,12 @@ def test_the_mcp_page_shows_burps_mode_and_offers_its_extension(page):
 
 
 def test_burp_extension_is_for_the_burp_server_only(page):
+    """Another server chosen: the Burp server is chosen for it and its extension asked (audit r8 A8-10: never "select
+    the Burp server first (sandbox-ai mcp add burp)" in words)."""
     select(page, "fetch")
     page.burp_extension()
-    assert page.sai.extension_asked == []
-    assert any("Select the Burp server first" in shown[1] for shown in widgets.SHOWN)
+    assert page.sai.extension_asked == [("local", "burp")]
+    assert not any("Select the Burp server first" in shown[1] for shown in widgets.SHOWN)
 
 
 def test_its_right_click_menu_has_it_too_for_the_burp_server(page):

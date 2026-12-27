@@ -21,10 +21,13 @@
   sandbox-ai kits remove-hook NAME FILE [--agent A]...
   sandbox-ai kits trust-hooks KIT [--agent A]... [--yes|--revoke]  review a kit's hooks and approve (or revoke) them
   sandbox-ai kits delete NAME --yes
+  sandbox-ai kits pack NAME --json | sandbox-ai kits receive [--json]   a kit of yours as data, kept on another machine
+                                                                 (session copy|move sends kits so)
   sandbox-ai kits attach START (KIT | --skill DIR | --command FILE | --agent-file FILE) [--keep] [--restart]
                                                                  into a sandbox while it runs, read-only (kits_live.py)
   sandbox-ai kits detach START NAME [--kind KIND] [--restart]    what kits attach gave it, out again
   sandbox-ai kits restart-agent START                            its agent started again inside the running sandbox
+  sandbox-ai kits connectors START on|off [--restart]           Claude Code's claude.ai connectors (off by default)
                                                                  (the conversation continues)
   sandbox-ai kits host-list [--host HOST] [--agent A] [--json]   what the agents here (or on HOST) have set up
                                                                  themselves: skills, commands, subagents, memory, ...
@@ -47,6 +50,7 @@ at the model, credential paths, curl | sh): with findings nothing is copied, unl
 Standard library only.
 """
 import argparse
+import base64
 import contextlib
 import errno
 import hashlib
@@ -1112,6 +1116,7 @@ def cmd_add_plugin(a, out):
              if "marketplace" in added else "")
     out(f"{label}: plugin {a.plugin} added for {agent}{extra}")
     out(f"install it with: sandbox-ai plugins {agent}; {use_hint(a.name, agent)}")
+    module("fixes").next_offered("install it", ["sandbox-ai", "plugins", agent])  # (asked once on a terminal)
     if agent == "codex":
         out("note: its hooks run in Codex only once approved (sandbox-ai plugins codex trust-hooks PLUGIN), its MCP "
             "servers and ChatGPT apps never")
@@ -1316,6 +1321,7 @@ def cmd_import_marketplace(a, out):
     elif a.with_plugins:
         out(f"{'Claude' if agent == 'claude' else 'Codex'} enables no plugin of it here")
     out(f"install with: sandbox-ai plugins claude; {use_hint(a.name, 'claude')}")
+    module("fixes").next_offered("install them", ["sandbox-ai", "plugins", "claude"])  # (asked once on a terminal)
     return 0
 
 
@@ -1332,10 +1338,11 @@ def remote_host(value):
 
 def host_json(host, args, timeout=120):
     """The JSON `sandbox-ai ARGS` prints on HOST (over SSH, as `sandbox-ai hosts run`); ValueError with what it said."""
-    status, out, err = module("hosts").run(host, args, timeout=timeout)
+    # (a sandbox-ai there too old for ARGS: its update offered, then ARGS again - hosts.run_updated; dead-end r9 s5a)
+    status, out, err = module("hosts").run_updated(host, args, again="ask it again", timeout=timeout)[:3]
     if status != 0:
         text = printable((err or out).strip()[-600:])
-        if "invalid choice" in text and "host-" in text:
+        if "host-" in text and module("hosts").too_old_there(host, status, out, err):
             text = (f"the sandbox-ai on {host} is older and cannot list its agents' parts: update it (sandbox-ai hosts "
                     f"update {host})")
         raise ValueError(f"{host}: {text or f'exit status {status}'}")
@@ -1381,6 +1388,87 @@ def cmd_host_show(a, out):
 
 def cmd_host_export(a, out):
     out(json.dumps(hostkits().export(a.parts)))
+    return 0
+
+
+# --- a kit to another machine (a session's copy or move takes its kits along: transfer_parts.py) -------------------
+
+KIT_SCHEMA = "sandbox-ai-kit"
+PACK_LIMIT = 16 << 20  # bytes of a packed kit `receive` reads
+
+
+def cmd_pack(a, out):
+    """`kits pack NAME --json`: your kit NAME as data - {"schema", "name", "agents": [its agent folders], "files":
+    [{"path", "mode", "data" (base64)}], "withheld": [a file with a secret-looking line: left out]}; a built-in kit
+    (every sandbox-ai has it) is {"name", "builtin": true}. Nothing is followed (links are left out and noted)."""
+    check_kit_name(a.name)
+    k, bundle = kits(), module("board_bundle")
+    root = k.kits_dir() / a.name
+    if not root.is_dir() or root.is_symlink():
+        if a.name in names_in(builtin_kits_root()):
+            out(json.dumps({"name": a.name, "builtin": True}))
+            return 0
+        raise ValueError(f"no kit {a.name} in {k.kits_dir()}" + (" (a symlink: packed where it lives)"
+                                                               if root.is_symlink() else ""))
+    files, notes = bundle.read_folder(root, f"kit {a.name}")
+    flagged = {item["file"] for item in hostkits().scan(files)}
+    total, kept = 0, []
+    for path, data, mode in files:
+        if path in flagged:
+            continue
+        total += len(data)
+        if total > bundle.TREE_LIMIT:
+            raise ValueError(f"kit {a.name} is larger than {bundle.TREE_LIMIT >> 20} MiB: it cannot be sent")
+        kept.append({"path": path, "mode": 0o755 if mode & 0o111 else 0o644, "data": base64.b64encode(data).decode()})
+    out(json.dumps({"schema": KIT_SCHEMA, "name": a.name, "agents": agents_of(root), "files": kept,
+                    "withheld": sorted(flagged), "notes": [printable(note) for note in notes[:NOTES_LIMIT]]}))
+    return 0
+
+
+def cmd_receive(a, out):
+    """`kits receive [--json]`: a packed kit (kits pack) on standard input kept as a kit of yours - checked as data
+    of another machine (its name a kit's, every path inside its folder, the kits' limits, no secret-looking line).
+    A kit of that name here is never replaced: "same" when it holds the same files, else "differs" (kept as it is).
+    {"name", "status": "written" | "same" | "differs", "files"}."""
+    stream = getattr(sys.stdin, "buffer", sys.stdin)
+    text = stream.read(PACK_LIMIT + 1)
+    if len(text) > PACK_LIMIT:
+        raise ValueError(f"the kit given is larger than {PACK_LIMIT >> 20} MiB")
+    try:
+        document = json.loads(text)
+    except (ValueError, RecursionError):
+        raise ValueError("the kit given is no JSON (sandbox-ai kits pack NAME --json writes one)") from None
+    if not isinstance(document, dict) or document.get("schema") != KIT_SCHEMA or not isinstance(
+            document.get("name"), str):
+        raise ValueError("what was given is no packed kit (sandbox-ai kits pack NAME --json writes one)")
+    name = document["name"]
+    check_kit_name(name)
+    k, bundle = kits(), module("board_bundle")
+    if name in ("default", k.BUILTIN_LABEL):
+        raise ValueError(f"{name} is how sandbox-ai kits names the default kit and the built-in skill: no kit of yours")
+    files = bundle.checked_files(document.get("files"), f"kit {name}")
+    agents = document.get("agents", [])
+    if not isinstance(agents, list) or any(agent not in AGENTS for agent in agents):
+        raise ValueError(f"kit {name}: its agent folders are not agents of sandbox-ai")
+    if any(item["path"].split("/")[0] not in AGENTS for item in files):
+        raise ValueError(f"kit {name}: a file outside an agent's folder (claude/, codex/, ...)")
+    root = kits_root(create=True)
+    target = root / name
+    if os.path.lexists(target):
+        same = (target.is_dir() and not target.is_symlink()
+                and bundle.tree_digest(target) == bundle.files_digest(files))
+        status, count = ("same" if same else "differs"), 0
+    else:
+        bundle.write_tree(root, name, files)
+        for agent in agents:
+            (target / agent).mkdir(mode=0o755, parents=True, exist_ok=True)
+        status, count = "written", len(files)
+    result = {"name": name, "status": status, "files": count}
+    if a.json:
+        out(json.dumps(result))
+    else:
+        out({"written": f"kit {name}: kept here ({count} files)", "same": f"kit {name}: here already, the same",
+             "differs": f"kit {name}: a kit of that name is here with other content: kept as it is"}[status])
     return 0
 
 
@@ -1545,6 +1633,8 @@ def import_into_kit(a, parts, out):
         out(line)
     out(f"use it with: sandbox-ai {writes[0][1]} --kit {a.kit}; a sandbox running now gets it with: sandbox-ai kits "
         f"attach START {a.kit}")
+    if any("kits trust-hooks" in line for line in said):  # (hooks imported: reviewed here when asked - r9 s5a)
+        module("fixes").next_offered("review and approve its hooks", ["sandbox-ai", "kits", "trust-hooks", a.kit])
     return True
 
 
@@ -2163,6 +2253,17 @@ def parser():
     host_export = commands.add_parser("host-export", help="parts' files as JSON (for host-import)")
     host_export.add_argument("parts", nargs="+", metavar="ID")
     host_export.add_argument("--json", action="store_true", help="(always JSON)")
+    pack = commands.add_parser("pack", help="a kit of yours as JSON (for kits receive on another machine)",
+                               description="Write your kit NAME as JSON on standard output: its files (links are "
+                                           "left out, a file with a secret-looking line is withheld). A session's "
+                                           "copy or move to another host sends its kits this way.")
+    pack.add_argument("name")
+    pack.add_argument("--json", action="store_true", help="(always JSON)")
+    receive = commands.add_parser("receive", help="keep a kit given on standard input (kits pack) as a kit of yours",
+                                  description="Read a packed kit (sandbox-ai kits pack NAME --json) on standard "
+                                              "input and keep it as a kit of yours. It is checked as data of another "
+                                              "machine; a kit of that name here is never replaced.")
+    receive.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     host_import = commands.add_parser(
         "host-import", help="copy chosen parts into a kit or a project's memory",
         description="Copy the parts chosen (ids of host-list) into a kit of yours or into the memory sandbox-ai keeps "
@@ -2232,7 +2333,19 @@ def parser():
                                               "conversation continues (the agent's continue flags). For an agent that "
                                               "reads its skills or plugins only when it starts.")
     restart.add_argument("start", metavar="START")
+    restart.add_argument("--accept-workspace-changes", action="store_true",
+                         help="start it again although hooks, MCP servers or agent settings in the workspace changed "
+                              "since the start (looked at: sandbox-ai workspace review)")
     restart.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    connectors = commands.add_parser("connectors", help="Claude Code's claude.ai connectors on or off while it runs",
+                                        description="Claude Code's claude.ai connectors (Gmail, Drive, Calendar, "
+                                                    "Claude Docs, artifacts) on or off in a running sandbox. Off by "
+                                                    "default: their calls bypass sandbox-ai's MCP rules and approvals.")
+    connectors.add_argument("start", metavar="START")
+    connectors.add_argument("state", choices=("on", "off"))
+    connectors.add_argument("--restart", action="store_true", help="start Claude Code again now (its conversation "
+                                                                   "continues); else at its next start")
+    connectors.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     delete = commands.add_parser("delete", help="delete a kit of yours")
     delete.add_argument("name")
     delete.add_argument("--yes", action="store_true", help="really delete it")
@@ -2255,7 +2368,24 @@ def cmd_detach(a, out):
 
 
 def cmd_restart_agent(a, out):
-    return live().run_cli(lambda say: live().restart_agent(a.start, out=say), a.json)
+    def work(say):
+        try:
+            return live().restart_agent(a.start, out=say, accept_changes=a.accept_workspace_changes)
+        except live().WorkspaceChanged as exc:
+            # (files its agent loads at a start changed: shown, then asked - No first, never --fix's yes - and started
+            # again with them right here; dead-end r9 s5a: it named --accept-workspace-changes to type)
+            if a.json or not module("fixes").on_terminal():
+                raise
+            print(f"sandbox-ai kits: {printable(exc)}", file=sys.stderr)
+            if not module("fixes").choice_asked("start it again with these changes"):
+                raise ValueError(f"{printable(a.start)}: its agent was not started again") from None
+            return live().restart_agent(a.start, out=say, accept_changes=True)
+    return live().run_cli(work, a.json)
+
+
+def cmd_connectors(a, out):
+    return live().run_cli(lambda say: live().claude_connectors(a.start, a.state == "on", restart=a.restart, out=say),
+                          a.json)
 
 
 COMMANDS = {"list": cmd_list, "show": cmd_show, "new": cmd_new, "add-skill": cmd_add_skill,
@@ -2265,8 +2395,8 @@ COMMANDS = {"list": cmd_list, "show": cmd_show, "new": cmd_new, "add-skill": cmd
             "remove-marketplace": cmd_remove_marketplace, "import-marketplace": cmd_import_marketplace,
             "add-hook": cmd_add_hook, "remove-hook": cmd_remove_hook, "trust-hooks": cmd_trust_hooks,
             "host-list": cmd_host_list, "host-show": cmd_host_show, "host-export": cmd_host_export,
-            "host-import": cmd_host_import, "attach": cmd_attach, "detach": cmd_detach,
-            "restart-agent": cmd_restart_agent}
+            "host-import": cmd_host_import, "pack": cmd_pack, "receive": cmd_receive, "attach": cmd_attach, "detach": cmd_detach,
+            "restart-agent": cmd_restart_agent, "connectors": cmd_connectors}
 
 
 def changing():
@@ -2286,11 +2416,18 @@ def main(argv, out=print, err=None):
     try:
         # (trust-hooks asks a question: never under the lock; host-import takes it once what it imports is read)
         # (attach --keep takes it itself, where it changes a kit)
-        if a.command in ("list", "show", "trust-hooks", "host-list", "host-show", "host-export", "host-import",
-                         "attach", "detach", "restart-agent"):
+        if a.command in ("list", "show", "trust-hooks", "host-list", "host-show", "host-export", "host-import", "pack",
+                         "attach", "detach", "restart-agent", "connectors"):
             return COMMANDS[a.command](a, out)
         with changing():
-            return COMMANDS[a.command](a, out)
+            status = COMMANDS[a.command](a, out)
+        if a.command == "add-hook" and status == 0:
+            # (its review and approval right here, once the kits' lock is let go: trust-hooks asks for each hook -
+            # dead-end r9 s5a; it was a line to type)
+            reviewed = module("fixes").next_offered("review and approve its hooks",
+                                                    ["sandbox-ai", "kits", "trust-hooks", a.name])
+            return status if reviewed is None else reviewed
+        return status
     except (OSError, ValueError) as exc:
         (err or (lambda line: print(line, file=sys.stderr)))(f"sandbox-ai kits: {printable(exc)}")
         return 1

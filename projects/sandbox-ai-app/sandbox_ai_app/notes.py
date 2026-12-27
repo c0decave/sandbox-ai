@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, 
 from . import widgets
 from .notes_store import (LOCAL, folder_name, note_names, notes_folder, read_note, remove_note,  # noqa: F401
                           rename_note, sandbox_path, typed_text, valid_name, write_into_workspace, write_note,
-                          create_note, taken_name)
+                          create_note, taken_name, session_folder, carry_notes, set_aside, host_folder, BY_ID)
 from .files import printable, printable_text
 from .i18n import tr
 
@@ -31,7 +31,14 @@ _windows = {}  # (host, session): the NotesWindow open for it
 
 
 def session_key(instance):
-    return (getattr(instance, "host", LOCAL) or LOCAL, getattr(instance, "name", "") or "")
+    """(host, id) of INSTANCE's session: its id stays when it is renamed (class review round 2, R2A-4)."""
+    return (getattr(instance, "host", LOCAL) or LOCAL,
+            getattr(instance, "ident", None) or getattr(instance, "name", "") or "")
+
+
+def instance_created(instance):
+    record = getattr(instance, "record", None)
+    return str(getattr(instance, "created", "") or (record.get("created") if isinstance(record, dict) else "") or "")
 
 
 def open_notes(main, instance):
@@ -42,6 +49,7 @@ def open_notes(main, instance):
     if window is None or not isValid(window):
         window = _windows[key] = NotesWindow(main, instance)
     window.instance = instance
+    window.retitle()
     window.show()
     window.raise_()
     window.activateWindow()
@@ -56,10 +64,9 @@ class NotesWindow(QWidget):
         super().__init__(None, Qt.WindowType.Window)
         self.main, self.instance = main, instance
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        host, session = session_key(instance)
-        self.folder = notes_folder(host, session)
-        shown = session if host == LOCAL else f"{session} ({host})"
-        self.setWindowTitle(tr("Notes: {session}", session=printable(shown)))
+        host, ident = session_key(instance)
+        self.folder = session_folder(host, ident, getattr(instance, "name", "") or "", instance_created(instance))
+        self.retitle()
         self.resize(980, 620)
         self.current = None
         layout = QVBoxLayout(self)
@@ -119,6 +126,13 @@ class NotesWindow(QWidget):
         self.fill()
         self.read_targets()
         widgets.close_controls(self)  # an [x] at its top right; Esc closes it (the note is kept first: closeEvent)
+
+    def retitle(self):
+        """The title with the session's name shown now (a renamed session keeps its notes and this window)."""
+        host = getattr(self.instance, "host", LOCAL) or LOCAL
+        session = getattr(self.instance, "name", "") or ""
+        shown = session if host == LOCAL else f"{session} ({host})"
+        self.setWindowTitle(tr("Notes: {session}", session=printable(shown)))
 
     # -- the notes --
 

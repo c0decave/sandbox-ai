@@ -41,9 +41,6 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 # What belongs to the run a session had, not to its settings: never carried into a new start.
-BOUND = ("--session", "--name", "--project-name", "--config", "--no-config", "--dry-run", "--tmux-socket-dir",
-         "--pod-name", "--mcp-socket-dir", "--mcp-approvals-dir", "--helper-of", "--start-id", "--team-member",
-         "--probe", "--state-dir", "--workspaces-as-given", "--fix", "--fix-only", "--fix-plan")
 LENT = "--vpn-lent-by"  # a VPN tunnel another run lent: that run's, not a setting
 WORKSPACE_OPTIONS = ("--workspace", "--workspace-name", "--workspace-ro", "--workspaces-as-given")
 # Options whose value is a folder of this machine the preset offers as a value of its own; --copy is a file.
@@ -62,6 +59,13 @@ def load_module(name, key):
         spec.loader.exec_module(loaded)
         loaded = sys.modules.setdefault(key, loaded)
     return loaded
+
+
+# Options that belong to the old run (source_plan leaves them out).
+BOUND = ("--session", "--name", "--project-name", "--config", "--no-config", "--dry-run", "--probe", "--state-dir",
+         "--fix", "--fix-only", "--fix-plan") + tuple(  # ... and the launcher's own options of one start (R1-3)
+    option for option in load_module("hidden_options.py", "sandbox_ai_hidden_options").INTERNAL_OPTIONS
+    if option != LENT)
 
 
 def presets_module():
@@ -239,6 +243,12 @@ def run_new_from(s, a, out=print):
     else:
         plan = new_plan(s, a.name, a.new_name, not a.without_workspaces, workspaces)
         plan["started"] = False
+        # (a session a canary paused: its settings may start a run of their own - said, and asked before a start)
+        canary = s.session_state().module("transfer_canary")
+        said = canary.fresh(s, s.resolve(a.name), a.start and not plan["problems"])
+        if said is not None:
+            plan["canary"] = said
+            print(f"sandbox-ai session new-from: {canary.note(plan['from'], said)}", file=sys.stderr)
         if plan["problems"]:
             # (said on standard error in either form, as `session plan` does: a host's answer carries it as the reason)
             for problem in plan["problems"]:
@@ -260,7 +270,31 @@ def run_new_from(s, a, out=print):
         return 1 if plan.get("problems") else 0
     for line in si.answer_lines(a.host, "new-from", new_lines, plan):
         out(line)
+    if not plan.get("problems") and not plan.get("started") and not a.start:
+        # (started right here, asked once on a terminal - dead-end round 9, slice 2: "run that line, or add --start")
+        started = s.launcher().FIXES.next_offered("start it", [
+            "sandbox-ai", "session", "new-from", a.name, *(["--name", a.new_name] if a.new_name else []),
+            *(["--without-workspaces"] if a.without_workspaces else []),
+            *[word for folder in workspaces for word in ("--workspace", folder)],
+            *([] if si.local_host(a.host) else ["--host", a.host]), "--start"])
+        if started is not None:
+            return started
+    if plan.get("started") and plan.get("name") and (not si.local_host(a.host) or running(s, plan["name"])):
+        # (it runs in the background: attached right here, asked once on a terminal - not "sandbox-ai attach NEW")
+        attached = s.launcher().FIXES.next_offered(f"attach to {plan['name']}", [
+            "sandbox-ai", *([] if si.local_host(a.host) else ["hosts", "run", a.host, "--"]), "attach",
+            str(plan["name"])])
+        if attached is not None:
+            return attached
     return 1 if plan.get("problems") else 0
+
+
+def running(s, name):
+    """Whether the session NAME of this machine runs (one that ended at once is not offered an attach)."""
+    try:
+        return s.status(name, s.load(name)) == "running"
+    except (OSError, ValueError):
+        return False
 
 
 def new_lines(plan):

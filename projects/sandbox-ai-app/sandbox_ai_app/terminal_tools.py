@@ -13,6 +13,7 @@ browser (login_browser.py) or the system browser, as Settings say.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -236,13 +237,10 @@ def clipboard():
 
 
 def put(text, selection=False):
-    """TEXT on the clipboard (SELECTION: the primary selection of X11 and Wayland, where there is one)."""
-    board = clipboard()
-    if selection:
-        if board.supportsSelection():
-            board.setText(text, QClipboard.Mode.Selection)
-        return
-    board.setText(text, QClipboard.Mode.Clipboard)
+    """TEXT on the clipboard (SELECTION: the primary selection of X11 and Wayland, where there is one): whether it
+    holds it afterwards (widgets.copy_to_clipboard)."""
+    from .widgets import copy_to_clipboard
+    return copy_to_clipboard(text, selection)
 
 
 def system_browser(url):
@@ -279,9 +277,12 @@ class TerminalHelper(QObject):
         text = self.selection_text(payload)
         if not text:
             return
-        put(text)
+        self.say_copied(text, put(text))
         put(text, selection=True)
-        self.view.status(tr("Copied {count} characters", count=len(text)))
+
+    def say_copied(self, text, taken):
+        from .widgets import not_copied
+        self.view.status(tr("Copied {count} characters", count=len(text)) if taken else not_copied())
 
     @Slot(str)
     def selected(self, payload):
@@ -295,9 +296,8 @@ class TerminalHelper(QObject):
             put(text)
 
     def copy_text(self, text):
-        put(text)
+        self.say_copied(text, put(text))
         put(text, selection=True)
-        self.view.status(tr("Copied {count} characters", count=len(text)))
 
     # -- pasting --
 
@@ -410,3 +410,25 @@ def shortcut_names(platform=None):
     if platform == "darwin":
         return "⌘C", "⌘V"
     return "Ctrl+Shift+C", "Ctrl+Shift+V"
+
+
+def offer_webengine(parent, what):
+    """QtWebEngine is missing and WHAT (a sentence: what needs it) was asked for: asked once, then installed by the
+    Terminals page (its own Install QtWebEngine, shown while it runs; done, its "Restart the app") - no box that only
+    names the command or the page (dead-end audit r2, A13, A14). True when the install was started."""
+    from . import terminal, widgets
+    if not terminal.MISSING or os.environ.get("SANDBOX_AI_APP_NO_WEBENGINE"):
+        return False
+    window = parent.window() if parent is not None and callable(getattr(parent, "window", None)) else parent
+    if not callable(getattr(window, "show_page", None)) or not callable(getattr(window, "built", None)):
+        return False
+    if not widgets.confirm(parent, tr("Install QtWebEngine"), what + " " + tr(
+            "Install QtWebEngine into the app's Python now? The app is restarted afterwards."),
+            tr("Install QtWebEngine")):
+        return False
+    window.show_page("terminals")
+    page = window.built("terminals")
+    if page is None or not callable(getattr(page, "install_webengine", None)):
+        return False
+    page.install_webengine()
+    return True

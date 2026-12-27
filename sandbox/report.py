@@ -414,7 +414,7 @@ def settings_of(argv, agent=None, session_data=None):
         return found
     for key in ("presets", "allow_host", "frontier", "llm", "no_inspect", "allow_tcp", "allow_udp", "allow", "dns",
                 "egress_all_allow", "mode", "preset", "vpn", "vpn_check", "ask", "telemetry", "memory", "cpus",
-                "pids", "device", "gpu", "offline", "canaries", "no_canaries", "no_package_guard", "allow_package", "decide", "dns_lists", "no_dns_lists", "allow_send",
+                "pids", "device", "gpu", "offline", "canaries", "no_canaries", "no_package_guard", "allow_package", "package_registry", "decide", "dns_lists", "no_dns_lists", "allow_send",
                 "proxy", "no_proxy", "token_proxy", "allow_shared_wildcard",
                 "allow_host_port", "backend"):
         value = getattr(namespace, key, None)
@@ -1256,9 +1256,9 @@ class Gatherer:
         model = record.get("model")
         if isinstance(model, dict) and isinstance(model.get("usage"), dict):
             self.models[str(model.get("model") or "?")[:80]] += 1
-            for key, value in model["usage"].items():
-                if isinstance(value, int) and not isinstance(value, bool):
-                    self.tokens[str(key)[:40]] += value
+            # (the kinds of tokens, as the Statistics and sandbox-ai spend count them - never the API's counters
+            # summed by name: input_tokens leaves out the cache's, prompt_tokens has it in)
+            self.tokens.update(module("spend").usage_tokens(model["usage"]))
         for name in listed(record.get("credentials")):
             self.credentials[f"{name} to {target}"[:120]] += 1
         if record.get("token_added"):
@@ -1953,7 +1953,7 @@ def build(data):
     lines = []
     if data["models"]:
         lines.append([t("model calls: " + joined([f"{m} {n}" for m, n in data["models"].items()]) + "; tokens: " +
-                        joined([f"{k} {v}" for k, v in sorted(data["tokens"].items())], 8))])
+                        joined([f"{module('spend').TOKEN_WORDS.get(k, k)} {v}" for k, v in data["tokens"].items() if v], 8))])
     if data["credentials"]:
         lines.append([t("credentials the agent sent (names only): " +
                         joined([f"{k} ({v})" for k, v in data["credentials"].items()], 8))])

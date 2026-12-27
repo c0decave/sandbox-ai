@@ -60,6 +60,7 @@ USER_NAME = re.compile(r"[a-z][a-z0-9_.-]{0,31}")
 START_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}")  # a start's name or id (START_ID)
 NEW_START_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")  # a name given to a start (SESSION_NAME)
 MCP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+TOOLCHAIN_LINE = re.compile(r"[a-z0-9][a-z0-9_.+-]{0,63}(?:@[A-Za-z0-9][A-Za-z0-9._+-]{0,31})?")  # toolchain update's
 # The words for an MCP server's /work (sandbox-ai's mcp_exchange.WORDS): exchange (the default), empty (only the server's),
 # workspace (the project); the first two are always writable and take no mode.
 MCP_WORK_WORDS = ("exchange", "empty", "workspace")
@@ -87,7 +88,12 @@ MIN_PASSWORD = 12
 SCRYPT = {"n": 1 << 15, "r": 8, "p": 1}
 TOTP_PERIOD, TOTP_DIGITS = 30, 6
 IDLE, LIFETIME = 30 * 60, 12 * 3600
+TOTP_ADD_FOR = 10 * 60  # seconds the page's new TOTP secret is kept for its code (POST /api/me/totp)
 BODY_LIMIT = 1 << 20
+# In a command's words: the file that came with the request (Api.sent_file names it; no value of a request has a NUL).
+SENT_FILE = "\0sent"
+# (host, question) -> the state of a login allowed from a browser on another machine (Api.login_callback_paste), 64 kept
+PASTED_STATES = {}
 FRAME_LIMIT = 1 << 20
 TERMINALS_PER_SESSION = 8
 # A terminal's WebSocket: pinged every WS_PING seconds; a browser that sends nothing (not even the pong) for
@@ -287,8 +293,9 @@ def users_unreadable(exc):
     business)."""
     with contextlib.suppress(OSError):
         audit("users-unreadable", why=printable(exc)[:500])
-    return Refused(503, "the service cannot read its logins (users.json is readable by others or broken): "
-                        "see sandbox-ai web user list on the server")
+    # (nobody can log in to fix it here: `web serve` and `web user ...` on the server ask to make it private - r9)
+    return Refused(503, "the service cannot read its logins (users.json is readable by others or broken)",
+                   code="users-unreadable")
 
 
 # --- the audit log ----------------------------------------------------------------------------------------
@@ -431,7 +438,203 @@ class Sessions:
 ERROR_CODES = ("no-host", "confirm-needed", "bad-path", "bad-name", "host-unreachable", "timeout", "command-failed",
                "unknown-preset-value", "no-preset", "login-needed", "page-outdated", "too-many-logins", "busy",
                "changed-meanwhile", "nothing-checked", "host-too-old", "mcp-unsigned-catalog",
-               "shared-wildcard", "mcp-unpublished", "mcp-build-asked", "mcp-unpublished-start", "secrets-locked")
+               "shared-wildcard", "mcp-unpublished", "mcp-build-asked", "mcp-unpublished-start", "secrets-locked",
+               "secrets-missing", "vendor-failed", "doctor-again", "doctor-no-fix",
+               # (0.2.87: the refusals a page meets most, in the page's words)
+               "no-server", "which-logs", "nothing-to-change", "no-action", "question-gone", "project-unknown",
+               "bad-url", "bad-version", "bad-plugin", "bad-prefix", "bad-secret-name", "users-unreadable",
+               "answer-unreadable", "hosts-unreadable", "too-many-passwords", "wrong-password", "no-console",
+               "console-service-only", "console-failed", "bundle-too-large", "not-this-page", "login-wrong",
+               "too-many-terminals",
+               # (0.2.87 dead-end round 2: what the page fixes right where it is refused)
+               "host-key-changed", "key-refused", "not-installed", "ssh-secret-wrong", "no-primary-password",
+               "image-missing", "no-vpn-profile",
+               # (dead-end round 3: what a host lacks for a command, fixed in a terminal there from the refusal)
+               "fix-there",
+               # (review 3 of the session copy/move: a session of that name at the target - Replace it, right there)
+               "session-taken",
+               # (dead-end round 4: a kept folder that overlaps - Resume without it; a stopped start - Resume it and
+               # go on; an import whose folder is not on that host - its place typed right there)
+               "folders-overlap", "start-stopped", "folder-not-there",
+               # (dead-end round 5: a start a canary paused - a dialog of its own that names the canary, then the
+               # one explicit answer, POST .../canaries/NAME/resume {"canary": true}; a paused start - Resume it and
+               # go on)
+               "canary-paused", "start-paused", "restart-needed",
+               # (weekly review 2026-12-27 R3-A, B22: a start whose supervisor is not up yet after the command's own
+               # wait - Try again)
+               "start-starting",
+               # (weekly review 2026-12-27 R4, B11: a preset of that id there already - Replace it, right there)
+               "preset-there",
+               # (the package guard's page: a spec that is none, a package on the list of known malicious ones)
+               "bad-package", "package-malicious",
+               # (files through the service: an upload larger than allowed or than the disk's room, one that is not
+               # kept any more, a file that is there already - Replace it)
+               "upload-too-large", "no-space", "upload-gone", "file-there", "prompt-there",
+               # (a connections filter the log cannot read: that field marked, never a Try again - r8 L8-3)
+               "bad-filter",
+               # (a TOTP app added from the page: the login has one already - the card goes; the secret shown is
+               # not kept any more - Show its secret again, right there)
+               "totp-there", "totp-secret-gone")
+
+# What a failed command said that the page has a fix for (Api.failed -> failure_code): no primary password yet (the
+# page sets one and keeps the secret), an image not built (Build it), a server's token not kept (its value field).
+NO_PASSWORD_SAID = re.compile(r"no primary password is set")
+NO_PASSWORD_THERE = re.compile(r"sandbox-ai hosts run ([a-z0-9][a-z0-9_-]{0,31}) -- secrets password set")
+IMAGE_MISSING_SAID = re.compile(r"not built (?:yet|here)[^\n]{0,120}?sandbox-ai build ((?:--[a-z-]+ )*[a-z0-9][a-z0-9_.-]{0,63})")
+TOKEN_MISSING_SAID = re.compile(r"its token is not set: sandbox-ai secrets set ([A-Za-z_][A-Za-z0-9_]{0,63})")
+# (audit r4, V5: launcher validate - the first is the earlier folder of the start, the second one added to it; V7:
+# net.not_running's "NAME is stopped: ... sandbox-ai resume NAME" of a command for a running sandbox)
+OVERLAP_SAID = re.compile(r"Workspaces must not overlap: (/[^\n]{0,1000}?) and (/[^\n\"]{0,1000})")
+# (audit r5, U4: "NAME is stopped, and a workspace kept ...: start it first (sandbox-ai resume NAME)" of a read-only
+# workspace add; "NAME does not run (stopped): ..." of a live kit or MCP attach)
+STOPPED_SAID = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_.-]{0,39}) is stopped[:,] [^\n]{0,400}?"
+                          r"sandbox-ai resume \1(?![A-Za-z0-9_.-])")
+NOT_RUNNING_SAID = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_.-]{0,39}) does not run \(stopped\): ")
+
+
+# (audit r5, U1/U2: fixes.canary_refusal's words - a start a canary paused, which nothing but the human's explicit
+# answer lets run on; U4: the "NAME is paused" refusal of mode, net, workspace, ...)
+# (round 6, G2: "was paused" - one stopped or ended with the canary unanswered, or a copy of it: fixes.CANARY_MARK)
+CANARY_SAID = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_.-]{0,39}) (?:is|was) paused by a canary "
+                         r"\(a planted credential was read or sent(?:: ([^\n]{0,300}?))?\): (?:to |it stays )")
+PAUSED_SAID = re.compile(r"(?<![A-Za-z0-9_.-])(?:([A-Za-z0-9][A-Za-z0-9_.-]{0,39})|the sandbox) is paused: "
+                         r"[^\n]{0,400}?sandbox-ai resume (?(1)\1|([A-Za-z0-9][A-Za-z0-9_.-]{0,39}))(?![A-Za-z0-9_.-])")
+
+
+# (net_02.supervisor_up: "NAME is still starting: its supervisor does not answer yet (waited N s); see sandbox-ai list")
+STARTING_SAID = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_.-]{0,39}) is still starting: its supervisor "
+                           r"does not answer yet")
+
+
+HOST_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
+
+
+def failure_code(args, status, said, host=None):
+    """(code, params) of a failed sandbox-ai command (its words SAID) that the page can fix in place, else None."""
+    said = str(said or "")
+    found = CANARY_SAID.search(said)  # (first: whatever else the command said, nothing here answers for the human)
+    if found:
+        # (round 6, G7: a copy or move of HOST:NAME runs on this machine, the session is on HOST - the answer goes
+        # there, POST /api/hosts/HOST/canaries/NAME/resume, never to "local")
+        there = next((word[:-len(found[1]) - 1] for word in args if isinstance(word, str)
+                      and word.endswith(":" + found[1]) and HOST_WORD.fullmatch(word[:-len(found[1]) - 1])), None)
+        return "canary-paused", {"name": found[1], "what": (found[2] or "").replace('\\"', '"'),
+                                 "said": f"{found[1]} is paused by a canary", "http": 409,
+                                 **({"host": there} if there else {})}
+    if NO_PASSWORD_SAID.search(said):
+        there = NO_PASSWORD_THERE.search(said)
+        return "no-primary-password", ({"host": there[1]} if there else {})
+    found = IMAGE_MISSING_SAID.search(said)
+    if found:
+        return "image-missing", {"target": found[1].split()[-1]}
+    found = OVERLAP_SAID.search(said) if args[:1] == ["resume"] else None
+    if found:
+        words = [word for word in args if word != "--fix-plan"]
+        return "folders-overlap", {"name": words[-1], "first": found[1], "second": found[2].rstrip(),
+                                   "said": f"its folders {found[1]} and {found[2].rstrip()} overlap"}
+    found = STOPPED_SAID.search(said) or NOT_RUNNING_SAID.search(said)
+    if found:
+        return "start-stopped", {"name": found[1], "said": f"{found[1]} is stopped", "http": 409}
+    found = PAUSED_SAID.search(said)
+    if found:
+        name = found[1] or found[2]
+        return "start-paused", {"name": name, "said": f"{name} is paused", "http": 409}
+    found = STARTING_SAID.search(said)
+    if found:
+        return "start-starting", {"name": found[1], "said": f"{found[1]} is still starting", "http": 409}
+    found = TOKEN_MISSING_SAID.search(said)
+    if found:
+        return "secrets-missing", {"names": found[1], "here": ""}
+    # (a secret the command names and that host does not keep - a VPN profile's account number, a login: audit r3,
+    # W3 - by the launcher's own reading of its words, fixes.recognised)
+    names = [item["name"] for item in module("fixes").recognised(said) if NET_REF.fullmatch(str(item.get("name")))]
+    if names:
+        return "secrets-missing", {"names": ",".join(names[:8]), "here": ""}
+    fix = said_fix(said)
+    if fix:
+        ident, commands = fix
+        if host is not None:
+            remember_said(host, ident, commands)
+        return "fix-there", {"fix": ident, "steps": plan_fix_steps({"commands": commands}),
+                             "commands": " && ".join(shlex.join(c) for c in commands),
+                             "said": said[:FIX_BLOCK.search(said).start()].strip()}
+    return None
+
+
+# What a refused command names as its fix (fixes.refusal: "What fixes it (copy these lines), then ...:" and the
+# commands below it, two spaces in; a `hosts run` of another machine marks root's lines "on NAME: "): where every line
+# is root's (sudo, podman, brew: a host package, the user's systemd session) or every line is sandbox-ai's own, the
+# page runs them in a terminal of that host - kind fix-root or plan-fix - and does the refused thing again (audit r3,
+# W1, W2). The commands stay here (SAID_FIXES, by an id of their words), never what the browser sends.
+FIX_BLOCK = re.compile(r"^What fixes it \(copy these lines\)[^\n]*:\n((?:  \S[^\n]*(?:\n|$))+)", re.M)
+FIX_LINE_THERE = re.compile(r"on [A-Za-z0-9][A-Za-z0-9_.-]{0,63}: ")
+SAID_FIXES = {}  # {host: {fix id: (when, its commands)}}
+SAID_FIXES_KEPT = 16  # per host
+
+
+def said_fix(said):
+    """(id, commands) of the fix block in what a refused command SAID, or None: no block, more than 8 lines, a line
+    that is no words, or lines that are neither all root's nor all sandbox-ai's own."""
+    found = FIX_BLOCK.search(str(said or ""))
+    if not found:
+        return None
+    commands = []
+    for line in found[1].splitlines():
+        try:
+            commands.append(shlex.split(FIX_LINE_THERE.sub("", line.strip(), count=1)))
+        except ValueError:
+            return None
+    if not commands or len(commands) > 8 or not all(
+            command and all(word and word.isprintable() for word in command) for command in commands):
+        return None
+    root = all(command[0] in DOCTOR_FIX_WORDS and len(command) > 1 for command in commands)
+    if not root and not plan_fix_steps({"commands": commands}):
+        return None
+    words = "\0".join(" ".join(command) for command in commands)
+    return "said:" + hashlib.sha256(words.encode("utf-8", "replace")).hexdigest()[:16], commands
+
+
+def live_fix(found):
+    """(id, commands, steps) of what a live refusal FOUND (launcher.live_refusal's JSON, code "fixes") names as its
+    fix that a terminal of the page can do: the offered fixes' commands of sandbox-ai's own (STEPS: how many), else
+    the needed ones that are all root's (a host package: STEPS 0, the fix-root terminal); None for another."""
+    items = [item for item in found.get("fixes") or [] if isinstance(item, dict)] if isinstance(found, dict) else []
+    for commands in ([command for item in items if item.get("verdict") == "offered"
+                      for command in item.get("commands") or []],
+                     [command for item in items if item.get("needed") for command in item.get("commands") or []]):
+        if not commands or len(commands) > 8 or not all(
+                isinstance(command, list) and command and all(isinstance(word, str) and word and word.isprintable()
+                                                              for word in command) for command in commands):
+            continue
+        steps = plan_fix_steps({"commands": commands})
+        if steps or all(command[0] in DOCTOR_FIX_WORDS and len(command) > 1 for command in commands):
+            ident = "said:" + hashlib.sha256("\0".join(" ".join(c) for c in commands).encode()).hexdigest()[:16]
+            return ident, commands, steps
+    return None
+
+
+def remember_said(host, ident, commands):
+    """The fix IDENT (its COMMANDS) HOST's refused command named, kept for a terminal of the page."""
+    now = time.monotonic()
+    kept = {key: value for key, value in SAID_FIXES.get(host, {}).items() if now - value[0] <= DOCTOR_SEEN_FOR}
+    kept.pop(ident, None)
+    while len(kept) >= SAID_FIXES_KEPT:
+        kept.pop(next(iter(kept)))
+    SAID_FIXES[host] = {**kept, ident: (now, commands)}
+
+
+def seen_fix(host, ident):
+    """The commands of the fix IDENT of HOST as this service got them - from its last fix plan (FIXES_SEEN) or from
+    what a refused command of that host said (SAID_FIXES) -, None when neither names it; Refused (doctor-again) when
+    nothing recent enough is kept."""
+    seen = FIXES_SEEN.get(host)
+    plan = seen[1] if seen is not None and time.monotonic() - seen[0] <= DOCTOR_SEEN_FOR else None
+    said = SAID_FIXES.get(host, {}).get(ident) if isinstance(ident, str) else None
+    if said is not None and time.monotonic() - said[0] > DOCTOR_SEEN_FOR:
+        said = None
+    if not isinstance(ident, str) or (plan is None and said is None):
+        raise Refused(409, "check what the start lacks again first", code="doctor-again")
+    return said[1] if said is not None else plan.get(ident)
 
 # What a command says when the encrypted secrets are locked (secret_store.locked_text, the LLM endpoint's and the SSH
 # key's words): a refusal that carries it gets the code secrets-locked, and the page offers Unlock… right there.
@@ -479,8 +682,13 @@ USAGE_LIMITS_SINCE = (0, 2, 77)  # (the release the default usage_limits and san
 USAGE_SHOW_SINCE = (0, 2, 83)  # (the release usage_limits "show" came with: what is left, or the share used)
 PENTEST_PROFILES_SINCE = (0, 2, 77)  # (the release the pentest profiles and the default pentest_profile came with)
 WIRE_VIEW_SINCE = (0, 2, 84)  # (logs --connections --wire: the requests and answers as they went over the wire)
+# (logs --connections --kind, --content-type, --size, --time, --outcome=problems: the app's filters, 0.2.89)
+CONN_FILTERS_SINCE = (0, 2, 89)
 RESPONSE_PANE_SINCE = (0, 2, 77)  # (the release the defaults response_body_limit, response_media and tls_debug came with)
 PACKAGES_SYNC_SINCE = (0, 2, 76)  # (the release packages update and the default packages_sync came with)
+# The release the update timer rebuilds the outdated images in use (the default images_refresh) - set by the lead at
+# the merge
+IMAGES_REFRESH_SINCE = (0, 2, 89)
 # The release a resume offers what the last run released for the run with (keep --last-run, resume --again ...,
 # again_at_resume) - set by the lead at the merge
 AGAIN_AT_RESUME_SINCE = (0, 2, 33)  # (the release again_at_resume and resume --again came with)
@@ -490,6 +698,9 @@ RESTART_AGAIN_SINCE = (0, 2, 55)
 # The release a start that reads no project file lacks what you kept 'always' in it, and says so (keep --kept-always,
 # resume --take-kept, --no-take-kept) - set by the lead at the merge
 KEPT_ALWAYS_SINCE = (0, 2, 78)
+# The release mode --restart and mcp attach|start --restart take --take-kept, --no-take-kept in, and agents add --restart
+# and agents swap every answer of a restart (review 2026-12-21 R2-2, R2-7) - set by the lead at the merge
+RESTART_ANSWERS_SINCE = (0, 2, 89)
 WHY_SINCE = (0, 2, 34)  # (the release sandbox-ai why came with: main.py's "why" is in Release 0.2.34)
 # A question's domain, and a name it only claims, released from it (approvals allow ID --domain) - set by the lead at
 # the merge
@@ -529,6 +740,9 @@ URL_GUARD_SINCE = (0, 2, 76)
 # The release a server's untrusted certificate is mirrored and lifted by (--decide untrusted-certs@HOST, --upstream-ca,
 # net allow --upstream-ca / --no-inspect during the run) - set by the lead at the merge
 UNTRUSTED_CERTS_SINCE = (0, 2, 78)
+# The release untrusted-certs takes allow-logins in (logins and keys to an unverified server; the model provider only where
+# its very host is named) - set by the lead at the merge
+UNTRUSTED_LOGINS_SINCE = (0, 2, 89)
 URL_GUARD_KINDS = ("proxy-requests", "embedded-urls", "relays", "exfil", "test-actions", "xss", "sqli", "path-traversal",
                    "command-injection", "destructive-http", "destructive-sql")  # (untrusted-certs: UNTRUSTED_CERTS_SINCE)
 
@@ -544,7 +758,23 @@ def decide_names_url_guard(text):
                                            for key in found)
 
 
+SERVICES_SINCE = (0, 2, 89)  # cap= files= filter= cmd= entrypoint=, pcap, bench, logs --service, service restart|files|get
+
+
+def services_newer(args):
+    """True when ARGS (a start's, or service add's) hold a --service value with what 0.2.89 brought."""
+    values = [x[len("--service="):] for x in args if x.startswith("--service=")]
+    values += [args[i + 1] for i, x in enumerate(args[:-1]) if x == "--service"]
+    if args[:2] == ["service", "add"] and args[-1:]:
+        values.append(args[-1])
+    return any(re.search(r"(?:^[a-z0-9-]+:|,)(?:cap|files|filter|cmd|entrypoint)=", str(value))
+               or str(value).partition(":")[0] in ("pcap", "bench") for value in values)
+
+
 NEWER = (
+    (UNTRUSTED_LOGINS_SINCE, "logins and keys to a server whose certificate nobody verified (untrusted-certs=allow-logins)",
+     lambda a: any("untrusted-certs" in x and x.endswith("=allow-logins") for x in a)
+     or (a[:3] == ["defaults", "set", "decide"] and len(a) > 3 and '"allow-logins"' in a[3])),
     (UNTRUSTED_CERTS_SINCE, "a server's untrusted or revoked certificate (--upstream-ca, untrusted-certs and revocation "
                             "decisions, net allow --no-inspect during the run)",
      lambda a: any(x.startswith("--upstream-ca") or x.partition("@")[0].partition("=")[0] in ("untrusted-certs", "revocation")
@@ -599,10 +829,19 @@ NEWER = (
                           "--again, --again-only, --no-again)",
      lambda a: a[:1] in (["mcp"], ["mode"]) and any(x in ("--again", "--no-again") or x.startswith("--again-only")
                                                     for x in a)),
+    (RESTART_ANSWERS_SINCE, "the answers of a restart (mode, mcp attach|start --restart with --take-kept, "
+                            "--no-take-kept; agents add --restart and agents swap with --again, --again-only, "
+                            "--no-again, --take-kept, --no-take-kept)",
+     lambda a: (a[:1] in (["mcp"], ["mode"]) and any(x in ("--take-kept", "--no-take-kept") for x in a))
+     or (a[:1] == ["agents"] and a[1:2] in (["add"], ["swap"]) and any(answer_kind(x) for x in a))),
     (PACKAGES_SYNC_SINCE, "the copy of the known malicious packages built and refreshed daily (packages update, the "
                           "default packages_sync)",
      lambda a: a[:2] == ["packages", "update"]
      or (a[:1] == ["defaults"] and a[1:3] in (["set", "packages_sync"], ["unset", "packages_sync"]))),
+    (IMAGES_REFRESH_SINCE, "the images in use rebuilt by the update timer when outdated (the default images_refresh)",
+     lambda a: a[:1] == ["defaults"] and a[1:3] in (["set", "images_refresh"], ["unset", "images_refresh"])),
+    (IMAGES_REFRESH_SINCE, "what runs and has an update taken by kind (outdated --only)",
+     lambda a: a[:1] == ["outdated"] and any(x.startswith("--only") for x in a)),
     (MCP_NET_SETTINGS_SINCE, "the way out of egress-all MCP servers (the defaults mcp_egress_default and mcp_tls_check, "
                              "mcp add|set --network session, --tls-check)",
      lambda a: (a[:1] == ["defaults"] and a[1:3] in (["set", "mcp_egress_default"], ["unset", "mcp_egress_default"],
@@ -657,12 +896,24 @@ NEWER = (
         x.startswith(("--role=", "--member-model=", "--member-llm=", "--member-mode=")) or x == "--dry-run"
         for x in team_start_words(a)) or (a[:2] == ["team", "start"] and "--no-config" in a[a.index("--"):]
                                           if "--" in a else False)),
+    (SERVICES_SINCE, "a service's capabilities, files, filter and command (--service ...,cap= files= filter= cmd= "
+                     "entrypoint=, the templates pcap and bench)", services_newer),
+    (SERVICES_SINCE, "a service's logs, restart and files (logs --service, service restart|files|get)",
+     lambda a: (a[:1] == ["logs"] and "--service" in a) or a[:2] in (["service", "restart"], ["service", "files"],
+                                                                     ["service", "get"])),
+    ((0, 2, 89), "the fix plan of a resume (resume NAME --fix-plan: what it lacks, asked about in the page)",
+     lambda a: a[:1] == ["resume"] and "--fix-plan" in a),
     ((0, 1, 217), "the fix plan of a start (--fix-plan, --fix-only: what it lacks, asked about in the page)",
      lambda a: any(x in ("--fix-plan", "--fix-only") for x in a[:a.index("--") if "--" in a else len(a)])),
     ((0, 1, 99), "sandbox-ai board export and import", lambda a: a[:1] == ["board"]),
     ((0, 1, 99), "sandbox-ai checkpoint", lambda a: a[:1] == ["checkpoint"]),
     ((0, 1, 99), "sandbox-ai session memory, files and export", lambda a: a[:1] == ["session"] and
      a[1:2] in (["memory"], ["files"], ["export"])),
+    ((0, 2, 76), "a session's saved options taken out without a start (session options --drop-option)",
+     lambda a: a[:2] == ["session", "options"] and any(x.startswith("--drop-option") for x in a)),
+    # (weekly review 2026-12-27 R3-A, B13: the web's New from... - the app's New from this sandbox)
+    ((0, 2, 73), "a new sandbox or a preset of yours from a session's settings (session new-from, session preset)",
+     lambda a: a[:2] in (["session", "new-from"], ["session", "preset"])),
     ((0, 1, 193), "a session's state (session import, duplicate, export --with-workspace)",
      lambda a: a[:2] in (["session", "import"], ["session", "duplicate"]) or (
          a[:2] == ["session", "export"] and "--with-workspace" in a)),
@@ -715,6 +966,12 @@ NEWER = (
         ["set", "usage_limits"], ["unset", "usage_limits"])),
     (WIRE_VIEW_SINCE, "the requests and answers as they went over the wire (logs --connections --wire)",
      lambda a: a[:1] == ["logs"] and "--connections" in a and "--wire" in a),
+    (CONN_FILTERS_SINCE, "the filters kind, content type, size, time, the outcome problems, every host but one and "
+                         "several methods of the connection log (logs --connections --kind, --content-type, --size, "
+                         "--time, --outcome=problems, --host=!HOST, --method=A,B)",
+     lambda a: a[:1] == ["logs"] and "--connections" in a and any(
+         x.startswith(("--kind=", "--content-type=", "--size=", "--time=", "--host=!", "--host=-")) or
+         x == "--outcome=problems" or (x.startswith("--method=") and "," in x) for x in a)),
     (WIRE_VIEW_SINCE, "the search and filters of the connection log (logs --connections --grep, --host, --method, "
                       "--status, --outcome, --protocol)",
      lambda a: a[:1] == ["logs"] and "--connections" in a and any(
@@ -751,16 +1008,137 @@ def version_text(key):
     return ".".join(str(part) for part in key)
 
 
+# What a restart may start with besides (a live browser's or service's restart words: browser_live, service_live).
+# The doctor's last list of checks per host, as this service got it (GET .../doctor: the page's): a check's fix that
+# needs root runs in a terminal with the commands that host's own doctor gave (doctor_fix_argv), never the browser's.
+DOCTOR_SEEN = {}
+DOCTOR_SEEN_FOR = 1800  # seconds
+DOCTOR_FIX_WORDS = ("sudo", "podman", "brew")
+# The doctor's "podman machine" check (macOS) names its commands in the hint only: they are its fix here, run in the
+# doctor-fix terminal of that host as its other Podman fixes are (dead-end round 2, W2). A machine that was stopped
+# for a change is started again.
+MACHINE_COMMAND = re.compile(r"podman machine (?:init|start|stop|set)(?: (?:--?[A-Za-z][A-Za-z-]*(?:=[A-Za-z0-9_.:/-]+)?|"
+                             r"[A-Za-z0-9_.:/-]+))*")
+
+
+def machine_fix(check):
+    """CHECK (one of the doctor's results) with a "fix" of its own where it is the Podman machine's and its hint
+    names the commands (podman machine init/start/stop/set ...), else CHECK as it is."""
+    if not (isinstance(check, dict) and check.get("check") == "podman machine" and check.get("status") in ("fail", "warn")
+            and not isinstance(check.get("fix"), dict) and isinstance(check.get("hint"), str)):
+        return check
+    hint = re.sub(r"\([^)]*\)", "", check["hint"])
+    commands = [found.group().split() for found in MACHINE_COMMAND.finditer(hint)]
+    if not commands:
+        return check
+    if commands[0][2] == "stop" and commands[-1][2] != "start":
+        commands.append(["podman", "machine", "start", *commands[0][3:4]])
+    return {**check, "fix": {"kind": "host", "name": "podman-machine", "commands": commands, "verdict": "offered",
+                             "missing": f"podman machine: {printable(str(check.get('detail') or ''))[:200]}"}}
+FIXES_SEEN = {}  # the same of a start's fix plan (POST .../fix-plan): {host: (when, {fix id: its commands})}  # (a host package, the user's ID ranges and systemd session, Podman's)
+
+# What the package guard's and the secret guard's questions name for "every run of the project" (their "allow"): only
+# these commands, with the package's spec or the values' WHAT@HOST, run with --project the folder of the run that asked.
+GUARD_ALLOW = (re.compile(r"sandbox-ai (packages) allow ((?:npm|pypi|crates|go):[A-Za-z0-9@][A-Za-z0-9@/._+~-]{0,213}"
+                          r"(?:@[A-Za-z0-9][A-Za-z0-9.+_!-]{0,63})?)"),
+               re.compile(r"sandbox-ai (secret-guard) allow ((?:[a-z0-9][a-z0-9_.-]{0,63}@[A-Za-z0-9*][A-Za-z0-9.*-]{0,252}"
+                          r" ?){1,8})"))
+
+
+def guard_allow_argv(text):
+    """The argv of a guard question's "allow" TEXT ("sandbox-ai packages allow pypi:requests", "sandbox-ai
+    secret-guard allow github-token@example.org ..."), else Refused (400)."""
+    for pattern in GUARD_ALLOW:
+        found = pattern.fullmatch(text.strip()) if isinstance(text, str) else None
+        if found:
+            return [found[1], "allow", *found[2].split()]
+    raise Refused(400, "the question names nothing to allow in every run of the project")
+
+
+RESTART_WITH = ("--browser", "--browser-control", "--browser-profile", "--browser-tor-security", "--service",
+                "--backend", "--vpn", "--artex-port",  # (--artex-port: ARTEX's console on a free port, from its card)
+                # (what is set up only when a sandbox starts, given to a running one by its restart: audit r3, W5)
+                "--identity", "--publish", "--gpu",
+                # (every option the launcher's own restart words name - live_refusal's "restart", which the page
+                # sends back as they came: a folder, an MCP server, an agent, a kit, a variable; live round 7, H1.
+                # tests/test_web_restart_words.py reads the launcher for them: one it names and this lacks fails)
+                "--workspace", "--mcp", "--helper", "--with", "--kit", "--secret-env", "--mcp-limits", "--mcp-mount",
+                "--drop-option",
+                # (that folder read-only: `workspace add --ro`'s restart - r8 W8-1, it came back writable)
+                "--workspace-read-only")
+# what such an option widens, asked first as its own route asks it (NEEDS_CONFIRM's action)
+RESTART_WIDENS = {"--workspace": "workspace-writable", "--mcp": "mcp-attach", "--helper": "agents-add",
+                  "--with": "agents-add", "--kit": "kits-attach"}
+
+
+def restart_value(option, value):
+    """VALUE of a restart's OPTION as the option's own route checks it (a folder: path_or_remote; a server's, an
+    agent's, a kit's name), else one printable word; Refused (400) for another."""
+    if option in ("--workspace", "--workspace-read-only"):
+        return path_or_remote(value, "a workspace")
+    wanted = {"--mcp": MCP_NAME.fullmatch, "--kit": KIT_NAME.fullmatch,
+              "--helper": AGENTS.__contains__, "--with": AGENTS.__contains__}.get(option)
+    if not (isinstance(value, str) and re.fullmatch(r"[!-~]{1,3900}", value) and not value.startswith("-")
+            and (wanted is None or wanted(value))):
+        raise Refused(400, f"restart_with takes {', '.join(RESTART_WITH)}, each with one value")
+    return value
+
+
+def restart_with(pairs, body=None, name=""):
+    """[--OPTION=VALUE] of PAIRS ([[option, value]], at most 8): options of RESTART_WITH, each value one printable word
+    (restart_value). BODY: the request - what an option widens (RESTART_WIDENS) is asked first, as its own route."""
+    if not (isinstance(pairs, list) and len(pairs) <= 8):
+        raise Refused(400, "restart_with is a list of [option, value]")
+    words = []
+    for pair in pairs:
+        if not (isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and pair[0] in RESTART_WITH):
+            raise Refused(400, f"restart_with takes {', '.join(RESTART_WITH)}, each with one value")
+    read_only = {restart_value(option, value) for option, value in pairs if option == "--workspace-read-only"}
+    for pair in pairs:
+        value = restart_value(pair[0], pair[1])
+        if pair[0] == "--workspace" and value in read_only:
+            pass  # (a folder that comes read-only widens nothing a writable one would: not asked as one)
+        elif body is not None and pair[0] in RESTART_WIDENS:
+            confirmed(body, RESTART_WIDENS[pair[0]], f"{value} to {name}" if name else value)
+        words.append(f"{pair[0]}={value}")
+    return words
+
+
 def too_old(host, version, what, since=None):
     """The refusal of a command HOST's sandbox-ai (VERSION, or None: not known) does not know."""
     needed = f" (it came with {version_text(since)})" if since else ""
-    return Refused(409, f"sandbox-ai {version or ''}{' ' if version else ''}on {host} does not know {what}{needed}: "
-                        "update it on the page Hosts (Update, or Update from this machine's copy)", code="host-too-old",
+    return Refused(409, f"sandbox-ai {version or ''}{' ' if version else ''}on {host} does not know {what}{needed}",
+                   code="host-too-old",
                    params={"host": host, "version": version or "", "what": what})
 
 
-def newer_needed(host, args):
-    """A refusal when HOST's sandbox-ai is known to be older than what ARGS need (NEWER), else None."""
+def takes_open_only(host):
+    """True when the sandbox-ai on HOST knows `approvals allow|deny --open-only` (r3 M6): this machine's copy, or a host
+    whose kept version is as new as RESTART_ANSWERS_SINCE; not known or older: False (sent without it, as before)."""
+    hosts = module("hosts")
+    if host == hosts.LOCAL:
+        return True
+    _, key = hosts.known_version(host)
+    return bool(key) and key >= RESTART_ANSWERS_SINCE
+
+
+def checked_version(host, since, runner=None):
+    """(version, key) of HOST's sandbox-ai for a gate at SINCE: its kept status's; one that says older and was read
+    longer than STATUS_TTL ago is asked again first, through RUNNER (Api.runner's form) - a host updates itself
+    (update mode auto, its own update, pip) without this machine's status knowing (hosts.verified_version, R2B-2)."""
+    hosts = module("hosts")
+    version, key = hosts.known_version(host)
+    if key and key < since and hasattr(hosts, "verified_version"):
+        age = hosts.status_age(host)
+        if age is not None and not 0 <= age < hosts.STATUS_TTL:
+            command = (lambda name, args, timeout: runner(name, args, timeout=timeout)) if runner else None
+            version, key = hosts.verified_version(host, since, command=command)
+    return version, key
+
+
+def newer_needed(host, args, runner=None):
+    """A refusal when HOST's sandbox-ai is known to be older than what ARGS need (NEWER), else None. A stale kept
+    status is asked again (through RUNNER) before it refuses (checked_version)."""
     hosts = module("hosts")
     if host == hosts.LOCAL:
         return None
@@ -768,7 +1146,10 @@ def newer_needed(host, args):
         if test(list(args)):
             version = hosts.older_than(host, since)
             if version:
-                return too_old(host, version, what, since)
+                version, key = checked_version(host, since, runner) if hasattr(hosts, "status_age") and \
+                    hosts.status_age(host) is not None else (version, hosts.version_key(version))
+                if key and key < since:
+                    return too_old(host, version, what, since)
     return None
 
 
@@ -780,8 +1161,15 @@ def too_old_said(host, args, status, err):
     if host == module("hosts").LOCAL or status != 2 or not re.search(
             r"unrecognized arguments|invalid choice|the following arguments are required", err or ""):
         return None
-    what = next((what for _, what, test in NEWER if test(list(args))), None)  # other callers read such a refusal
-    return too_old(host, module("hosts").known_version(host)[0], what) if what else None  # themselves (doctor)
+    found = next(((since, what) for since, what, test in NEWER if test(list(args))), None)  # other callers read
+    if not found:  # such a refusal themselves (doctor)
+        return None
+    version, key = module("hosts").known_version(host)
+    if key and key >= found[0]:
+        # (a host known to have it refused the words for another reason: its own refusal, never an update to offer -
+        # weekly review 2026-12-27 R3-A, B2: "sandbox-ai 0.2.89 on HOST does not know ...", Update, the same again)
+        return None
+    return too_old(host, version, found[1])
 
 
 class Refused(Exception):
@@ -899,10 +1287,10 @@ def install_choice(body):
         if mode != "system":
             raise Refused(400, "a prefix is for an installation for every user (mode system)")
         if not (isinstance(prefix, str) and INSTALL_PREFIX.fullmatch(prefix)):
-            raise Refused(400, "the prefix is an absolute path of letters, digits, . _ - and /")
+            raise Refused(400, "the prefix is an absolute path of letters, digits, . _ - and /", code="bad-prefix")
         no_dots(prefix, "the prefix")
         if "//" in prefix or (len(prefix) > 1 and prefix.endswith("/")):
-            raise Refused(400, "the prefix is an absolute path without empty parts")
+            raise Refused(400, "the prefix is an absolute path without empty parts", code="bad-prefix")
     if sudo not in (None, True, False):
         raise Refused(400, "sudo is true, false or null (when needed)")
     if sudo is True and mode == "user":  # a user's own installation never uses sudo (hosts.install): a retry that
@@ -913,7 +1301,7 @@ def install_choice(body):
         if source != "download":
             raise Refused(400, "a version is for download (this machine's copy is its own version)")
         if not (isinstance(version, str) and hosts.VERSION.fullmatch(version)):
-            raise Refused(400, "version is X.Y.Z")
+            raise Refused(400, "version is X.Y.Z", code="bad-version")
     return {"mode": mode, "prefix": prefix, "sudo": sudo, "source": source, "version": version}
 
 
@@ -1006,7 +1394,8 @@ def llm_kind(value):
 
 def secret_name(value):
     if not (isinstance(value, str) and NET_REF.fullmatch(value)):
-        raise Refused(400, "a secret's name is letters, digits and _ (up to 64), not starting with a digit")
+        raise Refused(400, "a secret's name is letters, digits and _ (up to 64), not starting with a digit",
+                      code="bad-secret-name")
     return value
 
 
@@ -1035,6 +1424,10 @@ def checkpoint_id(value):
 
 
 SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")  # the launcher's SESSION_NAME (--session, --as)
+PRESET_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # presets.ID (session preset --as)
+# (session_new.write_private: "PATH is there already: another id (--as), or --replace")
+PRESET_THERE = re.compile(r"is there already: another id \(--as\), or --replace")
+NEW_FROM_SECONDS = 1600  # session new-from --start: its start (session_new.START_SECONDS) and the plan
 
 
 START_LOG_LINES = 5000  # the newest lines of a start's log the web interface's Logs card asks for
@@ -1321,6 +1714,16 @@ def clean_path(value, what):
     return no_dots(host_path(value, what), what)
 
 
+def folder_name(value):
+    """A file or folder below a sandbox's folder as `sandbox-ai folder` takes it: a relative path, printable, without
+    empty, "." or ".." parts (never read as an option: it follows "--")."""
+    if not isinstance(value, str) or not value or len(value) > 4096 or not value.isprintable() or value.startswith("/") \
+            or any(part in ("", ".", "..") for part in value.split("/")):
+        raise Refused(400, "name: a path below the folder, without empty, . or .. parts", code="bad-path",
+                      params={"what": "the name"})
+    return value
+
+
 SUPPLY_SEVERITIES = ("block", "warn", "note")
 SUPPLY_FINDINGS = 5000  # the most findings a page is given (the worst first)
 
@@ -1343,7 +1746,8 @@ def clean_supply_chain(data):
     if not isinstance(data, dict) or not isinstance(data.get("findings"), list) or data.get("version") != 1 \
             or isinstance(data.get("version"), bool):
         raise Refused(502, "the supply-chain check did not answer in its format (version 1): update this web "
-                           "interface or the command")
+                           "interface or the command", code="answer-unreadable",
+                      params={"command": "sandbox-ai supply-chain check", "host": ""})
     findings = []
     for item in data["findings"][:SUPPLY_FINDINGS * 2]:
         if not isinstance(item, dict):
@@ -1448,6 +1852,10 @@ NEEDS_CONFIRM = {
                                "destinations at every start",
     "session-import": "the imported session's configuration gives the sandbox secrets or folders of this machine (as "
                       "listed): they reach it at its first resume",
+    "session-transfer": "the session is sent to the other host and started there with its options - the folders, "
+                        "secrets and network allowances they name are that host's then, and what it lacks for the "
+                        "start is made there; a move stops it at its own host (deleted there only when chosen), "
+                        "replace deletes a session of that name at the target first",
     "show-secret-file": "the file is marked as a login or key: its text is shown on this screen, where anyone who "
                         "sees it can read it",
     "board-import": "importing a bundle from elsewhere writes its parts here (MCP and LLM servers, kits, presets, "
@@ -1473,6 +1881,8 @@ NEEDS_CONFIRM = {
     "gc": "gc removes the leftovers of ended starts, and kept starts unused for that long with their HOME, for good",
     "storage-apply": "the chosen items of the storage check run: caches, build output, toolchains or old transcripts "
                      "removed for good, transcripts compacted, HOMEs packed - as each one says",
+    "approval-keep": "a package or a kind of value to a host allowed in every run of the project that asked (its "
+                     "allow-list: packages allow, secret-guard allow), not asked about again",
     "approval-forget": "forgetting a remembered answer changes what every later start of that project gets (a "
                        "forgotten block is asked again)",
     "defaults-lower": "this lowers the protection of every later start on that host",
@@ -1500,6 +1910,7 @@ NEEDS_CONFIRM = {
     "vpn-remove": "removing a VPN profile stops the starts that use it from starting",
     "llm-remove": "removing an LLM server stops the starts that use it from starting",
     "kit-delete": "deleting a kit removes its folder",
+    "browser-stop": "stopping a start's browser ends what is open in it",
     "kit-remove": "removing a skill or plugin from a kit takes it from every later start with that kit",
     "kit-add": "a skill, plugin or marketplace added to a kit is given to every later start with that kit",
     "memory-add": "memory added to a project's memory is given to every later start of that project (it may hold "
@@ -1577,19 +1988,24 @@ NEEDS_CONFIRM = {
     "schedule-timer": "the timer runs sandbox-ai schedule tick every minute as that host's user (a systemd user "
                       "timer or a LaunchAgent): off, no schedule starts by itself",
     # what runs and has an update (sandbox-ai outdated, mcp restart, mcp_update_mode / toolchain_update_mode)
-    "mcp-allow": "the MCP server reaches that target now, until it stops (keep: at every start too); never a "
-                 "cloud's metadata service, and refused while a start it serves runs in the modes high or paranoid",
+    "mcp-allow": "the MCP server reaches that target now, until it stops (keep: at every start too); a cloud's "
+                 "metadata service only as the address and port you name - it hands the server this host's cloud "
+                 "credentials - never as a network or a name; refused while a start it serves runs in the modes high "
+                 "or paranoid",
     "mcp-instance-restart": "restarting an MCP server's running instances ends their open connections now (a tool call "
                             "under way fails); the starts they serve reach the new image with their next connection",
     "outdated-update": "what runs there and has an update is taken now: MCP servers get the newer image their catalog "
-                       "pins, toolchains the newest version of their line (each signature checked again); images are "
-                       "only named",
+                       "pins, toolchains the newest version of their line (each signature checked again), each image "
+                       "named is built again (a running session keeps its image until it is restarted)",
     "outdated-mode": "the update mode of what runs decides what that host does by itself: off says nothing, notify "
                      "tells, ask asks, auto takes a signed update in the update window when nothing uses it (never in "
                      "the modes high and paranoid)",
     "update-mode": "the update mode decides what that host's sandbox-ai does by itself: off checks nothing, notify "
                    "announces a newer signed release, download also fetches and checks it, auto also installs it in "
                    "its window while nothing runs (a timer as that host's user)",
+    # ssh-keys kill RUN SESSION: a live SSH session of the agent's ends at once
+    "ssh-session-end": "ending a live SSH session cuts what the agent runs through it at once (a shell, a transfer, "
+                       "a forward)",
     # sandbox-ai spend raise: a running start's model requests may cost that much more than its budgets
     "spend-raise": "raising a budget lets the running start's model requests cost that much more (its refused "
                    "requests go again)",
@@ -1598,6 +2014,14 @@ NEEDS_CONFIRM = {
                          "is replaced (a file it added is removed)",
     "mcp-pin-repin": "re-pinning makes the list the server gave last the one its later lists are compared with: "
                      "what changed in it is no longer asked about",
+    "prompt-replace": "the prompt of that name in the library is written over: its text is gone",
+    "prompt-delete": "the prompt is deleted from the library of that host: a start that names it does not start "
+                     "until it names another",
+    "file-replace": "the file of that name in the sandbox's folder is written over: what it held is gone (a "
+                    "checkpoint of the workspace, if there is one, still has it)",
+    "package-allow": "an allowed package passes the package guard's age check and its new-name check in every run "
+                     "of that project (or, an exact version, of every project): a version too young to have been "
+                     "reported, or a name somebody just registered, is then downloaded without a question",
     "dns-lists-allow": "an exception lets a name through whatever a DNS blocklist you ticked says: in every run of the "
                        "project, or of every project",
     "mcp-pin-forget": "forgetting the pin lets the server's next list be pinned without a question (trust on first "
@@ -1616,7 +2040,7 @@ DEFAULT_MODE, DEFAULT_TELEMETRY = "medium", "off"
 # other key is refused before anything reaches a host.
 DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkpoint_days", "checkpoint_every",
                 "checkpoint_exclude", "checkpoint_gb", "checkpoint_mounts", "checkpoint_start", "connection_bodies",
-                "desktop_notifications", "file_reads", "keep_days", "llm_traffic", "llm_traffic_limit", "log_days",
+                "desktop_notifications", "file_reads", "keep_days", "llm_traffic", "llm_traffic_limit", "log_days", "pcap_limit",
                 "loop_guard", "mode", "monitor_interval", "name_style", "preset_dirs", "safeguard_mute", "subnet",
                 "dns_lists",
                 "subnet6", "telemetry", "hide_secrets", "redact_activity",
@@ -1641,6 +2065,8 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "decide",
                 # the CA files of servers with a private CA (--upstream-ca): {HOST: FILE}
                 "upstream_ca",
+                # mirrors and registries of your own for the package guard: {HOST[/PREFIX]: ECOSYSTEM}
+                "package_registries",
                 "fix_questions",
                 # what a stop does with what the run got that its project file lacks (keep.py)
                 "keep_at_stop",
@@ -1660,13 +2086,36 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "address_by_name",
                 # the copy of the known malicious packages: daily (built at the installation, refreshed once a day
                 # by the update timer) or off (asked first; it makes or removes the timer too)
-                "packages_sync")
+                "packages_sync",
+                # the images in use rebuilt by the update timer when outdated: daily (the default) or off
+                "images_refresh")
 # (and the update mode's, changed by /update-mode: it makes the timer too)
+# fixes.COMMANDS: the commands of sandbox-ai a fix may be - what a terminal runs of a plan a host answered (fix_argv)
+FIX_COMMANDS = ("build", "images", "mcp", "toolchain", "identities", "login", "vpn", "plugins", "kits", "hosts", "llm",
+                "secrets", "publish-logins", "folder", "wizard", "workspace")
+
+
+def own_fix_commands(commands):
+    """COMMANDS (a fix's, as a host's plan names them) are all `sandbox-ai COMMAND ...` with a command of
+    FIX_COMMANDS, each word one printable string: what a terminal on that host may run for the page."""
+    return bool(commands) and isinstance(commands, list) and len(commands) <= 8 and all(
+        isinstance(c, list) and len(c) > 1 and c[0] == "sandbox-ai" and c[1] in FIX_COMMANDS
+        and all(isinstance(word, str) and word and word.isprintable() for word in c) for c in commands)
+
+
 FIX_QUESTIONS = ("all", "each")  # fixes.QUESTIONS: fix_questions' values
 PRIVACY_WRITES = ("every", "publish")  # agent_sandbox.PRIVACY_WRITES: privacy_writes' values, the default first
 ADDRESS_BY_NAME = ("follow", "verified", "ask")  # agent_sandbox.ADDRESS_BY_NAME: address_by_name's values, the default first
 MCP_EGRESS_DEFAULTS = ("session", "internet")  # agent_sandbox.MCP_EGRESS_DEFAULTS: mcp_egress_default's values
+# packages.py's SPEC (runtime.package_spec checks it for good on that host): never an option's first character
+PACKAGE_ECOSYSTEMS = ("npm", "pypi", "crates", "go", "rubygems", "nuget", "maven", "packagist")
+PACKAGE_SPEC = re.compile(rf"(?:{'|'.join(PACKAGE_ECOSYSTEMS)}):[A-Za-z0-9@][A-Za-z0-9@._/:+~-]{{0,255}}")
+# prompts.py's NAME, KINDS and TEXT_LIMIT (that host's own check is the one that counts)
+PROMPT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:()+-]{0,59}")
+PROMPT_KINDS = ("instructions", "task")
+PROMPT_TEXT_LIMIT = 32 << 10
 PACKAGES_SYNC = ("daily", "off")  # agent_sandbox.PACKAGES_SYNC: packages_sync's values, the default first
+IMAGES_REFRESH = ("daily", "off")  # agent_sandbox.IMAGES_REFRESH: images_refresh's values, the default first
 KEEP_AT_STOP = ("ask", "save", "off")  # agent_sandbox.KEEP_AT_STOP: keep_at_stop's values, the default first
 AGAIN_AT_RESUME = ("ask", "yes", "off")  # agent_sandbox.AGAIN_AT_RESUME: again_at_resume's values, the default first
 KEEP_KINDS = ("host", "wildcard", "address", "network", "dns", "host-port", "device", "workspace", "mount", "mcp",
@@ -1692,7 +2141,9 @@ def shared_risk(value):
 
 # An action asked by a question of its own beside another one of the same request (CONFIRM_KEYS: the key its yes is
 # sent as, else "confirm"): a wildcard below a shared service in a net allow, which the net-allow yes is not.
-CONFIRM_KEYS = {"shared-wildcard": "confirm_shared_wildcard", "mcp-build": "confirm_build"}
+# (canary-resume: the answer to a canary's pause is a flag of its own - the usual {"confirm": true} of a restart or
+# a resume never lets a sandbox a canary paused run on)
+CONFIRM_KEYS = {"shared-wildcard": "confirm_shared_wildcard", "mcp-build": "confirm_build", "canary-resume": "canary"}
 
 
 MCP_BUILD_HINT = re.compile(r"`sandbox-ai mcp add (?P<name>[A-Za-z0-9_-]{1,32}) --build(?P<unsigned> --unsigned)?"
@@ -1726,27 +2177,45 @@ def confirmed(body, action, detail=None, code="confirm-needed", params=None):
                       params=params if params is not None else {"action": action, "detail": detail or ""})
 
 
-CONNECTION_OUTCOMES = ("allowed", "refused", "asked", "pentest-all", "error")
+CONNECTION_OUTCOMES = ("allowed", "refused", "asked", "pentest-all", "error", "problems")
 
 
 def connection_filters(body):
     """The search and filters of POST .../connections as sandbox-ai logs --connections takes them (conn_filter.py there):
-    grep (with regex, case), host, method, status, outcome, protocol; each one line, passed as --NAME=VALUE (never an
-    option of its own); what they say is checked there (a wrong one: its usage line, status 2)."""
+    grep (with regex, case), host, method, status, outcome, protocol, kind, content_type, size and time (ranges); each
+    one line, passed as --NAME=VALUE (never an option of its own); what they say is checked there (a wrong one: its
+    usage line, status 2)."""
     found = []
-    for key, limit in (("grep", 500), ("host", 253), ("method", 20), ("status", 100), ("outcome", 20),
-                       ("protocol", 100)):
+    for key, limit in (("grep", 500), ("host", 254), ("method", 100), ("status", 100), ("outcome", 20),
+                       ("protocol", 100), ("kind", 100), ("content_type", 100), ("size", 100), ("time", 100)):
         if body.get(key) not in (None, ""):
             value = one_line(body[key], key, limit)
             if key == "outcome" and value not in CONNECTION_OUTCOMES:
                 raise Refused(400, f"outcome is one of {', '.join(CONNECTION_OUTCOMES)}")
-            found.append(f"--{key}={value}")
+            found.append(f"--{key.replace('_', '-')}={value}")
     for key in ("regex", "case"):
         if flag(body, key):
             if not any(item.startswith("--grep=") for item in found):
                 raise Refused(400, f"{key} goes with grep")
             found.append(f"--{key}")
+    # What a filter says is checked here first, as the host's conn_filter reads it: a wrong one is that field's error
+    # (bad-filter, its field), never the command's usage text with a Try again (r8 L8-3).
+    given = {item[2:].partition("=")[0].replace("-", "_"): item.partition("=")[2] for item in found if "=" in item}
+    try:
+        module("conn_filter").Filters(**{key: given.get(key) for key in ("host", "method", "status", "outcome",
+                                                                          "content_type", "protocol", "kind", "size",
+                                                                          "time")})
+        if "--regex" in found:
+            re.compile(given["grep"])
+    except (ValueError, re.error) as exc:
+        field = str(exc).partition(":")[0] if isinstance(exc, ValueError) else "grep"
+        field = {"from": "time", "to": "time", "search": "grep"}.get(field, field)
+        raise Refused(400, printable(str(exc))[:300], code="bad-filter",
+                      params={"field": field if field in CONN_FILTER_FIELDS else "grep"}) from None
     return found
+
+
+CONN_FILTER_FIELDS = ("grep", "host", "method", "status", "outcome", "protocol", "kind", "content_type", "size", "time")
 
 
 def one_line(value, what, limit=1024):
@@ -1804,6 +2273,70 @@ def kept_words(body):
     return ["--no-take-kept"]
 
 
+def restart_words(body, restart):
+    """The answers of BODY to both questions of a restart (again_words, kept_words) as the command's words; RESTART
+    false: none may be given (an answer to a restart's question goes with one). Review 2026-12-21 R2-2, R2-7: every
+    restart the page sends (resume, mode, mcp attach|start, agents add) takes both."""
+    if not restart and body.get("take_kept") is not None:
+        raise Refused(400, "take_kept answers the question of a restart: it goes with restart")
+    return again_words(body, restart) + (kept_words(body) if restart else [])
+
+
+def answer_kind(word):
+    """"again" (--again, --again-only=ID, --no-again), "kept" (--take-kept, --no-take-kept) or None: which question of
+    a restart WORD answers."""
+    word = str(word)
+    if word in ("--again", "--no-again") or word.startswith("--again-only"):
+        return "again"
+    return "kept" if word in ("--take-kept", "--no-take-kept") else None
+
+
+def answers_since(args):
+    """{kind: the release that takes it} for the command ARGS: which answers of a restart which sandbox-ai takes."""
+    if args[:1] == ["resume"]:
+        return {"again": AGAIN_AT_RESUME_SINCE, "kept": KEPT_ALWAYS_SINCE}
+    if args[:1] in (["mode"], ["mcp"]):
+        return {"again": RESTART_AGAIN_SINCE, "kept": RESTART_ANSWERS_SINCE}
+    return {"again": RESTART_ANSWERS_SINCE, "kept": RESTART_ANSWERS_SINCE}
+
+
+def answers_left_out(host, args, runner=None):
+    """The answer words of ARGS (answer_kind) that HOST's sandbox-ai is known not to take - its kept version is older
+    than the release that brought them (bug class B2: a restart on an older host must still run); a status kept
+    longer than STATUS_TTL asked again first, through RUNNER (checked_version) -; [] for this machine, a host that
+    takes them and one whose version is not known (its refusal says it: Api.answered)."""
+    hosts = module("hosts")
+    if host == hosts.LOCAL:
+        return []
+    since = answers_since(list(args))
+    _, key = checked_version(host, max(since.values()), runner)
+    if not key:
+        return []
+    return [word for word in args if answer_kind(word) and key < since[answer_kind(word)]]
+
+
+RESTART_COMMANDS = ("resume", "mode", "mcp", "agents")
+
+
+def answers_taken(host, runner=None):
+    """{command: {"again": bool, "kept": bool}}: which questions of a restart HOST's sandbox-ai takes the answers of
+    (answers_left_out), so that the page asks only those - an answer it would drop is never asked (review 2026-12-21
+    r5 L3, as the app's restart_answers). This machine and a host whose version is not known: all of them. A stale
+    kept status is asked again through RUNNER (checked_version)."""
+    hosts = module("hosts")
+    newest = max(since for command in RESTART_COMMANDS for since in answers_since([command]).values())
+    key = None if host == hosts.LOCAL else checked_version(host, newest, runner)[1]
+    return {command: {kind: not key or key >= since for kind, since in answers_since([command]).items()}
+            for command in RESTART_COMMANDS}
+
+
+def older_note(host, left):
+    """What the answer of a restart on an older HOST says: its sandbox-ai did not take LEFT (its words)."""
+    version = module("hosts").known_version(host)[0]
+    return (f"sandbox-ai {version + ' ' if version else ''}on {host} is older: the restart ran without "
+            f"{' '.join(dict.fromkeys(left))} (it asked nothing)")
+
+
 def net_items(body, key, limit=32):
     """The items of BODY[KEY] (a list of strings) for `sandbox-ai net allow|revoke`: each string may list several,
     separated by commas or spaces (as the launcher's list options take them: "pypi.org, *.example.com"), empty ones
@@ -1842,7 +2375,8 @@ class FanOut:
         try:
             found = {"result": self.ask(name)}
         except Refused as exc:
-            found = {"error": str(exc)}
+            # (its code too: the page offers that refusal's fix - a changed key looked at, a key set up - G6)
+            found = {"error": str(exc), **({"code": exc.code} if exc.code else {})}
         except Exception as exc:  # noqa: BLE001 - one host's failure is that host's error, not the page's
             found = {"error": printable(f"{type(exc).__name__}: {exc}")[:600]}
         LOG.changed(("webui host", name), "error" in found, "webui",
@@ -1918,7 +2452,8 @@ def host_names():
 
 
 def hosts_unreadable(exc):
-    return Refused(500, f"the list of hosts (hosts.json) cannot be read: {printable(exc)[:600]}")
+    return Refused(500, f"the list of hosts (hosts.json) cannot be read: {printable(exc)[:600]}",
+                   code="hosts-unreadable", params={"error": printable(exc)[:300]})
 
 
 def hosts_file():

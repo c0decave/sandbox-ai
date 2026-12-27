@@ -164,3 +164,14 @@ def test_a_server_name_with_a_trailing_dot_reaches_its_server_once_allowed(world
     else:  # (once: that connection alone - the next one with the name is asked again)
         assert answered_hosts(tls_requests(run, pki, f"{NAME}.", [f"{NAME}."], check_hostname=False)) == [f"{NAME}."]
         assert [kind for kind, *_ in rows(run)] == ["connect", "connect"], rows(run)
+
+
+def test_the_name_question_on_a_once_connection_offers_no_answer_for_the_run(world, pki):  # noqa: F811
+    """Review 2026-12-21 r2 L4: its address is in no list - "for this run" held once. The question says so
+    ("once_connection") and is allowed once at most (approvals.widest_answer, choices)."""
+    run = world(resolved=[FIRST])
+    Human(run, connect_once_for(NAME))
+    plain_requests(run, [NAME, OTHER])
+    named = [q for q in run.questions() if q["kind"] == "name"]
+    assert named and named[0].get("once_connection") is True, named
+    assert aa.ap.widest_answer(named[0], {"mode": {}}) == "once"

@@ -122,7 +122,7 @@ def test_an_older_host_is_told_to_update_and_nothing_is_sent(host, isolated):
     with pytest.raises(backend.HostTooOld, match="--show"):
         sai.host_project_show("ct1", path)
     status, _, err = sai.host_project_trust("ct1", path, "a" * 64)
-    assert status == 2 and "--digest" in err and "Hosts › Update" in err
+    assert status == 2 and "--digest" in err and backend.too_old_said(err) == ("ct1", False)
     assert runs(sai, "wizard", "trust") == [], "nothing but its --help went there"
     with pytest.raises(ValueError):
         sai.host_project_show("ct1", "relative/.sandbox-ai.json")

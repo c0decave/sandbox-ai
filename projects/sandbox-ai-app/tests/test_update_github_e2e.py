@@ -167,18 +167,25 @@ def panel_of(tree, qapp, wait, monkeypatch, window=None):
     return panel, window
 
 
+def installs(panel):
+    """Whether a click on Install now… installs: enabled, and not standing in for the check (widgets.fix_of)."""
+    return panel.install_button.isEnabled() and widgets.fix_of(panel.install_button) is None
+
+
 def check_install_roll_back(panel, window, wait, world, github, command, kind):
     """The buttons, in the order a human presses them; COMMAND: the installation's own command line (--version)."""
     assert panel.data["kind"] == kind and panel.data["installed"] == OLD
     assert "up to date" in panel.state.text() or "not checked yet" in panel.state.text() or \
         "never" in panel.state.text(), panel.state.text()
-    assert not panel.install_button.isEnabled(), "nothing newer is there yet"
+    # (round 5, S14: no greyed "Install now…" - while nothing newer is known its click checks now: set_enabled's FIX)
+    assert not installs(panel), "nothing newer is there yet"
+    assert "No newer release is known" in panel.install_button.toolTip()
     github.publish(NEW, world.dists[NEW])
     panel.check_button.click()
     assert wait(lambda: f"{NEW} is available (installed: {OLD}), signed by a trusted key" in panel.state.text(), 240), \
         panel.state.text() + " / " + panel.status.text()
     assert panel.data["source"] == "https://github.com/c0decave/sandbox-ai"
-    assert panel.install_button.isEnabled()
+    assert installs(panel)
     panel.install_button.click()
     assert wait(lambda: window.ended or panel.status.text() == "Not done.", LONG), panel.status.text()
     assert window.ended == [(NEW, 0)], (panel.status.text(), widgets.SHOWN)
@@ -189,7 +196,7 @@ def check_install_roll_back(panel, window, wait, world, github, command, kind):
     assert version_of(command) == f"sandbox-ai {NEW}"
     assert wait(lambda: (panel.data or {}).get("installed") == NEW and panel.data.get("rollback") == OLD, 120), panel.data
     assert f"Last change: {OLD} → {NEW}" in panel.state.text()
-    assert not panel.install_button.isEnabled() and panel.rollback_button.isEnabled()
+    assert not installs(panel) and panel.rollback_button.isEnabled()
     assert sorted(set(github.downloads)) >= ["SHA256SUMS", "SHA256SUMS.sig"]
     panel.rollback_button.click()
     assert wait(lambda: f"back to {OLD} (was {NEW})" in panel.status.text() or panel.status.text() == "Not done.",

@@ -4,16 +4,16 @@
 # unpacked; nothing is piped into a shell (never upstream's download_cli.sh). Goose cannot update itself: its binary
 # is read-only in the sandbox (a new release is reviewed, then built here). No desktop app.
 # uv ships as a static binary in its official image; COPY --from takes only it (MCP servers and kits use uvx).
-ARG UV_VERSION=0.13.5
-# Floating tag: the current Active LTS line with its newest patch release (the agents' common base: Node.js runs MCP
+ARG UV_VERSION=0.13.13
+# Pinned by digest: Node.js 26.14.0, the Active LTS line, a release at least 14 days old (the agents' common base: Node.js runs MCP
 # servers and Goose's npx extensions). Pin with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim.
-ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim
+ARG NODE_IMAGE=docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 FROM ${NODE_IMAGE}
 
 # The reviewed release; another one has no digest in the lock (the check below fails).
-ARG GOOSE_VERSION=1.57.0
+ARG GOOSE_VERSION=1.62.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates bash git python3 python3-pip python3-venv firejail nftables ripgrep util-linux \
     vim netcat-traditional bind9-dnsutils iputils-ping iproute2 traceroute curl wget tmux \

@@ -422,7 +422,7 @@ def test_an_image_built_from_another_containerfile_is_advised_a_rebuild(tmp_path
     assert own == images.build_hash("claude") and len(own) == 64
     changed = tmp_path / "copy"
     changed.mkdir()
-    for name in ("Containerfile.claude", "telemetry_guard.py"):
+    for name in ("Containerfile.claude", "telemetry_guard.py", "agent_cli_contract.py"):
         (changed / name).write_bytes((ROOT / "sandbox" / name).read_bytes())
     assert images.build_hash("claude", changed) == own
     (changed / "telemetry_guard.py").write_text("# changed\n")

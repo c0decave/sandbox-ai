@@ -128,7 +128,7 @@ def test_init_only_where_the_host_has_it_else_the_images_own_else_refused():
         text = str(refused.value)
         assert text.startswith("MCP server jadx needs an init process as its PID 1, which Podman's --init takes from "
                                "this host: its init binary catatonit is not installed here")
-        assert "it is not started" in text and "never runs sudo" in text
+        assert "it is not started" in text and "it needs root" in text
     with pytest.raises(ValueError):  # (Podman cannot say: never a start without an init on a guess)
         h.wants_init("MCP server x", image=IMAGE, found="", run=inspect(["tini"], status=125))
 

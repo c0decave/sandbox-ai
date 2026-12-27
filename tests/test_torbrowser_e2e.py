@@ -46,7 +46,7 @@ def test_e2e_the_dry_run_plans_tor_browser_on_its_own_socks_port_not_inspected(h
     assert browser["tor_browser"]["inspected"] is False and browser["tor_browser"]["socks"] == "127.0.0.1:9150"
     assert "127.0.0.1:9150" in vpn["tor_browser"] and "group 951" in vpn["tor_browser"]
     # Said before it runs: what passes it is not inspected, what does not apply, that the kill switch holds.
-    for words in ("Tor Browser 16.0.1", "not inspected", "the privacy check does not see what you upload",
+    for words in ("Tor Browser 16.0.3", "not inspected", "the privacy check does not see what you upload",
                   "approvals and canaries do not apply", "The kill switch (sandbox-ai net cut) still stops it"):
         assert words in err, words
     assert "not Tor Browser" not in err

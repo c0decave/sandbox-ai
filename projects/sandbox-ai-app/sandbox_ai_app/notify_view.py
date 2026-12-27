@@ -19,8 +19,8 @@ from .files import printable, printable_text
 from .host_choice import on_host
 from .i18n import N_, tr
 from .widgets import (
-    ask_first, background, delete_key, drop_after_exec, fill, list_menu, outcome, plain_label, selected_keys, table,
-    warn,
+    ask_first, background, delete_key, drop_after_exec, fill, list_menu, outcome, plain_label, selected_keys, set_enabled,
+    table, warn,
 )
 
 LOCAL = "local"
@@ -211,9 +211,11 @@ class PhoneChannels(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         if not sai.has_notify():
-            self.status.setText(tr("This sandbox-ai has no phone notifications yet; update it."))
+            from . import backend
+            why = backend.too_old(tr("This sandbox-ai has no phone notifications yet; update it."), "local")
+            self.status.setText(why)
             for button in self.buttons():
-                button.setEnabled(False)
+                set_enabled(button, False, why)  # (each says it, and a click offers the update - audit r6 F14)
         else:
             self.update_buttons()
             self.refresh()
@@ -243,8 +245,9 @@ class PhoneChannels(QWidget):
             self.channels = []
             fill(self.list, [])
             self.status.setText(
-                tr("The sandbox-ai of {host} has no phone notifications yet; update it (Hosts page).",
-                   host=self.where(host))
+                (tr("This sandbox-ai has no phone notifications yet; update it.") if host == LOCAL else
+                 tr("The sandbox-ai of {host} has no phone notifications yet; update it.",
+                    host=self.where(host)))
                 if "unknown command 'notify'" in str(error) else
                 tr("Cannot list the phone channels: {error}", error=printable_text(str(error))[:400]))
             self.update_buttons()
@@ -280,7 +283,7 @@ class PhoneChannels(QWidget):
             return
         one = self.chosen() is not None
         for button in (self.edit_button, self.test_button, self.remove_button):
-            button.setEnabled(one)
+            set_enabled(button, one, tr("Select a channel first."))
 
     def check(self, fields):
         return self.sai.module("notify").add_arguments(fields)

@@ -127,9 +127,10 @@ class RulesetTools(QWidget):
     WORKSPACES() the start's workspaces (a ruleset must lie outside them); LOCAL() whether the start is on this
     machine (another host's files are its own: neither button works there)."""
 
-    def __init__(self, sai, paths, add, workspaces, local=lambda: True, agent=lambda: "claude"):
+    def __init__(self, sai, paths, add, workspaces, local=lambda: True, agent=lambda: "claude", host=None):
         super().__init__()
         self.sai, self.paths, self.add, self.workspaces, self.local, self.agent = sai, paths, add, workspaces, local, agent
+        self.host = host or (lambda: "local")  # where the start is: Check reads the files there
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
@@ -170,8 +171,8 @@ class RulesetTools(QWidget):
         value = f"builtin:{name}"
         if value not in [str(path) for path in self.paths()]:
             self.add(value)
-        self.show_result(tr("Added {value}: every rule of it asks, with its reason (sandbox-ai rules builtin {name} "
-                            "shows it).", value=value, name=name))
+        self.show_result(tr("Added {value}: every rule of it asks, with its reason (All rules… shows them).",
+                            value=value))
         return value
 
     def show_result(self, text, role="secondary"):
@@ -185,9 +186,7 @@ class RulesetTools(QWidget):
         """Ask where (in ~/.config/sandbox-ai/ at first), refuse a place inside a workspace, write the starter there
         and add it. PATH: the place without asking (tests). The file written, or None."""
         if not self.local():
-            self.show_result(tr("The start is on another host: write the ruleset there, then name its file here."),
-                             "notice-warn")
-            return None
+            return self.example_on_host()
         if path is None:
             state = current()
             if state is not None and not state.folder("rules"):
@@ -214,20 +213,40 @@ class RulesetTools(QWidget):
         self.show_result(tr("Written: {path}. Change it to your needs; Check reads it.", path=printable(written)))
         return written
 
+    def example_on_host(self):
+        """The starter ruleset written on the start's host (backend.host_receive_rules: over its SSH connection, kept
+        in its sandbox-ai's own folder there - outside every workspace) and added with its path there."""
+        host = self.host() or "local"
+        if host == "local":  # (a host nobody named: nowhere to write it)
+            self.show_result(tr("Choose the start's host first."), "notice-warn")
+            return None
+        self.show_result(tr("Writing the example on {host}…", host=printable(host)))
+
+        def written(path, error):
+            if error is not None:
+                self.show_result(tr("Not written on {host}: {error}", host=printable(host),
+                                    error=printable_text(error)), "notice-error")
+                return
+            self.add(path)
+            self.show_result(tr("Written on {host}: {path}. Change it to your needs; Check reads it.",
+                                host=printable(host), path=printable(path)))
+        return background(self.sai.host_receive_rules, host, EXAMPLE, owner=self, timeout=90, done=written)
+
     def check(self):
         paths = list(self.paths())
         if not paths:
             self.show_result(tr("Add a ruleset file first (or New from example…)."), "notice-warn")
             return None
-        if not self.local():
+        host = "local" if self.local() else (self.host() or "local")
+        if host == "local" and not self.local():  # (a host nobody named: nothing to ask)
             self.show_result(tr("The start is on another host: its launcher checks the files at the start."),
                              "notice-warn")
             return None
         self.show_result(tr("The launcher reads the rulesets…"))
-        return background(self.run_check, paths, list(self.workspaces() or []), self.agent() or "claude",
-                          source=self.check_button, owner=self, timeout=120, done=self.checked)
+        return background(self.run_check, paths, list(self.workspaces() or []), self.agent() or "claude", host,
+                          source=self.check_button, owner=self, timeout=150, done=self.checked)
 
-    def run_check(self, paths, workspaces, agent="claude"):
+    def run_check(self, paths, workspaces, agent="claude", host="local"):
         """(ok, text) of `sandbox-ai rules check` of the ruleset files PATHS; one inside one of WORKSPACES is refused
         here, as the start refuses it (the agent could change its own rules there). AGENT: unused (the files are the
         same for every agent)."""
@@ -238,7 +257,7 @@ class RulesetTools(QWidget):
                 ok = False
                 lines.append(tr("{path}: inside the workspace {workspace}; the start refuses it (the agent could "
                                 "change its own rules there)", path=printable(path), workspace=printable(workspace)))
-        result = self.sai.rules_check(paths)
+        result = self.sai.rules_check(paths) if host == "local" else self.sai.rules_check(paths, host)
         for entry in result.get("rulesets") or []:
             if not isinstance(entry, dict):
                 continue
@@ -255,15 +274,20 @@ class RulesetTools(QWidget):
 
     def show_all(self):
         """Every ruleset of the start (`sandbox-ai rules show`), in a window of text."""
-        if not self.local():
-            self.show_result(tr("The start is on another host: sandbox-ai rules show there lists its rulesets."),
-                             "notice-warn")
-            return None
         paths, workspaces = list(self.paths()), list(self.workspaces() or [])
+        host = "local" if self.local() else (self.host() or "local")
+        if host == "local" and not self.local():  # (a host nobody named: nothing to ask)
+            self.show_result(tr("Choose the start's host first."), "notice-warn")
+            return None
+        # (on a host: its paths as that host names them, read by its sandbox-ai)
         argv = [token for path in paths for token in (
-            "--rules", str(path) if str(path).startswith("builtin:") else os.path.abspath(os.path.expanduser(str(path))))]
+            "--rules", str(path) if str(path).startswith("builtin:") or host != "local"
+            else os.path.abspath(os.path.expanduser(str(path))))]
         argv += [token for folder in workspaces[:1] for token in ("--workspace", str(folder))]
         self.show_result(tr("The launcher reads the rulesets…"))
+        if host != "local":
+            return background(self.sai.rules_show, self.agent() or "claude", argv, None, host,
+                              source=self.show_button, owner=self, timeout=120, done=self.shown_all)
         return background(self.sai.rules_show, self.agent() or "claude", argv, workspaces[0] if workspaces else None,
                           source=self.show_button, owner=self, timeout=90, done=self.shown_all)
 

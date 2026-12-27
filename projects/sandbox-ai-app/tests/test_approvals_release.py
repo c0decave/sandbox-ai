@@ -85,7 +85,7 @@ def test_all_addresses_of_the_name_is_what_allow_the_name_sends(env, qapp, page,
     calls = sent_to(page, monkeypatch)
     page.act_name(scope, page.current())
     assert wait(lambda: calls and not page.answers)
-    assert calls[0] == ["approvals", "allow", "1763600000-2-1", "--scope", scope, "--name"]
+    assert calls[0] == ["approvals", "allow", "1763600000-2-1", "--scope", scope, "--name", "--open-only"]
     assert parsed_by_the_command_line(page, calls[0], monkeypatch) == [
         ("1763600000-2-1", "allow", scope, True, None, False)]
     page.name_actions[scope].trigger()  # (the button's menu: the same)
@@ -202,7 +202,7 @@ def test_the_questions_window_has_release_more(env, qapp, page, wait, monkeypatc
         calls = sent_to(page, monkeypatch)
         window.act_name("always", window.current())
         assert wait(lambda: calls and not page.answers)
-        assert calls[0] == ["approvals", "allow", "1763600000-8-1", "--scope", "always", "--name"]
+        assert calls[0] == ["approvals", "allow", "1763600000-8-1", "--scope", "always", "--name", "--open-only"]
     finally:
         window.deleteLater()
 

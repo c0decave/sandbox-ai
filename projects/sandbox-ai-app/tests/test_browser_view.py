@@ -333,9 +333,12 @@ def test_the_browser_button_of_the_sandboxes_page(qapp, sai, tmp_path, monkeypat
     remote = backend.Instance("session", "remote:ct1:api", "api", host="ct1", state="running", agent="claude",
                               record={"browser": browser})
     # A start with a browser can be clicked also when it cannot be shown now (live use 2026-11-14: a greyed-out entry
-    # did nothing): the tooltip says what the click will say. A start without one stays greyed out.
-    for instance, enabled, why in ((with_browser, True, ""), (without, False, "no browser of its own"),
-                                   (remote, True, "")):
+    # did nothing): the tooltip says what the click will say. A running session without one offers the restart
+    # with one (audit r5 S12: it was plainly greyed); a stopped one stays greyed out.
+    stopped = backend.Instance("session", "session:old", "old", session="old", state="stopped", agent="claude",
+                               record={})
+    for instance, enabled, why in ((with_browser, True, ""), (without, True, "restart it with one"),
+                                   (stopped, False, "no browser of its own"), (remote, True, "")):
         monkeypatch.setattr(page, "current", lambda i=instance: i)
         page.update_buttons()
         button = page.run_named["browser"]
@@ -345,7 +348,12 @@ def test_the_browser_button_of_the_sandboxes_page(qapp, sai, tmp_path, monkeypat
     monkeypatch.setattr(V, "open_browser", lambda instance, parent=None: opened.append(instance.key) or "window")
     monkeypatch.setattr(page, "current", lambda: with_browser)
     assert page.open_browser() == "window" and opened == ["session:api"]
+    from sandbox_ai_app import restart_question
+    monkeypatch.setattr(restart_question, "offer_restart", lambda page_, sai_, host, name, words, **kw:
+                        opened.append(list(words)))
     monkeypatch.setattr(page, "current", lambda: without)
+    assert page.open_browser() is None and opened[-1][:3] == ["resume", "web", "--restart"]
+    monkeypatch.setattr(page, "current", lambda: stopped)
     monkeypatch.setattr(ui, "inform", lambda parent, title, text: opened.append(text))
     assert page.open_browser() is None and "no browser of its own" in opened[-1]
 

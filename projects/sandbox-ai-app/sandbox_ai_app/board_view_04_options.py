@@ -93,7 +93,8 @@ class BoardOptionsMixin:
             self.rules_tools = rules_tools.RulesetTools(
                 self.sai, lines.values, lambda path, e=lines: e.appendPlainText(path),
                 lambda: [n.props.get("path") for n in self.board.of_kind("workspace") if n.props.get("path")],
-                local=lambda: self.host() == LOCAL, agent=lambda: agent.props.get("agent") if agent else "claude")
+                local=lambda: self.host() == LOCAL, agent=lambda: agent.props.get("agent") if agent else "claude",
+                host=lambda: self.host())
             column.addWidget(self.rules_tools)
         elif long == "--decide":  # one drop-down per kind of question (Ask, Allow, Deny)
             from .decide_field import DecideField
@@ -240,8 +241,8 @@ class BoardOptionsMixin:
                       tr("{name} {version} (built on the host first, from its publisher's downloads: the start "
                          "offers it and asks for its licence)", name=choice["name"], version=choice["version"])
                       if backend.license_terms(choice["row"]) else
-                      tr("{name} {version} (add it first: sandbox-ai toolchain add {value})", name=choice["name"],
-                         version=choice["version"], value=choice["value"]), choice["value"])
+                      tr("{name} {version} (not in the store: the start adds it, asked first)", name=choice["name"],
+                         version=choice["version"]), choice["value"])
                      for choice in backend.toolchain_choices(result)]
             fill(items, None if items else tr("No toolchain in the store or the catalog ({problem})",
                                               problem=result.get("problem") or tr("the catalog is empty")))
@@ -471,11 +472,11 @@ class BoardOptionsMixin:
         if current and instructions.findData(current) < 0:
             instructions.addItem(current, current)  # (a file, or a name the library does not have now: kept as it is)
         instructions.setCurrentIndex(max(0, instructions.findData(current)))
-        instructions.setEnabled(knows)
-        instructions.setToolTip(safe_tooltip(
+        # (too old for it: greyed, and a click on the field offers the update - widgets.set_enabled, DisabledFix)
+        set_enabled(instructions, knows, tr("This sandbox-ai has no prompt library yet: update it"), tooltip=safe_tooltip(
             tr("What the agent is told for every turn: a prompt of your library (the Prompts page), appended to its "
                "built-in prompt beside sandbox-ai's own note - or replacing it, where the prompt says so and the agent has a "
-               "way. --instructions") if knows else tr("This sandbox-ai has no prompt library yet: update it")))
+               "way. --instructions")))
         instructions.activated.connect(lambda _index: self.set_prop(node_id, "--instructions", instructions.currentData() or ""))
         self.inspector.addRow(tr("Instructions"), instructions)
         self.option_fields["--instructions"] = instructions
@@ -487,11 +488,9 @@ class BoardOptionsMixin:
         for name in names.get("task", []):
             first.addItem(name, name)
         first.setCurrentText(str(node.props.get("--prompt") or ""))
-        first.setEnabled(knows)
-        first.setToolTip(safe_tooltip(
+        set_enabled(first, knows, tr("This sandbox-ai has no prompt library yet: update it"), tooltip=safe_tooltip(
             tr("The first prompt of the start, in the agent's own form: a task of your library (the Prompts page), or any "
-               "text you type. A resume of a stopped session does not give it again. --prompt") if knows
-            else tr("This sandbox-ai has no prompt library yet: update it")))
+               "text you type. A resume of a stopped session does not give it again. --prompt")))
         first.activated.connect(lambda _index: self.set_prop(node_id, "--prompt", first.currentText().strip()))
         first.lineEdit().editingFinished.connect(lambda: self.set_prop(node_id, "--prompt", first.currentText().strip()))
         self.inspector.addRow(tr("First prompt"), first)
@@ -640,9 +639,9 @@ class BoardOptionsMixin:
             folder.committed.connect(lambda: self.set_prop(node_id, "folder", folder.value() or None))
             self.inspector.addRow(tr("Folder /work for this board"), folder)
         if not B.launcher_knows(self.sai, "--mcp-limits"):
-            fields.setEnabled(False)
-            self.inspector.addRow("", plain_label(tr("This sandbox-ai has no --mcp-limits: the server runs with its "
-                                                     "own limits."), role="notice-warn"))
+            why = tr("This sandbox-ai has no --mcp-limits: the server runs with its own limits.")
+            widgets.set_enabled(fields, False, why)  # (a click offers the update: too_old_texts)
+            self.inspector.addRow("", plain_label(why, role="notice-warn"))
         variables = None
         if isinstance(definition, dict) and ("image" in definition or "rootfs" in definition) and not \
                 node.props.get("project"):
@@ -658,9 +657,9 @@ class BoardOptionsMixin:
             variables.committed.connect(commit_variables)
             self.inspector.addRow(tr("Variables for this board"), variables)
             if not B.launcher_knows(self.sai, "--mcp-env"):
-                variables.setEnabled(False)
-                self.inspector.addRow("", plain_label(tr("This sandbox-ai has no --mcp-env: the server runs with its "
-                                                         "own variables."), role="notice-warn"))
+                why = tr("This sandbox-ai has no --mcp-env: the server runs with its own variables.")
+                widgets.set_enabled(variables, False, why)
+                self.inspector.addRow("", plain_label(why, role="notice-warn"))
         if node.props.get("project") or not name:
             return
         self.inspector.addRow("", explanation(tr("These values hold for this board's starts only. \"Use the server's "
@@ -757,11 +756,9 @@ class BoardOptionsMixin:
         switch = QCheckBox(tr("Apply the model profile (its settings under yours)"))
         switch.setChecked(enabled)
         knows = B.launcher_knows(self.sai, MP.OPTION)
-        switch.setEnabled(knows)
-        switch.setToolTip(safe_tooltip(
+        set_enabled(switch, knows, tr("This sandbox-ai has no --no-llm-profile yet: update it"), tooltip=safe_tooltip(
             tr("sandbox-ai sets the settings measured for this model in this agent - sampling, context length, "
-               "turn limit, the agent's own switches - wherever you set nothing yourself; off: --no-llm-profile")
-            if knows else tr("This sandbox-ai has no --no-llm-profile yet: update it")))
+               "turn limit, the agent's own switches - wherever you set nothing yourself; off: --no-llm-profile")))
         node_id = llm.id
         switch.toggled.connect(lambda on: self.set_prop(node_id, MP.OPTION, not on))
         rows.addWidget(switch)
@@ -834,11 +831,11 @@ class BoardOptionsMixin:
             layers.setToolTip(tr("This board's loop guard (--llm-param loop_guard.LAYER=VALUE); empty: the server's"))
             form.addRow(tr("Loop guard for this board"), layers)
         if not B.launcher_knows(self.sai, "--llm-param"):
-            fields.setEnabled(False)
+            why = tr("This sandbox-ai has no --llm-param: the server's own parameters hold.")
+            widgets.set_enabled(fields, False, why)
             if layers is not None:
-                layers.setEnabled(False)
-            form.addRow("", plain_label(tr("This sandbox-ai has no --llm-param: the server's own parameters "
-                                           "hold."), role="notice-warn"))
+                widgets.set_enabled(layers, False, why)
+            form.addRow("", plain_label(why, role="notice-warn"))
 
     def mcp_names_known(self):
         """mcp_names() as far as it is known now, without asking another host (a chooser filled again when an answer
@@ -917,6 +914,20 @@ class BoardOptionsMixin:
             background(self.sai.host_ssh_keys, host, owner=self, done=done, timeout=90)
         return list(known.get(host) or [])
 
+    def add_ssh_key(self, node_id, host, name="", run=None):
+        """Keep a new SSH key on HOST (ssh_key_add: a file or a new one), then the part NODE_ID names it and the keys
+        of HOST are read again."""
+        from . import ssh_key_add
+
+        def kept(key):
+            self.__dict__.setdefault("ssh_read_at", {}).pop(host, None)
+            if node_id in self.items:
+                self.set_prop(node_id, "name", key)
+            if self.inspected in self.items and self.board.node(self.inspected).kind == "ssh":
+                self.inspect_timer.start()
+        return ssh_key_add.offer(self, self.sai, host, done=kept, name=name if ssh_key_add.NAME.fullmatch(name or "")
+                                 else "", run=run)
+
     def ssh_key_rows(self, node):
         """An SSH key part: which key (one of sandbox-ai ssh-keys list, or a name typed for a key of another host), what it
         reaches and how it is used - the key itself is never here."""
@@ -950,17 +961,29 @@ class BoardOptionsMixin:
         problem = self.__dict__.get("ssh_problems", {}).get(host) if host != LOCAL else None
         if found is None and problem:
             text = str(problem)
-            if re.search(r"invalid choice|unrecognized arguments|unknown command", text):
-                text = tr("its sandbox-ai is older than 0.2.76 and has no SSH keys: update it (Hosts › Update "
-                          "sandbox-ai)")
-            self.inspector.addRow(plain_label(tr("The SSH keys of {host} could not be read: {error}", host=printable(host),
-                                                 error=text), role="notice-warn", selectable=True))
+            old = re.search(r"invalid choice|unrecognized arguments|unknown command", text)
+            if old:  # (the row's own button updates it: update_offer)
+                text = tr("its sandbox-ai is older than 0.2.76 and has no SSH keys")
+            said = tr("The SSH keys of {host} could not be read: {error}", host=printable(host), error=text)
+            self.inspector.addRow(plain_label(said, role="notice-warn", selectable=True))
+            if old:  # (updated, its keys are read again)
+                from . import update_offer
+                update = update_offer.UpdateButton(self, then=lambda: (
+                    self.__dict__.setdefault("ssh_read_at", {}).pop(host, None),
+                    self.__dict__.setdefault("ssh_problems", {}).pop(host, None), self.inspect_timer.start()))
+                update.show_for(host)
+                self.inspector.addRow("", update)
             return
-        if found is None:
-            self.inspector.addRow(explanation(tr("Keep a key first: sandbox-ai ssh-keys add NAME --secret SECRET --for HOST")
-                                              + ((" " + tr("(the key and its secret are kept on {host}, where the start "
-                                                           "runs: run it there)", host=printable(host)))
-                                                 if host != LOCAL else "")))
+        if found is None:  # (no key of that name there: kept from here - a file or a new one - and named at once)
+            keep = QPushButton(tr("Keep a new key…"))
+            keep.setObjectName("ssh_key_add_button")
+            keep.setToolTip(safe_tooltip(
+                tr("A key file of this computer or a new key, kept as a secret on this computer, where the start "
+                   "runs") if host == LOCAL else
+                tr("A key file of this computer or a new key, kept as a secret on {host}, where the start runs",
+                   host=printable(host))))
+            keep.clicked.connect(lambda _=False, name=current: self.add_ssh_key(node_id, host, name))
+            self.inspector.addRow(tr("No key yet"), keep)
             return
         self.inspector.addRow(tr("Reaches"), plain_label(printable(", ".join(found.get("targets") or []))))
         if found.get("mode") == "agent":  # a key container with an agent socket: no MCP server, no commands or transfers of its own
@@ -977,8 +1000,7 @@ class BoardOptionsMixin:
         self.inspector.addRow(tr("Transfers"), plain_label(printable({
             "no-secrets": tr("no keys, no secrets, a size limit"), "off": tr("none"),
             "free": tr("without these checks")}.get(found.get("transfers"), str(found.get("transfers"))))))
-        self.inspector.addRow(explanation(tr("Its image is built once: sandbox-ai build ssh. What it refused is in sandbox-ai "
-                                             "ssh-keys log --refused.")))
+        self.inspector.addRow(explanation(tr("Its image is built when a start first needs it (asked first).")))
 
     def mcp_chooser(self, node):
         """Every MCP server there is to choose from: those defined here (sandbox-ai mcp list, the built-in ones),

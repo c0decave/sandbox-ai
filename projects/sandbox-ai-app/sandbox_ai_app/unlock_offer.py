@@ -9,15 +9,18 @@ terminal tabs, which are real pseudo-terminals with a controlling terminal (pty_
 failure is shown, and this module is what offers the unlock right there.
 
 - locked(thing): whether a command's result, an error or a text says the secrets are locked.
-- offer(parent, sai, host, then): the primary password asked hidden (widgets.ask_password, the words of the Secrets
-  tab's Unlock…), `secrets unlock --password-stdin` on HOST (sai.unlock_for_store: the password on standard input
-  only), a wrong password said in the next question - the human tries again or cancels -, THEN once it is unlocked.
+- offer(parent, sai, host, then): the primary password asked hidden, at once - never a message with OK and Unlock…
+  first (user 2026-12-25) - in one question that names the system (title(host), question(host): "Unlock secrets -
+  this computer" or the host's name; widgets.ask_password), `secrets unlock --password-stdin` on HOST
+  (sai.unlock_for_store: the password on standard input only), a wrong password said in the next question - its
+  error line, first and highlighted, in the app's language (failure_words) -, the human tries again or cancels -,
+  THEN once it is unlocked.
 - retry_if_locked(parent, sai, host, result, again): the one call a place makes with what failed: when RESULT is the
   locked refusal the offer is made and AGAIN (what failed) runs once after the unlock - True (the caller shows nothing
   yet); else False (the caller shows its result as before). A store locked again right after an unlock (a key that
   cannot be held) is not asked twice.
-- sai_of(widget), host_of(widget): the SandboxAI and the host a widget works on, found up its parents (the generic
-  warning's Unlock… button: widgets.inform).
+- sai_of(widget), host_of(widget): the SandboxAI and the host a widget works on, found up its parents (a warning that
+  says the secrets are locked is this question in its place: widgets.unlock_at_once).
 - store_host(text, host): the host whose store a refusal is about - HOST (where its command ran) unless the refusal
   names another: `secrets send` passes on the refusal of the host it sent to ("ct1 did not keep it: ... locked ...").
 - send_unlocking(sai, name, host): `secrets send` from this machine, a locked store asked about where it is.
@@ -61,11 +64,16 @@ def locked(thing):
 
 
 def alive(widget):
+    """Whether WIDGET is a Qt object that still lives. Anything else (None, a parent that is no QObject: a page's
+    part that only holds what its menu needs) is not one - asked for its host or its window it has none, and the
+    message it wanted shown is shown (a warning's parent was asked for objectName() and the warning was lost)."""
     try:
         widget.objectName()
     except RuntimeError:  # its C++ object is deleted
         return False
-    return widget is not None
+    except AttributeError:  # no QObject (None too)
+        return False
+    return True
 
 
 def sai_of(widget):
@@ -78,20 +86,68 @@ def sai_of(widget):
     return default_sai
 
 
-def host_of(widget):
-    """The host the page WIDGET is on works on (its host()), else this machine."""
+def page_unlocks(widget):
+    """Whether the page WIDGET is on (the nearest ancestor with a sandbox-ai: sai_of's) has an Unlock… of its own
+    (UnlockButton) for what its notices say: a status line there offers no second one."""
     while widget is not None and alive(widget):
-        found = getattr(widget, "host", None)
-        if callable(found):
-            try:
-                name = found()
-            except Exception as _exc:  # noqa: BLE001 - a page without a host chosen yet: this machine
-                applog.swallowed("unlock_offer", "host_of: a page without a host chosen yet", _exc)
-                name = None
-            if isinstance(name, str) and name:
-                return name
+        found = getattr(widget, "sai", None)
+        if found is not None and hasattr(found, "secrets_unlock"):
+            # (one that is shown now: a page's own Unlock… for another of its lines leaves this one without a fix -
+            # audit r6 F8: the LLM servers' list line, whose page has Unlock… for `llm status`)
+            return any(not button.isHidden() for button in widget.findChildren(UnlockButton))
         widget = widget.parentWidget()
-    return LOCAL
+    return False
+
+
+def page_button_shown(page):
+    """The page's own Unlock… is shown now: its status lines' own Unlock… (widgets.NoticeLabel) go - one is enough."""
+    from PySide6.QtWidgets import QLabel
+    for label in page.findChildren(QLabel) if page is not None and alive(page) else ():
+        if getattr(label, "own_words", None) == "locked":
+            label.own_words = None
+            label.__dict__["own_entry"] = None
+            own = label.__dict__.get("own_fix")
+            if own is not None:
+                own.hide()
+
+
+HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+
+
+def own_host(widget):
+    """The host WIDGET itself works on, or None: its host() (a page with a chooser), its plain host (a dialog or a
+    window of one host's session: Allowances, Checkpoints, the Operator window …) or that of the start it is of (its
+    instance) - audit r5 S1: only host() was read, so those dialogs unlocked and updated this machine."""
+    found = getattr(widget, "host", None)
+    if callable(found):
+        try:
+            found = found()
+        except Exception as _exc:  # noqa: BLE001 - a page without a host chosen yet
+            applog.swallowed("unlock_offer", "host_of: a page without a host chosen yet", _exc)
+            found = None
+    if found is None:
+        found = getattr(getattr(widget, "instance", None), "host", None)
+    return found if isinstance(found, str) and HOST_NAME.fullmatch(found) else None
+
+
+def host_of(widget, text=None):
+    """The host a fix of what WIDGET shows runs on - one rule for every fix (the unlock, the update, the commands of
+    a block): the host the command whose words WIDGET shows ran on (a status line keeps it: ran_on; TEXT: the words,
+    asked of ran.py - the result being handled), else the host WIDGET's page, dialog or window works on (own_host,
+    up its parents), else the host that lately said those words, else this machine."""
+    from . import ran
+    said = getattr(widget, "__dict__", {}).get("ran_on") if widget is not None and alive(widget) else None
+    said = said or (ran.handled(text) if text else None)
+    if isinstance(said, str) and said:
+        return said
+    seen = widget
+    while seen is not None and alive(seen):
+        name = own_host(seen)
+        if name:
+            return name
+        seen = seen.parentWidget()
+    lately = getattr(widget, "__dict__", {}).get("ran_lately") if widget is not None and alive(widget) else None
+    return lately or (ran.lately(text) if text else None) or LOCAL
 
 
 def store_host(text, host):
@@ -109,12 +165,39 @@ def store_host(text, host):
     return host or LOCAL
 
 
+def title(host):
+    """The password question's title: the system whose secrets it unlocks, this computer or the host's name."""
+    if host in (None, "", LOCAL):
+        return tr("Unlock secrets - this computer")
+    return tr("Unlock secrets - {host}", host=printable(host))
+
+
 def question(host, note=""):
-    """The words of the password question, the Secrets tab's own; NOTE (why the last try did not unlock) above."""
-    where = "" if host in (None, "", LOCAL) else " " + tr("(on {host})", host=printable(host))
-    text = tr("The secrets{where} are encrypted. Type their primary password: they stay unlocked for 8 hours, "
-              "or until Lock.", where=where)
-    return f"{note}\n\n{text}" if note else text
+    """The words of the password question (every place that unlocks: this module, the Secrets tab, the wizard): the
+    system and the password, short; NOTE (why the last try did not unlock) first."""
+    from .widgets import error_first
+    text = tr("Primary password of the secrets on this computer:") if host in (None, "", LOCAL) else tr(
+        "Primary password of the secrets on {host}:", host=printable(host))
+    return error_first(note, text)  # (the dialog shows NOTE as its error line, highlighted)
+
+
+THROTTLED = re.compile(r"too many wrong passwords: wait (\d+) s before the next attempt")
+
+
+def failure_words(words):
+    """Why the unlock failed, in the app's language: the launcher's own sentences for it (secret_store: "wrong primary
+    password", "too many wrong passwords: wait N s before the next attempt", joined with "; ") translated; anything
+    else as it was said."""
+    said = []
+    for part in str(words or "").split("; "):
+        wait = THROTTLED.fullmatch(part.strip())
+        if part.strip() == "wrong primary password":
+            said.append(tr("wrong primary password"))
+        elif wait:
+            said.append(tr("too many wrong passwords: wait {seconds} s before the next attempt", seconds=wait[1]))
+        else:
+            said.append(part)
+    return "; ".join(said)
 
 
 def unlock_words(sai, host):
@@ -142,7 +225,7 @@ def offer(parent, sai, host, then=None, note=""):
     host = host or LOCAL
     if parent is not None and not alive(parent):
         parent = None
-    password = widgets.ask_password(parent, tr("Primary password"), question(host, note), tr("Unlock"))
+    password = widgets.ask_password(parent, title(host), question(host, note), tr("Unlock"))
     if not password:
         applog.log("INFO", "unlock_offer", f"the primary password for {host} was not typed: nothing unlocked")
         return
@@ -161,12 +244,13 @@ def offer(parent, sai, host, then=None, note=""):
             if then is not None and not gone:
                 then()
             elif then is None:
-                short_notice(over, tr("Secrets"), tr("Unlocked: do it again."))
+                short_notice(over, tr("Secrets"), tr("The secrets are unlocked."))
             return
         if final:
-            widgets.warn(over, tr("Primary password"), tr("Not unlocked: {error}", error=printable_text(words)))
+            widgets.warn(over, title(host), tr("Not unlocked: {error}", error=failure_words(printable_text(words))))
             return
-        offer(over, sai, host, None if gone else then, note=tr("Not unlocked: {error}", error=printable_text(words)))
+        offer(over, sai, host, None if gone else then,
+              note=tr("Not unlocked: {error}", error=failure_words(printable_text(words))))
     # (the password is held by the partial alone, until the call has reported; what= keeps it out of the log line)
     widgets.background(functools.partial(unlock_words(sai, host), password), done=done, timeout=300, work=True,
                        what=f"sandbox-ai secrets: the primary password (unlock) on {host}")
@@ -211,6 +295,8 @@ class UnlockButton(QPushButton):
         shown = locked(message) and sai_of(self.page) is not None
         self.said = str(message) if shown and isinstance(message, (str, BaseException)) else ""
         self.setVisible(shown)
+        if shown:
+            page_button_shown(self.page)
         return shown
 
 
@@ -222,14 +308,16 @@ def run_unlocking(sai, host, *args, **kwargs):
     return own(host, *args, **kwargs) if callable(own) else sai.host_run(host, *args, **kwargs)
 
 
-def send_unlocking(sai, name, host, replace=False):
+def send_unlocking(sai, name, host, replace=False, source=None):
     """`sandbox-ai secrets send NAME HOST --yes` of this machine, from a worker thread: SandboxAI.send_secret - a store
     that is locked or has no primary password, this machine's or HOST's, is asked about where it is (never the host of
-    the page that sends) and it is sent once more. A SandboxAI without it (a stand-in): the command as it is."""
+    the page that sends) and it is sent once more. SOURCE: the host that keeps the secret (--from SOURCE), not this
+    machine. A SandboxAI without it (a stand-in): the command as it is."""
+    far = ["--from", source] if source not in (None, LOCAL) else []
     own = getattr(sai, "send_secret", None)
     if callable(own):
-        return own(name, host, replace=replace)
-    return sai.call("secrets", "send", name, host, "--yes", *(["--replace"] if replace else []), timeout=180)
+        return own(name, host, replace=replace, source=source) if far else own(name, host, replace=replace)
+    return sai.call("secrets", "send", name, host, "--yes", *(["--replace"] if replace else []), *far, timeout=180)
 
 
 def retry_unlocking(sai, host, run):

@@ -508,7 +508,10 @@ GUARD_OPENS = {  # what a loosened decision of the URL guard opens, said at the 
     "exfil": {"allow-oob": "out-of-band callback services (interactsh, Burp Collaborator ...) are not refused",
               "*": "paste sites, request catchers, tunnels and the like are not refused for the hosts named: what "
                    "the agent sends there leaves the sandbox for anyone"},
-    "untrusted-certs": {"*": "a server whose certificate the system does not trust (self-signed, expired, another name, "
+    "untrusted-certs": {"allow-logins": "a server whose certificate the system does not trust is shown to programs "
+                                        "with a certificate of the session CA, and the proxy adds that host's logins "
+                                        "and keys for the hosts named",
+                        "*": "a server whose certificate the system does not trust (self-signed, expired, another name, "
                              "a private CA) is shown to programs with a certificate of the session CA for the hosts "
                              "named: no -k needed, and nothing checks that server (ask: each is asked about)"},
     "revocation": {"*": "a certificate its CA withdrew (revoked) is not looked for at the hosts named: the CA's OCSP "
@@ -566,8 +569,15 @@ def decide_notes(a):
         notes.append(("warning", f"{' and '.join(f'--decide {c}={chosen[c]}' for c in allows)} in the security mode "
                                  f"{mode}: this run passes without a question what that mode would have you answer one "
                                  "by one (what it refuses stays refused; every pass is recorded and listed at the end)"))
+    models = None
     for key, value in chosen.items():
         kind = RUNTIME.decide_split(key)[0]
+        if kind == "untrusted-certs":  # (logins, keys or the model provider to an unverified server: one warning line)
+            models = model_hosts(a) if models is None else models
+            warned = RUNTIME.untrusted_warning(key, value, models)
+            if warned:
+                notes.append(("warning", f"--decide {warned}"))
+                continue
         if kind in RUNTIME.GUARD_VALUES and RUNTIME.decide_lax(kind, value):
             notes.append(("note", f"{named[key]}: " + GUARD_OPENS[kind].get(value, GUARD_OPENS[kind]["*"])))
         elif kind == "test-actions":
@@ -722,6 +732,61 @@ def apply_remembered_approvals(a):
         return ignored
     return ignored + [f"allowed because you approved them always for this project: {', '.join(hosts + tcp)} "
             f"(remove in {load_approvals_module().approved_file()})"]
+
+
+AGAIN_APPROVED_ENV = "SANDBOX_AI_AGAIN_APPROVED"  # sessions.launch: the names a resume released again from approvals
+
+
+def again_approved(a):
+    """The names a resume released again (keep.again_at_resume: --allow-host NAME of this run alone) that came from
+    an approval - the agent's name -: resolved as a remembered approval is (remembered_pins: public addresses only)
+    and never followed as a name you gave (follow_config), so that a name rebound to the LAN or the metadata service
+    meanwhile opens nothing there (review 2026-12-21 r4 M2). It only narrows: a name you gave yourself is left as it
+    is. Read once (the variable is taken out of this process's environment)."""
+    try:
+        names = json.loads(os.environ.pop(AGAIN_APPROVED_ENV, "") or "[]")
+    except (ValueError, RecursionError):
+        return []
+    allowed = set(allowed_hosts(a))
+    names = [n for n in names if isinstance(n, str) and n in allowed] if isinstance(names, list) else []
+    if names:
+        a.remembered_hosts = list(dict.fromkeys([*(getattr(a, "remembered_hosts", None) or []), *names]))
+    return names
+
+
+def kept_domain_apexes(a):
+    """The apexes of the domains released "always" from a question (approvals kept_domains: --allow-domain D in the
+    project file): resolved as a remembered approval is (remembered_pins: public addresses only) and never followed
+    as a name you gave - the agent's DNS may answer the LAN or the metadata service for D at any later start
+    (review 2026-12-21 r4 M3). A domain typed at this start is the human's own and left as it is."""
+    if a.offline or not getattr(a, "workspaces", None):
+        return []
+    try:
+        kept = load_approvals_module().kept_domains_for(Path(a.workspaces[0]).expanduser())
+    except (OSError, ValueError):
+        return []
+    typed = given_by(getattr(a, "start_tokens", None) or [])["hosts"]
+    allowed = set(allowed_hosts(a))
+    names = [value.removeprefix("domain:") for value in kept]
+    names = [name for name in names if name in allowed and name not in typed]
+    if names:
+        a.remembered_hosts = list(dict.fromkeys([*(getattr(a, "remembered_hosts", None) or []), *names]))
+    return names
+
+
+AGAIN_WORDS_ENV = "SANDBOX_AI_AGAIN_WORDS"  # sessions.launch_env: the words a resume released again
+
+
+def again_released(a):
+    """The words a resume released again (keep.again_at_resume): kept as a.again_tokens, so that what the start
+    reaches names their source "again" (reach), not the start's own options - they are in what the last run
+    released, untick them at the next Release again (r5 M2). Read once."""
+    try:
+        words = json.loads(os.environ.pop(AGAIN_WORDS_ENV, "") or "[]")
+    except (ValueError, RecursionError):
+        words = []
+    a.again_tokens = [str(word) for word in words if isinstance(word, str)] if isinstance(words, list) else []
+    return a.again_tokens
 
 
 def held_back_approvals(a):
@@ -1024,13 +1089,19 @@ def check_rulesets(a):
                                      "for requests the proxy does not open")
 
 
-def catalog_asks_ruleset(name, definition):
+def catalog_asks_ruleset(name, definition, a=None):
     """The ruleset that asks before each call of the tools the catalog server NAME's record names as asked first
     (DEFINITION's "source", a catalog entry id: mcp_catalog_tools.json "asks", from its tools.json "ask_tools" - a
-    device changed, a message read or sent), or None. It only asks, so no other ruleset is widened by it, and it holds
-    whatever name the server was added under."""
+    device changed, a message read or sent, code the agent wrote run), or None. It only asks, so no other ruleset is
+    widened by it, and it holds whatever name the server was added under. They are the catalog's defaults, never a
+    refusal of their own: the run A that asks nothing or runs --pentest-all has none (catalog_asks_lifted), and a tool
+    your own rules allow by its name (Allow always) is not asked (human_allowed_tools)."""
     ident = definition.get("source") if isinstance(definition, dict) else None
     asked = load_mcp_budget_module().catalog_asks().get(ident) if isinstance(ident, str) else None
+    if not asked or (a is not None and catalog_asks_lifted(a)):
+        return None
+    allowed = human_allowed_tools(a, name) if a is not None else set()
+    asked = {tool: reason for tool, reason in asked.items() if tool not in allowed}
     if not asked:
         return None
     label = f"catalog ({ident})"
@@ -1044,12 +1115,52 @@ def catalog_asks_ruleset(name, definition):
         return None
 
 
+def catalog_asks_lifted(a):
+    """Why the run A has none of the catalog's questions before a tool call (catalog_asks_ruleset), or None: it runs
+    --pentest-all (the profile's "all": everything allowed, as the policy lets it), or it asks nothing (--ask off, the
+    security mode lax, no connection proxy) - a question nobody can answer would be a refusal the human never chose
+    (user policy: everything switchable, never a hard refusal). Your own ask rules hold either way."""
+    try:
+        profile = pentest_effective(a)[0] if getattr(a, "pentest_profile_doc", None) is not None else None
+    except (AttributeError, ValueError):
+        profile = None
+    if isinstance(profile, dict) and profile.get("all"):
+        return "--pentest-all"
+    try:
+        nobody = not asking(a)
+    except AttributeError:  # (a part of a start's options only: it asks)
+        nobody = False
+    return f"--ask {getattr(a, 'ask', 'off')}" if nobody else None
+
+
+def human_allowed_tools(a, name):
+    """{tool} that a ruleset of the human's own (your rules.json, a --rules file, the project's) allows for MCP server
+    NAME by its exact name - an "Allow always" of a catalog question is such a rule in your rules.json: that tool is not
+    asked by the catalog any more. Patterns (*, lists of servers) are no word for one tool; an audit ruleset decides
+    nothing."""
+    try:
+        sources = load_rulesets(a)
+    except (AttributeError, ValueError, OSError):
+        return set()
+    own = {RULES_NAME, "project"} | {label for label in map(ruleset_label, getattr(a, "rules", None) or [])
+                                     if not label.startswith("builtin:")}  # (sandbox-ai's own: not your word)
+    found = set()
+    for source in sources:
+        if re.sub(r" \([0-9]+\)$", "", source["name"]) not in own or source.get("mode") == "audit":
+            continue
+        for rule in source["mcp"]:
+            if rule.get("decision") == "allow" and not rule.get("when") and rule["server"] == [name] and \
+                    len(rule["tool"]) == 1 and not any(c in rule["tool"][0] for c in "*?["):
+                found.add(rule["tool"][0])
+    return found
+
+
 def mcp_gateway(a, name, approvals=None, definition=None):
     """The gateway configuration of MCP server NAME ({"server", "rules", "approvals"}) from this run's rulesets,
     or None when none has rules for it. APPROVALS: where the relay reads the answers to its questions. DEFINITION
     (the server's): the tools its catalog entry asks first are asked too (catalog_asks_ruleset)."""
     sources = []
-    catalog = catalog_asks_ruleset(name, definition)
+    catalog = catalog_asks_ruleset(name, definition, a)
     for source in load_rulesets(a) + ([catalog] if catalog else []):
         # The rules for tainted runs hold in the run's own relay (mcp_relay_config), which knows its taint.
         rules = [rule for rule in source["mcp"]
@@ -1166,6 +1277,8 @@ def proxy_config(a, hosts, log_name):
             "redact_activity": redact_activity(a),
             # The agent's own provider: never a source of untrusted content, never held by a rule for tainted runs.
             "providers": provider_hosts(a),
+            # claude.ai's connectors: their MCP proxy refused by name while they are off (security review G-05)
+            "claude_connectors": claude_connectors_proxy(a),
             # --token-proxy: the tokens live here, in the proxy's directory, which the agent cannot read.
             # sandbox-ai git-logins: the same, for every run with the proxy; the start's options win for their server.
             "git_tokens": [{"host": credential["host"], "port": credential["port"], "user": credential["user"],
@@ -1189,7 +1302,7 @@ def proxy_config(a, hosts, log_name):
             # --canaries: the tokens of the run's decoy files in every form the proxy looks for (canary.py)
             **({"canary": a.canary_plan.proxy_entry()} if getattr(a, "canary_plan", None) else {}),
             # The package guard: what it decides for downloads from npm, PyPI, crates.io and Go's module proxy.
-            **({"packages": package_guard_config(a)} if package_guard(a) else {}),
+            **({"packages": {**package_guard_config(a), **package_guard_copy_state()}} if package_guard(a) else {}),
             # The decisions per kind of question (--decide): what the run passes or refuses without a question.
             **({"decide": decide_config(a)} if decide_config(a) else {}),
             # The pentest profile (--pentest-profile): decisions, scope, rate limit and window the proxy reads under them.
@@ -1265,14 +1378,43 @@ def package_allowed(a):
     return list(dict.fromkeys([*given, *kept]))
 
 
+def package_registries_given(a):
+    """{"host[/prefix]": ecosystem}: the mirrors and registries of your own this start names for the package guard -
+    package_registries of your defaults.json, then every --package-registry HOST[/PREFIX]=ECOSYSTEM (the command
+    line's, the project file's, a preset's), the later of one place winning. ValueError names an entry that is none."""
+    found = {}
+    base = getattr(a, "package_registries_default", None)
+    if base:
+        try:
+            found.update(RUNTIME.package_registries(base))
+        except ValueError as exc:
+            raise ValueError(f"package_registries of your defaults: {exc}") from None
+    try:
+        found.update(RUNTIME.package_registries(list(getattr(a, "package_registry", None) or [])))
+    except ValueError as exc:
+        raise ValueError(f"--package-registry {exc}") from None
+    for where, ecosystem in found.items():
+        known = RUNTIME.package_registry_known(where)
+        if known and known[1] != ecosystem:
+            # (the guard reads it as what it is whatever a start says: said here, not left to be found out)
+            raise ValueError(f"--package-registry {where}={ecosystem}: {known[0]} is a registry the package guard "
+                             f"knows as {known[1]}'s, and stays that")
+    if len(found) > RUNTIME.PACKAGE_REGISTRY_ITEMS:
+        raise ValueError(f"--package-registry: at most {RUNTIME.PACKAGE_REGISTRY_ITEMS} package registries in a start")
+    return found
+
+
 def package_guard_config(a):
     """proxy.json's "packages" (runtime.PackageGuard): the guard's decisions - the defaults (the minimum age your
     defaults.json sets: package_min_age_days), the security mode's and every ruleset's "packages" section, the
-    strictest of each (packages.proxy_settings) - and the allow-list."""
-    return load_packages_module().proxy_settings(load_rulesets(a), getattr(a, "mode_packages", None),
-                                                 getattr(a, "mode", None), package_allowed(a),
-                                                 getattr(a, "package_min_age_default", None),
-                                                 getattr(a, "mode_packages_base", None))
+    strictest of each (packages.proxy_settings) - the allow-list, and the registries of your own
+    (package_registries_given: "registries")."""
+    settings = load_packages_module().proxy_settings(load_rulesets(a), getattr(a, "mode_packages", None),
+                                                     getattr(a, "mode", None), package_allowed(a),
+                                                     getattr(a, "package_min_age_default", None),
+                                                     getattr(a, "mode_packages_base", None))
+    registries = package_registries_given(a)
+    return {**settings, **({"registries": registries} if registries else {})}
 
 
 _secret_guard_module = None
@@ -1468,35 +1610,109 @@ def no_inspect_notes(a):
             "connection on to any of them: only the name the program gives is checked"]
 
 
+def package_guard_copy_state():
+    """proxy.json's "packages"."copy": what this start found of the copy of the known malicious packages it mounts -
+    the SHA-256 of its manifest and, where `packages status` calls it damaged (a list or the signature changed after
+    the sync), that problem. The proxy cannot check a signature in the sandbox: with this it says of a changed copy
+    what status says (runtime.open_package_lists; review 3, B10). {} without a copy."""
+    packages = load_packages_module()
+    directory = packages.mount_dir()
+    if directory is None:
+        return {}
+    try:
+        digest = hashlib.sha256((directory / packages.MANIFEST).read_bytes()[:packages.MANIFEST_LIMIT]).hexdigest()
+    except OSError:
+        return {}
+    problem = packages.status().get("problem")
+    return {"copy": {"manifest_sha256": digest, **({"problem": printable(str(problem))[:300]} if problem else {})}}
+
+
 def package_guard_mount(a):
     """The folder with the copy of the known malicious packages, for the proxy's mount (PACKAGES_DIR), or None:
     no guard in this start, or no copy on this machine."""
     return load_packages_module().mount_dir() if package_guard(a) else None
 
 
+def package_guard_hosts(a):
+    """{host: ecosystem} of every registry the package guard of this start knows: the public ones, their common
+    mirrors and those the start names (a host that serves several ecosystems below prefixes: the first)."""
+    return RUNTIME.package_registry_hosts(package_registries_given(a))
+
+
+PACKAGE_COPY_QUESTION = None  # the tests' answer to package_guard_copy's question (text -> bool)
+
+
+def package_guard_copy(a, out=None):
+    """The start's own repair of the copy of the known malicious packages, before the proxy mounts it: where there
+    is none on this machine, or the one here is damaged (changed after its sync), the signed copy is fetched now
+    (packages.ensure: a few MiB, verified against the release keys; with packages_sync off you are asked once, on a
+    terminal) - no command to run first. Only where the guard runs and a registry is open to this run; never in a
+    dry run. The copy is the host's: inside a tree the agent can change (XDG_DATA_HOME in a workspace) that is said,
+    and a link planted on the way to it is not followed (no copy is fetched or mounted over it then: ValueError).
+    Returns packages.status() after it, None where nothing was looked at."""
+    out = out or (lambda line: print(f"agent-sandbox: {printable(line)}", file=sys.stderr))
+    if not package_guard(a) or getattr(a, "probe", False) or getattr(a, "dry_run", False):
+        return None
+    opened = set(allowed_hosts(a))
+    if not (a.egress_all_allow or any(host in opened for host in package_guard_hosts(a))):
+        return None
+    packages = load_packages_module()
+    inside = check_host_source(a, packages.data_dir(), "The copy of the known malicious packages (XDG_DATA_HOME)",
+                               warn=lambda _text: None)
+    if inside:
+        warner()(f"{inside} (the agent could change what the package guard looks up for its next start)")
+
+    def ask(text):
+        if PACKAGE_COPY_QUESTION is not None:
+            return bool(PACKAGE_COPY_QUESTION(text))
+        if not (sys.stdin.isatty() and sys.stderr.isatty()):
+            return False
+        try:
+            return input(f"agent-sandbox: {printable(text)} [Y/n] ").strip().lower() in ("", "y", "yes", "j", "ja")
+        except EOFError:
+            return False
+    return packages.ensure(out=lambda line: out(line[len("sandbox-ai: "):] if line.startswith("sandbox-ai: ") else line),
+                           ask=ask)
+
+
 def package_guard_notes(a):
     """What the start says about the package guard, where a package registry is open to this run: there is no copy
-    of the known malicious packages (or an old one), or a registry's TLS passes unopened (--no-inspect), where the
-    guard sees nothing."""
-    registries = sorted(RUNTIME.PACKAGE_REGISTRIES)
+    of the known malicious packages (after package_guard_copy's try to fetch it), a damaged or an old one, one
+    without the lists of some ecosystems, or a registry's TLS passes unopened (--no-inspect), where the guard sees
+    nothing. Never silent about downloads that are not looked up."""
+    if not package_guard(a):
+        return []
+    hosts = package_guard_hosts(a)
     opened = set(allowed_hosts(a))
-    reachable = a.egress_all_allow or any(host in opened for host in registries)
-    if not package_guard(a) or not reachable:
+    reachable = a.egress_all_allow or any(host in opened for host in hosts)
+    if not reachable:
         return []
     notes = []
     packages = load_packages_module()
     info = packages.status()
     if not info["present"]:
-        notes.append("note: the package guard has no copy of the known malicious packages on this machine (it checks "
-                     "release age and new names only): " + packages.no_copy_hint(info))
+        notes.append("note: the package guard has no copy of the known malicious packages on this machine: downloads "
+                     "of this run are NOT looked up in them (it checks release age and new names only); "
+                     + packages.no_copy_hint(info))
     elif info["stale"] or info["problem"]:
         notes.append(f"note: the package guard's copy of the known malicious packages is "
-                     + (f"damaged ({info['problem']})" if info["problem"] else f"{info['age_days']} days old")
-                     + ": " + packages.no_copy_hint(info, "refreshes"))
-    unopened = [host for host in registries if any(host_matches_any(host, value) for value in a.no_inspect)]
-    if unopened:
-        notes.append(f"note: the package guard does not see downloads from {', '.join(unopened)}: its TLS passes "
-                     "unopened (--no-inspect)")
+                     + (f"damaged ({info['problem']}): downloads of this run are NOT looked up in what is damaged"
+                        if info["problem"] else f"{info['age_days']} days old")
+                     + "; " + packages.no_copy_hint(info, "refreshes"))
+    if info["present"] and info.get("without"):
+        notes.append("note: the package guard's copy of the known malicious packages has no list of "
+                     f"{', '.join(info['without'])}: those downloads are not looked up in it; "
+                     + packages.no_copy_hint(info, "refreshes"))
+    named = sorted(where.split("/")[0] for where in package_registries_given(a))
+    if named:
+        notes.append(f"note: the package guard reads {', '.join(dict.fromkeys(named))} (--package-registry) by its "
+                     "ecosystem's usual addresses and by the download addresses its own package lists name; a "
+                     "download there it cannot attribute to a package is not judged (said once in the run's record: "
+                     "sandbox-ai safeguards)")
+    # (the same words `net allow --no-inspect` says during the run: RunRules.no_inspect_notes)
+    unseen = RUNTIME.package_unseen_note([host for host in hosts if a.egress_all_allow or host in opened], a.no_inspect)
+    if unseen:
+        notes.append(f"note: {unseen}")
     return notes
 
 
@@ -1656,6 +1872,17 @@ def provider_hosts(a):
     --llm its server), and those of the agents --with: they are providers of this run as much."""
     hosts = [host for agent in provider_agents(a) for host in PROVIDERS[agent]] + (FRONTIER if a.frontier else [])
     hosts += load_llm_module().pinned_names(a) if getattr(a, "llm", None) else []
+    return list(dict.fromkeys(hosts))
+
+
+def model_hosts(a):
+    """The hosts of the run's model: the agent's provider (provider_hosts) and the --llm server's host, an address too -
+    those whose untrusted certificate passes only where a decision names them (runtime.untrusted_named). An --llm that
+    cannot be read adds nothing (the start says why elsewhere)."""
+    hosts = [host for agent in provider_agents(a) for host in PROVIDERS[agent]] + (FRONTIER if a.frontier else [])
+    if getattr(a, "llm", None):
+        with contextlib.suppress(ValueError, KeyError, OSError, TypeError):
+            hosts.append(str(load_llm_module().selection(a)[0]["parsed"]["host"]).lower())
     return list(dict.fromkeys(hosts))
 
 
@@ -1981,6 +2208,17 @@ HELPER_TAINT_RULE = {"id": "helper-task-of-a-tainted-run", "tool": "ask", "when"
                                                   "the helper's own run is not tainted by it"}
 
 
+MCP_CALL_LEAD = 5  # seconds the run's relay ends an unanswered tool call before its agent stops waiting
+
+
+def mcp_call_timeout(a, name):
+    """Seconds the run's relay gives one tool call of MCP server NAME (McpConnection.overdue): MCP_CALL_LEAD fewer than
+    its agent waits (mcp_tool_timeouts: the server's tool_timeout, `mcp set --tool-timeout`), at least 10 - the agent
+    hears why, the server is told to stop. Claude Code waits as long as the longest of the run's servers for each."""
+    seconds = mcp_tool_timeouts(a).get(name) or mcp_tool_timeouts_of(a, [name])[name]
+    return max(10, seconds - MCP_CALL_LEAD)
+
+
 def mcp_relay_config(a, name):
     """What the supervisor's relay of MCP server NAME checks for this run: the rules that hold only in tainted
     runs and the tools whose results are untrusted (the server's own gateway has the rest)."""
@@ -2017,7 +2255,7 @@ def mcp_relay_config(a, name):
     # of its own (review round 2, R2 #7: one reached at its endpoint, on this host or your network)
     quiet = {} if strict_mode(a) or not mcp_sandboxed(a, name) else {"quiet_requests": ["roots/list"]}
     return {"server": name, "rules": sources, "server_requests": "ask", "request_rules": requests,
-            "redact_activity": redact_activity(a), **quiet,
+            "redact_activity": redact_activity(a), **quiet, "call_timeout": mcp_call_timeout(a, name),
             "remembered_requests": remembered, **ssh, **({"network": True} if mcp_reaches_on_its_own(a, name) else {}),
             **({"tools_pin": mcp_tools_pin(a, name)} if kits_apply(a) and a.workspaces else {})}
 

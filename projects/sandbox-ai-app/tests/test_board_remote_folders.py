@@ -123,8 +123,14 @@ def test_save_on_a_host_never_writes_a_project_file_here(on_host, monkeypatch):
     monkeypatch.setattr(board, "save_as_preset", lambda choices=None: saved.append(True) or None)
     board.save_board()
     assert saved == [True], "a board of a host is kept as a preset of yours"
-    assert board.apply() is False
-    assert "on lab the board starts as it is" in widgets.SHOWN[-1][1]
+    # (0.2.87, P8: Apply on a host writes and trusts the project file THERE - apply_on_host, test_host_project.py -,
+    # still never one here. Round 3: with what goes on after it (a start), it is written there too and THEN handed on)
+    there = []
+    monkeypatch.setattr(board, "apply_on_host",
+                        lambda host, main, document, lead="", then=None: there.append((host, then)) or True)
+    assert board.apply() is True and there == [("lab", None)]
+    after = lambda: None  # noqa: E731
+    assert board.apply(then=after) is True and there[1:] == [("lab", after)]
 
 
 def test_a_project_of_this_computer_dropped_on_a_board_of_a_host_is_refused(on_host, tmp_path):

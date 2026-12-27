@@ -17,6 +17,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from sandbox_ai_app import backend, presets as PR, widgets  # noqa: E402
+from host_help import same_version_options  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -49,7 +50,7 @@ def sai(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(sai, "host_entries", lambda: [{"name": "local", "kind": "local"},
                                                       {"name": "coding-101", "kind": "ssh"},
                                                       {"name": "ct2", "kind": "ssh"}])
-    local = {o for action in sai.parser_actions() for o in action.option_strings}
+    local = same_version_options()  # (what a host of this version's --help says: R1-11)
     sai.known = {"coding-101": local, "ct2": local - {"--offline"}}
     monkeypatch.setattr(sai, "host_launch_options", lambda name, agent: sai.asked.append((name, "options")) or
                         sai.known[name])

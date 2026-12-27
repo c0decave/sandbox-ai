@@ -1,0 +1,56 @@
+# a workbench beside the agent (--service bench): Debian with root, where the agent installs anything - ssh bench
+#
+# Build it once: sandbox-ai images build-image bench --builtin bench (a start with --service bench offers it; the app's
+# and the web page's services list build it on first use). The FROM below is Debian stable: Debian 13.7 "trixie",
+# Docker's official image pushed 2026-11-05 (52 days old when it was pinned on 2026-12-27; 13.8 of 2026-12-20 was
+# younger than 14 days), pinned by its digest. Debian's own packages of the release are added: dropbear (a small SSH
+# server), openssh-sftp-server (scp, sftp), rsync, ca-certificates and tini; Debian's gcc compiles bench-groups.c
+# (dropbear's initgroups answered without CAP_SETGID) and is removed in the same step. Its build fetches them (the
+# network, said when it builds). Nothing in it phones home.
+#
+# As a service (service.json: port=2222, keep=yes, read-only=no, 2 GiB, 2 CPUs, 1024 processes) it runs beside the
+# agent in the sandbox's pod, on the agent's network: the same firewall, connection proxy, allow-list, approvals, kill
+# switch and VPN. It runs as the container's root, which is your own user outside (rootless Podman), with CHOWN,
+# DAC_OVERRIDE, FOWNER and FSETID alone (apt and dpkg write files of other owners); never SETUID or SETGID, so no
+# process of it can become the connection proxy's user or take Tor Browser's group, which the firewall lets past. apt
+# keeps root for its downloads (APT::Sandbox::User), a maintainer script that switches users fails. sandbox-ai gives
+# it a key pair and a host key at every start (bench-service): the agent's `ssh bench` logs in as root with the key
+# alone, no password exists.
+FROM docker.io/library/debian:13.7-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+COPY bench-groups.c /usr/local/src/sandbox-ai-bench-groups.c
+COPY bench-env.sh /etc/profile.d/sandbox-ai-bench.sh
+COPY bench-service /usr/local/bin/bench-service
+# After the packages: apt over HTTPS (the agent's network opens port 443 of a name it allows, nothing else); apt
+# downloads as root and no package starts a service at its installation (no capability to change users); pip and npm
+# install as root into the system, trusting the system's certificates (the run's CA among them); every shell of ssh
+# bench gets the variables of bench-env.sh (a command too: Debian's bash reads /etc/bash.bashrc for one sshd runs);
+# dropbear starts sftp-server by its own path (Debian's lives in /usr/lib/openssh).
+RUN set -eu; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates dropbear-bin openssh-sftp-server rsync tini; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev; \
+    gcc -shared -fPIC -O2 -Wall -Werror -o /usr/local/lib/sandbox-ai-bench-groups.so \
+        /usr/local/src/sandbox-ai-bench-groups.c; \
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y --auto-remove gcc libc6-dev; \
+    rm -rf /var/lib/apt/lists/*; \
+    sed -i 's#http://deb.debian.org#https://deb.debian.org#g' /etc/apt/sources.list.d/debian.sources; \
+    printf 'APT::Sandbox::User "root";\n' > /etc/apt/apt.conf.d/99sandbox-ai-bench; \
+    printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; \
+    chmod 755 /usr/sbin/policy-rc.d /usr/local/bin/bench-service; \
+    printf '[global]\nbreak-system-packages = true\ncert = /etc/ssl/certs/ca-certificates.crt\nroot-user-action = ignore\n' \
+        > /etc/pip.conf; \
+    printf 'cafile=/etc/ssl/certs/ca-certificates.crt\n' > /etc/npmrc; \
+    { printf '. /etc/profile.d/sandbox-ai-bench.sh\n'; cat /etc/bash.bashrc; } > /etc/bash.bashrc.new; \
+    mv /etc/bash.bashrc.new /etc/bash.bashrc; \
+    for path in /usr/libexec/sftp-server /usr/lib/sftp-server; do \
+        [ -e "$path" ] || { mkdir -p "${path%/*}"; ln -s /usr/lib/openssh/sftp-server "$path"; }; \
+    done; \
+    mkdir -p /root/.ssh /work; \
+    chmod 700 /root /root/.ssh; \
+    dropbear -V 2>&1 | head -n 1; \
+    tini --version
+USER 0:0
+EXPOSE 2222
+# tini -s: also where Podman's own init is its PID 1 (--init, where the host has catatonit): a subreaper then.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/bin/sh", "/usr/local/bin/bench-service"]

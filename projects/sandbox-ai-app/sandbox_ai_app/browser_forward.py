@@ -24,7 +24,7 @@ import stat
 from PySide6.QtCore import QCoreApplication, QObject, QProcess, Signal
 
 from . import applog
-from .files import printable, printable_text
+from .files import error_words, printable, printable_text
 from .i18n import tr
 
 LOCAL = "local"
@@ -74,7 +74,7 @@ class Forward(QObject):
             argv = self.sai.forward_argv(self.host, self.local, self.remote)
         except (ValueError, OSError) as exc:
             return self.fail(tr("The browser's display cannot be forwarded from {host}: {why}",
-                                host=printable(self.host), why=printable_text(str(exc))))
+                                host=printable(self.host), why=error_words(exc)))
         process = QProcess(self)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         process.setStandardInputFile(QProcess.nullDevice())

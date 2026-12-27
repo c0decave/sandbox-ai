@@ -227,6 +227,25 @@ def mcp_items(catalog, defined):
     return rows
 
 
+def unoffered_problems(label, catalog):
+    """The problem lines of a toolchain CATALOG (`toolchain catalog --json`) whose toolchains are not offered: its
+    signature cannot be verified (why, and that nothing of it is offered - audit 5 F2: 0 items and no word), and
+    those it has only for other machines (audit 5 F3)."""
+    catalog = catalog if isinstance(catalog, dict) else {}
+    found = []
+    rows = [e for e in catalog.get("toolchains") or [] if isinstance(e, dict)]
+    if rows and not any(e.get("signed") for e in rows):
+        said = catalog.get("signature_problem") or (
+            f"its signature cannot be verified ({(catalog.get('signature') or {}).get('reason') or 'not signed'}): "
+            "its toolchains are not offered")
+        found.append(f"{label}: {said}")
+    other = [e for e in catalog.get("elsewhere") or [] if isinstance(e, dict) and isinstance(e.get("name"), str)]
+    if other:
+        found.append(f"{label}: only for other machines than this one ({catalog.get('arch') or '?'}): "
+                     + ", ".join(f"{e['name']} ({', '.join(map(str, e.get('arch') or []))})" for e in other))
+    return [printable(text)[:600] for text in found]
+
+
 def toolchain_items(catalog):
     """The toolchains of the signed catalog (CATALOG: `toolchain catalog --json`, the newest line of a name first):
     the download is the archive, the disk its archive and its files; a toolchain built here from its publisher's
@@ -355,11 +374,20 @@ def listing(kinds=KINDS, run=subprocess.run, space=False):
         names = {d.get("name") for d in defined or [] if isinstance(d, dict)}
         rows += mcp_items(catalog, names)
         problems += [f"MCP catalogs: {p}" for p in (catalog or {}).get("problems") or [] if isinstance(p, str)]
+        # (the published catalogs - sandbox-ai's own and the hub - when theirs cannot be verified; a catalog of your
+        # own is unsigned by its nature: not said. Never silently left out: audit 5 F2)
+        unsigned = sorted({str(e.get("prefix") or "mcp") for e in (catalog or {}).get("entries") or []
+                           if isinstance(e, dict) and e.get("signature") != "good"
+                           and (e.get("prefix") or "mcp") in ("mcp", "hub")})
+        if unsigned:
+            problems.append(f"MCP catalogs: {', '.join(unsigned)}: not verified as signed - their servers are not "
+                            "offered here (sandbox-ai mcp catalog says why)")
     if "toolchains" in kinds or "presets" in kinds:
         catalog, why = read_json(["toolchain", "catalog", "--json"], run)
         if why:
             problems.append(f"toolchain catalog: {why}")
         rows += toolchain_items(catalog)
+        problems += unoffered_problems("toolchain catalog", catalog)
     if "data" in kinds:
         try:
             rows.append(packages_item(read_json(["packages", "status", "--json"], run)[0] or {}))
@@ -671,7 +699,28 @@ def names_list(values):
     return [name for value in values for name in value.split(",") if name]
 
 
-def main(argv, out=print, run=subprocess.run, call=subprocess.call, capture=None):
+def licenses_asked(found, skipped, read=None):
+    """The names of the items in SKIPPED that wait for a license you accept yourself (license_why), each asked here -
+    its license named, No first (dead-end round 9: the line was `sandbox-ai install --accept-license NAME`). Only
+    what was said yes to; READ: the answers (tests)."""
+    rows, accepted = {row["id"]: row for row in found["items"]}, []
+    for name, _ in skipped:
+        row = rows.get(name) or {}
+        terms = row.get("license")
+        if not terms or terms.get("accepted"):
+            continue
+        question = (f"{name} is under {terms['name']} ({terms['url']}), which you accept yourself. Accept it and "
+                    "install it? [y/N] ")
+        try:
+            typed = read(question) if read else input(f"sandbox-ai install: {question}")
+        except EOFError:
+            typed = ""
+        if str(typed).strip().lower() in ("y", "yes", "j", "ja"):
+            accepted.append(bare_name(row))
+    return accepted
+
+
+def main(argv, out=print, run=subprocess.run, call=subprocess.call, capture=None, read=None, terminal=None):
     args = parser().parse_args(argv)
     groups = names_list(args.groups)
     every = args.all or (args.plan and not args.items)
@@ -713,6 +762,13 @@ def main(argv, out=print, run=subprocess.run, call=subprocess.call, capture=None
               file=sys.stderr)
         return 2
     json_progress = args.progress == "json" and not args.dry_run and not args.plan
+    asking = (sys.stdin.isatty() and sys.stdout.isatty()) if terminal is None else terminal
+    if skipped and asking and not (json_progress or args.dry_run or args.plan or args.json):
+        more = licenses_asked(found, skipped, read)
+        if more:
+            steps, skipped, unknown = plan(found, args.items, every=every, kinds=kinds, only=names_list(args.only),
+                                           skip=names_list(args.skip), all_versions=args.all_versions,
+                                           accept=[*names_list(args.accept_license), *more])
     wanted_space = args.plan or args.dry_run and args.json or not args.dry_run and not json_progress
     shown = report(found, steps, skipped, free_space(run) if wanted_space else {})
     if args.plan or args.dry_run and args.json:

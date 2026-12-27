@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from sandbox_ai_app import files
+from sandbox_ai_app import files, widgets
 
 
 @pytest.fixture
@@ -163,7 +163,9 @@ def test_the_hex_view_finds_text_and_hex_bytes(setup, wait):
     editor_of(page, wait)
     assert window.view == "hex"
     bar = find(window, "elf")
-    assert not bar.hex_bytes.isHidden() and not bar.replace_toggle.isEnabled(), "nothing replaced in the hex view"
+    assert not bar.hex_bytes.isHidden(), "nothing replaced in the hex view"
+    # (its click is the way there: the text view - audit r8 A8-18)
+    assert widgets.fix_of(bar.replace_toggle) is not None and "text view" in bar.replace_toggle.toolTip()
     assert window.hex.found == (1, 3) and window.hex.cursor == 1 and bar.status.text() == "1 of 3"
     assert bar.search() and window.hex.found == (8, 3)
     bar.case.setChecked(True)

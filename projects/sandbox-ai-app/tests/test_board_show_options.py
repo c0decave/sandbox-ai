@@ -98,8 +98,11 @@ def forms_of(action):
 
 
 def option_actions(sai):
+    """Every option of the human's: the launcher's own options of one start (backend.INTERNAL_OPTIONS, its list) never
+    stay on a board and never go with its start (test_host_internal_options)."""
+    sai.parser_actions()
     return [a for a in sai.launcher.build_parser("claude")._actions
-            if a.option_strings and a.dest not in SKIPPED]
+            if a.option_strings and a.dest not in SKIPPED and a.option_strings[-1] not in backend.INTERNAL_OPTIONS]
 
 
 def differences(before, after):

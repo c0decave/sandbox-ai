@@ -548,7 +548,7 @@ def test_the_command_shows_each_account_and_its_probe_and_json(tmp_path, capsys)
     out = []
     assert lim.main([], out.append) == 0
     text = "\n".join(out)
-    assert "Anthropic plan login" in text and "OpenRouter key mine" in text
+    assert "Claude plan login" in text and "OpenRouter key mine" in text
     assert "  [######------]  46 % left  5h  resets in " in text
     assert "per minute: tokens/min 40 of 100 left" in text and "active probe openrouter/mine: ok" in text
     only, js = [], []
@@ -763,19 +763,19 @@ def test_the_watch_tells_through_the_safeguards_when_the_run_has_them(tmp_path, 
     assert told == []  # (the safeguards say it once: not twice)
     [(args, kwargs)] = reported
     assert args[0] == "usage-limit" and "5h limit is reached" in args[1] and args[3] == "sandbox-ai llm limits"
-    assert kwargs["target"] == "Anthropic plan login" and kwargs["details"]["type"] == "reached"
+    assert kwargs["target"] == "Claude plan login" and kwargs["details"]["type"] == "reached"
 
 
 def test_a_usage_limit_is_a_safeguard_that_is_told_as_a_limit_and_is_no_refusal(tmp_path):
     safeguards = load("sandbox_safeguards_limits", "sandbox/safeguards.py")
     sent = []
     notifier = safeguards.Notifier(sent.append)
-    entry = safeguards.record("usage-limit", "Anthropic plan login: the 5h limit is 85 % used", "the limit is nearly used up",
-                              "sandbox-ai llm limits", run="r1", target="Anthropic plan login")
+    entry = safeguards.record("usage-limit", "Claude plan login: the 5h limit is 85 % used", "the limit is nearly used up",
+                              "sandbox-ai llm limits", run="r1", target="Claude plan login")
     notifier.add(entry)
     assert sent[0]["kind"] == "usage-limit" and sent[0]["title"] == "sandbox-ai r1: usage limit"
     event, what, detail = safeguards.phone_event(sent[0])
-    assert event == "limits" and what == "usage limit" and detail == "Anthropic plan login"
+    assert event == "limits" and what == "usage limit" and detail == "Claude plan login"
     assert safeguards.KINDS["usage-limit"][0] == "warning"
 
 

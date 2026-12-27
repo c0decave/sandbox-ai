@@ -188,7 +188,7 @@ def default_lookup(copy=None):
         if ecosystem not in lists:
             lists[ecosystem] = rt.PackageList.open(directory / f"{ecosystem}.list")
         return [advisory for advisory, versions in lists[ecosystem].find(clean)
-                if versions is None or (wanted and wanted in versions)]
+                if versions is None or (wanted and rt.PackageVersions.listed(ecosystem, wanted, versions))]
     return lookup
 
 
@@ -1316,10 +1316,11 @@ def dep_findings(scan, deps, lookup):
         elif dep.name and lookup is not None and not by_lock:
             advisories = lookup(dep.ecosystem, dep.name, dep.version)
             if advisories:
-                named = ", ".join(f"{a} (https://osv.dev/vulnerability/{a})" for a in advisories[:5])
+                # (an advisory of osv.dev with its address; an entry of Datadog's dataset by that name)
+                named = ", ".join(module("packages").advisory_text(a) for a in advisories[:5])
                 out.append(finding(
                     "block", "malicious", dep,
-                    f"{dep.name}@{dep.version if dep.version else '(every version)'} is on OSV's list of known "
+                    f"{dep.name}@{dep.version if dep.version else '(every version)'} is on the list of known "
                     f"malicious packages: {named}",
                     "remove it and rebuild from a clean lockfile; if it was installed anywhere, treat the secrets "
                     "that machine could reach as exposed and rotate them"))

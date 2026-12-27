@@ -46,6 +46,8 @@ JSON for the app and the web interface, which ask in their own windows and run t
 
 Standard library only.
 """
+import contextlib
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -65,7 +67,41 @@ CHOOSE = ("c", "choose", "w", "waehlen", "wählen")
 # The sandbox-ai commands a fix may be (their first word): what the app and the web interface run of a plan a host
 # answered - never anything else that host's answer names.
 COMMANDS = ("build", "images", "mcp", "toolchain", "identities", "login", "vpn", "plugins", "kits", "hosts", "llm",
-            "secrets", "publish-logins", "folder", "wizard")
+            "secrets", "publish-logins", "folder", "wizard", "workspace")
+
+
+# Why a fix that needs root is only shown where nobody can be asked (and to programs: the app and the web interface
+# open a terminal of their own for it). On a terminal the command line asks once and then runs the shown `sudo ...`
+# line itself: sudo asks for the password itself - sandbox-ai never reads, keeps or pipes one (with_root).
+ROOT_WHY = "it needs root: on a terminal sandbox-ai asks first, then runs it (sudo asks for the password itself)"
+ROOT_SECURITY = "runs with sudo, which asks for your password itself"
+# A package manager that needs no root (Homebrew on a Mac): a host package all the same - asked about, never by --fix.
+PACKAGE_WHY = "a host package: on a terminal sandbox-ai asks first, then installs it"
+PACKAGE_SECURITY = "installs a package on this host"
+
+
+def sudo_line(item):
+    return any(command[:1] == ["sudo"] and len(command) > 1 for command in item.get("commands") or [])
+
+
+def rooted(item):
+    """A fix that is only shown because a command of it needs root - a `sudo ...` line among its commands - or
+    installs a host package without root (PACKAGE_WHY: brew)."""
+    return item.get("verdict") == "manual" and (
+        sudo_line(item) or bool(item.get("commands")) and item.get("why") == PACKAGE_WHY)
+
+
+def with_root(fixes, terminal, fix_all=False, only=()):
+    """FIXES as a terminal takes them: one that needs root (rooted) is offered there - asked about with the others,
+    then its `sudo ...` line run on this terminal, where sudo asks for the password itself. Never without a TERMINAL
+    (a program gets it as manual, with its lines), and never by FIX_ALL (--fix, --yes) alone: only when named
+    (ONLY: --fix-only ID), the explicit yes to that line."""
+    if not terminal:
+        return list(fixes)
+    return [{**item, "verdict": "offered", "terminal": True, "why": "",
+             "security": "; ".join(part for part in (
+                 item.get("security"), ROOT_SECURITY if sudo_line(item) else PACKAGE_SECURITY) if part)}
+            if rooted(item) and (not fix_all or item["id"] in only) else item for item in fixes]
 
 
 class Missing(ValueError):
@@ -240,10 +276,12 @@ def block(fixes):
             and not (item.get("choice") and item["verdict"] == "offered") for command in item["commands"]]
 
 
-def refusal(message, fixes, flag="--fix", again="start again", listed=False):
+def refusal(message, fixes, flag="--fix", again="start again", listed=False, asked=False):
     """What a refusal with FIXES says: MESSAGE (the refusal as before), then the complete block of commands that fix
     it, one per line, and the option that does them without asking; what the mode refuses with its laxer mode.
-    LISTED: the list of everything missing was said already (asked about on a terminal): not said twice."""
+    LISTED: the list of everything missing was said already (asked about on a terminal): not said twice. ASKED: this
+    is a terminal, and the question was just declined - "on a terminal sandbox-ai asks" is not said to someone who
+    sits at one (dead-end audit r4, Q13)."""
     lines = [str(message)]
     # MESSAGE is the refusal that came first; where more is missing than it names, everything is said at once (the
     # user, 2026-11-29: one refusal was shown, and the next only once it was solved) - the list a terminal gets.
@@ -253,12 +291,18 @@ def refusal(message, fixes, flag="--fix", again="start again", listed=False):
         lines += listing(needed)
     commands = block(fixes)
     if commands:
+        # For a `hosts run` of another machine (via_host.py): a command that is not sandbox-ai's own - root's
+        # package line - is marked as this host's; sandbox-ai's own are written as that machine types them.
+        there = os.environ.get("SANDBOX_AI_VIA_HOST") or ""
+        there = f"on {there}: " if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", there) else ""
         lines.append("What fixes it (copy these lines), then " + again + ":")
-        lines += [f"  {command}" for command in commands]
+        lines += [f"  {'' if command.startswith('sandbox-ai ') else there}{command}" for command in commands]
     doable = [item for item in fixes if item["verdict"] == "offered" and item["needed"] and not item.get("options")
               and not item.get("choice")]
     if flag and any(not item["terminal"] for item in doable):
         lines.append(f"Or {again} with {flag}: sandbox-ai does it first, without asking.")
+    elif flag and doable and asked:
+        lines.append(f"Or {again}: sandbox-ai asks again, then does it.")
     elif flag and doable:  # (what asks for a value or a login: only on a terminal, where the start asks first)
         lines.append(f"Or {again} on a terminal: sandbox-ai asks there, then does it.")
     changes = [item for item in fixes if item["verdict"] == "offered" and item.get("options")]
@@ -279,6 +323,13 @@ def refusal(message, fixes, flag="--fix", again="start again", listed=False):
     return "\n".join(lines)
 
 
+def said_on_terminal(text):
+    """TEXT (a refusal's lines) for someone who sits at a terminal and was just asked: ROOT_WHY and PACKAGE_WHY say
+    "on a terminal sandbox-ai asks first" - here it did, so they say that it asks again."""
+    return str(text).replace("on a terminal sandbox-ai asks first, then", "sandbox-ai asks again when you run this "
+                                                                           "again, then")
+
+
 SECRET_SET = re.compile(r"sandbox-ai secrets set (?P<name>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})\b")
 
 
@@ -288,6 +339,306 @@ def secret_fix(name, what=""):
     return fix("secret", name, f"there is no secret {name}" + (f" ({what})" if what else ""),
                "keep it now: its value is asked in this terminal, never shown",
                [["sandbox-ai", "secrets", "set", name]], duration="seconds", terminal=True)
+
+
+def secret_offered(name, what="", read=None, terminal=None, run_command=None):
+    """A secret NAME a command just named that is not kept (WHAT: who wants it): on a terminal asked once and kept
+    right there (secret_fix: `sandbox-ai secrets set NAME`, its value typed here, never shown). True: it is kept now.
+    False without a terminal, declined, or when it failed: the caller says its note, with the command."""
+    if not (on_terminal() if terminal is None else terminal):
+        return False
+    item = secret_fix(name, what)
+    if answer(f"{item['missing']}: {item['title']}? [Y/n]", read) not in YES[:5]:
+        return False
+    return (run_command or run_one)(item["commands"][0], True)[0] == 0
+
+
+# `COMMAND ... --fix` of a command for a running sandbox or a host (mode, limits, attach, net, mcp start, hosts run:
+# main.FIX_ANSWERS): the answer to the one question such a command asks on a terminal - resume it, start it again,
+# build what it lacks - given ahead, for scripts and for `hosts run HOST -- ...` without a terminal. The dispatcher
+# takes the option off the command line and sets this variable for the command (dead-end audit r4, Q11). Never a
+# yes to a `sudo ...` line (with_root) or to a choice that is only the human's.
+FIX_ENV = "SANDBOX_AI_FIX"
+
+
+def assumed(environ=None):
+    """--fix was given to this command (FIX_ENV): its question is answered with yes, without a terminal too."""
+    return (os.environ if environ is None else environ).get(FIX_ENV) == "1"
+
+
+def resume_offered(name, state="paused", then="go on", read=None, terminal=None, run_command=None,
+                   words=None, directory=None):
+    """A command for a running sandbox named the start NAME, which is STATE - paused, or stopped: on a terminal
+    asked once ("NAME is paused: resume it now and THEN? [Y/n]"; with --fix, assumed(): not asked) and
+    resumed right here (`sandbox-ai resume NAME`, WORDS: its further words; without attaching - this command goes
+    on). True: it was resumed. False: nobody to ask, declined, or the resume failed (it said why) - the caller's
+    refusal stands, with its line (dead-end audit r4, Q6, Q7: the one helper of every such command)."""
+    shown = str(name)
+    if not resume_asked(f"{shown} is {state}", then, "resume it" if state == "paused" else "start it again",
+                        read=read, terminal=terminal, directory=directory, name=shown):
+        return False
+    if paused_by_canary(directory):  # (the yes named the canary: its explicit answer's command)
+        answered = (run_command or run_one)(["sandbox-ai", "canaries", "resume", shown], False)[0] == 0
+        if state == "paused" or not answered:  # (a stopped one: the mark is off now, and it is started below)
+            return answered
+    return (run_command or run_one)(["sandbox-ai", "resume", shown, *(words or [])], False)[0] == 0
+
+
+def paused_refusal(directory, shown, then=None, resume=None, subject=None):
+    """The refusal of a command for the start SHOWN that is paused - after resume_offered (find_awake) found nobody
+    to ask or a no: code "paused" with .resume (RESUME: the start to resume, default SHOWN) - "SHOWN is paused:
+    resume it first (sandbox-ai resume SHOWN), then THEN" (SUBJECT: another word for SHOWN there); or, when a
+    canary paused it (DIRECTORY: the start's, with its paused file), canary_refusal's: code canary-paused, the
+    canary named, its answer the human's alone. The one text of every such command (weekly review 2026-12-27, B22: a dozen sites said a canary's pause as the human's,
+    code paused - a program then offered the plain resume, which the canary's gate refuses)."""
+    if directory and paused_by_canary(directory):
+        return canary_refusal(directory, shown, "resume it" + (f" and {then}" if then else ""))
+    error = ValueError(f"{subject or shown} is paused: resume it first (sandbox-ai resume {shown})" +
+                       (f", then {then}" if then else ""))
+    error.code, error.resume = "paused", str(resume or shown)
+    return error
+
+
+CANARY_MARK = "canary-mark"  # in the start's directory: a canary paused it, and the human has not answered yet
+
+
+def canary_lines(directory):
+    """The lines of what says a canary paused the start in DIRECTORY and was not answered: its paused file while it
+    is paused ("canary", then what it met: canary.py), else its durable mark (CANARY_MARK: the same lines, kept when
+    the paused file goes with a stop, an end, a reboot - and brought by an import of a marked archive). [] for none."""
+    for name in ("paused", CANARY_MARK):
+        try:
+            with open(Path(str(directory)) / name, "rb") as stream:
+                lines = stream.read(2048).decode(errors="replace").splitlines()
+        except (OSError, TypeError):
+            continue
+        if lines and lines[0].startswith("canary"):
+            return lines
+    return []
+
+
+def paused_by_canary(directory):
+    """The start whose directory is DIRECTORY was paused by a canary (canary.py writes so into its paused file), not
+    by the human - or was, and ended, was stopped or copied before the human answered (canary_lines): letting it run
+    on is the human's answer alone, never a command's --fix."""
+    return bool(directory) and bool(canary_lines(directory))
+
+
+def canary_said(directory):
+    """What the canary that paused the start in DIRECTORY met, in one line (canary.py writes its record's summary
+    below the word "canary"); "" when it said nothing, or for any other pause."""
+    lines = canary_lines(directory) if directory else []
+    if len(lines) < 2:
+        return ""
+    return "".join(char for char in lines[1] if char.isprintable())[:300].strip()
+
+
+def canary_keep(directory, said=None):
+    """The durable mark of a canary's pause, written into DIRECTORY (the start's): by canary.py as it pauses, by
+    every end of a paused start before its paused file goes (a stop, an end), by an import of a marked archive
+    (SAID: what the canary met there). Nothing for a start no canary paused. Never raises."""
+    try:
+        target = Path(str(directory)) / CANARY_MARK
+        if said is None:
+            lines = canary_lines(directory)
+            if not lines or target.exists():
+                return
+            said = lines[1] if len(lines) > 1 else ""
+        said = "".join(char for char in " ".join(str(said).split()) if char.isprintable())[:300]
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(f"canary\n{said}\n")
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def canary_clear(directory):
+    """The human answered the canary (canary_gate said True for a path that lets it run on, `sandbox-ai canaries
+    resume`): the durable mark goes. Only those paths call this (tests/test_canary_pause_rule.py scans)."""
+    try:
+        (Path(str(directory)) / CANARY_MARK).unlink(missing_ok=True)
+    except (OSError, TypeError):
+        pass
+
+
+CANARY_CODE = "canary-paused"  # the refusal of canary_gate (--json, the web interface, the app: a dialog of its own)
+CANARY_WHY = "a planted credential was read or sent"
+
+
+def canary_text(directory):
+    """ "by a canary (a planted credential was read or sent: WHAT)": the words after "NAME is paused"."""
+    said = canary_said(directory)
+    return f"by a canary ({CANARY_WHY}{': ' + said if said else ''})"
+
+
+def canary_state(directory):
+    """ "is paused" while the start in DIRECTORY is paused, "was paused" for one that ended or was stopped or copied
+    with the canary unanswered (only its mark is left)."""
+    try:
+        return "is paused" if (Path(str(directory)) / "paused").exists() else "was paused"
+    except (OSError, TypeError):
+        return "is paused"
+
+
+def canary_refusal(directory, shown, action="resume it", declined=False):
+    """The refusal of canary_gate: code CANARY_CODE, .canary what the canary met, .resume the start to answer for."""
+    state = canary_state(directory)
+    error = ValueError(
+        f"{shown} {state} {canary_text(directory)}: " + (
+            ("it stays paused" if state == "is paused" else "it stays as it is") + ", as you answered" if declined else
+            f"to {action} is your answer alone, never a flag's or a script's - asked on a terminal; or "
+            + ("continue it first" if state == "is paused" else "answer the canary first")
+            + f" with: sandbox-ai canaries resume {shown}") +
+        (f" (end it instead: sandbox-ai stop {shown})" if state == "is paused" else
+         f" (remove it instead: sandbox-ai delete {shown})"))
+    error.code, error.canary, error.resume = CANARY_CODE, canary_said(directory), str(shown)
+    return error
+
+
+def canary_gate(directory, shown, action="resume it", read=None, terminal=None, answered=False, said=None):
+    """THE rule of a sandbox a canary paused (a planted credential was read or sent; canary.py writes "canary" into
+    the start's paused file, and the mark CANARY_MARK that outlives it): what a canary paused runs on only after
+    the human's explicit canary answer - in this start or in any copy of it. Every path that thaws, resumes,
+    restarts or stops-to-restart the start in DIRECTORY (SHOWN: its name), starts it again after it ended or was
+    stopped, or copies, duplicates, exports or moves it asks here first - sessions.thaw and sessions.stop(by=...)
+    of a kept start, starts.pause_run of a run without one, session_state.export_state of every copy;
+    tests/test_canary_pause_rule.py scans for sites that go around it. False: no canary paused
+    it (the human's own pause, running, stopped) - go on as ever. True: the human answered, go on: ANSWERED (the
+    answer was given - `sandbox-ai canaries resume`, a question that named the canary), or a yes on this terminal
+    to "SHOWN is paused by a canary (...: WHAT): ACTION now? [y/N]" - No first, and anything but a yes is a no.
+    Else a ValueError with the code CANARY_CODE (canary_refusal): without a terminal - a script, --fix, --yes, the
+    web interface's and the app's calls - nothing ever answers for the human; they ask in a dialog of their own
+    and send `sandbox-ai canaries resume NAME`. Ending it (stop, delete) never comes here: it does not run on -
+    and a stop keeps the mark (canary_keep), which only the answer takes off (canary_clear)."""
+    if not paused_by_canary(directory):
+        return False
+    if answered:
+        return True
+    if not (on_terminal() if terminal is None else terminal):
+        raise canary_refusal(directory, shown, action)
+    state = canary_state(directory)  # (SAID: "Session NAME is paused", "NAME is stopped (why)")
+    head = f"{shown} {state}" if not said else said if state == "is paused" else f"{said}, and was paused"
+    if answer(f"{head} {canary_text(directory)}: {action} now? [y/N]", read) not in YES[1:5]:
+        raise canary_refusal(directory, shown, action, declined=True)
+    return True
+
+
+COPY_ENV = "SANDBOX_AI_COPYING"  # this process (its PID) copies a start: it never resumes what it reads
+
+
+@contextlib.contextmanager
+def copying():
+    """A command that copies a start (session export, duplicate, copy, move; transfer_canary.copies): inside, no
+    question resumes it and no --fix does (resume_asked: False) - what a paused start cannot be asked is left out
+    of the copy, said there. A copy of a start a canary paused asked its one question (canary_gate: "copy it"); a
+    second one, "resume it and go on with the change", let its yes resume the source and take the mark off the
+    copy (live round 7, H3). For this process only: a command it runs asks as ever."""
+    before = os.environ.get(COPY_ENV)
+    os.environ[COPY_ENV] = str(os.getpid())
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(COPY_ENV, None)
+        else:
+            os.environ[COPY_ENV] = before
+
+
+def in_copy(environ=None):
+    return (os.environ if environ is None else environ).get(COPY_ENV) == str(os.getpid())
+
+
+def resume_asked(said, then="go on", verb="resume it", read=None, terminal=None, directory=None, name=None):
+    """The question of resume_offered alone, for a command that resumes in its own way (attach, shell: SAID "Session
+    NAME is stopped (why)"): "SAID: VERB now and THEN? [Y/n]" on a terminal; with --fix (assumed) a yes without
+    asking, said in one line. False without a terminal or declined. A pause a canary made (DIRECTORY: the start's,
+    with its paused file) is canary_gate's question - never --fix's yes, No first; the caller then resumes with
+    that answer (sessions.resume(canary=True), `sandbox-ai canaries resume`); without a terminal or declined, its
+    refusal (canary_refusal; NAME: the start's, else DIRECTORY's own name) is raised: the caller's "resume it first"
+    named a resume that refuses again. Never in a copy (copying)."""
+    if in_copy():
+        return False
+    if paused_by_canary(directory):
+        # (its refusal - code CANARY_CODE, `canaries resume NAME` - is the command's: "NAME is paused: resume it
+        # first (sandbox-ai resume NAME)" named a resume that only refuses again - weekly review 2026-12-27, R2-B)
+        return canary_gate(directory, name or Path(str(directory)).name, f"{verb} and {then}", read=read,
+                           terminal=terminal, said=said)
+    if assumed():
+        say(f"{said}: {verb} now (--fix)")
+        return True
+    if not (on_terminal() if terminal is None else terminal):
+        return False
+    return answer(f"{said}: {verb} now and {then}? [Y/n]", read) in YES[:5]
+
+
+def trust_offered(path, terminal=None, run_command=None):
+    """A command met the project file PATH, which is not what you trusted (changed since, or never trusted): on a
+    terminal `sandbox-ai wizard trust PATH` runs right here - it shows the file as it takes effect and asks before
+    it trusts anything. True: it is trusted now, and the command goes on (dead-end audit r4, Q10). False without a
+    terminal or when you did not trust it; never by --fix: trusting is the human's alone."""
+    if not (on_terminal() if terminal is None else terminal):
+        return False
+    say(f"{path} is not what you trusted (changed since, or never trusted): it is shown now, and once you trust it "
+        "this command goes on")
+    return (run_command or run_one)(["sandbox-ai", "wizard", "trust", str(path)], True)[0] == 0
+
+
+DECLINED = -75  # a fix's command, run in this process, whose own question the human answered with no (run_command's
+# status: hosts trust-key's "Trust what it shows now?"); never an exit status of a process
+
+
+def restart_offered(error, words=None, read=None, terminal=None, run_command=None):
+    """A live action's refusal ERROR that only a new start lifts (its .restart, or WORDS: the words after sandbox-ai
+    of that start, live_refusal's "restart"): on a terminal asked once - No first, the agent's sandbox starts again -
+    and that start run right here, on this terminal; its exit status. None when nothing names a restart, without a
+    terminal or declined: the refusal with its line stands (dead-end audit r2, C14)."""
+    words = [str(word) for word in (getattr(error, "restart", None) or words or [])]
+    asked = on_terminal() if terminal is None else terminal
+    if not words or not (asked or assumed()):
+        return None
+    line = " ".join(["sandbox-ai", *words])
+    if not assumed() and answer(f"restart it now ({line}; its conversation continues)? [y/N]", read) not in YES[1:5]:
+        return None
+    return (run_command or run_one)(["sandbox-ai", *words], bool(asked))[0]
+
+
+def next_offered(what, command, read=None, terminal=None, run_command=None):
+    """The next step a command names after its change (COMMAND: sandbox-ai's own, said as a line for pipes): on a
+    terminal asked once - "WHAT now? [Y/n]" - and run right here. Its exit status; None when nobody was asked or it
+    was declined (dead-end audit r2, C26)."""
+    if not (on_terminal() if terminal is None else terminal):
+        return None
+    if answer(f"{what} now ({command_text(command)})? [Y/n]", read) not in YES[:5]:
+        return None
+    return (run_command or run_one)(list(command), True)[0]
+
+
+def step_asked(what, command, read=None, terminal=None):
+    """The question of next_offered alone, for a step a command does in its own process (COMMAND: how it is said as
+    a line - a sync, a build of a copy, an ask-again): "WHAT now (COMMAND)? [Y/n]" on a terminal; with --fix
+    (assumed) a yes without asking, said in one line. False without a terminal or declined (dead-end round 9)."""
+    if assumed():
+        say(f"{what} now (--fix): {command_text(command)}")
+        return True
+    if not (on_terminal() if terminal is None else terminal):
+        return False
+    return answer(f"{what} now ({command_text(command)})? [Y/n]", read) in YES[:5]
+
+
+def step_offered(what, command, read=None, terminal=None, run_command=None):
+    """next_offered for a step --fix answers too (step_asked): its exit status, run right here; None when nobody was
+    asked or it was declined (dead-end round 9)."""
+    if not step_asked(what, command, read, terminal):
+        return None
+    return (run_command or run_one)(list(command), bool(on_terminal() if terminal is None else terminal))[0]
+
+
+def choice_asked(question, read=None, terminal=None):
+    """A yes to QUESTION that is the human's alone (it widens or ends something: No first, never --fix's yes), asked
+    on a terminal only: "QUESTION? [y/N]". False without a terminal or declined (dead-end round 9)."""
+    if in_copy() or not (on_terminal() if terminal is None else terminal):
+        return False
+    return answer(f"{question}? [y/N]", read) in YES[1:5]
 
 
 def recognised(message):
@@ -356,25 +707,31 @@ def ask(fixes, questions="all", read=None, out=say, about="this start"):
         # by this answer - your own VPN profile, a choice asked next)
         named = "" if all(number in which for number, _, members in groups_numbered
                           if any(m["needed"] for m in members)) else " (" + ", ".join(map(str, which)) + ")"
+        # A list with a `sudo ...` line takes an explicit yes: a bare Enter runs nothing as root (audit r3, C15).
+        sudo = any(sudo_line(item) for item in needed)
         reply = answer(f"Do {'it' if len(needed) == 1 else 'these ' + str(len(needed))}{named} now and go on? "
-                       "[Y]es, all / [c]hoose / [n]o:", read)
-        if reply in YES:
+                       + ("[y]es, all / [c]hoose / [N]o (sudo: type y):" if sudo else
+                          "[Y]es, all / [c]hoose / [n]o:"), read)
+        if reply in (YES[1:] if sudo else YES):
             chosen, plain = list(needed), []
         elif reply not in CHOOSE:
             return []
     elif not each:
         plain = []  # (only a choice to make, or what the start goes on without: no question for "all")
     for item in plain:
-        reply = answer(f"{what(item)}? " + ("[Y/n]" if item["needed"] else "[y/N]"), read)
+        enter = item["needed"] and not sudo_line(item)  # (a bare Enter is a yes: never to a `sudo ...` line)
+        reply = answer(f"{what(item)}? " + ("[Y/n]" if enter else "[y/N]"), read)
         if reply is None:
             return []
-        if reply in YES if item["needed"] else reply in YES[1:]:
+        if reply in YES if enter else reply in YES[1:]:
             chosen.append(item)
     # A choice between ways to go on is the human's alone: asked by its letters, none of them the default.
     for number, choice, members in numbered(fixes):
         if not choice:
             continue
         if len(members) == 1:  # (one way only you choose - a Tor profile for the VPN profile you named: No first)
+            if any(item["missing"] == members[0]["missing"] for item in chosen):
+                continue  # (what it is another way for is being done: not asked about too)
             if answer(f"{number}: {what(members[0])}? [y/N]", read) in YES[1:]:
                 chosen.append(members[0])
             continue
@@ -426,17 +783,32 @@ def run_one(command, terminal=False, popen=subprocess.Popen):
     return process.wait(), tail
 
 
+def launch_log():
+    """launchlog.py, the one copy of this process (launcher.log): each fix done or failed, with its command."""
+    loaded = sys.modules.get("sandbox_ai_launchlog")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_launchlog", HERE / "launchlog.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_launchlog", made)
+    return loaded
+
+
 def run(fixes, out=say, run_command=run_one, printable=str, again="start again"):
-    """FIXES done one after the other, each said with its number, its own output, and how long it took. One the
-    start needs that fails stops it: a ValueError with the end of its output and the command that tries it again;
-    one it goes on without (a login) is said and left. Returns the ids done."""
-    done = []
+    """FIXES done one after the other, each said with its number, its own output, and how long it took. One that
+    fails stops no other (review 2026-12-21: the rest were never tried nor named): every fix is done, and when one
+    the start needs failed, a ValueError at the end names each that failed (the end of its output and the command
+    that tries it again) and those done; one it goes on without (a login) is said and left. Returns the ids done."""
+    done, failures, done_numbers = [], [], []
     for number, item in enumerate(fixes, 1):
         out(f"fix {number}/{len(fixes)}: {item['missing']} - {what(item)}…")
         since = time.monotonic()
         failed = None
         for command in item["commands"]:
             status, tail = run_command(command, item["terminal"])
+            if status == DECLINED:  # (its own question was answered with no: nothing failed, nothing to try again)
+                failed = f"fix {number}/{len(fixes)} not done: you said no - nothing was changed"
+                break
             if status != 0:
                 took = f"{time.monotonic() - since:.0f} s"
                 ended = "".join(f"\n  | {printable(line)}" for line in tail) if tail else \
@@ -445,8 +817,19 @@ def run(fixes, out=say, run_command=run_one, printable=str, again="start again")
                           f"{status} after {took}. Its last lines:{ended}\nTry it again with: "
                           f"{command_text(command)}")
                 break
-        if failed and item["needed"]:
-            raise ValueError(f"{failed}\n(then {again}; nothing was started)")
+        took = f"{time.monotonic() - since:.0f} s"
+        if failed and status == DECLINED:
+            launch_log().info("fix", f"{item['id']}: not done: the answer was no")
+        elif failed:
+            launch_log().warning("fix", f"{item['id']}: failed after {took}: {launch_log().command_line(command)}: exit status "
+                                        f"{status}" + (f": {' | '.join(tail[-3:])}" if tail else "")
+                                 + ("" if item["needed"] else " (not needed: the start goes on without it)"))
+        else:
+            launch_log().info("fix", f"{item['id']}: done in {took}: {item['title']}")
+        if failed and item["needed"]:  # (said now; the others are done all the same, the start then not)
+            failures.append(failed)
+            out(failed.split("\n", 1)[0] + (" - going on with the other fixes" if number < len(fixes) else ""))
+            continue
         if failed:  # (the start goes on without it: said, never a reason to stop)
             for line in f"{failed} - not needed: going on without it".split("\n"):
                 out(line)
@@ -454,6 +837,10 @@ def run(fixes, out=say, run_command=run_one, printable=str, again="start again")
         out(f"fix {number}/{len(fixes)} done in {time.monotonic() - since:.0f} s: {item['title']}"
             + (f" ({item['name']})" if item["name"] else ""))
         done.append(item["id"])
+        done_numbers.append(f"fix {number}/{len(fixes)}")
+    if failures:
+        raise ValueError("\n".join(failures) + (f"\nDone: {', '.join(done_numbers)}." if done_numbers else "")
+                         + f"\n(then {again}; nothing was started)")
     return done
 
 
@@ -472,7 +859,8 @@ def resolve(message, fixes, mode="medium", questions="all", fix_all=False, only=
     ones the start needs without asking, never a choice between ways to start; ONLY (--fix-only ID...): those,
     without asking (with --fix: and what else the start needs). ATTEMPTED: the ids done before in
     this start - one that is missing again after its fix is not tried twice."""
-    fixes = judge(unique(fixes), mode)
+    terminal = on_terminal() if terminal is None else terminal
+    fixes = with_root(judge(unique(fixes), mode), terminal, fix_all, only)
     again_missing = [item for item in fixes if item["id"] in attempted]
     todo = [item for item in fixes if item["verdict"] == "offered" and item["id"] not in attempted]
     if not any(item["needed"] for item in todo):
@@ -480,7 +868,6 @@ def resolve(message, fixes, mode="medium", questions="all", fix_all=False, only=
     if again_missing or not todo:
         note = "".join(f"\n{item['missing']}: still so after its fix ran ({what(item)})" for item in again_missing)
         raise ValueError(refusal(message, fixes, flag=None if again_missing else flag, again=again) + note)
-    terminal = on_terminal() if terminal is None else terminal
     only = [ident for ident in only if ident not in attempted]  # (what an earlier round of this start did)
     if only or fix_all:
         chosen, unknown = chosen_by_ids(todo, only)
@@ -501,16 +888,19 @@ def resolve(message, fixes, mode="medium", questions="all", fix_all=False, only=
     else:
         chosen = []
     if not chosen:
-        raise ValueError(refusal(message, fixes, flag=flag, again=again,
-                                 listed=bool(terminal) and not (only or fix_all)))
+        declined = bool(terminal) and not (only or fix_all)  # (asked on this terminal, and the answer was no)
+        said = refusal(message, fixes, flag=flag, again=again, listed=declined, asked=declined)
+        raise ValueError(said_on_terminal(said) if declined else said)
     if fix_all or only:
         out(f"{about} needs what is not there yet ({flag}{'' if fix_all else '-only'}: done now, without asking):")
         for line in listing(fixes):
             print(line, file=sys.stderr, flush=True)
     done = run(chosen, out=out, run_command=run_command, printable=printable, again=again)
     answered = {item["choice"] for item in fixes if item.get("choice") and item["id"] in done}
+    # (a way you chose for a missing thing settles it: the start without its project file needs the file trusted no more)
+    settled = {item["missing"] for item in fixes if item.get("choice") and item["id"] in done}
     left = [item for item in fixes if item["needed"] and item["id"] not in done
-            and item.get("choice") not in answered]
+            and item.get("choice") not in answered and item["missing"] not in settled]
     if left:  # (declined, manual or refused: what was chosen is done, the start needs the rest too)
         raise ValueError(refusal("Not started: " + "; ".join(dict.fromkeys(item["missing"] for item in left)), left,
                                  flag=flag, again=again, listed=True))
@@ -568,7 +958,9 @@ def package_manager(*args, **kwargs):
 
 def tool_fix(tools, missing=None, manager=None):
     """The fix for host tools that are not installed (TOOLS: their commands): the distribution's package command -
-    shown, never run (it needs root, and sudo is never typed for you)."""
+    shown where nobody can be asked; on a terminal asked about, then run with sudo (with_root). Homebrew's needs no
+    root (macOS) and says so (PACKAGE_WHY; live audit 2026-12-25, R21: "brew install podman ... it needs root"): a
+    host package all the same, asked about on a terminal and run by the app's Fix, never by --fix alone."""
     tools = [str(tool) for tool in tools]
     command = hostinit().install_command(tools, manager)
     said = missing or (f"{', '.join(tools)} {'is' if len(tools) == 1 else 'are'} not installed on this host")
@@ -576,7 +968,31 @@ def tool_fix(tools, missing=None, manager=None):
         return fix("tool", ",".join(tools), said, "install " + ", ".join(tools) + " with the host's package manager",
                    manual="sandbox-ai installs no system packages")
     return fix("tool", ",".join(tools), said, "install it" if len(tools) == 1 else "install them", [command],
-               manual="it needs root: sandbox-ai never runs sudo for you")
+               manual=ROOT_WHY if command[:1] == ["sudo"] else PACKAGE_WHY)
+
+
+def tools_missing(tools):
+    """The refusal of a command or a part of a start (the browser, a service, ARTEX, Cairn, the SSH proxy) whose
+    host TOOLS are not installed: "Required tool missing: TOOL", as it was always said, with the package fix - a
+    start asks about it with the rest, a command of its own through need_tools (dead-end audit r4, Q2)."""
+    tools = [str(tool) for tool in tools]
+    return Missing(f"Required tool missing: {tools[0]}", [tool_fix(tools)])
+
+
+def need_tools(tools, said, about="this command", again="run it again", yes=False, which=None, **resolving):
+    """The host tools TOOLS a command of sandbox-ai's own needs (build, vpn check, mcp add --build: Podman): [] when
+    all are installed. Else SAID is refused as a start refuses what it lacks (resolve: tool_fix's package command,
+    whatever it offers; YES: the command's --yes), and what was done is returned - the command goes on. Missing
+    (its fixes: the package fix, for --json) when the tools are still not there. RESOLVING: resolve's own (tests)."""
+    import shutil
+    lacking = [str(tool) for tool in tools if not (which or shutil.which)(str(tool))]
+    if not lacking:
+        return []
+    item = tool_fix(lacking)
+    try:
+        return resolve(said, [item], fix_all=bool(yes), about=about, again=again, flag=None, **resolving)
+    except ValueError as exc:
+        raise Missing(str(exc), [item]) from None
 
 
 def init_fix(what=""):

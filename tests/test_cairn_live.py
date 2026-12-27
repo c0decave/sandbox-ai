@@ -14,6 +14,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -106,9 +107,16 @@ print("BOARD" if found else "NONE")
 """
 
 
+# macOS: --cairn brings no browser (the live view of the sandbox's browser is Linux-only for now; cairn.py's notes say
+# so and the agent reaches the board at 127.0.0.1:8000), so the start's parts are Cairn alone (0.2.89's live check on
+# the Mac: "Cairn and its browser not running: {'cairn': 'running'}").
+BROWSER_PART = sys.platform != "darwin"
+
+
 def board_in_the_browser(live, run, process, wait=600):
     """({kind: state} of the start's Cairn and browser parts (sandbox-ai session parts RUN --json), whether Chromium in
-    the browser's container runs with Cairn's board as its page), once both run or WAIT seconds passed."""
+    the browser's container runs with Cairn's board as its page), once both run (Cairn alone without BROWSER_PART) or
+    WAIT seconds passed."""
     parts, page = {}, False
     for _ in range(wait // 2):
         if process.poll() is not None:
@@ -118,6 +126,8 @@ def board_in_the_browser(live, run, process, wait=600):
             components = json.loads(done.stdout).get("components") or []
             parts = {item["kind"]: item.get("state") for item in components if item.get("kind") in ("cairn", "browser")}
             browser = [item.get("container") for item in components if item.get("kind") == "browser"]
+            if not BROWSER_PART and parts.get("cairn") == "running":
+                break
             if parts.get("browser") == "running" and browser and browser[0]:
                 probe = subprocess.run(["podman", "exec", browser[0], "/usr/bin/python3", "-I", "-c", BROWSER_PROBE],
                                        env=live.env, capture_output=True, text=True, timeout=60)
@@ -162,9 +172,14 @@ def test_cairns_part_serves_on_loopback_and_runs_one_task_through_the_relay(tmp_
                            "token_in_a_prompt": any(r.get("token") for r in requests), "reached": sorted(reached),
                            "refused": sorted(refused), "parts": parts, "browser_page": page})
         assert status == 0, text
-        assert parts.get("cairn") == "running" and parts.get("browser") == "running", \
-            f"sandbox-ai session parts: Cairn and its browser not running: {parts}\n{text}"
-        assert page, f"the sandbox's browser did not start on Cairn's board (http://127.0.0.1:8000/)\n{text}"
+        if BROWSER_PART:
+            assert parts.get("cairn") == "running" and parts.get("browser") == "running", \
+                f"sandbox-ai session parts: Cairn and its browser not running: {parts}\n{text}"
+        else:
+            assert parts == {"cairn": "running"}, \
+                f"sandbox-ai session parts on macOS: Cairn alone, no browser: {parts}\n{text}"
+        assert page or not BROWSER_PART, \
+            f"the sandbox's browser did not start on Cairn's board (http://127.0.0.1:8000/)\n{text}"
         assert found.get("serve") == "200", f"Cairn's server did not answer on 127.0.0.1:8000\n{text}"
         # 0100007F: 127.0.0.1 in /proc/net/tcp (and its IPv6 forms): never 0.0.0.0 (00000000) or ::.
         addresses = [a for a in found.get("listen", "").split(",") if a]

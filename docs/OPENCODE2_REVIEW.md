@@ -241,3 +241,23 @@ from the read-only mount, its skills and bootstrap, a refused call still refused
   three releases behind); the one-shot MCP gap of 2.2.5; plugins and Code Mode run code inside the sandbox (as the
   agent); not live-tested in a sandbox when reviewed; it has been since (see above). The review is repeated for every release
   taken in.
+
+## Update to 2.5.1 (2026-12-27)
+
+| | |
+|---|---|
+| Version | `2.5.1`: npm `@opencode/cli@2.5.1`, its platform packages published 2026-12-09 19:42-20:32 UTC, the newest release at least 14 days old (2.6.0 of 2026-12-17 is younger: eligible from 2026-12-31); 2.2.5 was 39 days behind it (`scripts/pin_age.py --check`) |
+| Commit | `d98c6c183c72d0f9aa66108721b2a27c04936df2` (GitHub: `refs/tags/v2.5.1`) |
+| Packages | `@opencode/cli-linux-x64` `sha512-U0NG5ofVscMnoZoDas9NUfZ+6dDc26Tm1yhBBpcR2LioteLzy4dyKjxYVFTFjS0UinqiKLn0iJfbDzG4XUONjg==`, `@opencode/cli-linux-x64-baseline` `sha512-JxxfupVb7E9XwWRkvL8XMy918o0NuBDyoZnEgaBbpjrNiOG6rx4+QNyyNb+iQbFRwuNIGNLCDVzrT6sVQ68Cvg==`, `@opencode/cli-linux-arm64` `sha512-2CZ0V0Fd5be4B1K+eh9B8UISg+LxifXlwsiOMGCCgZswYeqVrPLu7XbXA0+WYk/sAAC6sydUer8YJxoEJJwMpA==` (`scripts/opencode2_lock.py`) |
+
+What changed for sandbox-ai (the sources of v2.2.5 and v2.5.1 compared: `packages/{cli,core,server,plugin,sdk}`):
+- Telemetry: no new service; the PostHog, Sentry and OpenTelemetry mentions are the same as 2.2.5's (PostHog's own MCP
+  server's host is a codemode default, no analytics). New hosts are model providers' only (Google's sign-in and
+  Gemini API, OpenRouter).
+- The variables sandbox-ai sets are still read (`OPENCODE_CONFIG_CONTENT`, `OPENCODE_DISABLE_AUTOUPDATE`,
+  `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_DISABLE_PROJECT_CONFIG`); the shared service's settings are still
+  `~/.config/opencode/service.json` with `"disabled"` (its registration moved to the state folder); `plugins` in the
+  configuration still takes a folder.
+- The "Known gap in 2.2.5" is closed: 2.2.6 and later wait for the MCP servers before `opencode run`'s first model
+  call (the live test's xfail is for 2.2.5 only).
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (opencode2)` runs it.

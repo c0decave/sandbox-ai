@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from . import l10n
+from . import said_fix
 from . import applog, backend, browser_forward, operator_agents as OA, stop_keep, theme, tor_view, widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
@@ -181,7 +182,8 @@ def title_text(instance):
     if mode:
         parts.append(tr("mode {mode}", mode=mode))
     if instance.state not in ("running",):
-        parts.append(state_text(instance.state))
+        from . import canary_pause
+        parts.append(canary_pause.title(instance, state_text(instance.state)))
     return tr("Operator: {what}", what=" · ".join(parts))
 
 
@@ -409,8 +411,12 @@ class AgentPane(QWidget):
             self.task.clear()
         if self.entry.task == "terminal":
             if not self.terminal.paste_line(text):
-                self.say(tr("Its terminal is not open yet: try again in a moment."))
-                return False
+                # (never "try again in a moment": typed in once its terminal is open, a minute at most)
+                from . import live_fixes
+                self.say(tr("Its terminal is not open yet: the task is typed in once it is."))
+                live_fixes.wait_then(self, lambda: self.terminal is not None and self.terminal.paste_line(text),
+                                     lambda: self.say(""), seconds=60)
+                return True
             applog.log("INFO", "operator", f"a task typed into the terminal of {printable(self.entry.name)}")
             return True
         return self.owner.run_task(self, text)
@@ -570,6 +576,13 @@ class ApprovalsPane(QWidget):
         self.deny_button.setAccessibleName(tr("Deny for this run"))
         self.deny_button.setToolTip(tr("Refused; not asked again in this run (Ctrl+Shift+D, Delete in the list)"))
         self.deny_button.clicked.connect(lambda _=False: self.answer("deny"))
+        # Deny once and All of this kind, as on the Approvals page (r3 L8: a push or package flood answered by kind)
+        self.deny_once_button = QPushButton(tr("Deny once"))
+        self.deny_once_button.setAccessibleName(tr("Deny once"))
+        self.deny_once_button.setToolTip(tr("Refused this time only: the sandbox may ask again"))
+        self.deny_once_button.clicked.connect(lambda _=False: self.answer("deny-once"))
+        from .pages import kind_button
+        kind_button(self)  # (self.act: its two answers and a push's host answer)
         self.block_button = QPushButton(tr("Block always"))
         self.block_button.setAccessibleName(tr("Block always"))
         self.block_button.setProperty("role", "danger")
@@ -578,14 +591,15 @@ class ApprovalsPane(QWidget):
         self.block_button.clicked.connect(lambda _=False: self.answer("block"))
         name_button(self)  # (Allow the name: its menu of scopes, as on the Approvals page)
         layout.addWidget(flow(self.allow_button, self.allow_run_button, self.allow_always_button,
-                              self.allow_name_button, self.deny_button, self.block_button))
+                              self.allow_name_button, self.deny_button, self.deny_once_button, self.block_button,
+                              self.kind_button))
         from .pages import PressClock, answers_of, guard_menu
         PressClock(self, answers_of(self))  # (a click pressed as its question appeared answers nothing)
         guard_menu(self, self.table)  # (its menu: the question it was opened for, or nothing)
         from .pages import release_group
         widgets.list_menu(self.table, lambda: [self.allow_button, self.allow_run_button, self.allow_always_button,
                                                release_group(self, self.page(), self.current()), self.deny_button,
-                                               None, self.block_button])
+                                               self.deny_once_button, None, self.kind_button, None, self.block_button])
         for widget in (self, *self.findChildren(QWidget)):
             widget.installEventFilter(self)
         self.show_questions()
@@ -653,17 +667,25 @@ class ApprovalsPane(QWidget):
             why = rules["allow"] or (page.scope_refused(entry, scope) if entry is not None else None)
             set_enabled(button, why is None, why)
         set_enabled(self.deny_button, rules["deny"] is None, rules["deny"])
+        set_enabled(self.deny_once_button, rules["deny"] is None, rules["deny"])
         set_enabled(self.block_button, rules["block"] is None, rules["block"])
-        from .pages import answers_for, arrange_answers, update_name_button
+        from .pages import answers_for, arrange_answers, update_kind_button, update_name_button
         update_name_button(page, self, entry)
+        update_kind_button(page, self, entry)
         arrange_answers(self, page, entry, self.table)
         answers_for(self, page.key_of(entry) if entry is not None else None)
 
     def act(self, action):
-        """An Allow button (pages.allow_buttons): the question highlighted allowed with its scope."""
-        from .pages import SCOPE_OF, fresh_click, remote_browser
+        """An Allow button (pages.allow_buttons): the question highlighted allowed with its scope; All of this kind's
+        answers (pages.kind_button): its whole kind for this run, a push's host without asking (this project)."""
+        from .pages import KIND_HOST_ACTION, KIND_OF_ACTION, SCOPE_OF, fresh_click, remote_browser
         entry = self.current()
         if entry is None or fresh_click(self):
+            return
+        if action in KIND_OF_ACTION or action == KIND_HOST_ACTION:
+            self.page().answer(KIND_OF_ACTION.get(action, "allow"), "run", entry=entry, parent=self, all_of_kind=True,
+                               keep_host=action == KIND_HOST_ACTION)
+            QTimer.singleShot(0, lambda: alive(self) and self.show_questions(force=True))
             return
         scope = SCOPE_OF[action]
         self.page().answer("allow", scope, entry=entry, parent=self,
@@ -686,6 +708,8 @@ class ApprovalsPane(QWidget):
             return
         if decision == "block":
             self.page().answer("deny", "always", entry=entry, parent=self)
+        elif decision == "deny-once":
+            self.page().answer("deny", "once", entry=entry, parent=self)
         else:
             self.page().answer(decision, "once" if decision == "allow" else "run", entry=entry, parent=self,
                                open_here=decision == "allow" and remote_browser(entry))
@@ -791,8 +815,7 @@ class BrowserPane(QWidget):
         if why is not None:
             self.note.setText(why)
             self.note.show()
-            self.offers(restart=vnc_view.browser_record(instance) is None and getattr(instance, "state", None) ==
-                        "running" and self.owner.main.sandboxes.wants_browser(instance))
+            self.offers(restart=vnc_view.browser_record(instance) is None and browser_start.restartable(instance))
             return
         browser = vnc_view.browser_record(instance)
         self.panel = vnc_view.BrowserPanel(tr("Browser: {name}", name=printable(instance.name)), browser["vnc"],
@@ -851,6 +874,7 @@ class FilesPane(QWidget):
         page.drop_changes()  # (asked before - may_close -, or the app quits: nobody asked again)
         if widgets.working(page):
             page.task.cancel()  # (asked: the copy stops and removes what it created, as the Files page's)
+        page.close_connections()  # (its SFTP connections' ssh: they lived on until the app ended)
 
 
 class ConnectionsPane(QWidget):
@@ -943,8 +967,10 @@ class MonitorPane(QWidget):
             data = None
         if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
             words = (err or out or "").strip()
-            self.say(tr("The sandbox-ai there does not have the system monitor yet: update it (sandbox-ai "
-                                   "hosts update).") if OA.too_old(status, out, err) else
+            self.say((tr("This sandbox-ai does not have the system monitor yet: update it.")
+                      if getattr(self.owner.instance, "host", LOCAL) == LOCAL else
+                      tr("The sandbox-ai there does not have the system monitor yet: update it."))
+                     if OA.too_old(status, out, err) else
                                 tr("Could not read what runs: {error}", error=printable(words[-300:])))
             return
         self.show_row(next((row for row in data["runs"] if isinstance(row, dict) and
@@ -1473,14 +1499,14 @@ class OperatorWindow(QMainWindow):
                   "manage": page.manage_buttons}.get(kind, {}).get(key) if kind not in ("credentials", "stop") else \
             {"credentials": page.credentials_button, "stop": page.stop_button}[kind]
         if button is None:
-            widgets.inform(self, tr("Operator mode"), tr("This sandbox-ai has no such action."), modal=False)
+            widgets.warn(self, tr("Operator mode"), tr("This sandbox-ai has no such action."), modal=False)
             return False
         if not button.isEnabled():
             widgets.inform(self, widgets.button_text(button) or tr("Operator mode"),
                            button.toolTip() or tr("Not now."), modal=False)
             return False
         with widgets.placed_over(self):  # (its questions and dialogs over this window, on its screen)
-            button.click()
+            widgets.press(button)  # (one that offers its fix first - paused, no terminal: the fix, as a click there)
         return True
 
     # -- what the sandbox is now --
@@ -1548,7 +1574,8 @@ class OperatorWindow(QMainWindow):
         instance = self.instance
         self.setWindowTitle(title_text(instance))
         mode = mode_of(instance) or tr("not known")
-        state = state_text(instance.state)
+        from . import canary_pause
+        state = canary_pause.title(instance, state_text(instance.state))
         cause = heading_cause(instance)
         self.heading.setText(title_text(instance) + (" · " + cause if cause else ""))
         self.why_button.setVisible(instance.state not in ("running", "paused", "starting"))
@@ -1658,7 +1685,7 @@ class OperatorWindow(QMainWindow):
             return
         if error is not None:
             self.agents_note = tr("Its agents could not be read ({why}); shown: the agents sandbox-ai list names.",
-                                  why=printable_text(str(error))[:200])
+                                  why=said_fix.inside(error, 200)) + said_fix.block_after(error)
             result = (OA.stand_in(self.instance, list(self.main.sandboxes.instances.values())), "stand-in",
                       self.agents_note)
         self.agents, self.agents_source, self.agents_note = result
@@ -1720,17 +1747,43 @@ class OperatorWindow(QMainWindow):
         teams = self.teams()
         lead_session = self.instance.kind == "session" and self.instance.state == "running"
         set_enabled(self.team_button, lead_session and not teams,
-                    tr("It leads a team already.") if teams else tr("Only a running session can become a team."))
-        set_enabled(self.member_button, bool(teams), tr("Make it a team first."))
+                    tr("It leads a team already.") if teams else
+                    self.not_running(tr("Only a running session can become a team.")))
+        # (no team yet: a click makes it one - its own question - and then adds the member)
+        set_enabled(self.member_button, bool(teams), tr("Make it a team first."),
+                    fix=self.team_first if lead_session and not teams else None)
         members = [a for a in self.agents if a.kind == "member"]
         set_enabled(self.remove_member_button, bool(members), tr("Its team has no member besides the lead."))
         running = self.instance.state == "running"
-        set_enabled(self.add_agent_button, running, tr("It does not run."))
+        set_enabled(self.add_agent_button, running, self.not_running(tr("It does not run.")))
         removable = [a for a in self.agents if a.kind in ("companion", "helper")]
         set_enabled(self.remove_agent_button, running and bool(removable),
-                    tr("It does not run.") if not running else tr("No companion or helper to take out."))
+                    self.not_running(tr("It does not run.")) if not running else
+                    tr("No companion or helper to take out."))
         takers = [a for a in self.agents if a.task in ("oneshot", "board") or a.kind == "lead"]
-        set_enabled(self.broadcast_button, running and bool(takers), tr("It does not run."))
+        set_enabled(self.broadcast_button, running and bool(takers), self.not_running(tr("It does not run.")))
+
+    def not_running(self, text):
+        """TEXT (this sandbox does not run, so something cannot act) with its fix where it is a kept start that is
+        paused or stopped: asked once, resumed (a stopped one by the Sessions page's own Resume - its HOME's review,
+        what its start lacks), and once it runs the action (live_fixes). Audit r3 A5: "It does not run." alone."""
+        from . import live_fixes
+        instance = self.instance
+        if instance.kind != "session" and instance.state != "paused":
+            return text
+        if instance.state == "paused":
+            return live_fixes.reason(text, self.host, instance.name)
+        if instance.state != "stopped":
+            return text
+        return live_fixes.stopped_reason(text, instance.name, self.host, lambda: self.act("session", "resume"),
+                                         lambda: self.instance.state == "running")
+
+    def team_first(self):
+        """Add member… without a team: the session is made a team (make_team: its name and its one question), and
+        once it leads one the member is added - never "Make it a team first."."""
+        from . import live_fixes
+        self.make_team()
+        live_fixes.wait_then(self, lambda: bool(self.teams()), self.member_button.click, seconds=60)
 
     def teams(self):
         record = OA.record_of(self.instance)
@@ -1916,8 +1969,11 @@ class OperatorWindow(QMainWindow):
         argv = self.sai.command(*words) if self.host == LOCAL else self.sai.host_terminal(self.host, *words)
         applog.log("INFO", "operator", f"{printable(self.instance.name)}: restarted for {agent} (sandbox-ai "
                                        f"{words[0]} ... --restart)")
-        self.main.in_terminal(argv, tr("{name}: restart with {agent}", name=printable(self.instance.name),
-                                       agent=agent))
+        # The team image it needs is built first where the host lacks it (team_build: asked, the same tab).
+        from . import team_build
+        team_build.restart(self, self.sai, self.host, self.instance.name, [OA.agent_of(agent)], argv,
+                           lambda argv: self.main.in_terminal(argv, tr("{name}: restart with {agent}", name=printable(
+                               self.instance.name), agent=agent)), lead=self.instance.agent or None)
         return True
 
     def remove_agent(self):
@@ -2006,19 +2062,10 @@ class OperatorWindow(QMainWindow):
     def confirm_member(self, team, agent, plan):
         """The dry run of a member said (its session, its notes, a login missing): started only on the human's yes
         (ask_first "team-member-add"), as on the Sessions page."""
-        from .agents_live_view import title as agent_title
+        from .agents_live_view import member_question
         title = tr("Add member")
-        listed = plan.get("notes") if isinstance(plan.get("notes"), list) else []
-        notes = [printable_text(str(n)) for n in listed][:20]
-        text = tr("{agent} joins team {team} in a sandbox of its own on the team's workspace, as {session}.",
-                  agent=agent_title(agent), team=printable(team), session=printable(str(plan.get("session") or "")))
-        if plan.get("logins"):
-            text += " " + tr("It has no login here: it asks for one in its own terminal.")
-        from .agents_live_view import member_notes
-        said = member_notes(notes)
-        if said:  # (a note of its dry run - the members' modes differ - is part of the question, not a detail)
-            text += "\n\n" + "\n".join(said)
-        if not widgets.ask_first(self, "team-member-add", title, text, tr("Add")):
+        text, details = member_question(agent, team, plan)
+        if not widgets.ask_first(self, "team-member-add", title, text, tr("Add"), details=details):
             return
         self.backend_call(title, lambda: OA.add_member(self.sai, self.host, team, agent),
                           lambda answer: (self.statusBar().showMessage(tr("{agent} is a member of team {team} now.",
@@ -2067,6 +2114,11 @@ class OperatorWindow(QMainWindow):
         names, host = run_names(self.instance), self.host
         mine = [key for key in page.open_keys() if key[0] == host and key[1] in names]
         if self.shown_questions != len(mine):  # (said every second: restyled only when the count changed)
+            if isinstance(self.shown_questions, int) and len(mine) < self.shown_questions:
+                # one was answered - here or anywhere else -: what the sandbox may reach follows it (r3 L3)
+                network = self.panes.get("network")
+                if network is not None and alive(network.widget()):
+                    network.widget().refresh()
             self.shown_questions = len(mine)
             self.questions_label.setText(tr("{count} questions", count=len(mine)) if len(mine) > 1 else
                                          tr("1 question") if mine else tr("No question"))

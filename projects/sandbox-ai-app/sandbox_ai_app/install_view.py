@@ -137,6 +137,14 @@ class InstallDialog(QDialog):
         self.plan_label = plain_label(role="secondary", selectable=True)
         self.plan_label.setAccessibleName(tr("What the ticked items cost, and the free room"))
         layout.addWidget(self.plan_label)
+        # (too little room: the host's storage clean-up from here, then the plan is read again - audit r2, A8)
+        self.room_button = QPushButton()
+        self.room_button.clicked.connect(self.free_room)
+        self.room_button.hide()
+        room_row = QHBoxLayout()
+        room_row.addWidget(self.room_button)
+        room_row.addStretch()
+        layout.addLayout(room_row)
         self.task = Task(self, output=True)  # the run in the background: the steps' bar, what they say, Cancel
         self.task.output.setMaximumBlockCount(OUTPUT_LINES)
         self.task.output.setMaximumHeight(180)
@@ -348,6 +356,17 @@ class InstallDialog(QDialog):
             if self.can_background else tr("{count} chosen; installed in a terminal tab", count=len(chosen))))
         text, warn = self.plan_text(chosen)
         set_notice(self.plan_label, text, "warn" if warn else None)
+        self.room_button.setText(tr("Optimize on {host}…", host=host_label(self.host())))
+        self.room_button.setVisible(bool(warn) and not running)
+
+    def free_room(self):
+        """Optimize on HOST…: the storage clean-up of the host chosen; closed, what it has and the room are read
+        again (the ticks are kept by show_rows)."""
+        from . import storage_view
+        shown = storage_view.open_dialog(self, self.sai, self.host())
+        finished = getattr(shown, "finished", None)
+        if finished is not None:
+            finished.connect(lambda *_: alive(self) and self.refresh())
 
     # -- the run --
 
@@ -492,6 +511,12 @@ class InstallDialog(QDialog):
         self.task.bar.setRange(0, max(1, self.steps))
         self.task.bar.setValue(self.steps if status == 0 else self.task.bar.value())
         set_notice(self.result, text, level)
+        if status not in (0, backend.CANCELLED):
+            # (what the command said can be fixed from here - a too-old sandbox-ai, the host's SSH login, a locked
+            # store, a full disk: its button beside the line, then Install again - audit r3 A6)
+            from . import widgets
+            widgets.notice_about(self.result, "\n".join(leftover) or (out + err), then=lambda: self.install(),
+                                 host=host)
         self.refresh()
         if self.close_when_done:
             self.close_when_done = False

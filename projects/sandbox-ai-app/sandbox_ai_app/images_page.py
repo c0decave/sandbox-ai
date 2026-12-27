@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n
-from . import applog
+from . import applog, image_changes
 from . import code_editor, package_search, registry_browser, theme, widgets
 from .files import printable, printable_text
 from .host_choice import on_host
@@ -32,7 +32,7 @@ from .i18n import tr
 from .short_notices import short_notice
 from .widgets import (
     AsyncCommand, Task, ask_first, button, confirm, explanation, fill, inform, plain_label, safe_tooltip,
-    select_keys, selected_keys, show_text, table, warn,
+    select_keys, selected_keys, set_enabled, show_text, table, warn,
 )
 
 KINDS = ("apt", "npm", "pip")
@@ -44,6 +44,21 @@ MEDIA = "media"  # the recipes of sandbox-ai images recipe offered here (Tor nee
 ANDROID, ANDROID_DEV = "android", "android-dev"  # (android-dev: the image of the preset android-development)
 INSTRUCTIONS = ("ADD", "ARG", "CMD", "COPY", "ENTRYPOINT", "ENV", "EXPOSE", "FROM", "HEALTHCHECK", "LABEL",
                 "MAINTAINER", "ONBUILD", "RUN", "SHELL", "STOPSIGNAL", "USER", "VOLUME", "WORKDIR")
+
+
+# The page looks again by itself (LIVE-2: it showed the images of two hours before): each time it is shown, once a
+# command of the app that changes images ended (image_changes), and while it is shown every TICK_SECONDS (this
+# machine; another host over SSH: every HOST_TICK_SECONDS) - a build by the CLI outside the app says nothing.
+TICK_SECONDS, HOST_TICK_SECONDS = 60, 300
+
+
+def outdated_count(entries):
+    """How many of ENTRIES are built and want a rebuild (changed, a new base, this sandbox-ai's version)."""
+    return sum(1 for e in entries if e.get("present") and e.get("status") in ("outdated", "base-changed", "rebuild"))
+
+
+def rebuild_text(count):
+    return tr("Rebuild outdated ({count})…", count=count)
 
 
 def status_text(entry):
@@ -413,7 +428,8 @@ class NewVariantDialog(QDialog):
         self.base_note.setText(tr("The sandbox's own supervisor (firewall, connection proxy, approvals) runs from this "
                                   "image's programs: choose only an image you trust as much as sandbox-ai's own. The "
                                   "security modes high and paranoid refuse it.") if self.base_name() else "")
-        self.ok.setEnabled(good)
+        # (what is missing on the button itself: greyed with nothing said - audit r6 F14)
+        set_enabled(self.ok, good, self.problem.text() or tr("Choose a name first."))
 
     def base_name(self):
         """The base chosen: one of your images by its entry, a name typed, or "" (the agent's own base)."""
@@ -510,7 +526,8 @@ class PullDialog(QDialog):
         elif name in self.taken and not self.replace.isChecked():
             problem = tr("You have an image {name} already: choose another name, or replace it.", name=name)
         self.problem.setText(problem)
-        self.ok.setEnabled(bool(reference and name) and not problem)
+        set_enabled(self.ok, bool(reference and name) and not problem,
+                    problem or (tr("Give the image's reference first.") if not reference else tr("Choose a name first.")))
 
     def argv(self):
         return ["images", "pull", self.reference.text().strip(), "--as", self.chosen_name(),
@@ -623,8 +640,10 @@ class BuildImageDialog(QDialog):
         elif name in self.taken and not self.replace.isChecked():
             problem = tr("You have an image {name} already: choose another name, or replace it.", name=name)
         self.problem.setText(problem)
-        self.ok.setEnabled(bool(name and self.file.text().strip()) and not problem
-                           and (not written or self.trust.isChecked()))
+        set_enabled(self.ok, bool(name and self.file.text().strip()) and not problem
+                    and (not written or self.trust.isChecked()),
+                    problem or (tr("Choose a name first.") if not name else tr("Choose the Containerfile first.")
+                                if not self.file.text().strip() else tr("Review and trust the file first.")))
 
     def argv(self):
         context = self.context.text().strip()
@@ -674,6 +693,11 @@ class ImagesPage(QWidget):
         self.check_timer = QTimer(self)
         self.check_timer.setSingleShot(True)
         self.check_timer.setInterval(200)
+        self.tick_timer = QTimer(self)
+        self.tick_timer.setInterval(TICK_SECONDS * 1000)
+        self.tick_timer.timeout.connect(self.tick)
+        self.quiet_read, self.building = False, {}
+        image_changes.follow(self, self.images_changed)
         layout = QVBoxLayout(self)
         layout.addWidget(self.hosts)
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -713,6 +737,13 @@ class ImagesPage(QWidget):
         self.build_all_button = button(tr("Build all"), tr(
             "Build every image sandbox-ai builds - the agents, the team image, the others and your variants - one "
             "after the other, each a build of its own (sandbox-ai build all)"), self.ask_build_all)
+        # This host's outdated images, as `outdated --update --only image` takes them (asked once with the plan;
+        # no older image over a newer one, the team image as its rules say; the restart of those still on their older
+        # image offered at the end): shown while there are some
+        self.rebuild_outdated_button = button(rebuild_text(0), tr(
+            "Build again every image of this host that is outdated, one after the other, asked once with the list "
+            "(sandbox-ai outdated --update --only image)"), self.rebuild_outdated)
+        self.rebuild_outdated_button.hide()
         self.build_queue, self.build_running, self.build_total, self.build_results = [], None, 0, []
         self.build_stopped = []  # the images a stop left unbuilt
         self.stop_builds_button = button(tr("Stop builds"), tr(
@@ -735,10 +766,12 @@ class ImagesPage(QWidget):
         more.addAction(tr("Drop the extension of the agent's image…"), self.drop_extension)
         self.more_button.setMenu(more)
         widgets.list_menu(self.images, lambda: [self.build_button, self.build_missing_button, self.build_all_button,
-                                                self.more_builds, None, self.new_button,
+                                                self.rebuild_outdated_button, self.more_builds, None, self.new_button,
                                                 self.delete_button, self.more_button, None, self.refresh_button])
         images_layout.addWidget(widgets.flow(self.refresh_button, self.build_button, self.build_missing_button,
-                                             self.build_all_button, self.stop_builds_button, self.more_builds, self.new_button, self.delete_button, self.more_button))  # (wraps)
+                                             self.build_all_button, self.rebuild_outdated_button,
+                                             self.stop_builds_button, self.more_builds, self.new_button,
+                                             self.delete_button, self.more_button))  # (wraps)
         widgets.set_enabled(self.delete_button, False, tr(
             "Select a variant first: an agent's own image is not deleted here."))  # (until a variant is selected)
         self.status = plain_label(selectable=True, log="images")
@@ -850,9 +883,14 @@ class ImagesPage(QWidget):
         self.revert_button = button(tr("Revert"), tr("Drop the changes not saved yet"), self.revert)
         self.task = Task()
         self.verdict = plain_label(role="secondary", selectable=True)
+        # (an extension saved: built from here, in a terminal tab on the page's host - never a command to copy)
+        self.build_now_button = button(tr("Build now"), tr("Build the image with its saved extension"),
+                                       self.build_saved)
+        self.build_now_button.hide()
         row.addWidget(self.save_button)
         row.addWidget(self.revert_button)
         row.addWidget(self.verdict, 1)
+        row.addWidget(self.build_now_button)
         layout.addLayout(row)
         layout.addWidget(self.task)
         return box
@@ -888,9 +926,47 @@ class ImagesPage(QWidget):
 
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
+        self.tick_timer.setInterval((TICK_SECONDS if self.host() == LOCAL else HOST_TICK_SECONDS) * 1000)
+        self.tick_timer.start()
         if not self.loaded:
             self.loaded = True
             self.refresh()
+        else:
+            # Shown again (another page was in front, the window was in the tray): what changed meanwhile - a
+            # build of two hours ago was still shown as not built. Quietly: the list as it is stays until the answer.
+            self.look_again()
+
+    def hideEvent(self, event):  # noqa: N802
+        super().hideEvent(event)
+        self.tick_timer.stop()  # (nobody looks: shown again, it reads at once)
+
+    def tick(self):
+        """The regular look while the page is shown."""
+        if self.loaded and self.isVisible():
+            self.look_again()
+
+    def look_again(self):
+        """The list read again without a word in the status line; shown anew only where it changed. Not over a read
+        under way (its answer is as new)."""
+        if self.list_command.running:
+            return False
+        self.quiet_read = True
+        if not self.list_command.start(self.run_argv("images", "--json")):
+            self.quiet_read = False
+            return False
+        return True
+
+    def images_changed(self, host):
+        """image_changes: a command of the app that changes images ended on HOST (None: on a host nobody named) -
+        Update all…, a start's fix plan, a build in a terminal tab, the Board's."""
+        if host is not None and host != self.host():
+            return
+        if not self.loaded:
+            return
+        if self.isVisible():
+            self.look_again()
+            self.refresh_user_images()
+        # (hidden: read when it is shown - showEvent looks again every time)
 
     def host(self):
         return self.hosts.host() or LOCAL
@@ -924,15 +1000,22 @@ class ImagesPage(QWidget):
 
     def refresh(self):
         self.refresh_user_images()
+        self.quiet_read = False
         if self.list_command.start(self.run_argv("images", "--json")):
             widgets.set_notice(self.status, tr("Asking Podman…") if self.host() == LOCAL else
                                tr("Asking {host}…", host=self.hosts.label()))
 
     def images_listed(self, status, out, err):
+        quiet, self.quiet_read = self.quiet_read, False
         try:
             document = json.loads(out) if status == 0 else None
         except (ValueError, RecursionError):
             document = None
+        if quiet:  # (a look by itself: nothing said, and nothing filled anew that did not change)
+            if document is not None and document != self.document:
+                applog.log("INFO", "images", "the images changed since the page read them: shown anew")
+                self.show_images(document)
+            return
         if document is None:
             widgets.set_notice(self.status, tr("Cannot list the images: {error}",
                                                error=printable_text((err or out).strip()[-300:])), "error")
@@ -949,12 +1032,14 @@ class ImagesPage(QWidget):
         # open); what the refill changed about the selection is handled once, afterwards.
         self.images.blockSignals(True)
         try:
-            fill(self.images, [[e["target"], e["agent"], tr("yes") if e["present"] else tr("not built"),
+            fill(self.images, [[e["target"], e["agent"], self.building_text(e["target"]) or
+                                (tr("yes") if e["present"] else tr("not built")),
                                 status_text(e), e["version"], e["created"], e["size"],
                                 e["image"] + (" · " + tr("based on your image {name} (UNCHECKED)", name=e["base_image"])
                                               if e.get("base_image") else "")]
                                for e in self.entries],
-                 ["bad" if e.get("base_image") else status_color(e) if e["present"] else "warn" for e in self.entries],
+                 ["warn" if self.building_text(e["target"]) else
+                  "bad" if e.get("base_image") else status_color(e) if e["present"] else "warn" for e in self.entries],
                  keys=[e["target"] for e in self.entries])
             # Nothing selected (the page's first look, a refresh after the row selected was removed, another host):
             # the top row, so that the packages and the extension below show something and belong to it at once.
@@ -975,7 +1060,32 @@ class ImagesPage(QWidget):
         if own:
             text += " · " + tr("{count} to rebuild for this sandbox-ai version", count=own)
         self.status.setText(text)
+        outdated = outdated_count(self.entries)
+        self.rebuild_outdated_button.setText(rebuild_text(outdated))
+        self.rebuild_outdated_button.setVisible(outdated > 0 and getattr(self.sai, "has_outdated", lambda: False)())
         self.update_buttons()
+
+    def building_text(self, target):
+        """What the row of TARGET says while the page builds it ("building…", with its place in a queue of several;
+        "queued" for those that wait), or "" - the result takes its place by itself when its build ended."""
+        state = self.building.get((self.host(), target))
+        if not state:
+            return ""
+        if state == "queued":
+            return tr("queued")
+        return tr("building…") if state is True else tr("building… ({number} of {total})", number=state[0],
+                                                        total=state[1])
+
+    def mark_building(self, names, state, host=None):
+        """STATE (True, (number, total), "queued"; None: no more) for the rows of NAMES on HOST, shown at once."""
+        host = self.host() if host is None else host
+        for name in names:
+            if state is None:
+                self.building.pop((host, name), None)
+            else:
+                self.building[(host, name)] = state
+        if self.document is not None and host == self.host():
+            self.show_images(self.document)
 
     def entry(self):
         keys = selected_keys(self.images)
@@ -990,6 +1100,11 @@ class ImagesPage(QWidget):
         keys = selected_keys(self.images)
         by_target = {e["target"]: e for e in self.entries}
         return [by_target[key] for key in keys if key in by_target]
+
+    def rebuild_outdated(self):
+        """Rebuild outdated (N)…: updates_view.OutdatedDialog of this host's images (--only image), asked once."""
+        from . import updates_view
+        updates_view.open_outdated(self, self.sai, self.host(), only=["image"], ask=True)
 
     def update_buttons(self):
         entry = self.entry()
@@ -1049,8 +1164,7 @@ class ImagesPage(QWidget):
             warn(self, tr("Images"), tr("Select an image first."))
             return
         if self.dirty() and target == self.target:
-            warn(self, tr("Images"), tr("Save the extension first: a build uses what is saved."))
-            return
+            return self.save_then(lambda: self.build(embedded, extension_only))
         self.start_build(target, {"extension_only": extension_only}, embedded)
 
     rebuild = build
@@ -1076,10 +1190,13 @@ class ImagesPage(QWidget):
         except ValueError as exc:
             warn(self, tr("Images"), printable_text(exc))
             return
-        if embedded is None:
-            self.terminal(argv, title)
-        else:
-            self.terminal(argv, title, embedded=embedded)
+        def ended(status, target=target, host=host):
+            self.mark_building([target], None, host)  # (the row's result: read by image_changes, the tab ended)
+            if self.isVisible() and host == self.host():
+                self.look_again()
+        extra = {} if embedded is None else {"embedded": embedded}
+        if self.terminal(argv, title, ended=ended, **extra) is not False:
+            self.mark_building([target], True, host)
 
     # -- several images: one after the other --
 
@@ -1104,8 +1221,7 @@ class ImagesPage(QWidget):
     def build_selected(self, entries, embedded=None):
         """Build every one of ENTRIES (asked first: it takes a while), one after the other."""
         if self.dirty() and self.target in [e["target"] for e in entries]:
-            warn(self, tr("Images"), tr("Save the extension first: a build uses what is saved."))
-            return
+            return self.save_then(lambda: self.build_selected(entries, embedded))
         if not confirm(self, tr("Build images"), widgets.several(tr(
                 "Build these {count} images, one after the other? This can take a long time; each build is its own, "
                 "so one that fails stops none of the others.", count=len(entries)), [e["target"] for e in entries]),
@@ -1135,19 +1251,21 @@ class ImagesPage(QWidget):
             return
         self.build_all()
 
-    def run_builds(self, entries, embedded=None):
+    def run_builds(self, entries, embedded=None, host=None):
         """The builds of ENTRIES in terminals, one after the other (the next starts when the one before ended, as
-        built or failed); the status line says which one runs, a summary names what was built and what failed."""
+        built or failed); the status line says which one runs, a summary names what was built and what failed.
+        HOST: where (None: the host shown) - "Build again" of a queue that ran on another host than the one shown."""
         if self.build_queue or self.build_running:
             warn(self, tr("Images"), tr("Builds are running: wait until they end."))
             return
         try:
-            jobs = self.build_plan(entries, self.host())
+            jobs = self.build_plan(entries, host or self.host())
         except ValueError as exc:
             warn(self, tr("Images"), printable_text(exc))
             return
         self.build_queue, self.build_total, self.build_results, self.build_stopped = list(jobs), len(jobs), [], []
         self.build_embedded = embedded
+        self.build_host = host or self.host()
         self.next_build()
 
     def next_build(self):
@@ -1157,6 +1275,10 @@ class ImagesPage(QWidget):
         names, title, argv = self.build_queue.pop(0)
         number = self.build_total - len(self.build_queue)
         self.build_running = names
+        self.build_host = getattr(self, "build_host", None) or self.host()
+        for waiting, _title, _argv in self.build_queue:
+            self.mark_building(waiting, "queued", self.build_host)
+        self.mark_building(names, (number, self.build_total) if self.build_total > 1 else True, self.build_host)
         self.stop_builds_button.setVisible(bool(self.build_queue))
         widgets.set_notice(self.status, tr("Building {number} of {total}: {title}", number=number,
                                            total=self.build_total, title=title))
@@ -1171,6 +1293,7 @@ class ImagesPage(QWidget):
     def build_finished(self, names, status):
         self.build_results.append((names, status))
         self.build_running = None
+        self.mark_building(names, None, getattr(self, "build_host", None))
         if status < 0 and self.build_queue:  # its terminal was closed (the command ended by a signal): the human
             self.stop_builds()  # ended it - the images after it are not built, no tab opens that was not asked for
         self.next_build()
@@ -1189,12 +1312,22 @@ class ImagesPage(QWidget):
             tr("Built: {built}. Failed: {failed} (see its terminal)", built=", ".join(built) or "-",
                failed=", ".join(failed)) if failed else ""
         stopped, self.build_stopped = self.build_stopped, []
+        ran_on = getattr(self, "build_host", None) or self.host()
+        self.mark_building(stopped, None, getattr(self, "build_host", None))
+        self.build_host = None
         if stopped:
             text = (text + "\n" if text else "") + tr("Stopped, not built: {names}", names=", ".join(stopped))
         self.build_results = []
         self.stop_builds_button.hide()
         if text:
             widgets.set_notice(self.status, text, "error" if failed or stopped else None)
+            # What failed or was stopped is built again from the line that says it, on the host the queue ran on -
+            # not "see its terminal", select them again and press Build (round 7; asked about once already).
+            names = failed + [name for name in stopped if name not in failed]
+            entries = [entry for entry in getattr(self, "entries", []) or [] if entry["target"] in names]
+            if entries:
+                self.status.offer(tr("Build again: {names}", names=", ".join(entry["target"] for entry in entries)),
+                                  lambda: self.run_builds(entries, host=ran_on))
             (warn if failed or stopped else inform)(self, tr("Images"), text, modal=False)
         self.refresh()
 
@@ -1204,8 +1337,7 @@ class ImagesPage(QWidget):
             warn(self, tr("Images"), tr("Select an image first."))
             return
         if self.dirty() and target == self.target:
-            warn(self, tr("Images"), tr("Save the extension first: a build uses what is saved."))
-            return
+            return self.save_then(self.build_with_options)
         host = self.host()
         dialog = BuildDialog(self, target)
         if widgets.exec_dropped(dialog):
@@ -1393,6 +1525,9 @@ class ImagesPage(QWidget):
         if dirty:
             verdict += " · " + (tr("errors must be fixed before saving") if errors else tr("not saved"))
         self.verdict.setText(verdict)
+        if dirty or self.target != getattr(self, "built_target", None):  # (Build uses what is saved, of this one)
+            self.built_target = None
+            self.build_now_button.setVisible(False)
         self.verdict.setProperty("role", "notice-error" if errors else "secondary")
         self.verdict.style().unpolish(self.verdict)
         self.verdict.style().polish(self.verdict)
@@ -1423,7 +1558,16 @@ class ImagesPage(QWidget):
             stdin = fragment.encode() if fragment.strip() else None
         return self.run_argv("images", "extend", self.target, *args, "--json"), stdin
 
-    def save(self):
+    def save_then(self, build):
+        """The extension has changes that are not saved, and a build uses what is saved: asked once, saved, then
+        BUILD() by itself (audit r3 A7: "Save the extension first…" with only OK)."""
+        if widgets.choose(self, tr("Images"), tr("The extension of {name} has changes that are not saved: a build "
+                                                 "uses what is saved.", name=self.target),
+                          [("do", tr("Save and build"))]) == "do":
+            self.save(then=build)
+
+    def save(self, then=None):
+        self.after_save = None
         if self.description is None or not self.dirty():
             return
         argv, stdin, host = *self.save_argv(), self.host()
@@ -1433,10 +1577,12 @@ class ImagesPage(QWidget):
                 files=", ".join(printable(f"{s} -> {t}") for s, t, _m in self.pending_files), name=self.target)),
                 tr("Save")):
             return
+        self.after_save = then if callable(then) else None  # (the Save button's click passes its checked state)
         self.task.run(argv, lambda status, out, err: self.saved(status, out, err, host),
                       tr("Saving the extension of {name}…", name=self.target), self.save_button, input=stdin)
 
     def saved(self, status, out, err, host=None):
+        then, self.after_save = getattr(self, "after_save", None), None
         if host is not None and host != self.host():
             return  # saved on the host before: its extension is never shown under this one (the lists were read again)
         try:
@@ -1445,8 +1591,12 @@ class ImagesPage(QWidget):
             document = None
         if status == 0 and isinstance(document, dict) and "agent" in document:
             self.show_description(document)
-            self.verdict.setText(tr("Saved. Build it to use it: {command}", command=f"sandbox-ai build {self.target}"))
             self.refresh()
+            self.verdict.setText(tr("Saved: not built yet."))
+            self.built_target = self.target
+            if then is not None:
+                return then()  # (Save and build: the build that asked for the save)
+            self.build_now_button.show()
             return
         if status == -2:
             return
@@ -1455,6 +1605,13 @@ class ImagesPage(QWidget):
         warn(self, tr("Images"), tr("sandbox-ai did not save the extension."),
              details=printable_text((err or out).strip()[-3000:]))
         self.revalidate()
+
+    def build_saved(self):
+        """Build now: the image whose extension was just saved, built on the page's host."""
+        self.build_now_button.hide()
+        target, self.built_target = getattr(self, "built_target", None) or self.target, None
+        if target:
+            self.start_build(target, {}, None)
 
     def revert(self):
         if self.description is not None:
@@ -1618,8 +1775,7 @@ class ImagesPage(QWidget):
             warn(self, tr("Images"), tr("sandbox-ai did not add the image {name}.", name=name) + (
                 "\n\n" + hint if hint else ""), details=printable_text((err or out).strip()[-3000:]))
             return
-        inform(self, tr("Images"), tr("{name} is added, pinned. {unchecked}", name=name, unchecked=unchecked_text()),
-               modal=False)
+        short_notice(self, tr("Images"), tr("{name} is added, pinned (UNCHECKED).", name=name))
         self.refresh_user_images()
 
     def remove_user_image(self):

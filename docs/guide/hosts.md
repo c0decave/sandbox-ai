@@ -13,6 +13,10 @@ Managing other machines and LXC containers over SSH.
 **At a glance**
 
 - **Add a host:** `sandbox-ai hosts add NAME user@host`, then `sandbox-ai hosts test NAME` checks SSH, its sandbox-ai version and its doctor.
+- **A host that does not answer:** `sandbox-ai hosts test NAME` names what keeps it (a refused or locked key, a changed or unknown host key, no sandbox-ai there); on a terminal it asks once, fixes it and tests again, `--fix` does it unasked, `--json` carries the fix.
+- **Every command that reaches a host does the same:** `hosts run`, `hosts update`, `session copy|move`, `presets`, `mcp copy`, `secrets send`, `login`, `kits`, `monitor` ask once, fix the connection (key, host key, sandbox-ai there) and run again; `hosts run NAME --fix -- …` does it unasked. A host without sandbox-ai is said as "not installed", not as an SSH failure.
+- **Its keys:** `sandbox-ai hosts trust-key NAME` shows the old and the new host key's fingerprint and asks (`--seen FINGERPRINT` trusts exactly the one you saw, `--json` only shows); `sandbox-ai hosts key NAME` unlocks your key or puts it onto the host.
+- **What a host lacks:** `hosts run NAME -- AGENT …`, `session copy` and `session move` (`--fix` unasked) make it there - an image, a toolchain, an MCP server, an identity - and send a secret only after its own question; `secrets send` sets the host's primary password on the spot.
 - **Work there:** `sandbox-ai hosts run NAME -- list` runs any `sandbox-ai` command on it, `attach` and `shell` open a terminal over SSH.
 - **Install and update:** `sandbox-ai hosts install NAME` puts sandbox-ai onto it, `sandbox-ai hosts update NAME` (or `--all`) updates it ([Updating the hosts](#updating-the-hosts)).
 - **The app and the web interface** show every host's sessions and approvals next to your own.
@@ -97,6 +101,31 @@ starts nothing. `--config-only` copies only the configuration, as before
 0.1.193: started afresh there, a new conversation, nothing of its HOME (`session
 plan NAME --json` shows what it starts with and the host paths it names); a
 start there that fails leaves no session behind.
+
+Where its folders go there is settled before anything is sent (0.2.87):
+
+- The target host is asked about every folder the session names (`session import - --place`, nothing made).
+- A folder that cannot lie at its path there (no such disk, not writable) gets a place below that user's HOME: the same path below HOME when it lay below yours, else its last parts; a folder there that has files is never taken for `--with-workspace` - a free one beside it (`NAME-2`) is proposed.
+- On a terminal: one question with every place, Enter takes them, or `PATH` types another (checked on that host again).
+- Without a terminal: a place that is clear and writable is taken and said in one line; otherwise nothing is sent and the one `--map` is named.
+- `--plan-folders` only prints the plan as JSON; `--map` settles a folder beforehand (scripts).
+- The same copy or move run again (after a break, or with `--replace`) goes to the place its first run made, never to a second folder beside it: the import notes that place (`transfer-places.json` in the state folder); `--replace` replaces the workspace's files there, the files that were there come back when it fails; a folder with anything else in it is never filled.
+- The workspace's schedules (`sandbox-ai schedule`, workdir in or below it) go along once the session runs there: a move adds them there and pauses them here (one that was paused stays paused), a copy adds them paused; one of that name there stays; a board's, a preset's or one that waits for pushes elsewhere is named with what adds it; a timer that is off there is turned on with `--fix` or a yes.
+- A workspace's files keep who may read and run them (never setuid, within your umask there; they belong to the user who imports); a file with holes (a disk image) stays one.
+- A host whose sandbox-ai is too old for it (up to 0.2.86 without `session export -`/`import -`) is updated in place: one question on a terminal, `--fix` without one, then the same copy or move goes on; the app and the web interface offer Update there.
+- Network approvals to grant again are named in the question, and what is asked again there (answers "for the run") is said.
+- A disk too small says what did not fit, how much is free and what leaves it out (`--map PATH=FOLDER`, `--no-checkpoints`).
+- A session of that name there: asked on a terminal (another name, or replace); without one refused before anything is sent (`--as`, `--replace`).
+- `session move --delete-source` deletes the session here once it runs there (every file was checked there); a terminal is asked at the end, No first; a script leaves it stopped here.
+- Links that stay inside the workspace or HOME go along as links; one that points outside, an unreadable file and a name the target's disk does not tell from another (macOS: `Case.txt`, `case.txt`) are named.
+- `session move --delete-source` keeps a HOME whose entries did not all go along: asked on a terminal with that said, stopped and kept without one.
+- Its kits (`--kit NAME`) go along: packed where the session is (`kits pack NAME --json`), kept by the target (`kits receive --json`); a kit of that name there with other content stays and is said.
+- `HOST:NAME`: a secret only the session's host keeps is sent from there after its own question (`secrets send NAME TARGET --from HOST`: a pipe of this machine between `secrets relay NAME` there and `secrets set` at the target - never this machine's disk, arguments or logs). A locked store there and a missing primary password at the target are asked and done by the send.
+- A locked secret store at the target is opened before anything is sent (its password typed here, into that host); without a terminal: refused with that host's `secrets unlock`.
+- A relayed move holds the session paused on its host until it is stopped there (`session export NAME - --hold`); when anything fails it is thawed again.
+- An older sandbox-ai: a source before 0.2.87 cannot send a state and is refused before anything runs (`hosts update HOST`); an older target keeps the state but makes no links - said.
+- What the host says while the session starts there (an image built first) is passed on as it comes.
+- App: the dialog's fields show the places proposed, changeable or chosen from the host's folders (…). Move offers *Delete it here afterwards*. Web: Starts, To host… - the same plan, a field per folder with Choose… (the target's folders), then Copy or Move; lacking secrets, a locked store and an older host are fixed in the card, then it goes on.
 
 **Does a sandbox on a host go on when the app is gone?** Yes. A start on a host
 (the app's terminal tab is `ssh -tt HOST sandbox-ai AGENT ...`, a copy or move
@@ -186,7 +215,10 @@ interface's start rows *Duplicate* and *Export*, its sessions list *Import*.
 sandbox-ai session move web ct1 --map /home/me/src=/srv/src   # conversation, memory, checkpoints there; stopped here
 sandbox-ai session copy web ct1 --with-workspace --check      # its files along too: only checked
 sandbox-ai session copy web ct1 --config-only                 # only its configuration, a new conversation there
+sandbox-ai session copy ct1:web local                         # a host's session to this machine (relayed here: export there | import here)
+sandbox-ai session move ct1:web ct2 --as web2                 # host to host through this machine: neither needs the other's key
 sandbox-ai session export web ~/web.tar.gz --with-workspace
+sandbox-ai session export web - | ssh box sandbox-ai session import -   # OUT -: the archive on standard output
 sandbox-ai session import ~/web.tar.gz --as web --map /home/me/src=/srv/src --check
 sandbox-ai session import ~/web.tar.gz --as web --yes --checked SHA256   # exactly the archive the check read (its manifest_sha256)
 sandbox-ai session import ~/web.tar.gz --as web --map /home/me/src=/srv/src --grant-approvals
@@ -215,7 +247,8 @@ named, never given); what is left out is said and noted in the preset. Both take
 `--host HOST`: the session there, the new session or preset there, and `--json`.
 In the desktop app the right click on a session (Sessions page) or a terminal tab
 has *New from this sandbox*: the same two, a new project on the Board seeded with
-its start, and *Save as preset…*.
+its start, and *Save as preset…*. The web interface has *New from…* on a session's row: its
+command line first, then *Start it* (its workspaces or one folder there) or *Save as preset*.
 
 ```bash
 sandbox-ai session new-from web --workspace ~/src/other --name web-other      # a line to run, or add --start
@@ -422,7 +455,8 @@ all` both; each result names the installation it updated.
 |---|---|
 | install.sh for a user (`~/.local/share/sandbox-ai`) | `sandbox-ai update --user` as that user |
 | install.sh as root (`PREFIX/lib/sandbox-ai`) | `sudo -n sandbox-ai update --system --prefix PREFIX` with `--sudo` or the host's setting (`hosts set NAME --update-sudo on`, or `hosts add ... --update-sudo`); without it, it says so |
-| a checkout, pip, a package (pyz, AppImage) | nothing: it names the installation and the way to update it (git, pip, the release page), or to install it with install.sh |
+| a git checkout | `sandbox-ai update --yes` there, as its user: `git pull --ff-only`, then `./install.sh --from .` (no `--version`: a checkout follows its branch) |
+| pip, a package (pyz, AppImage) that replaces itself | its own `sandbox-ai update`; one that does not: nothing - it names the installation and the way to update it (pip, the release page), or to install it with install.sh |
 
 `sudo -n` never asks for a password. When sudo there wants one, `hosts
 update` says so and, from a terminal, runs the update there with `ssh -t ...
@@ -438,6 +472,13 @@ installation (the user's own, or for every user under its prefix, with sudo as
 above): for a host that cannot reach the release server, or before a release
 is published. It takes no `--version` (it is this machine's version); `hosts
 install NAME --from-here` is the same for a host without sandbox-ai.
+
+On a terminal, `hosts update` asks once and goes on when the host needs sudo
+(`--sudo`) or has no published release to take (`--from-here`); `--mode` on a
+host without update modes updates it first. `hosts install` installs the tools
+the host lacks (bash, tar, gzip, python3) with its package manager after one
+question; `hosts test` and `hosts add` offer the fixes the host's doctor found,
+`hosts list` the fixes of the SSH problems it shows.
 
 ### Uninstalling on a host
 

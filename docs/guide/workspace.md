@@ -406,7 +406,7 @@ A login started *inside* a sandbox (typed in its terminal, or run by the agent) 
 - `codex login` (without `--device-auth`, `--with-api-key` or `--with-access-token`) runs Codex's device-code login in a sandbox and says so in one line on stderr. `SANDBOX_AI_LOGIN_CALLBACK=1 codex login` keeps the browser login (its callback is relayed as below).
 - `gh auth login` and Qwen OAuth are device logins already; OpenCode's `auth login` and Hermes pick a provider's device or "headless" method where it has one.
 
-**The one relayed callback.** A login page the agent opens with `xdg-open` (a browser question, see approvals) whose URL sends the browser back to `http://127.0.0.1|localhost|[::1]:PORT/PATH` (a `redirect_uri`, `redirect_url` or `callback` parameter): the question says so, and when you allow it, sandbox-ai starts a one-shot catcher on the machine where the browser opens (the CLI and the app here; the app's *Open here* for another host's sandbox on the app's machine; the web interface only for a browser on its own machine).
+**The one relayed callback.** A login page the agent opens with `xdg-open` (a browser question, see approvals) whose URL sends the browser back to `http://127.0.0.1|localhost|[::1]:PORT/PATH` (a `redirect_uri`, `redirect_url` or `callback` parameter): the question says so, and when you allow it, sandbox-ai starts a one-shot catcher on the machine where the browser opens (the CLI and the app here; the app's *Open here* for another host's sandbox on the app's machine; the web interface for a browser on its own machine; for a browser on another machine the web interface asks for the address the browser ended on and hands that one request to the sandbox, checked the same way).
 
 - It listens on `127.0.0.1:PORT` only and takes exactly one request to `PATH` within 10 minutes: a top-level navigation with the right `Host` and, when the login URL has one, the login's own `state`. Other paths, scripts' requests, another state and a second request are refused, and it keeps waiting for the login's own (nothing else can use it up).
 - It hands the request to that sandbox only, through the run's control socket (another host: `sandbox-ai approvals callback ID` over its SSH connection), which sends it to the sandbox's `127.0.0.1:PORT` and follows the agent's own redirects there. It shows the agent's page (inert: no script runs; the browser's cookies never go in), then closes.
@@ -558,7 +558,7 @@ sandbox-ai kits show hyperframes                    # what it brings per agent
 ```bash
 sandbox-ai images recipe hyperframes --from claude && sandbox-ai build hyperframes   # the hyperframes CLI 0.8.214
 sandbox-ai claude --image-variant hyperframes --kit hyperframes                      # (and hallmark's render tier)
-sandbox-ai images recipe playwright --from claude && sandbox-ai build playwright     # Playwright 1.64.1
+sandbox-ai images recipe playwright --from claude && sandbox-ai build playwright     # Playwright 1.65.2
 sandbox-ai claude --image-variant playwright --kit playwright-skill
 ```
 
@@ -598,7 +598,7 @@ sandbox-ai plugins opencode2 trust-hooks superpowers@sandbox-ai  # an OpenCode 2
 - With `--telemetry strict` (and the mode `paranoid`) Codex's plugin system is off (`features.plugins`), and so are the kits' plugins.
 - Slash commands a plugin brings are not converted for Codex (Codex does that only when it installs a plugin itself).
 
-**OpenCode 2** (checked against 2.2.5): a plugin is a V2 plugin folder whose `server` or `index` module (or `package.json` `exports`) OpenCode 2 loads in its own process with the whole plugin context (tools and their hooks, skills, sessions, MCP servers, the shell).
+**OpenCode 2** (checked against 2.5.1): a plugin is a V2 plugin folder whose `server` or `index` module (or `package.json` `exports`) OpenCode 2 loads in its own process with the whole plugin context (tools and their hooks, skills, sessions, MCP servers, the shell).
 
 - So the **whole plugin** runs only once you approved it: `sandbox-ai plugins opencode2 trust-hooks PLUGIN` shows the module and the files it imports in full; any change takes the approval away.
 - An approved plugin is mounted read-only at `/sandbox/plugins/MARKETPLACE/NAME` and named in `OPENCODE_CONFIG_CONTENT` after sandbox-ai's rule plugin: the rules check each call first and freeze it, and each plugin is an activation of its own, so one that fails is switched off alone, never the rule plugin.

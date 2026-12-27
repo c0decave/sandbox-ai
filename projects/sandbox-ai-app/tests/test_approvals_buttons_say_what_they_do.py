@@ -139,7 +139,9 @@ def test_the_operator_pane_offers_allow_the_name_and_enter_does_what_is_highligh
         pane.shortcut("allow-run")
         assert named == ["run"]
         # its menu: the three scopes, each one click (and every address, shown where the question offers it: b5eeae039)
-        assert sorted(pane.name_actions) == ["always", "every", "once", "run"]
+        # (and since the workbench, 37c1e6899: every package mirror - shown on a workbench's question only)
+        assert sorted(pane.name_actions) == ["always", "every", "mirrors", "once", "run"]
+        assert not pane.name_actions["mirrors"].isVisible()
     finally:
         pane.deleteLater()
 

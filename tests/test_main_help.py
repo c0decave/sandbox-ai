@@ -192,9 +192,14 @@ def load_app_help_options():
     host's sandbox-ai takes from their --help - taken from its source, so this test reads them as the app does."""
     from backend_source import backend_source
     source = backend_source()
-    node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "help_options")
+    body = ast.parse(source).body
+    node = next(n for n in body if isinstance(n, ast.FunctionDef) and n.name == "help_options")
+    # with the module's constants it reads (SERVICE_CAP_MARK, ...): the parts share one namespace in the app
+    used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    constants = [n for n in body if isinstance(n, ast.Assign) and len(n.targets) == 1
+                 and isinstance(n.targets[0], ast.Name) and n.targets[0].id in used and n.targets[0].id.isupper()]
     scope = {"re": re}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), "backend.py", "exec"), scope)  # noqa: S102
+    exec(compile(ast.Module(body=[*constants, node], type_ignores=[]), "backend.py", "exec"), scope)  # noqa: S102
     return scope["help_options"]
 
 

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog, tables, widgets
-from .files import printable, printable_text
+from .files import error_words, printable, printable_text
 from .i18n import N_, tr
 from .name_fields import alive
 from .widgets import ask_first, background, explanation, plain_label, safe_tooltip, set_enabled
@@ -361,7 +361,7 @@ class StorageDialog(QDialog):
                     self.sai.storage_apply(host, argv)
                     done.append((argv, None))
                 except (OSError, ValueError, TimeoutError) as exc:
-                    done.append((argv, str(exc)))
+                    done.append((argv, error_words(exc)))
             return done
         background(run, owner=self.owner, work=True, what="sandbox-ai gc (the storage check's plan)", timeout=None,
                    done=self.applied_done)

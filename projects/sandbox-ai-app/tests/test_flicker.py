@@ -118,6 +118,21 @@ def steps_of(dialog, limit):
     return found
 
 
+def built(dialog, seconds=20):
+    """DIALOG has made what it makes piece by piece after it is shown: the preset gallery's cards come in batches
+    with the event loop between two (preset_gallery.next_batch) - on a busy machine they were still coming when the
+    dialog was watched for standing still (full run of 0.2.87: "12 Move preset gallery …/QWidget, 5 LayoutRequest
+    …/PresetCard"). A dialog that never stops making them fails here."""
+    from sandbox_ai_app import preset_gallery
+    if not isinstance(dialog, preset_gallery.PresetGallery):
+        return
+    deadline = time.monotonic() + seconds
+    while getattr(dialog, "queue", None) and time.monotonic() < deadline:
+        spin(50)
+    assert not getattr(dialog, "queue", None), f"{type(dialog).__name__} is still making its content"
+    spin(50)
+
+
 def test_every_dialog_is_still_under_a_window_manager(window, screens, window_system, monkeypatch):  # noqa: F811
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     fast_timers(monkeypatch)
@@ -130,6 +145,7 @@ def test_every_dialog_is_still_under_a_window_manager(window, screens, window_sy
             made += 1
             dialog.show()
             settle(200)
+            built(dialog)
             manager = WindowManager(dialog, give)
             window_system.append(manager)
             spin(60)

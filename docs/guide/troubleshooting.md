@@ -13,6 +13,8 @@ How to test an install, what to do when something fails, and what does not work 
 **At a glance**
 
 - **Something fails:** run `sandbox-ai doctor` first; it names what is missing and the command that fixes it ([Troubleshooting](#troubleshooting)).
+- **A newer release on a git checkout:** the doctor's Updates check carries `sandbox-ai update` as its fix (it asks, then pulls and installs).
+- **The doctor fixes, too:** on a terminal `sandbox-ai doctor` asks once, does what it found a command for and checks again; `--fix` unasked; `--json` has a fix for every hint that names a command. A command without Podman names the package line; an unknown command names the nearest one.
 - **Testing an install:** the test suites and the live checks, from unit tests to real sandboxes ([Testing](#testing)).
 - **What does not work yet:** known limits, macOS included ([Limits and remaining work](#limits-and-remaining-work)).
 
@@ -136,7 +138,8 @@ Starts on different hosts that ended within a minute of each other point at
 something between them - the network or the provider. The app sends one
 notification for several ends (Why… opens the text); its Sessions page (right
 click › Look inside › Why…), the Operator window and a terminal tab's last line
-say the cause; the web interface's row too (Why…).
+say the cause (the tab's right-click menu has Why… too); the web interface's row
+too (Why…).
 
 A program in the sandbox that fails with "Operation not permitted" on `io_uring`,
 `unshare` or `bwrap`, "Address family not supported" on a socket, or "Function
@@ -194,7 +197,7 @@ written as `~` - paste that into a report. `sandbox-ai-app --debug` (or
 | A start you still use shows as `stopped` or `orphaned`, or `workspace add`/`net allow` say `no running sandbox`, while `podman ps` shows its container `agent-RUN-agent` up | Its supervisor (the launcher on the host) ended unexpectedly (killed, out of memory) while Podman kept the sandbox running; the sandbox's control socket went with it, so approvals, `net allow` and `workspace add` cannot reach it, and it cannot be brought back. Since 0.1.78 `sandbox-ai list` shows it `orphaned` (with its run) and keeps its run directory. Since 0.1.98 its network is cut then, and `sandbox-ai list` and `sandbox-ai doctor` say when and why its supervisor ended; `net cut` still reaches it (else stops its pod), `net show`, `approvals list` and `usage` read it, and what would widen its access is refused with this advice. Save your work in it (a session's terminal: `sandbox-ai attach NAME`), then `sandbox-ai stop NAME` (stops its pod, records the end) and `sandbox-ai resume NAME` (HOME and conversation continue; `resume` alone does both). With a version before 0.1.78: `podman pod stop -t 30 agent-RUN && podman pod rm agent-RUN`, then `sandbox-ai resume NAME` (RUN: the container's name without `agent-` and `-agent`; `sandbox-ai list --json` shows the session's name). |
 | `podman ps -a` lists many `…-infra` containers `Exited (0) 292 years ago` | Pods of sandboxes whose launcher was killed or that ran at a reboot. `sandbox-ai gc --dry-run` names them, `sandbox-ai gc` removes them (only sandbox-ai's own `agent-…` pods that nothing runs in). |
 | Missing image | A start builds sandbox-ai's own images itself (not in a dry run or with `--podman-url`); otherwise `./sandbox-ai build AGENT` (or `build all`) or `--image`. |
-| `The image of AGENT ... is not built on this host (Podman's image store: PATH, user NAME)` although you built it | Rootless Podman keeps one image store per user: an image built as root (`sudo sandbox-ai build ...`) or as another user is not seen. Run `sandbox-ai build AGENT` as the user who starts the sandboxes. |
+| `The image of AGENT ... is not built on this host (Podman's image store: PATH, user NAME)` although you built it | Rootless Podman keeps one image store per user: an image built as root or as another user is not seen. Run `sandbox-ai build AGENT` as the user who starts the sandboxes (under sudo, `build`, `outdated`, `update --all` and the `mcp`, `images` and `toolchain` commands that pull or build run as that user by themselves). |
 | A session shows `running (starting)` for long, or `running (no terminal: see its log)` | Its start is still going (a start through Tor or with several MCP servers may take minutes; `attach` waits for it) or failed without its terminal: `sandbox-ai list --json` has the end of its `supervisor.log` (`terminal_log`); `sandbox-ai stop NAME`, then `sandbox-ai resume NAME`. |
 | You press Start in the app and nothing seems to happen | The Board's panel above its verdict says what the start prepares and how far (a click opens its terminal tab); the log window (and `app.log`) says what the Start was asked, what it waits for and why it was refused. For a report: *Copy for a bug report* in the log window. |
 | Copy target exists | Omit repeated copy options with a reused `--state-dir`. |

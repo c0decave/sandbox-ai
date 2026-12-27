@@ -18,7 +18,8 @@ class BoardFindingsMixin:
         problems += B.missing_problems(missing)
         if getattr(self, "create_button", None) is not None:
             self.create_button.setVisible(bool(missing))
-        score, badges = B.badges(self.board, self.policy(), bases=self.image_bases)
+        # (a board that starts on another host: its folders are that host's, judged by their text - R1-8)
+        score, badges = B.badges(self.board, self.policy(), bases=self.image_bases, host=self.host())
         self.board_findings = (problems, badges)
         if getattr(self, "launcher_state", None) != self.board.state():
             self.launcher_found = []  # (the launcher's problems of another board: its check of this one comes)
@@ -129,7 +130,8 @@ class BoardFindingsMixin:
 
     def check_delay(self):
         """Milliseconds after an edit before the launcher's verdict is asked for: longer for another host (SSH)."""
-        delay = int(self.settings().get("board_check_delay", 700))
+        delay = self.settings().get("board_check_delay", 700)  # (a hand-edited settings file: a damaged value is 700)
+        delay = delay if isinstance(delay, int) and not isinstance(delay, bool) and 0 <= delay <= 60_000 else 700
         return delay if self.host() == LOCAL else max(delay, REMOTE_CHECK_DELAY)
 
     def read_host_options(self, host, agent, now=False):
@@ -841,21 +843,39 @@ class BoardFindingsMixin:
             self.live_agent_rows(node)  # (what the start that runs the project has of it now)
         if kind == "engine":
             self.engine_rows(node)
-        if kind == "artex" and self.host() != LOCAL:  # (its console is on the 127.0.0.1 of the computer the start runs on)
-            port = str(node.props.get("--artex-port") or "").strip()
-            port = port if port.isdigit() and 1 <= int(port) <= 65535 else "8787"
-            from .session_components import artex_tunnel_command
-            self.inspector.addRow(plain_label(tr(
-                "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from "
-                "here through an SSH tunnel: {command}; its address (the next free port, if {port} is taken), user and "
-                "password: sandbox-ai artex console there (sandbox-ai hosts run {host} --artex-tunnel -- artex console "
-                "NAME opens the tunnel too).", host=printable(self.host()), port=port,
-                command=artex_tunnel_command(self.sai, self.host(), int(port))), role="notice-warn", selectable=True))
+        if kind == "artex":  # (its console: opened by the app - on another host through a tunnel the app holds)
+            console = QPushButton(tr("Open the console"))
+            console.setObjectName("artex_console_button")
+            console.setToolTip(tr("ARTEX's console of the board's running start in your browser, with its user and "
+                                  "password"))
+            console.clicked.connect(lambda _=False: self.open_artex_console())
+            self.inspector.addRow("", console)
         if kind == "llm":
             self.use_case_row()
             self.llm_profile_rows(node)
             self.llm_param_rows(node)
         self.live_parts_rows(node)  # (the running start of the project: what of this part its sandbox has now)
+
+    def open_artex_console(self, opener=None):
+        """ARTEX's console of the board's running start (its workspace's, on the board's host) in the browser, its
+        user and password shown (artex_open); a board whose start does not run is said so."""
+        from . import artex_open
+        from .board_view import remote_run_for
+        from .widgets import background, warn
+        path, host, sai = self.live_parts_path(), self.host(), self.sai
+
+        def find():
+            if not path:
+                return None
+            return sai.run_for(path) if host == LOCAL else remote_run_for(sai.host_instances(host), path)
+
+        def found(start, error):
+            if error is None and start:
+                artex_open.open_console(self, sai, host, start, opener)
+                return
+            warn(self, tr("ARTEX's console"), printable_text(error) if error is not None else
+                 tr("The board's start does not run: its console is there only while it runs."))
+        background(find, owner=self, timeout=60, what="the board's running start (ARTEX's console)", done=found)
 
     # -- the part HOME and login: where the start's login comes from --
 
@@ -927,11 +947,14 @@ class BoardFindingsMixin:
         combo.setAccessibleName(tr("Login from"))
         for key, title in B.LOGIN_CHOICES:
             combo.addItem(tr(title), key)
-        if central is False:  # nothing stored: the automatic choice is this computer's own
+        # (nothing stored: the automatic choice is this computer's own; choosing the central one offers Log in…
+        # on the Credentials page, on the board's host - an agent without a login of its own has none to keep)
+        offer_central = central is False and agent not in self.sai.no_login_agents()
+        if central is False and not offer_central:
             widgets.set_row_enabled(combo, combo.findData("central"), False)
+        if offer_central:
             widgets.set_row_tip(combo, combo.findData("central"), tr(
-                "No central {agent} login is stored on this host: sandbox-ai login {agent} (Credentials page, Agent "
-                "logins) keeps one", agent=agent))
+                "No central {agent} login is stored on this host yet: choosing it offers Log in…", agent=agent))
         elif central is True:  # a stored one is what the automatic choice takes
             widgets.set_row_enabled(combo, combo.findData("host"), False)
             widgets.set_row_tip(combo, combo.findData("host"), tr(
@@ -949,6 +972,18 @@ class BoardFindingsMixin:
             key = combo.currentData()
             node_ = self.board.node(node_id)
             if node_ is None or key == B.login_choice(node_.props, central):
+                return
+            if key == "central" and offer_central:
+                from . import go_to
+                combo.blockSignals(True)
+                combo.setCurrentIndex(max(0, combo.findData(B.login_choice(node_.props, central))))
+                combo.blockSignals(False)
+                host = self.host()
+                go_to.said(self, tr("Login from"), tr("No central {agent} login is stored on {host} yet: Log in… "
+                                                      "keeps one for every sandbox there.", agent=agent,
+                                                      host=printable(host) if host != LOCAL else tr("this computer")),
+                           tr("Log in…"), "credentials", "login", host=host, tab="logins", args=(False, agent),
+                           warning=False)
                 return
             value = None
             if key == "session":
@@ -1152,7 +1187,7 @@ class BoardFindingsMixin:
         if asking or problems:
             lines = ([tr("Asking your hosts for their running sessions: {hosts}…", hosts=", ".join(
                 printable(h) for h in asking))] if asking else []) + [
-                tr("{host}: no answer", host=printable(host)) + f" ({problem})" for host, problem in problems]
+                tr("{host}: no answer", host=printable(host)) + said_fix.bracketed(problem) for host, problem in problems]
             self.inspector.addRow(plain_label("\n".join(lines), role="secondary"))
         start = "board-start" if board_host == LOCAL else f"{board_host}:board-start"
         other = BR.on_host(str(props.get("peer") or ""), board_host)
@@ -1635,13 +1670,20 @@ class BoardFindingsMixin:
             lines = []
             if over:
                 lines.append(tr("The app was closed while the board's bridges waited for their sessions, and their wait "
-                                "is over: {list} not made. Make them on the Sessions page (New bridge…).",
-                                list=names(over)))
+                                "is over: {list} not made.", list=names(over)))
             if problems:
                 lines.append(tr("Bridge waits kept from the app's last start could not be used and were dropped: {list}",
                                 list="; ".join(problems)))
             applog.log("WARNING", "board", " ".join(lines))
-            warn(self, tr("Not bridged"), "\n\n".join(lines), modal=False)
+            if over:
+                # (New bridge… of the Sessions page, one click - never "make them on the Sessions page" in words:
+                # audit r8 A8-25)
+                from . import go_to
+                go_to.said(self, tr("Not bridged"), "\n\n".join(lines), tr("New bridge…"), "sandboxes",
+                           action=lambda page: page.bridges_box.buttons["new"].click() if getattr(page, "bridges_box", None)
+                           is not None else None)
+            else:
+                warn(self, tr("Not bridged"), "\n\n".join(lines), modal=False)
         if self.state is not None and rows:
             self.state.schedule()  # (said once: what is over is not kept)
 

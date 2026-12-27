@@ -204,7 +204,6 @@ def test_a_companion_that_needs_a_restart_is_offered_with_it(live, sai, qapp):
 
 
 @pytest.mark.parametrize("data, said", [
-    (listed(state="paused"), f"{RUN} is paused: resume it first."),
     (listed(live=(), restart=(), why={"codex": "wild-dromouse is not a kept start: give it a name"}),
      "is not a kept start"),
 ])
@@ -214,6 +213,21 @@ def test_what_cannot_be_done_now_says_why(live, sai, qapp, data, said):
     settle(qapp)
     assert said in page.notice.text() and "for the next start" in page.notice.text()
     assert not ran(sai, "local", "agents", "add") and not live.questions
+
+
+def test_a_paused_start_is_resumed_after_one_question_and_what_it_can_take_is_read_again(live, sai, qapp):
+    """Round 3 (audit A4): "{start} is paused: resume it first." was all the notice said (this test's first case
+    codified it). Now the resume is asked once and done on its host, and the listing is read again; a start that is
+    still paused then is said as before - never asked in a loop."""
+    page = live.on(data=listed(state="paused"))
+    page.add_node("companion", agent="codex")
+    settle(qapp)
+    asked_resume = [text for title, text, _ in widgets.SHOWN if "Resume wild-dromouse" in text]
+    assert len(asked_resume) == 1 and f"{RUN} is paused: resume it first." in asked_resume[0]
+    assert ran(sai, "local", "resume") == [("resume", RUN)]
+    assert len(ran(sai, "local", "agents", "list")) >= 2, "read again after the resume"
+    assert f"{RUN} is paused: resume it first." in page.notice.text(), "still paused there: said, not asked again"
+    assert not ran(sai, "local", "agents", "add")
 
 
 def test_removing_a_live_companion_is_asked_first(live, sai, qapp):
@@ -332,7 +346,9 @@ def test_a_member_unchecked_leaves_the_running_team_asked_first(live, sai, qapp)
     settle(qapp)
     action, _, text = live.questions[-1]
     assert action == "team-member-remove"
-    assert "Its session rev-codex and its HOME are kept, stopped: `sandbox-ai delete rev-codex --yes`" in text
+    # (round 4: no command to copy in the question - where it is deleted, by name)
+    assert "Its session rev-codex and its HOME are kept, stopped: Delete… on the Sessions page deletes them." in text
+    assert "sandbox-ai delete" not in text
     assert ran(sai, "local", "team", "remove-member", "--json", "--", "rev", "codex")
 
 
@@ -387,9 +403,14 @@ def test_an_older_sandbox_ai_on_the_host_is_said(live, sai, qapp):
     page = live.on("ct1")
     answer(sai, ["agents", "list", "--json", "--", RUN], "", host="ct1", status=2,
            err="sandbox-ai: unknown command 'agents'; see sandbox-ai --help")
+    widgets.SHOWN.clear()
     page.add_node("companion", agent="codex")
     settle(qapp)
-    assert "ct1" in page.notice.text() and "Update" in page.notice.text()
+    # (0.2.87: the words name no update to copy any more - and the Board's note is in the log only: the same words are
+    # a warning whose box has "Update sandbox-ai on ct1" beside OK - update_offer.box_button asks too_old_said)
+    assert "ct1" in page.notice.text() and "newer version" in page.notice.text()
+    shown = [text for _title, text, _details in widgets.SHOWN if "wild-dromouse was not asked" in text]
+    assert len(shown) == 1 and backend.too_old_said(shown[0]) == ("ct1", True), widgets.SHOWN
     assert not ran(sai, "ct1", "agents", "add")
 
 

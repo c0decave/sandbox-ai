@@ -313,11 +313,10 @@ KEPT = {
     # empty lists and placeholders: what is (not) there
     "Nothing is waiting for an answer.": "empty list",
     "No LLM tunnel is open.": "empty list",
-    "No SSH session of a running sandbox.": "empty list (the SSH sessions box; its second sentence says what fills it)",
+    "No SSH session of a running sandbox.": "empty list",
     # the question at a restart about what you kept always (stop_keep.kept_dialog): what is asked and what the answer does
     "These {count} allowances you chose 'always' for": "the question itself (what is asked)",
     "This allowance you chose 'always' for": "the question itself (what is asked)",
-    "Taken in, they hold for this start only;": "what the answer does (a fact the choice depends on), read before it",
     "No devices given to it.": "empty list",
     "No LLM tunnel is open.": "empty list (the open tunnels' dialog)",
     # the secret question (secret_ask.py): the state of the host's store and what each answer means - read before answering
@@ -327,11 +326,11 @@ KEPT = {
     # the test actions window (test_actions_window.py): where a target's own connections stop being judged
     "No bridge between running sessions.": "empty list",
     "No decision for one host: the choices hold for the whole run.": "empty list (the decisions per host of a run)",
-    "No kits yet: create one on the Kits": "empty list",
+    "No kits yet.": "empty list (New kit… beside it)",
     "None yet: “Save the board as a preset": "empty list",
-    "No host yet: add one on the Hosts page": "empty list (nothing to choose)",
+    "No host yet.": "empty list (Add a host… beside it: session_transfer)",
     "This server takes no variables.": "empty list",
-    "No host in sandbox-ai hosts yet: a host added later": "empty list (Share with hosts: no host to tick)",
+    "No other host yet: a host added later": "empty list (Share with hosts: no host to tick)",
     "Select an image or a variant to edit its extension.": "placeholder of an empty editor",
     "Choose a bundle, then Check.": "status line before the first result",
     "Not checked yet: press Check.": "status line before the first result",
@@ -342,17 +341,12 @@ KEPT = {
     "Asking the LLM servers for their models": "progress",
     "Reading the session's folders…": "progress",
     "This sandbox-ai cannot list its kits": "status: an older sandbox-ai, what to do instead",
-    "This sandbox-ai records no safeguards yet; update it.": "status: an older sandbox-ai",
     "This sandbox-ai has no loop guard layers yet: update it.": "status: an older sandbox-ai",
-    "Reload catalogs offers the folders": "status: what to do to see more",
-    "Reload catalogs shows the variables": "status: what to do to see more",
-    "{count} question(s); each can be changed later": "result",
     "gets the copy when it is shared": "status of a host (Share with hosts)",
     "not copied yet": "status of a host (Share with hosts)",
     # facts of the dialog: where, on which host, which values
     "on {host}": "where the dialog acts",
     "It is imported on {host}.": "where the dialog acts",
-    "Paths on {host}: chosen from {host}'s folders": "where the paths are (another machine's)",
     "Defined: {list}": "values",
     "Memory pressure from {size} on (memory.high)": "value",
     "The log: {path}": "where the log is (a path to find it)",
@@ -361,17 +355,12 @@ KEPT = {
     "Set on the server only (shown, not set by sandbox-ai):": "the caption of a list of values",
     "Command line: {cli}": "the command a help text is about",
     "Folders and files of the session: where each one lies": "the caption of the form below it",
-    "Last connections of this run to it, from its log": "whose words the log lines are (inside Details)",
-    "Which topic? A tour shows it": "the question of the dialog",
+    "Last connections:": "the caption of the log lines below it (inside Details)",
     # consequences and risks: what must be read to act safely
-    "Terminal tabs draw with Chromium, whose own sandbox": "a dangerous choice (Chromium's sandbox off)",
     "Devices weaken the isolation": "a risk",
+    "On: a bug in Chromium's renderer can reach your files": "the risk of the choice above (Chromium's sandbox off)",
     "The report holds no secret, but it names hosts": "pass on with care",
-    "What a session's login file says about its account": "the agent wrote it: not checked",
     "Memory and instructions files may hold private notes.": "before an import: private notes",
-    "Secrets are never kept: a board with one is not saved.": "what is (not) saved, before Save",
-    "It is opened in the running sandbox now, without a restart": "what to do for the agent to use it (restart)",
-    "A server that runs a command: its network, folders": "why the fields are greyed out",
     "{name} is {system}. The packages are installed": "the image and its result stay UNCHECKED",
     "A sandbox asks while a dialog is open.": "why the window came up, where to answer",
     "This is a Git server: give the secret": "the choice below depends on it",
@@ -435,6 +424,46 @@ def fixed_labels():
     return found
 
 
+def secondary_set_texts():
+    """[(where, text, "secondary")] of every module's set_texts."""
+    found = []
+    for path in sorted(APP.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        found += set_texts(path, tree, constants(tree))
+    return found
+
+
+def target(node):
+    """"self.x" / "x" of an assignment target or a call's object, else None."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return f"{node.value.id}.{node.attr}"
+    return None
+
+
+def set_texts(path, tree, names):
+    """[(where, text, "secondary")] of the fixed texts a secondary label gets later: X.setText(tr("...")) where X was
+    made by plain_label(..., role="secondary") in the same module (class review R5-4: the Connections notes were such
+    labels, never scanned)."""
+    secondary = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            call = node.value
+            name = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
+            role = next((kw.value.value for kw in call.keywords if kw.arg == "role" and
+                         isinstance(kw.value, ast.Constant)), None)
+            if name in LABELS and role == "secondary":
+                secondary.update(t for t in map(target, node.targets) if t)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "setText" and node.args and \
+                target(node.func.value) in secondary:
+            found += [(f"{path.name}:{node.lineno}", text, "secondary")
+                      for text in literal(node.args[0], names) if text.strip()]
+    return found
+
+
 def kept(text):
     return next((key for key in KEPT if text.startswith(key)), None)
 
@@ -448,6 +477,25 @@ def test_every_secondary_text_is_an_explanation_or_kept_for_a_reason():
     assert unlisted == [], "make it widgets.explanation(...) or keep it in KEPT with a reason"
     used = {kept(text) for _, text, _ in found}
     assert sorted(set(KEPT) - used) == [], "KEPT names no label that is not there any more"
+
+
+# Words of a provenance or "how it works" text (class review R5-4, the user 2026-12-21): such a text is an explanation,
+# never kept always shown - not even as a second sentence of an empty list's line.
+EXPLAINING = ("shown as", ", not checked", "explains", "lists what", "lets one", "records every", "step by step",
+              "can be changed later", "(over SSH)", "offers the", "shows the", "without a restart", "is named in a "
+              "note")
+
+
+def test_a_kept_text_is_no_provenance_and_no_how_it_works():
+    """Neither a text KEPT shown nor one a secondary label gets later (X.setText(tr(...)): status lines, empty lists)
+    explains how something works or where its words come from."""
+    later = secondary_set_texts()
+    assert len(later) >= 100, "the scan finds the texts secondary labels get later"
+    found = [(where, text) for where, text, _ in fixed_labels() if kept(text) is not None] + \
+        [(where, text) for where, text, _ in later]
+    explaining = [f"{where}: {text[:80]}" for where, text in found
+                  if any(word in text for word in EXPLAINING)]
+    assert explaining == [], "make it widgets.explanation(...) (or a tooltip), keep only the fact"
 
 
 def test_the_converted_texts_are_explanations_and_never_warnings():

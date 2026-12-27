@@ -26,6 +26,7 @@ Local MCP servers: add, sign, start, limit and connect them to an agent.
 - **Isolated:** a local MCP server runs in its own sandbox, without credentials and, unless its definition says otherwise, without network. `--mcp NAME` starts it and connects the agent; it ends with the last start that uses it.
 - **Try it:** `sandbox-ai claude -w DIR --mcp demo` (a built-in test server), `sandbox-ai mcp list`, `sandbox-ai mcp stop demo`.
 - **More servers:** `sandbox-ai mcp add NAME` takes one from a signed catalog ([Servers from an MCP catalog](#servers-from-an-mcp-catalog)); `sandbox-ai mcp attach NAME START` gives a start one that exists ([for a start that exists](#an-mcp-server-for-a-start-that-exists)).
+- **Not published yet, or a team that lacks something:** `mcp add NAME` on a terminal goes on into the build's own question (`--build`); `team start --fix` makes what its members lack first and removes what a failed start left (asked once on a terminal).
 - **Trust:** tool definitions are pinned per project ([Tool definitions pinned](#tool-definitions-pinned-per-project)); SSH keys stay out of the agent's reach ([SSH keys](#ssh-keys-the-agent-never-sees-sandbox-ai-ssh-keys)).
 - **Several agents:** [another agent as a helper](#another-agent-as-a-helper), [a team of agents](#a-team-of-agents), [a bridge between two sessions](#a-bridge-between-two-running-sessions).
 
@@ -187,7 +188,7 @@ What the target cannot take as it is must be resolved:
 | Problem | Resolution |
 |---|---|
 | a name it has | refused; `--as NEWNAME` (one server), or `--replace` (asked first; `--yes` when nothing can ask) |
-| secrets | only their names travel; those it lacks are named with `sandbox-ai secrets set NAME` there (value typed there), or `--secrets-later` copies it anyway (the server needs them before it starts) |
+| secrets | only their names travel; those it lacks are offered on a terminal - the source's sent there (asked on its own), or the value typed here and kept there - and the copy runs again; without a terminal they are named with `sandbox-ai secrets set NAME` there, or `--secrets-later` copies it anyway (the server needs them before it starts) |
 | folders | a host folder of the source is never mounted on the target unasked (details below) |
 | images | a catalog server's is pulled there by digest; one of your own that is not there is pulled by digest (`--pull-image`) or sent from the source (`--copy-image`) (details below) |
 | network | network, VPN and a command server's egress options (`--allow-host` ...) are copied as defined and shown. A server of your own that reaches the local network on the source (`--network lan`, `--allow-private`, `--allow-tcp`) is a warning of the plan: it reaches the target's. A VPN profile the target lacks is refused unless `--no-vpn` |
@@ -318,7 +319,7 @@ sandbox-ai claude --mcp duckduckgo --mcp binwalk
 - `mcp set NAME --env ...` gives all of them anew (`--no-env`: none); a definition of an older version (`"env": [NAMES]`) stays valid as it is.
 - `mcp catalog --json` lists each entry with the variables it declares (name, description, required, secret). The web page's add form shows them on **Add…** and takes the variables in the same three forms, one per line, checked as `mcp add` checks them.
 
-**The hardened run line.** Each agent connection starts a container with the run line both projects test their images with: `podman run --rm -i --init --pull=never --cap-drop=ALL --security-opt=no-new-privileges --read-only`.
+**The hardened run line.** Each agent connection starts a container with the run line both projects test their images with: `podman run --rm -i --init --pull=never --cap-drop=ALL --security-opt=no-new-privileges --read-only`. Plus sandbox-ai's system call filter: no user namespace in the container (`SANDBOX_AI_SYSCALL_FILTER=off` leaves Podman's own filter).
 
 | Limit | Default | Option |
 |---|---|---|
@@ -357,7 +358,7 @@ sandbox-ai claude --mcp duckduckgo --mcp binwalk
 - **Where egress-all goes is your default:** `sandbox-ai defaults set mcp_egress_default session` (the default: the session's allow-list, the rest asked) or `internet` (as before 0.2.80, with a warning; also in Settings and the web interface). A server's own `--network internet` or `--network session` wins; `--network egress-all` follows the default again. Running servers follow at their next connection. Behind a VPN or Tor the default is read when the plan is made.
 - **TLS name check, off by default:** `sandbox-ai defaults set mcp_tls_check on` or `mcp set NAME --tls-check on|off|default`. A server of the session (egress-all, session) must then name (SNI) a host its session allows on port 443 and any port it pins, plain HTTP on port 80 its `Host`; any other name, or none, is refused and asked in Approvals like a new host. Nothing is decrypted, no CA: a relay in the server's namespace reads the ClientHello only. Only the first request of a plain HTTP connection is checked. A server that speaks first (SSH, SMTP) has no name: its address is asked, or release it with `mcp allow`. If the relay is not up, connections are refused. Off, a pinned shared (CDN) address can be reached under another TLS name.
 - **What the name check does not see:** the name inside the encryption. A server that sends an allowed name as SNI and asks for another site within TLS (Encrypted Client Hello, domain fronting) reaches that site where the address's operator serves it. Both backends (Podman, Bubblewrap); not behind a VPN or Tor.
-- Behind a VPN or Tor there is no stub yet: an `egress-all` server there reaches only what you release for it (`sandbox-ai mcp allow NAME --allow-host NAME:PORT`), or all with `--network internet` (the VPN still carries it).
+- Behind a VPN or Tor (0.2.87) an `egress-all` server asks as anywhere: the VPN container redirects its lookups to the stub of each connection, whose names are looked up through the tunnel. No TLS name check there. Before 0.2.87 it reached only what you released.
 
 An MCP server talks to sandbox-ai (over its connection) and to the targets you released, nothing else. A server whose target is your own (frida, gitea, grafana, kubernetes, imap, Burp in container mode) is added with `targets`: release its target at the start (`sandbox-ai mcp add gitea --allow-host gitea.example.org:443`, `mcp set frida --allow-tcp 192.168.1.33:27042`) or while it runs, without a restart:
 
@@ -372,7 +373,7 @@ sandbox-ai mcp allow gitea --allow-host git.lan.example:3000 --keep   # also kep
 - The app's Add and Properties dialogs and the web interface's add form show it as a checked box ("Release HOST:PORT, the address you gave it"). kubernetes (its API server is in the kubeconfig, a secret) and Burp (the scope you test) name none. A start with a targets server that has nothing released says so with the command.
 - A definition from before that still reaches the whole internet is offered the switch as a start offers what it lacks: "MCP server frida reaches the whole internet but needs only 192.168.1.33:27042 - Keep it to that (--network targets)? [Y/n]" on a terminal, the command without one; `--fix` (or `--fix-only mcp-network:frida`) takes it, only where its target is known, else it is shown and never taken (it would reach nothing). `--fix-plan`, the app and `doctor` name the same command.
 - That lasts until the server stops; `--keep` writes it into its definition.
-- Never a cloud's metadata service (refused first, in every mode, whatever was opened). Refused while a start the server serves runs in the mode high or paranoid.
+- A cloud's metadata service (169.254.169.254, fd00:ec2::254 and the other clouds' addresses) only as the exact `--allow-tcp ADDRESS:PORT` you name (`mcp add`, `mcp set`, `mcp allow`, the app's and the web interface's release), with a warning: it hands the server this host's cloud credentials (its instance role, tokens). Never through a network or range that holds it (`--allow-private 169.254.0.0/16`, a `/32` too), a name that resolves there, a pin, a redirect, another notation (`[::ffff:169.254.169.254]:80`) or another port; a refused attempt gets no release command, and `net cut` cuts it like everything else. The agent's own `--allow-tcp` to it gets the same warning. Refused while a start the server serves runs in the mode high or paranoid.
 - Every mode logs what it refuses (TCP and UDP): one line per destination with the server, address, why and the command that opens it (`sandbox-ai logs`, `sandbox-ai mcp show NAME`, the app's MCP page (Properties, and its "Release a target…"), the web interface's MCP page).
 - A server added before keeps its network; `mcp list` and `doctor` tell an own-target server that has `egress-all` to switch (`sandbox-ai mcp set frida --network targets`).
 - A server linked to a service of its start (`--mcp-service`) reaches the link and its released targets only, for that start (in the mode high the link alone). Design and inventory: `docs/design/mcp-targets.md`.
@@ -382,7 +383,7 @@ sandbox-ai mcp allow gitea --allow-host git.lan.example:3000 --keep   # also kep
 - `--allow-private CIDR` and `--allow-tcp IP:PORT` (`add` and `set`; one or more in a value separated by commas or spaces, repeatable, said with a warning; `set --no-allow` takes them away) open a part of your network to an `egress-all` or `allowlist` server: a SearXNG on your LAN (`--allow-tcp 192.168.1.20:8080`), the targets of a scanner.
 - `lan` is asked first in the app and the web interface (`--allow-private` and `--allow-tcp` are given on the command line; both show them).
 - A definition from before keeps working: `full` (`egress-all`) is now without your network. `sandbox-ai mcp list` and `sandbox-ai doctor` tell an `egress-all` server whose catalog entry needs only its hosts to switch (`sandbox-ai mcp set duckduckgo --network allowlist`), and one added with `ALLOW_PRIVATE_TARGETS=1` to reach your network (as 0.1.97 said) that it reaches none of it now, with the `--allow-private` (or `--network lan`) that opens it.
-- The rules are loaded with this host's `nft` (and `nsenter` for Podman): without them a server with network does not start (`doctor` says so). On macOS catalog servers do not run yet; a server defined with a command runs in a sandbox of the launcher with the start's own firewall, as before.
+- The rules are loaded with this host's `nft` (and `nsenter` for Podman): without them a server with network does not start (`doctor` says so). On macOS a catalog server runs in podman machine's VM: the same bridge, egress rules (`nft` there), limits, system call filter, folders and ask_tools as on Linux (the VM needs `python3`, `nft` and `nsenter`; Fedora CoreOS has them). Not on macOS yet, refused by `add` before anything is downloaded and offered for a Linux host of yours (`sandbox-ai hosts run HOST -- mcp add NAME`): a server behind a VPN, one linked to a service of its start, one reached at its endpoint (Burp), a Bubblewrap-only one, and duckdb on an arm64 Mac (its amd64 image crashes under emulation; it needs an arm64 build). A server defined with a command runs in a sandbox of the launcher with the start's own firewall, as before.
 - A server's own code that refuses private targets (`ALLOW_PRIVATE_TARGETS`) is a second layer, never the first. What the rules protect and what they do not (an egress-all server's traffic to the internet, an allowlist host's address shared by other names): the threat model in `sandbox/mcp_egress.py`.
 
 **Limits per server, and per start.** A server's memory, CPUs and processes are its definition's (the defaults of every start that uses it).
@@ -444,7 +445,7 @@ The error says why in one short line (Podman's error line, the VPN guard's refus
 - A server whose tool only says "failed" in its answer (radare2's "Failed to open file." until sandbox-ai-mcp's patch 0003, which now says why: no such file in the server's container, a hidden path, outside `/work`) shows that answer's text here too.
 - An image server's `/work` is the folder its sandbox mounts there (by default an exchange folder of the session that uses it: the agent has it as `/mcp/NAME`), not the agent's own view of a folder of that name: `mcp show NAME` names it.
 
-**Every server checked in minutes: `sandbox-ai mcp check`.** `sandbox-ai mcp check NAME...` (or `--all`) starts each server as a start would (its definition, limits, folder defaults (a server bound to the start's workspace or the session gets an empty one) and VPN (`--vpn PROFILE` puts one in front of each server that reaches the network)), makes one connection the way an agent's goes (MCP initialize and tools/list), and stops it again if the check started it.
+**Every server checked in minutes: `sandbox-ai mcp check`.** `sandbox-ai mcp check NAME...` (or `--all`) starts each server as a start would (its definition, limits, folder defaults (a server bound to the start's workspace or the session gets an empty one) and VPN (`--vpn PROFILE` puts one in front of each server that reaches the network)), makes one connection the way an agent's goes (MCP initialize and tools/list), and stops it again if the check started it. An image that is not built is offered: `mcp start` and `mcp check` ask on a terminal, build it and go on (`--fix` unasked; `--json` rows carry `fixes`).
 
 - One line per server: ok with its tools and seconds, or FAILED with the reason and the fix. `--json` for programs, `--timeout SECONDS` per server (default 120), `--backend podman|bwrap`; the exit status is 1 when one failed.
 - The app's MCP page has Check and Check all with a Check column, the web page Check per server and Check all.
@@ -452,6 +453,7 @@ The error says why in one short line (Podman's error line, the VPN guard's refus
 
 **A newer image of a catalog server: `sandbox-ai mcp update`.** A definition keeps the image digest it was added with. When its catalog pins a newer image of the same server (rebuilt, fixed), `mcp list`, `mcp show NAME`, `sandbox-ai doctor` (MCP images) and every start that uses it say so (as the catalog was last read here: nothing is downloaded for that), and the fix plan offers the update (not needed: the start goes on with its image).
 
+- `sandbox-ai mcp pull NAME [--image REF@sha256:DIGEST]` pulls a server's image again by its digest once Podman lost it (a start lacking it offers this, the app as a button); one named by a tag or built here is added again instead.
 - `sandbox-ai mcp update [NAME...]` (every server of yours from a catalog without a name) reads each catalog again, checks its signature as `mcp add` does (a server added from a signed catalog takes only an entry signed by a trusted key; one added unsigned an unsigned entry only with `--unsigned` and never in the security modes high and paranoid (`--mode`, default your defaults' mode)), says what changes, asks (`--yes` for scripts), pulls the new image by its digest and keeps the definition's folders, variables, limits, network, VPN and tool timeout (an allowlist server takes the hosts the new entry declares, said first).
 - `--check` only says it (`--json` for programs).
 - A running instance runs on with the old image until it is stopped (`--stop` stops it now) or restarted: `--restart`, or later `sandbox-ai mcp restart NAME [--older] [--json]` stops each running instance and starts it again as it was started (its start's options, its VPN) under its own name. The starts it serves reach the new image with their next connection; their open MCP connections end now (a tool call under way fails; Claude Code reconnects with /mcp, Codex and OpenCode when the agent starts again). An instance that borrows a run's tunnel is left (it comes up with that start).
@@ -495,15 +497,15 @@ The error says why in one short line (Podman's error line, the VPN guard's refus
 - A catalog that is not signed (one of your own) needs `--unsigned`; a signature that does not verify is refused whatever you pass.
 - `mcp catalog -c FILE|URL` (`--catalog`) and `mcp add NAME -c FILE|URL` read that catalog instead of the default ones (repeatable); `-a AS` names the server for `--mcp` (default: the entry's, `binwalk` for `hub:binwalk`); `-N` (`--no-pull`) uses an image that is there already.
 - The app and the web show such a refusal and offer to add the server anyway, asked first (`mcp-unsigned`).
-- The catalogs' images are built for `linux/amd64`: on an `arm64` host `add` pulls that image (said; it runs emulated, slower). On macOS catalog servers do not run yet: `add` says so.
+- The catalogs' images are built for `linux/amd64`: on an `arm64` host `add` pulls that image (said; it runs emulated, slower). On macOS what does not run there yet is refused by `add` before the download, with the reason and a Linux host of yours offered.
 
 **No signed image yet: built here.** A catalog entry without a digest (pending: reviewed, its image not published and signed yet) is refused by `add`, which names `sandbox-ai mcp add NAME --build` (`-B`): that builds it on this host from its source and adds it **unsigned**.
 
-- **The source** is the catalog's own repository at an exact commit, never a moving branch. For a catalog on GitHub its branch is resolved to its commit once, and the catalog, its signature and the entry are read again at that commit (GitHub's archive of the commit, kept in `~/.cache/sandbox-ai/mcp-build/` by its commit). For a catalog file in a git checkout (one of yours, or `SANDBOX_AI_LOCAL_CATALOGS=FOLDER`: `FOLDER/sandbox-ai-mcp/catalog.json` and `FOLDER/axross-mcp-hub/catalog.json` read instead of the published ones) its `HEAD`, with `catalog.json` and `servers/NAME` as committed.
+- **The source** is the catalog's own repository at an exact commit, never a moving branch. For a catalog on GitHub its branch is resolved to its commit once, and the catalog, its signature and the entry are read again at that commit (GitHub's archive of the commit, kept in `~/.cache/sandbox-ai/mcp-build/` by its commit; `sandbox-ai gc` and its daily pass remove one unused for 14 days, never the newest of a repository). For a catalog file in a git checkout (one of yours, or `SANDBOX_AI_LOCAL_CATALOGS=FOLDER`: `FOLDER/sandbox-ai-mcp/catalog.json` and `FOLDER/axross-mcp-hub/catalog.json` read instead of the published ones) its `HEAD`, with `catalog.json` and `servers/NAME` as committed.
 - **You are asked first,** with the entry, the repository, the commit and the source archive's SHA-256. `--build-plan` prints that as JSON and builds nothing; `--yes --commit SHA --source-sha256 HEX` builds exactly what was asked about (another commit or archive is refused), as the app and web interface do after their question, and as `sandbox-ai hosts run HOST -- mcp add NAME --build ...` does for another host.
 - **The build:** only `servers/NAME` is taken out of the archive (regular files and folders only), every base image of its Dockerfile must be pinned by digest, and Podman builds it as the catalog's CI does (`--platform linux/amd64`, labels `sandbox-ai.mcp.commit` and `sandbox-ai.mcp.built=here`).
 - **The smoke test:** the image is started with sandbox-ai's own run line and its smoke spec runs against it (`servers/NAME/smoke.json` and `tools.json`: `tools/list` must offer exactly the recorded tools, the real and refused calls must pass; file fixtures are written from `tests/fixtures/analysis-files.json` by their SHA-256; a call that needs a secret of CI's is left out, and said).
-- **Then it is added:** `"signed_by": null` and `"built"` (commit, repository, path, the archive's SHA-256) in `mcp.json`, never signed: `mcp list` says `built here, not signed`, so do the app and web interface. A failed build or smoke test is said with the log's end and file (`~/.local/state/sandbox-ai/mcp-build/`); the image is removed and nothing is added.
+- **Then it is added:** `"signed_by": null` and `"built"` (commit, repository, path, the archive's SHA-256) in `mcp.json`, never signed: `mcp list` says `built here, not signed`, so do the app and web interface. A failed build or smoke test is said with the log's end and file (`~/.local/state/sandbox-ai/mcp-build/`, removed by `log_days` as the other logs); the image is removed and nothing is added.
 - An entry that has a published image is never built (`add` pulls the signed one); a catalog whose signature does not verify is refused, and one that is not signed needs `--unsigned` here too. `mcp export` and `mcp copy` take a server built here as an image of your own (`--copy-image`).
 - A start that names such a server (`--mcp jadx`, a preset's) asks on a terminal whether to build it (the same question), else its refusal names the command (a dry run, as the app's checks are, neither asks nor reads the catalogs for it). The app's Board and Start ask before a start on this machine or another host and build it in the tab Preparing the start; the web interface offers it on the MCP page and when a resume is refused for it.
 - A server in no catalog is refused as before (define it yourself). The mode `paranoid` refuses a start with a server it cannot see to have no network before anything is asked: add it with `mcp add NAME --build` first.
@@ -517,7 +519,7 @@ The error says why in one short line (Podman's error line, the VPN guard's refus
 
 **Bubblewrap.** Without Podman (or with `--backend bwrap`), `add` takes the entry's rootfs instead of its image (from `rootfs.json` beside the catalog, signed like it): an archive of the same image, checked against the SHA-256 the signed catalog gives before anything of it is unpacked, and unpacked without trusting it (no absolute paths, `..`, devices, setuid bits or writes through a link) into `~/.local/share/sandbox-ai/mcp-rootfs/SHA256/`, read-only.
 
-- Each connection then runs `bwrap --unshare-all --uid U --ro-bind ROOTFS / --proc /proc --dev /dev --tmpfs /tmp --cap-drop ALL --clearenv --die-with-parent --new-session` with the entry's folders and variables, in a systemd scope with the memory and process limits, and, for network `full`, slirp4netns without the host's loopback (as pasta for the containers).
+- Each connection then runs `bwrap --unshare-all --uid U --ro-bind ROOTFS / --proc /proc --dev /dev --tmpfs /tmp --cap-drop ALL --clearenv --die-with-parent --new-session` (and `--disable-userns` with Bubblewrap 0.8 or later) with the entry's folders and variables, in a systemd scope with the memory and process limits, and, for network `full`, slirp4netns without the host's loopback (as pasta for the containers).
 - The arguments reach bwrap through a pipe (`--args`), so a variable's value never shows on a command line.
 - `--backend both` keeps both forms; a run with `--backend bwrap` then uses the rootfs.
 
@@ -705,7 +707,7 @@ sandbox-ai agents add RUN codex --helper [--model MODEL | --provider]
 **How it works**
 
 - It works on the lead's main workspace (`/work`). There is one helper per agent and main workspace (`helper-AGENT-HASH` in `sandbox-ai mcp list`): another project never gets this one's helper, and two leads on the same workspace share it.
-- The lead sees one tool, `ask(prompt, continue)`. The helper does the task in `/work` with its non-interactive mode and answers with its final message: `claude -p`, `codex exec` (with `--sandbox danger-full-access`, as every Codex here), `opencode run`. With `continue` it goes on in its last conversation.
+- The lead sees the tool `ask(prompt, continue)`. The helper does the task in `/work` with its non-interactive mode and answers with its final message: `claude -p`, `codex exec` (with `--sandbox danger-full-access`, as every Codex here), `opencode run`. With `continue` it goes on in its last conversation. An answer over 24,000 characters comes in parts (Claude Code cuts a longer tool result): `answer_part(part)` gives the others.
 - The call goes through the relay like every MCP call: `mcp` rules, questions, the run's taint and `mcp-calls.jsonl` hold for it. The helper's run has a taint of its own, which the lead's does not reach: once untrusted content has tainted the lead's run, each task it gives the helper is asked to you first (the rule `helper-task-of-a-tainted-run`), so the helper does not do unasked what the rules for tainted runs hold for the lead.
 - A Codex lead waits up to 2000 seconds for it (`tool_timeout_sec`).
 - **One task at a time.** A lock in the helper's HOME holds across connections. A second lead's task is refused as "busy" while one runs.
@@ -786,7 +788,7 @@ sandbox-ai attach web --agent qwen      # Qwen Code on qwen3.6-27b, in its own t
 sandbox-ai agents list web              # each with its terminal
 ```
 
-- The app gives each a tab of its own ("web: Codex"): Terminals lists them below their session, and on the Sessions page the agent's row below the session opens it (double-click, or right-click *Open its terminal*). An agent added while it runs (`agents add`, the app's *Add agent…*) gets its tab the same way.
+- The app gives each a tab of its own ("web: Codex"): on the Sessions page the agent's row below the session opens it (double-click, or right-click *Open its terminal*). An agent added while it runs (`agents add`, the app's *Add agent…*) gets its tab the same way.
 - An agent that exits leaves a shell in its terminal (type its name to start it again); they all end with the sandbox.
 - A start in your terminal (no session) gets a tmux window per agent instead (`Ctrl-b n`). `--no-companion-tabs` keeps them to the lead's one-shot calls. On another host it is the same (`sandbox-ai hosts`: the app attaches there over SSH).
 
@@ -853,6 +855,8 @@ sandbox-ai team start app --agents claude,codex,qwen -w ~/src/app \
     --member-llm qwen=lab:qwen3-coder --member-mode qwen=high --dry-run -- --allow-pypi
 ```
 
+- `team start ... --fix-plan` prints what the members' starts lack as JSON (each member's `--fix-plan`; a fix several need is listed once, with `members`); nothing starts. The Teams page asks once, fixes it on that host, then opens the terminal.
+
 **A team of that name that is there already** is met as a single start meets a session of its name.
 
 - With the same members (the same lead first) its stopped or paused members continue (`sandbox-ai resume`, with the options they were made with; options given now are named as ignored). One that runs is attached to its lead on a terminal, else refused with what is seen of each member, as a team of other members or with a member gone is (`--dry-run --json`: `"code": "exists"` with `"team"`, or `"continues"`).
@@ -873,7 +877,7 @@ sandbox-ai team start app --agents claude,codex,qwen -w ~/src/app \
 - `post(to, task, sender)`;
 - `wait_for_task(agent)`;
 - `done(id, answer)`;
-- `wait_for_answer(id)` (with `by`: the member that did it);
+- `wait_for_answer(id, part)` (with `by`: the member that did it; an answer over 24,000 characters comes in parts, `part` 2 and on the rest);
 - `board()`.
 
 Every member reaches it through its relay, so `mcp` rules, questions and `mcp-calls.jsonl` hold. Its file lies in `~/.local/state/sandbox-ai/teams/NAME/board/`, and `team show` prints its text with control characters escaped.
@@ -926,7 +930,7 @@ sandbox-ai team add-member web codex --role "writes the tests" [--model M] [--ll
 sandbox-ai team remove-member web codex [--delete-home]
 ```
 
-**`add-member`:** a member is never less restricted than its lead. `add-member` takes from the running lead:
+**`add-member`:** a member is never less restricted than its lead. `add-member` takes from the running lead (from a lead that is paused or stopped: from its kept start's options; a lead a canary paused asks the canary's question first):
 
 - everything that narrows it (`--workspace-ro`, `--hide`, `--offline`, `--rules`, `--budget`, `--telemetry`, the privacy settings, `--no-config` ...);
 - what its work needs (`--allow-*`, `--mount`, limits, `--llm` with its parameters);

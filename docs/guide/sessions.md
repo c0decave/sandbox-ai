@@ -17,6 +17,14 @@ Names, detaching, keeping and resuming a start; tmux mode; project configuration
 
 - **Every start has a name** and is listed by `sandbox-ai list`; Ctrl-b d (or closing the terminal) detaches, the agent keeps working, `sandbox-ai attach NAME` goes back in.
 - **Stop and resume:** `sandbox-ai stop NAME` ends a start but keeps its HOME and options; `sandbox-ai resume NAME` brings it back, and the agent continues its conversation. `sandbox-ai delete NAME` removes it.
+- **What a resume lacks:** `sandbox-ai resume NAME --fix-plan` prints it as JSON (as a start's `--fix-plan`, with the resume's options; nothing made or started). The app and web interface ask once before Resume, fix it on that host, then resume.
+- **A session that does not run:** `attach`, `shell` and the live commands (`net`, `mode`, `workspace add`, `toolchain attach` …) ask once on a terminal, resume or start it, then go on; `--fix` answers yes without a terminal, `--json` names the words that start it. The same for a paused sandbox (`browser`, `tor`, `kits`, `mcp start`, `bridge`, `secrets`, `usage`, `net show`). A start under a paused session's name continues that session.
+- **Paused by a canary:** `list` says `paused by a canary` (`--json`: `paused_by`, `canary`). Resuming or restarting it is your explicit answer: a terminal question that names the canary (No first), or `sandbox-ai canaries resume NAME`; never `--fix`, `--yes` or a script (`canary-paused`). `stop` and `delete` end it as ever; after a `stop` the mark stays (`stopped; a canary had paused it`) and the next `resume` still asks. A copy, move, duplicate or export asks the same question, and the copy arrives marked. It never resumes the paused session: only the canary answer does. `session new-from` and `session copy --config-only` take its settings alone (no conversation, no HOME): one line says a canary had paused the source, and with `--start` the question comes before the start. See [canary files](security.md#canary-files).
+- **Only a restart gives it:** a live attach that needs a new start asks "restart it now?" (No first) and restarts right there; a kept start whose folder is gone offers to make it again, empty.
+- **A newer image:** a running session keeps the image it started with; it is never restarted unasked. Once its image is built anew (the update timer, `outdated --update`, which asks once to restart them), `list` says "runs on an older image" (`older_image` in `--json`) and `sandbox-ai resume NAME --restart` takes the new one; the app and web interface have **Restart with it** (a canary's pause is asked about first).
+- **`session import` asks** on a terminal when a session of that name is here (replace it, or another name) or its workspace's path is not (the folder it lies in here); scripts: `--replace`, `--as NAME`, `--map WORKSPACE=FOLDER`.
+- **A folder that overlaps the workspace** is refused by `workspace add` for a stopped start too; a resume with one kept from before offers to start without it (`workspace:DIR` in the plan).
+- **A project file that is not trusted:** `keep` and `rules reload` show it and ask to trust it in place, then go on.
 - **What you kept "always" and a restart:** a session started with `--no-config` (or another `--config`, or restarted with `--last-config`) does not read the project file, so its restart lacks what `net allow --keep` kept there; it says so and `resume NAME --restart --take-kept` takes it in for that start (`--no-take-kept` starts without; the app and web interface ask). `sandbox-ai keep NAME --kept-always` lists it.
 - **Disk space:** kept starts pile up; `sandbox-ai gc` removes the old ones ([Disk space](#disk-space-what-sandbox-ai-keeps-and-gc)); `--no-keep` leaves nothing for scripts.
 - **A project's settings** live in `.sandbox-ai.json`; `sandbox-ai wizard` writes it ([Project configuration and wizard](#project-configuration-and-wizard)).
@@ -164,9 +172,18 @@ in the sandbox of the same session; *Split right with a shell on the host* (and
 is in the accent colour; click it, or Ctrl+Shift+P goes to the next pane), its own
 copy, paste and messages, and closes on its own (*Close pane*, Ctrl+Shift+W, or when
 its shell ends well); the session's own terminal stays until its tab closes, the
-last pane that closes closes the tab, and closing the tab ends every pane. Drag the
-handle between two panes to resize them. Up to 12 panes in a view. Panes are not
-restored after a restart of the app (the session's tab is).
+last pane that closes closes the tab, and closing the tab ends every pane. Up to 12
+panes in a view. Panes are not restored after a restart of the app (the session's
+tab is).
+
+**Moving panes.** The line between two panes lights up under the mouse: drag it to
+resize them, double-click it to make them equal. Each pane has a grip (six dots: in a
+shell's header, else at the top right of the terminal): drag it onto another pane's
+edge to put it there, onto its middle to swap the two, or onto a pane of another tab
+(the tab under the mouse opens). A click on the grip, and the right click, have *Move
+left/right/up/down*, *Swap with…*, *Move to a new tab* and *Move to a new window*;
+from there *Put back into TAB* (or the grip dragged back) returns it. The shell keeps
+running all the way; the session's own terminal stays in its tab.
 
 **What the sandbox may do on your terminal.** `sandbox-ai attach` and
 `sandbox-ai shell` write what the sandbox sends to *your* terminal, whose
@@ -396,7 +413,7 @@ What gc would free  nothing goes before you run the command
 asked, or `--yes`) into one archive each beside it (`home.tar.zst` with zstd installed, else `home.tar.xz`): written,
 read back whole and compared by a digest of every entry before the HOME is removed - links stay links, nothing is
 followed. `resume`, `resume --review-home`, `resume --restore-home` and a start of that name unpack it first under the
-start's lock (`gc --unpack NAME` by hand); an archive that does not read back as packed stays and the start stops -
+start's lock (`gc --unpack NAME` by hand; `session files` and `session memory` ask to unpack it); an archive that does not read back as packed stays and the start stops -
 it never starts with an empty HOME. `gc --usage` marks a packed start and names what `--pack --older-than 30` would
 pack.
 
@@ -526,7 +543,8 @@ file sets is not among the saved options: change the file. A start whose saved
 `--mcp` servers are no longer defined on this machine (taken out of
 `~/.config/sandbox-ai/mcp.json`, or a project's own servers with `--no-config` saved) is refused
 before anything starts, naming them and the way back without them: `sandbox-ai
-resume NAME --drop-option mcp=SERVER`. Every start refuses an MCP server that
+resume NAME --drop-option mcp=SERVER`. On a terminal the resume adds them from
+the catalogs (asked) or, No first, resumes without them. Every start refuses an MCP server that
 no catalog defines up front (its dry run too), and a new session whose first
 start fails is not kept: the same start, once fixed, simply runs again.
 

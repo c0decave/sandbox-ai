@@ -527,13 +527,16 @@ def test_the_give_dialog_leads_to_a_sandbox_on_another_host(world, wait, monkeyp
     said(wait, page.message, "For one on another host: right click, Give to a sandbox on another host…")
 
 
-def test_the_other_host_button_is_for_this_machines_credentials_only(world, wait):
+def test_the_other_host_button_is_there_for_a_hosts_credentials_too(world, wait):
+    """Audit r3 A15: with a host chosen it was greyed ("This is for this machine's credentials (choose This machine
+    above)") - a host's secret went to another host only by way of this machine's store. It is sent from that host now
+    (tests/test_r4_local_only.py)."""
     page = loaded(world, wait)
     assert page.give_far_button.isEnabled() and page.git.give_far_button.isEnabled()
     page.hosts.set_host("ct1")
     assert wait(lambda: page.host() == "ct1", 30)
     for button in (page.give_far_button, page.git.give_far_button):
-        assert not button.isEnabled() and "choose This machine above" in button.toolTip()
+        assert button.isEnabled() and "choose This machine above" not in button.toolTip()
 
 
 # --- Given to sandboxes: what a running sandbox was given, taken back -------------------------------------------------

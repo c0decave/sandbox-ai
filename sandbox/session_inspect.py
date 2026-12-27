@@ -217,6 +217,8 @@ def locate(name, found=None):
         packed = False
         with contextlib.suppress(Exception):  # noqa: BLE001 - only to say why
             packed = directory is not None and bool(module("homepack").packed(directory))
+        if packed and entry.get("state") == "stopped" and unpacked_asked(entry):
+            return locate(name)  # (whole again: read as it is now)
         why = (f"the HOME of {shown} is packed (sandbox-ai gc --pack); its next resume unpacks it" if packed else
                f"the HOME of {shown} is not on this machine" if entry.get("backend") not in (None, "", "podman") else
                f"the HOME of {shown} is gone")
@@ -745,6 +747,25 @@ def conversation(home, item, full=False):
     return found[:MESSAGE_LIMIT], notes
 
 
+def unpacked_asked(entry):
+    """The stopped start ENTRY's HOME, packed by `sandbox-ai gc --pack`, unpacked right here (as its next resume
+    would) - asked once on a terminal, with --fix without asking: True once it is whole again. False without a
+    terminal or declined: what is read says why (dead-end round 9, slice 2)."""
+    fixes = module("fixes")
+    shown = one_line(entry.get("name") or entry.get("id"))
+    if not fixes.step_asked(f"the HOME of {shown} is packed (gc --pack): unpack it",
+                            ["sandbox-ai", "gc", "--unpack", str(entry.get("name") or entry.get("id"))]):
+        return False
+    sessions = module("starts").module("sessions")
+    try:
+        with sessions.session_lock(entry["id"]):
+            sessions.unpack_home(entry["id"], sessions.load(entry["id"]))
+    except (OSError, ValueError) as exc:
+        fixes.say(f"{shown}: {one_line(exc)}")
+        return False
+    return True
+
+
 def session_home(name):
     found = locate(name)
     if found["home"] is None:
@@ -1091,6 +1112,27 @@ class Exporter:
         self.caches = caches
         self.regenerable = {"folders": 0, "files": 0, "bytes": 0}
         self.progress = progress  # transfer_progress.Progress: the bytes and files written so far (phase "packing")
+        # The links that stay inside the tree walked now (ROOT: its folder here; the HOME, the workspace): carried as
+        # records of links.json (transfer_links.py), never followed and never a tar link member.
+        self.links, self.root = [], None
+
+    def link(self, directory_fd, name, relative):
+        """The link NAME of DIRECTORY_FD (RELATIVE: its path below the tree's top): carried when it stays inside the
+        tree, else left out and named with where it points. Never followed."""
+        links = module("transfer_links")
+        try:
+            target = os.readlink(name, dir_fd=directory_fd)
+        except OSError as exc:
+            self.leave(relative, f"a link that cannot be read ({exc.strerror or exc}): not followed")
+            return
+        inside = links.carried(target, relative, self.root) if self.where in ("", "workspace/") else None
+        if inside is None or len(self.links) >= links.LIMIT:
+            self.leave(relative, f"a link to {one_line(target)[:200]}, outside "
+                       f"{'its workspace' if self.where else 'its HOME'} or not in a plain form: not taken along "
+                       "(a link is not followed)" if inside is None else f"more than {links.LIMIT} links")
+            return
+        self.count()
+        self.links.append({"in": "workspace" if self.where else "home", "path": relative, "to": inside})
 
     def leave(self, relative, why, secret=False, **more):
         if len(self.left_out) < 5000:
@@ -1212,7 +1254,7 @@ class Exporter:
                 self.leave(one_line(child), odd)
                 continue
             if stat.S_ISLNK(kind):
-                self.leave(child, "a link: not followed")
+                self.link(directory_fd, entry.name, child)
             elif stat.S_ISDIR(kind):
                 if self.cache(child, True):
                     continue
@@ -1422,6 +1464,7 @@ def write_archive(found, raw, include_secrets=False, extra=None, include_caches=
                     exporter.leave("home", f"not readable ({exc.strerror or exc})")
                 else:
                     try:
+                        exporter.root = found["home"]
                         exporter.add_tree(home, f"{prefix}/home", "")
                     finally:
                         os.close(home)
@@ -1430,10 +1473,18 @@ def write_archive(found, raw, include_secrets=False, extra=None, include_caches=
         if extra is not None:
             parts = extra(exporter, prefix, found) or {}
             exporter.where = ""
+        if exporter.links:
+            # (a file of the archive, in its manifest as every file: an import that knows no links ignores it)
+            exporter.add_bytes(f"{prefix}/{module('transfer_links').FILE}",
+                               json.dumps({"links": exporter.links}, separators=(",", ":")).encode())
+            parts = {**parts, "links": {"count": len(exporter.links)}}
         report = {**header(found), "exported": iso(time.time()), "files": exporter.files,
                   "bytes": exporter.bytes, "left_out": exporter.left_out, "include_secrets": bool(include_secrets)}
         exporter.add_bytes(f"{prefix}/export.json", json.dumps(report, indent=2).encode())
-        manifest = {"schema": ARCHIVE_SCHEMA, "version": ARCHIVE_VERSION, "sandbox_ai": launcher_version(),
+        # (an archive with a canary's mark has a version of its own: an import that does not know the mark refuses
+        # it - "made by a newer sandbox-ai" - instead of keeping an unmarked copy; transfer_canary.py)
+        manifest = {"schema": ARCHIVE_SCHEMA, "version": 3 if isinstance(parts, dict) and parts.get("canary")
+                    else ARCHIVE_VERSION, "sandbox_ai": launcher_version(),
                     "created": iso(time.time()), "machine": processor(), "prefix": prefix, **header(found),
                     "workspace": found.get("workspace"), "include_secrets": bool(include_secrets),
                     "parts": parts, "members": exporter.members}
@@ -1550,16 +1601,24 @@ def export_lines(result):
 
 def remote(host, args, timeout=300):
     """The JSON `sandbox-ai session ARGS --json` prints on HOST (over SSH); ValueError with what it said."""
-    status, out, err = module("hosts").run(host, ["session", args[0], "--json", *args[1:]], timeout=timeout)
-    if status != 0:
+    hosts = module("hosts")
+    status, out, err = hosts.run_reached(host, ["session", args[0], "--json", *args[1:]], timeout=timeout)
+    for again in (True, False):
+        if status == 0:
+            break
         text = printable((err or out).strip()[-600:])
-        if "invalid choice" in text:
-            text = (f"the sandbox-ai on {host} is older and has no `session {args[0]}`: update it (sandbox-ai hosts "
-                    f"update {host})")
-        elif "unrecognized arguments" in text:
-            text = (f"the sandbox-ai on {host} is older and does not know {text.rpartition(':')[2].strip()} of "
-                    f"`session {args[0]}`: update it (sandbox-ai hosts update {host})")
-        raise ValueError(f"{one_line(host)}: {text.removeprefix('sandbox-ai session: ') or f'exit status {status}'}")
+        older = hosts.too_old_there(host, status, out, err)  # (its version, never the words alone: weekly review B2)
+        if older:
+            text = (f"the sandbox-ai on {host} is older and does not know `session {args[0]}` or an option of it "
+                    f"({text.rpartition(':')[2].strip()[:80]}): update it (sandbox-ai hosts update {host})")
+        # (an older host: its update offered right here, then asked again - hosts.update_offered; r5, T7b)
+        if again and older and hosts.update_offered(host, f"{one_line(host)}: {text}", again="ask again"):
+            status, out, err = hosts.run_reached(host, ["session", args[0], "--json", *args[1:]], timeout=timeout)
+            continue
+        # (its own commands in what it said, as this machine types them: hosts run HOST -- ...; live round 7, low 1)
+        text = module("transfer_parts").for_here(text, host)
+        said = f"{one_line(host)}: {text.removeprefix('sandbox-ai session: ') or f'exit status {status}'}"
+        raise hosts.too_old_error(host, said) if older else ValueError(said)
     try:
         data = json.loads(out)
     except (ValueError, RecursionError):
@@ -1639,12 +1698,17 @@ def cli_files(a, out=print):
         if local_host(a.host):
             result = search(a.name, pattern, a.text, a.case, hide_secrets=hide)
         else:
-            result = remote_view(a.host, ["files", a.name, f"--search={pattern}",
-                                          *([f"--text={a.text}"] if a.text is not None else []),
-                                          *(["--case"] if a.case else [])], hiding(hide))
+            asked = ["files", a.name, f"--search={pattern}", *([f"--text={a.text}"] if a.text is not None else []),
+                     *(["--case"] if a.case else [])]
+            result = remote_view(a.host, asked, hiding(hide))
+            text = (f"{one_line(a.host)}: the sandbox-ai there does not search session files yet: update it "
+                    f"(sandbox-ai hosts update {one_line(a.host)})")
+            # (an older one: its update offered right here, then the search again - r8 C8-4)
+            if not isinstance(result.get("search"), dict) and module("hosts").update_offered(
+                    a.host, text, again="search again"):
+                result = remote_view(a.host, asked, hiding(hide))
             if not isinstance(result.get("search"), dict):
-                raise ValueError(f"{one_line(a.host)}: the sandbox-ai there does not search session files yet: "
-                                 f"update it (sandbox-ai hosts update {one_line(a.host)})")
+                raise module("hosts").too_old_error(a.host, text)
         if a.json:
             out(json.dumps(result, indent=2))
         else:
@@ -1653,8 +1717,10 @@ def cli_files(a, out=print):
         return 0
     if not local_host(a.host):
         if a.raw:
-            raise ValueError("--raw is for this machine: with --host the file comes as a conversation (or use "
-                             "sandbox-ai hosts run HOST session files ... --raw)")
+            # (the file's bytes as that host's sandbox-ai writes them, passed through over SSH - dead-end round 9,
+            # slice 2: it was "or use sandbox-ai hosts run HOST session files ... --raw")
+            return raw_there(a.host, ["session", "files", a.name, *([f"--file={a.file}"] if a.file else []), "--raw",
+                                      *(["--show-secret"] if show else []), *(["--hide-secrets"] if hide else [])])
         result = remote_view(a.host, ["files", a.name, *([f"--file={a.file}"] if a.file else []),
                                       *(["--full"] if a.full else []), *(["--show-secret"] if show else [])],
                              hiding(hide))
@@ -1668,6 +1734,13 @@ def cli_files(a, out=print):
         for line in answer_lines(a.host, "files", files_lines, result):
             out(line)
     return 0
+
+
+def raw_there(host, words, call=None):
+    """`sandbox-ai WORDS` (a --raw read) on HOST over SSH, its standard output this one's - the bytes as they come,
+    what it says on standard error; its exit status."""
+    import subprocess
+    return (call or subprocess.call)(module("hosts").argv(host, list(words)), stdin=subprocess.DEVNULL)
 
 
 def confirm_secrets(a, ask=None):
@@ -1775,6 +1848,11 @@ def add_parsers(commands):
                           help="take along what the tools fetch or build again (download caches of pip, uv, npm, "
                                "cargo, Go ..., node_modules, __pycache__: the bulk of a big HOME; left out by "
                                "default, listed with its size; models and toolchains go along anyway)")
+    exported.add_argument("--hold", action="store_true",
+                          help="with OUT -: a running session stays paused after the snapshot (what a relayed move, "
+                               "session move HOST:NAME TARGET, asks of the session's host: it is stopped once it "
+                               "runs at the target, or thawed again - sandbox-ai session resume NAME; if neither "
+                               "comes, the next export, copy or import here thaws it)")
     exported.add_argument("--progress", choices=("none", "text", "json"), default=None, metavar="MODE",
                           help="say the phase and the bytes and files done on standard error: none, text (the "
                                "default on a terminal) or json (a line each, for scripts and the app)")

@@ -214,7 +214,9 @@ LIMIT_CODEX = LazyRegex(r"x-codex-(?:([a-z0-9_]+)-)?(primary|secondary)-(used-pe
                         r"reset-after-seconds)")
 LIMIT_OPENAI = LazyRegex(r"x-ratelimit-(limit|remaining|reset)-(requests|tokens)")
 LIMIT_MISTRAL = LazyRegex(r"x-ratelimit-(limit|remaining)-(tokens|req)-(minute|day|month)")
-LIMIT_WINDOW_NAMES = {"5h": "5h", "7d": "weekly", "30d": "monthly", "1d": "daily", "24h": "daily"}
+LIMIT_WINDOW_NAMES = {"5h": "5h", "7d": "weekly", "30d": "monthly", "1d": "daily", "24h": "daily",
+                      # (a plan's weekly limits of one model family: the names the poll of the plan gives them)
+                      "7d_opus": "weekly-opus", "7d_sonnet": "weekly-sonnet"}
 LIMIT_REACHED_STATUS = ("rejected", "limit_reached", "exceeded", "blocked", "exhausted", "reached")
 LIMIT_FINGERPRINT = b"sandbox-ai limits\0"
 LIMIT_WRITE_SECONDS = 60.0  # a record of one account is written at most this often (more at once when it reached a limit)
@@ -448,17 +450,19 @@ def limits_provider(origin, headers=None, llm_target=None):
     return bare or None
 
 
-def limits_alias(llm_target, headers, kind, via=None):
+def limits_alias(llm_target, headers, kind, via=None, account=None):
     """What names the account of a request in the limits record, never the key or the token: the --llm server's name,
     VIA (the host of a server that is none of the model APIs' own: whatever it sends in its headers is the account of that
-    server alone, never the plan login or the keys of a provider - the agent can reach any host it was let to), "login"
-    for a plan (its token changes every hour), else "key-" and 8 hex digits of a salted SHA-256 of the key."""
+    server alone, never the plan login or the keys of a provider - the agent can reach any host it was let to), for a
+    plan "login-" and 8 hex digits of a salted SHA-256 of its ACCOUNT (limits_account: its token changes every hour; two
+    logins - a session's own and the central one - are two accounts, never one record whose windows are now one's, now
+    the other's), "login" without one, else "key-" and 8 hex digits of a salted SHA-256 of the key."""
     if llm_target is not None and llm_target.get("name"):
         return str(llm_target["name"])[:64]
     if via:
         return "via " + rate_text(via, 60)
     if kind == "subscription":
-        return "login"
+        return limits_login_alias(account)
     secret = header(headers or [], "x-api-key") or header(headers or [], "api-key") or ""
     if not secret:
         value = header(headers or [], "authorization") or ""
@@ -466,6 +470,21 @@ def limits_alias(llm_target, headers, kind, via=None):
     if not secret:
         return "key"
     return "key-" + hashlib.sha256(LIMIT_FINGERPRINT + secret.encode("utf-8", "replace")).hexdigest()[:8]
+
+
+def limits_account(headers, reply_headers):
+    """The account of a plan login's request, as the provider names it (never its token): the organization Anthropic's
+    answer says (anthropic-organization-id), the ChatGPT account Codex sends (chatgpt-account-id); else None."""
+    found = header(reply_headers or [], "anthropic-organization-id") or header(headers or [], "chatgpt-account-id")
+    return found.strip()[:200] if isinstance(found, str) and found.strip() else None
+
+
+def limits_login_alias(account):
+    """The alias of a plan login (limits_alias): "login-" and 8 hex digits of a salted SHA-256 of ACCOUNT, "login"
+    without one."""
+    if not account:
+        return "login"
+    return "login-" + hashlib.sha256(LIMIT_FINGERPRINT + str(account).encode("utf-8", "replace")).hexdigest()[:8]
 
 
 def rate_limit_reason(data):

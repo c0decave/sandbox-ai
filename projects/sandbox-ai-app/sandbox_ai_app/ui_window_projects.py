@@ -9,7 +9,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu
 from PySide6.QtCore import Qt, QTimer
 
-from . import backend, board_follow, dock_fold, short_notices, theme, widgets
+from . import backend, board_follow, canary_pause, dock_fold, live_fixes, short_notices, theme, widgets
 from .state import choose_folder
 from .widgets import find_row, safe_tooltip
 from .host_choice import on_host
@@ -23,6 +23,9 @@ from .ui_shell import (
     PROJECT_PAGES, PROJECT_SOURCES, STATE_COLORS, tab_entry,
 )
 from .ui_hooks import ask_first, background, inform, warn, late
+
+
+OPERATOR_START_SECONDS = 300  # how long Operator mode waits for the project it started to run
 
 
 class WindowProjectsMixin:
@@ -499,14 +502,18 @@ class WindowProjectsMixin:
         sandboxes.add_workspace_for(*target, path=path)
         return True
 
-    def show_local_folder(self, folder, host="local"):
+    def show_local_folder(self, folder, host="local", anywhere=False):
         """The Files page on FOLDER of HOST - this machine (a log viewer's Open in the file manager), or a host's
-        folder of its sandboxes, over SSH (Sessions › Look inside › Open in the file manager)."""
+        folder of its sandboxes, over SSH (Sessions › Look inside › Open in the file manager). ANYWHERE: a folder of
+        the host that is no sandbox's (a log folder, an exchange folder)."""
         if not folder:
             return False
         self.show_page("files")
         page = self.built("files")
-        return bool(page is not None and hasattr(page, "show_start") and page.show_start(host or "local", folder))
+        if page is None or not hasattr(page, "show_start"):
+            return False
+        return bool(page.show_start(host or "local", folder, True) if anywhere and host not in (None, "local")
+                    else page.show_start(host or "local", folder))
 
     def show_files_for(self, instance):
         """A tab's "File manager": the Files page on INSTANCE's folder (its workspace; a start on another host: that
@@ -604,6 +611,10 @@ class WindowProjectsMixin:
                 view.view.setFocus()
                 return True
         why = attach_why_of(instance)
+        fix = live_fixes.fix_for(self, why, lambda: self.go_to_terminal(host, run, name)) if why else None
+        if fix is not None:  # (paused, without its terminal, still starting: fixed from here, then its tab)
+            fix()
+            return False
         if why:
             short_notices.short_notice(self, title, on_host(host, tr("{name} has no terminal to attach to: {why}",
                                                                      name=printable(instance.name), why=why)),
@@ -669,14 +680,27 @@ class WindowProjectsMixin:
     def open_operator_for_project(self, host, path):
         """The Board's agent part: the operator window of the start that runs its project (on HOST) now."""
         wanted = os.path.realpath(path) if path and host == LOCAL else path
-        for instance in (getattr(self.sandboxes, "instances", None) or {}).values():
-            record = instance.record if isinstance(instance.record, dict) else {}
-            folder = record.get("workspace") or instance.project
-            folder = os.path.realpath(folder) if folder and host == LOCAL else folder
-            if getattr(instance, "host", LOCAL) == host and instance.kind in ("session", "run") and \
-                    instance.state in ("running", "paused") and folder and folder == wanted:
-                return self.open_operator(instance)
-        inform(self, tr("Operator mode"), tr("No sandbox runs this project now: start it first."), modal=False)
+
+        def running():
+            for instance in (getattr(self.sandboxes, "instances", None) or {}).values():
+                record = instance.record if isinstance(instance.record, dict) else {}
+                folder = record.get("workspace") or instance.project
+                folder = os.path.realpath(folder) if folder and host == LOCAL else folder
+                if getattr(instance, "host", LOCAL) == host and instance.kind in ("session", "run") and \
+                        instance.state in ("running", "paused") and folder and folder == wanted:
+                    return instance
+            return None
+        instance = running()
+        if instance is not None:
+            return self.open_operator(instance)
+        # (nothing runs it: the Board's own Start, then the operator window once it runs - audit r3 A7: "No sandbox
+        # runs this project now: start it first." with only OK)
+        from . import live_fixes, widgets
+        if widgets.choose(self, tr("Operator mode"), tr("No sandbox runs this project now."),
+                          [("do", tr("Start the project"))]) == "do":
+            self.board.start()
+            live_fixes.wait_then(self, lambda: running() is not None, lambda: self.open_operator(running()),
+                                 seconds=OPERATOR_START_SECONDS)
         return None
 
     def operator_menu(self, parent):
@@ -765,7 +789,7 @@ class WindowProjectsMixin:
             menu.addSection(tr("Sessions and sandboxes"))
             for instance in sorted(waiting, key=lambda i: (i.kind, str(i.name))):
                 text = " · ".join([f"{tr(KIND_TITLES[instance.kind])} {instance.name}", instance.agent,
-                                   tr(STATE_TITLES.get(instance.state, instance.state))])
+                                   canary_pause.title(instance, tr(STATE_TITLES.get(instance.state, instance.state)))])
                 action = menu.addAction(theme.dot(STATE_COLORS.get(instance.state, "muted")), menu_text(text))
                 action.triggered.connect(lambda _=False, i=instance: self.open_tab(instance_entry(i)))
         menu.addSeparator()
@@ -797,9 +821,8 @@ class WindowProjectsMixin:
     def enable_kit(self, name):
         """Kits page: use kit NAME in the current project (--kit in its .sandbox-ai.json, through the
         review-and-trust step of the Board)."""
-        if not self.project:
-            inform(self, tr("Kits & plugins"), tr("Choose a project first (the + above the page opens one)."))
-            return False
+        if not self.project and not self.choose_project_folder() or not self.project:
+            return False  # (no project yet: its chooser opened - audit r4 P17 - and none was chosen)
         return self.board.enable_kit(self.project, name)
 
     def show_log(self, workspace):

@@ -82,7 +82,8 @@ def test_the_backend_passes_a_remote_folder_to_workspace_add():
     calls = []
     s = backend.SandboxAI(runner=lambda argv, **k: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
     assert s.add_workspace("claude-abc", "sshfs://dev@build1/srv/data")[0] == 0
-    assert calls[-1][-4:] == ["workspace", "add", "claude-abc", "sshfs://dev@build1/srv/data"]
+    # (0.2.87: a live action is asked with --json - live_run)
+    assert calls[-1][-5:] == ["workspace", "add", "claude-abc", "sshfs://dev@build1/srv/data", "--json"]
     assert s.remove_workspace("claude-abc", "sshfs://dev@build1/srv/data")[0] == 0
     count = len(calls)
     for bad in (s.add_workspace("run", "sshfs://h:0/x"), s.add_workspace("run", "sshfs://-o/x")):

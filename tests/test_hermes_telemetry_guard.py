@@ -497,10 +497,11 @@ def test_e2e_the_launcher_refuses_it_in_hermes_arguments_too(tmp_path):
 HERMES_PYTHON_FOR_TESTS = os.environ.get("SANDBOX_AI_TEST_HERMES_PYTHON")
 
 
-@pytest.mark.skipif(not HERMES_PYTHON_FOR_TESTS, reason="SANDBOX_AI_TEST_HERMES_PYTHON: a Python with Hermes v0.22.5")
+@pytest.mark.skipif(not HERMES_PYTHON_FOR_TESTS, reason="SANDBOX_AI_TEST_HERMES_PYTHON: a Python with the pinned Hermes")
 def test_the_guard_with_the_pinned_hermes(tmp_path):
-    """Hermes v0.22.5 itself (its venv): every function the guard patches is there; `hermes setup telemetry` is
-    refused; Hermes' own consent writer, an edited config.yaml and its gates all stay off; Hermes still runs."""
+    """The pinned Hermes itself (its venv, with its install stamp since v0.23.6): every function the guard patches is
+    there; `hermes setup telemetry` is refused; Hermes' own consent writer, an edited config.yaml and its gates all
+    stay off; Hermes still runs."""
     directory = tmp_path / "guard"
     directory.mkdir()
     managed = tmp_path / "etc-hermes"
@@ -548,4 +549,4 @@ def test_the_guard_with_the_pinned_hermes(tmp_path):
     assert MESSAGE in done.stderr
     version = hermes_run("import runpy; sys.argv = ['hermes', '--version']; "
                          "runpy.run_module('hermes_cli.main', run_name='__main__')", "--version")
-    assert version.returncode == 0 and "Hermes Agent v0.22.5" in version.stdout, version.stderr
+    assert version.returncode == 0 and f"Hermes Agent {hermes.VERSION} " in version.stdout, version.stderr

@@ -173,8 +173,10 @@ lehnt einen eigenen Ordner als Profil eines Browsers ab, den der Agent steuert.
 Die Richtlinie des Administrators kann `--browser` oder einen seiner Werte
 verbieten. Unter macOS (podman machine) liegt der Socket in der VM der
 Maschine, mit der sich macOS über einen geteilten Ordner nicht verbinden kann:
-Die Live-Ansicht gibt es vorerst nur unter Linux, dort wird nur
-`--browser-control agent` angenommen.
+Ein Hilfsprozess des Starts reicht die Ansicht aus der VM heraus (`podman exec`
+in den Container des Browsers, einer je Betrachter) und endet mit dem Start -
+die App, die Weboberfläche und ein eigener Viewer verbinden sich wie unter
+Linux.
 Tor Browser läuft unter macOS gar nicht: Kein Tor-Start öffnet dort seinen
 SocksPort.
 
@@ -600,7 +602,7 @@ ab- und angesteckt werden, weil der Dienst es öffnet, nicht die Sandbox.
 **Das Android-Image.** `sandbox-ai images recipe android --from AGENT` erzeugt die Variante `android`,
 `sandbox-ai build android` baut sie: adb und fastboot, aapt, zipalign und apksigner von Debian und - jeweils eine
 Release-Datei, mit ihrer SHA-256 festgelegt und nur beim Bauen geholt - apktool 3.0.3 mit eigenem aapt2 und
-Framework, baksmali und smali 3.0.10, jadx 1.5.6 und die Python-Bindings von Frida 17.25.2, dazu `frida-server` und
+Framework, baksmali und smali 3.0.10, jadx 1.5.7 und die Python-Bindings von Frida 17.31.0, dazu `frida-server` und
 `frida-gadget` für jede Android-ABI in `/opt/frida/android` (etwa 140 MB, wie veröffentlicht). Dieselben Versionen
 wie die MCP-Server `smali` und `frida`, damit der Agent so oder so dieselben Werkzeuge sieht. `frida-tools` ist nicht
 dabei (`sandbox/recipes/android/requirements.txt` sagt, warum und wie Sie es nachrüsten). Das Preset

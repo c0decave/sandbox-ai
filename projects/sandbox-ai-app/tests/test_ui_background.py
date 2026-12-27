@@ -479,10 +479,12 @@ def test_connections_retry_after_a_read_error(window, env, monkeypatch, wait):
     monkeypatch.setattr(backend, "read_connections", flaky)
     page = window.connections
     page.refresh_directories()
-    assert wait(lambda: "temporarily unreadable" in page.detail.toPlainText() and not widgets.busy(page))
+    # (said in the page's own error line with its Try again since e5a64e88b, no longer in the detail pane)
+    assert wait(lambda: "temporarily unreadable" in page.read_error.text() and not widgets.busy(page))
     assert page.table.rowCount() == 0 and page.state is None, "a failed read is not recorded as read"
     page.load()  # what the next tick does
     assert wait(lambda: page.table.rowCount() == 1)
+    assert page.read_error.isHidden() and not page.read_error.text(), "the error goes once it is read"
 
 
 def test_connections_look_at_the_log_off_the_gui_thread_one_look_at_a_time(window, env, monkeypatch, wait):
@@ -731,6 +733,8 @@ def test_a_question_shows_what_it_means(window, env, wait):
     assert not page.context_log.isHidden() and page.context_log.isReadOnly()
     assert page.context_log.font().styleHint() == widgets.MONO.styleHint()
     assert page.context_log.toPlainText() == "> 2026-11-03T09:59:00Z  denied  192.0.2.7:5432"
-    assert "text the agent chose" in page.context_log_label.text()
+    # (the caption is short; whose words they are: its tooltip - class review R5-4)
+    assert page.context_log_label.text() == "Last connections:"
+    assert "text the agent chose" in page.context_log_label.toolTip()
     page.open.selectRow(0)
     assert page.context_log.isHidden(), "no log entries for this one"

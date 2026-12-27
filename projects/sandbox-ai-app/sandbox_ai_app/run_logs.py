@@ -17,11 +17,12 @@ end) every few seconds; a host whose sandbox-ai does not know these options says
 from __future__ import annotations
 
 import os
+import posixpath
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout,
+    QCheckBox, QDialog, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
 from . import l10n
@@ -241,8 +242,7 @@ class LogViewer(QDialog):
         has_text = bool(self.text.document().characterCount() > 1)
         set_enabled(self.copy_button, has_text, tr("Nothing shown yet."))
         set_enabled(self.save_button, has_text, tr("Nothing shown yet."))
-        why = (tr("Only for a start of this machine.") if self.host != LOCAL
-               else tr("No file of its own: it is read from its log folder.") if self.which not in FOLLOWED
+        why = (tr("No file of its own: it is read from its log folder.") if self.which not in FOLLOWED
                else tr("Not read yet.") if not self.path else
                tr("The file manager is not here.") if self.folder_request is None else None)
         set_enabled(self.folder_button, why is None, why)
@@ -406,8 +406,8 @@ class LogViewer(QDialog):
 
     def copy(self):
         selected = self.text.textCursor().selectedText().replace("\u2029", "\n")
-        QApplication.clipboard().setText(selected or self.shown_text())
-        self.status.setText(tr("Copied."))
+        from .widgets import copy_to_clipboard, not_copied
+        self.status.setText(tr("Copied.") if copy_to_clipboard(selected or self.shown_text()) else not_copied())
 
     def save_copy(self):
         from .state import choose_save
@@ -426,6 +426,9 @@ class LogViewer(QDialog):
                        tr("Saved: {path}", path=printable(result))))
 
     def open_folder(self):
-        if self.host != LOCAL or not self.path or self.folder_request is None:
+        if not self.path or self.folder_request is None:
+            return
+        if self.host != LOCAL:  # the log's folder on its host: the Files page, over that host's SFTP
+            self.folder_request(posixpath.dirname(self.path), self.host, True)
             return
         self.folder_request(os.path.dirname(self.path))

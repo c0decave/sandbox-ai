@@ -407,6 +407,64 @@ def new_from_dialog(window, name, with_workspaces):
     return dialog
 
 
+def update_all_dialog(window):
+    """Update everything… with a long plan read: sandbox-ai, a catalog, images built and left, two hosts."""
+    from sandbox_ai_app import backend, update_all_view
+    plan = {"version": "0.2.86", "dry_run": True,
+            "self": {"do": True, "done": False, "installed": "0.2.86", "available": "0.2.87", "can": True,
+                     "what": "0.2.86 -> 0.2.87 (signed by a trusted key)"},
+            "catalogs": {"problems": ["ein-katalog-mit-langem-namen: " + "nicht erreichbar " * 6], "instances": [],
+                         "items": [{"kind": "mcp", "name": f"ein-server-mit-langem-namen-{n}",
+                                    "what": "image 111 -> 222"} for n in range(4)]},
+            "images": {"build": [{"target": agent, "kind": "agent", "label": agent, "args": [agent],
+                                  "why": "sandbox-ai builds it from other files now",
+                                  "used_by": [f"auburn-kakapo-bamboo-{n}" for n in range(6)], "running": ["web"],
+                                  "image": f"localhost/{agent}-sandbox:latest"} for agent in ("claude", "codex")],
+                       "left": [{"target": "goose", "label": "goose", "why": "current", "used_by": ["api"]}],
+                       "note": None, "after_self": True},
+            "restart": {"mode": "ask", "old": [], "running": ["web", "auburn-kakapo-bamboo"]}, "hosts": []}
+
+    def read(hosts=(), newest=False):
+        return backend.update_all_data({"plan": {**plan, "hosts": [
+            {"name": host, "plan": None, "note": "its sandbox-ai is updated first; what it runs is looked at after that"}
+            for host in hosts]}})["plan"]
+    sai = SimpleNamespace(remote_hosts=lambda: ["build-box-im-keller", "ct1"], update_all_plan=read)
+    dialog = update_all_view.UpdateAllDialog(sai, None, window)
+    for box in dialog.host_boxes:
+        box.setChecked(True)
+    dialog.plan_read(dialog.serial, read(dialog.chosen_hosts()), None)
+    return dialog
+
+
+def service_window(window, kind):
+    """A service's Logs… (service_tools.ServiceLogs) or Captures… (ServiceFiles) of a start on a host, with long
+    names, read from a stand-in: long lines of a service that ended, a capture folder of many long-named files."""
+    from sandbox_ai_app import service_tools as ST
+    start, service, folder = "auburn-kakapo-bamboo", "ein-dienst-langer-name", "ein-dienst-langer-name-20261226-101500"
+    look = {"ok": True, "start": start, "service": service, "state": "exited", "exit": 3, "source": "podman",
+            "lines": [f"2026-12-26T10:15:{n:02d} line {n}: " + "what the service wrote " * 12 for n in range(60)]}
+    files = {"ok": True, "start": start, "files": [
+        {"service": service, "folder": folder, "name": f"{folder}/capture-of-a-long-name-{n}.pcap{n}",
+         "size": (n + 1) << 24, "modified": "2026-12-26T10:20:00",
+         "path": f"{LONG_FOLDER}/service-files/{start}/{folder}/capture-of-a-long-name-{n}.pcap{n}"} for n in range(8)]}
+    sai = SimpleNamespace(agents_json=lambda host, args, timeout=None: look if args[0] == "logs" else files)
+    real = ST.background
+    ST.background = lambda *a, **k: None  # (what it reads: handed to it below, at once)
+    try:
+        if kind == "logs":
+            dialog = ST.ServiceLogs(window, sai, "build-box-with-a-long-name", start, service, title=start)
+        else:
+            dialog = ST.ServiceFiles(window, sai, "build-box-with-a-long-name", start, service, title=start,
+                                     folder_request=lambda *a: None)
+    finally:
+        ST.background = real
+    dialog.reading = False
+    dialog.loaded(look if kind == "logs" else files, None)
+    if kind == "logs":
+        dialog.follow.setChecked(False)  # (no reading again in the background while it is measured)
+    return dialog
+
+
 def more_dialogs(window):
     """[(what, make)]: the rest of the app's dialog classes (test_every_dialog_class_is_measured: none left out)."""
     from sandbox_ai_app import (agent_parts_view, agents_live_view, bridges_view, bundle_dialogs, checkpoints_dialog, file_editor,
@@ -450,6 +508,9 @@ def more_dialogs(window):
             "Stop these {count} starts? Each ends as Stop ends it; what a session keeps stays.", count=3),
             keep_lists(3))),
         ("storage", lambda: storage_view.StorageDialog(window, window.sai, "local", name)),
+        # what runs on a host and has an update (the Hosts page's Update what runs there…, Rebuild outdated (N)…)
+        ("outdated", lambda: __import__("sandbox_ai_app.updates_view", fromlist=["x"]).OutdatedDialog(
+            window.sai, "local", parent=window)),
         ("export bundle", lambda: bundle_dialogs.ExportDialog(window, window.sai, name, session=name)),
         ("import bundle", lambda: bundle_dialogs.ImportDialog(window, window.sai, path=LONG_FOLDER + "/board.tar")),
         ("properties", lambda: file_properties.PropertiesDialog(
@@ -537,6 +598,11 @@ def more_dialogs(window):
         ("session import", lambda: session_state_dialogs.ImportDialog(window, window.sai, path=LONG_FOLDER + "/s.tar.gz")),
         ("remote source", lambda: remote_source.RemoteSourceDialog(window, "ssh://build-box" + LONG_FOLDER)),
         ("questions", lambda: pages.QuestionsWindow(window.approvals)),
+        ("ssh key", lambda: __import__("sandbox_ai_app.ssh_key_add", fromlist=["x"]).AddKeyDialog(
+            window, "build-box-with-a-long-name", "ein-schluessel-mit-langem-namen")),
+        ("update everything", lambda: update_all_dialog(window)),
+        ("service logs", lambda: service_window(window, "logs")),
+        ("service captures", lambda: service_window(window, "files")),
         ("secret value", lambda: widgets.SecretValueDialog(window, tr("Keep the key"),
                                                            "ANTHROPIC_API_KEY: " + tr("Value"), tr("Keep"))),
         ("dropdown choice", lambda: widgets.DropdownChoice(window, tr("New project"), tr(

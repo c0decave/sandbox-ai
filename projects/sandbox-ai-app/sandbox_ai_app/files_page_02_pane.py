@@ -27,8 +27,11 @@ class Pane(QWidget):
         self.sandbox_roots = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        top = QHBoxLayout()
-        self.title = QLabel(tr("Sandbox") if side == "sandbox" else tr("Files on:"))
+        top = self.top = QHBoxLayout()
+        # Its title is its grip (pane_tree.TitleGrip): dragged onto another pane it moves there, a click has the pane's
+        # commands (FilesPage.pane_entries).
+        self.pane_origin = None  # (out in a tab or window of its own: where it came from - FilesPage.put_back)
+        self.title = self.grip = pane_tree.TitleGrip(tr("Sandbox") if side == "sandbox" else tr("Files on:"))
         top.addWidget(self.title)
         # Where the pane lists: the left one a sandbox's folder (or a project's, one chosen), the right one this
         # machine - and either of them this machine, one of sandbox-ai's hosts by name or a remote system (SSH…).
@@ -400,22 +403,23 @@ class Pane(QWidget):
                                           known)[1], problem
 
         def read_done(found, error):
-            if token != self.roots_token:
-                return None
+            if not isValid(self) or token != self.roots_token:
+                return None  # (a pane closed meanwhile, or read again)
             roots, identities, problem = found if error is None else (list(extra), {}, error)
             if problem is not None:
                 # (the sandboxes' folders are not in the list: said, not left to look like "no sandbox is running" - a
                 # read that took longer than ROOTS_TIMEOUT or failed dropped them without a word)
                 self.page.message.setText(tr("The sandboxes' folders could not be read ({error}): only the projects and "
-                                             "folders chosen are listed. Refresh tries again.", error=printable(
-                                                 str(problem) or type(problem).__name__)))
+                                             "folders chosen are listed. Refresh tries again.", error=said_fix.inside(
+                                                 str(problem) or type(problem).__name__)) +
+                                          said_fix.block_after(problem))
             before = (self.page.folder_sources()[0], set(self.page.identities))
             self.page.keep_identities(identities)
             shown = self.show_roots(roots, keep, then)
             if (self.page.folder_sources()[0], set(self.page.identities)) != before:
                 # (the host pane, listed before they were known, said nothing of a sandbox's folder it shows: no note,
                 # its set-ID bits unmarked - until it was listed again by hand)
-                for pane in (self.page.left, self.page.right):
+                for pane in self.page.all_panes():
                     if pane.mode() == "host":
                         pane.list()
             return shown
@@ -427,6 +431,10 @@ class Pane(QWidget):
     def show_roots(self, roots, keep, then=None):
         self.roots_reading = False
         self.sandbox_roots = list(roots)
+        for other in self.page.sandbox_panes() if hasattr(self.page, "pane_trees") else ():
+            if other is not self and isValid(other):  # (the sandbox side's other panes offer them too; what they show stays)
+                other.sandbox_roots = list(roots)
+                other.show_places()
         self.roots.blockSignals(True)
         self.fill()
         index = self.roots.findData(keep) if keep else -1
@@ -623,6 +631,9 @@ class Pane(QWidget):
                 self.opening = None
                 after, self.after_open = getattr(self, "after_open", None), None
                 if error is not None:
+                    if files_denied.denied(error) and getattr(self.page, "local", None) is not None:
+                        self.page.denied_at(Where(self.page.local, host_relative(path), path),
+                                            lambda: self.choose_root())
                     self.page.message.setText(tr("Cannot open {path}: {error}", path=printable(path),
                                                  error=printable(error)))
                 else:
@@ -858,6 +869,7 @@ class Pane(QWidget):
         if listed:
             self.remember(relative)
         if not listed:
+            self.page.denied_listing(self, self.relative, problem)  # (refused for permissions: its fix, then again)
             self.page.listing_says(self, printable(problem), ended=True)
             self.relative = relative
             self.table.clearSelection()
@@ -1124,7 +1136,9 @@ class Pane(QWidget):
             return
         key = self.recent_key(relative)
         self.recent = [key, *(entry for entry in self.recent if entry != key)][:RECENT]
-        if self.side == "host":
+        if hasattr(self.page, "pane_trees"):
+            self.page.pane_shown(self)  # (its tab or window of its own named after it)
+        if self.side == "host" and getattr(self.page, "right", None) is self:  # (the page's own: the one kept)
             kept = app_state.current()
             if kept is not None:  # (this machine's folders and the hosts' by name: a connection's ssh:// key is not)
                 kept.set(RECENT_KEY, [entry if isinstance(entry, str) else list(entry) for entry in self.recent
@@ -1223,20 +1237,30 @@ class Pane(QWidget):
 
 
 class OwnerDialog(QDialog):
-    """Owner and group for chown: only you, and only one of your groups."""
+    """Owner and group for chown: only you, and only one of your groups. REMOTE ((uid, gid) of the login there, or ()
+    when the system does not say): a remote system's - its login's user and group, or a numeric ID typed in (the
+    server decides what the login may give)."""
 
-    def __init__(self, parent, count, folders):
+    def __init__(self, parent, count, folders, remote=None):
         super().__init__(parent)
         self.setWindowTitle(tr("Owner and group"))
         form = QFormLayout(self)
         form.addRow(plain_label(tr("Owner and group of {count} item(s):", count=count)))
         self.owner = QComboBox()
         self.owner.addItem(tr("unchanged"), -1)
-        self.owner.addItem(f"{printable(user_name(os.getuid()))} ({os.getuid()})", os.getuid())
         self.group = QComboBox()
         self.group.addItem(tr("unchanged"), -1)
-        for gid in files.user_groups():
-            self.group.addItem(f"{printable(group_name(gid))} ({gid})", gid)
+        if remote is None:
+            self.owner.addItem(f"{printable(user_name(os.getuid()))} ({os.getuid()})", os.getuid())
+            for gid in files.user_groups():
+                self.group.addItem(f"{printable(group_name(gid))} ({gid})", gid)
+        else:
+            for box, ident, name in zip((self.owner, self.group), remote, (tr("user ID"), tr("group ID"))):
+                box.addItem(tr("the login there ({id})", id=ident), ident)
+            for box, name in ((self.owner, tr("user ID")), (self.group, tr("group ID"))):
+                box.setEditable(True)
+                box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                box.setToolTip(safe_tooltip(tr("Or type a numeric {name} of that system.", name=name)))
         self.recursive = QCheckBox(tr("Also everything in the folders"))
         self.recursive.setEnabled(folders)
         form.addRow(tr("Owner"), self.owner)
@@ -1247,5 +1271,17 @@ class OwnerDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
+    @staticmethod
+    def chosen(box):
+        """The ID of BOX: its entry's, or the number typed in; None for what is neither."""
+        text = box.currentText().strip()
+        index = box.findText(text)
+        if index >= 0:
+            return box.itemData(index)
+        return int(text) if text.isdigit() and int(text) < 1 << 32 else None
+
     def values(self):
+        """(uid, gid, recursive); an ID typed in that is no number: None in its place."""
+        if self.owner.isEditable():
+            return self.chosen(self.owner), self.chosen(self.group), self.recursive.isChecked()
         return self.owner.currentData(), self.group.currentData(), self.recursive.isChecked()

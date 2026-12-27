@@ -51,12 +51,12 @@ ATTACK_LABELS = {
 GUARD_VALUES = {"proxy-requests": ("deny", "ask", "allow-inner", "allow"),
                 "embedded-urls": ("report", "ask", "block", "allow"),
                 "relays": ("deny", "ask", "allow"), "exfil": ("deny", "ask", "allow", "allow-oob"),
-                "untrusted-certs": ("deny", "ask", "allow"), "revocation": ("soft", "hard", "off"),
+                "untrusted-certs": ("deny", "ask", "allow", "allow-logins"), "revocation": ("soft", "hard", "off"),
                 "address-names": ("ask", "allow"), "parse-safety": ("on", "off"), "canaries": ("block", "report"),
                 **{kind: ATTACK_BASES for kind in ATTACK_CATEGORIES}}
 GUARD_LAX = {"proxy-requests": ("ask", "allow-inner", "allow"), "embedded-urls": ("allow", "report"),
-             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"), "untrusted-certs": ("ask", "allow"),
-             "revocation": ("off",), "address-names": ("allow",), "parse-safety": ("off",),
+             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"),
+             "untrusted-certs": ("ask", "allow", "allow-logins"), "revocation": ("off",), "address-names": ("allow",), "parse-safety": ("off",),
              "canaries": ("report",),
              **{kind: ("allow", "report", "ask") for kind in ATTACK_CATEGORIES}}
 TEST_ACTIONS = ("ssrf", "proxy-requests", "relays", "oob-callback", "exfil", "xss", "sqli", "path-traversal",

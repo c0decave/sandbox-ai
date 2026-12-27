@@ -143,14 +143,18 @@ def stop_relay(record, port):
         info.unlink()
 
 
-def stop(record, wait=STOP_WAIT, out=print):
-    """End the one-off sandbox RECORD: SIGTERM to its launcher, which cleans up and exits; 0 once it ended."""
+def stop(record, wait=STOP_WAIT, out=print, run_command=None):
+    """End the one-off sandbox RECORD: SIGTERM to its launcher, which cleans up and exits; 0 once it ended. A session's
+    run or an MCP server's is ended the way it is (`sandbox-ai stop NAME`, `sandbox-ai mcp stop NAME`), right here -
+    what the older form only named (round 9); its exit status."""
     name = record.get("run")
-    if record.get("session"):
-        shown = launcher().printable(str(record.get("name") or record["session"]))
-        raise ValueError(f"{name} is the session {shown}; use: sandbox-ai stop {shown}")
-    if str(name).startswith("mcp-"):
-        raise ValueError(f"{name} is an MCP server; use: sandbox-ai mcp stop {str(name)[len('mcp-'):]}")
+    if record.get("session") or str(name).startswith("mcp-"):
+        shown = launcher().printable(str(record.get("name") or record.get("session") or name))
+        words = ["sandbox-ai", "stop", str(record.get("name") or record["session"])] if record.get("session") else \
+            ["sandbox-ai", "mcp", "stop", str(name)[len("mcp-"):]]
+        out(f"{name} is " + (f"the session {shown}" if record.get("session") else "an MCP server")
+            + f": {launcher().printable(' '.join(words))}")
+        return (run_command or fixes_module().run_one)(words, fixes_module().on_terminal())[0]
     pid, start = launcher_process(record)
     terminate(pid, start)
     deadline = time.monotonic() + wait
@@ -420,6 +424,26 @@ def tcp_text(address, port):
     return f"[{address}]:{int(port)}" if ":" in address else f"{address}:{int(port)}"
 
 
+def released_now(args, hosts, wildcards, shared, ports):
+    """What an allow (or revoke) command gave (took back) for the run, as keep's listing has it (source net allow):
+    names, wildcards, TCP targets, networks, DNS, host ports - what a resume can release again (keep.RELEASED_KINDS).
+    --public-only (a release from a question: the agent's names): its names keep their approval origin, so that a
+    resume resolves them public only again (r4 M2)."""
+    def item(kind, value, option, approval=False):
+        return {"kind": kind, "value": value, "option": option, "source": "approval" if approval else "net allow",
+                "scope": "run" if approval else None}
+    agents = bool(getattr(args, "public_only", False))
+    found = [item("host", host, ["--allow-host", host], agents) for host in hosts if not str(host).startswith("*.")]
+    found += [item("wildcard", wildcard, ["--allow-shared-wildcard" if wildcard in shared else "--allow-host",
+                                          wildcard]) for wildcard in wildcards]
+    found += [item("address", str(value).lower(), ["--allow-tcp", str(value).lower()]) for value in args.allow_tcp]
+    found += [item("network", str(value), ["--allow-net", str(value)]) for value in args.allow]
+    found += [item("dns", str(value), ["--nameserver", str(value)]) for value in args.nameserver] or \
+        ([item("dns", "real DNS", ["--dns"])] if args.dns else [])
+    found += [item("host-port", str(port), ["--allow-host-port", str(port)]) for port in ports]
+    return found
+
+
 def note_given(record, op, hosts, tcp):
     """Record HOSTS and TCP ([(address, port)]) as given (allow) or taken back (revoke) by you, under the run's
     lock; written whole and renamed into place."""
@@ -492,12 +516,17 @@ def approval_scopes(record):
         except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(question, dict) or not isinstance(result, dict) or result.get("decision") != "allow" \
-                or result.get("forgotten") or result.get("scope") not in a.SCOPES:
+                or result.get("forgotten") or result.get("revoked") or result.get("scope") not in a.SCOPES:
             continue
         target = a.question_target(question)
         if not target:
             continue
         key = ("host", target["host"]) if "host" in target else ("tcp", target["tcp"])
+        named = result.get("name")
+        if isinstance(named, str) and a.HOST.fullmatch(named):
+            # Allowed by its name: the name is what was given, never the address (r5 M1: it came back as
+            # --allow-tcp ADDRESS:443 at every end of the session, past a revoke of the name).
+            key = ("host", named.lower().rstrip("."))
         if str(result.get("reason") or "").startswith(a.RELEASED_REASON.split("{")[0]):
             continue  # the host's own answer for what the start released: the start has it, nothing of the run's
         if result.get("released") is True:
@@ -787,9 +816,31 @@ def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, cha
     first's trust left the second's file "changed since it was trusted" (review 2026-12-05 r4). The lock lies in the
     configuration folder (never in the project's folder, which the agent writes) and is reentrant: trust_config takes
     it too."""
+    return trusting(lambda: keep_in_project_locked(record, tokens, write, workspaces, preview, change, replace))
+
+
+def untrusted(path, undone):
+    """The refusal for the project file PATH that is not what you trusted (nothing was UNDONE: kept, taken out); its
+    .untrusted is PATH, for the offer (trusting)."""
+    error = ValueError(f"{path} is not what you trusted (changed since, or never trusted): review it and run "
+                       f"sandbox-ai wizard trust {shlex.quote(str(path))} first; nothing was {undone}")
+    error.untrusted = path
+    return error
+
+
+def trusting(work):
+    """WORK() under the trust store's lock. Refused for a project file that is not what you trusted (untrusted): on
+    a terminal the file is shown and trusted right there (fixes.trust_offered: `sandbox-ai wizard trust PATH`, which
+    asks itself - outside the lock, which it takes too), then WORK() once more (dead-end audit r4, Q10)."""
     l = launcher()
-    with l.settings_lock(l.config_store()):
-        return keep_in_project_locked(record, tokens, write, workspaces, preview, change, replace)
+    for attempt in (1, 2):
+        try:
+            with l.settings_lock(l.config_store()):
+                return work()
+        except ValueError as exc:
+            if attempt == 2 or getattr(exc, "untrusted", None) is None or \
+                    not fixes_module().trust_offered(exc.untrusted):
+                raise
 
 
 def keep_in_project_locked(record, tokens, write=True, workspaces=(), preview=None, change=None, replace=()):
@@ -815,8 +866,7 @@ def keep_in_project_locked(record, tokens, write=True, workspaces=(), preview=No
     if path.exists():
         data = l.read_config_bytes(path)
         if trusted.get(str(path)) != hashlib.sha256(data).hexdigest():
-            raise ValueError(f"{path} is not what you trusted (changed since, or never trusted): review it and run "
-                             f"sandbox-ai wizard trust {shlex.quote(str(path))} first; nothing was kept")
+            raise untrusted(path, "kept")
         try:
             document = json.loads(data.decode())
         except (ValueError, RecursionError):
@@ -904,9 +954,7 @@ def keep_in_project_locked(record, tokens, write=True, workspaces=(), preview=No
 
 def drop_from_project(workspace, domain):
     """drop_from_project_locked under the trust store's lock (as keep_in_project: no keep at the same time is lost)."""
-    l = launcher()
-    with l.settings_lock(l.config_store()):
-        return drop_from_project_locked(workspace, domain)
+    return trusting(lambda: drop_from_project_locked(workspace, domain))
 
 
 def drop_from_project_locked(workspace, domain):
@@ -923,8 +971,7 @@ def drop_from_project_locked(workspace, domain):
         return False
     data = l.read_config_bytes(path)
     if l.trusted_configs().get(str(path)) != hashlib.sha256(data).hexdigest():
-        raise ValueError(f"{path} is not what you trusted (changed since, or never trusted): review it and run "
-                         f"sandbox-ai wizard trust {shlex.quote(str(path))} first; nothing was taken out")
+        raise untrusted(path, "taken out")
     try:
         document = json.loads(data.decode())
     except (ValueError, RecursionError):
@@ -1184,10 +1231,17 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                     if why is None:
                         continue
                     if not record.get("runtime_git_tokens"):
-                        raise ValueError(f"{shown_run} takes no Git login during the run: {why}, and it was started "
-                                         "with --token-proxy or by a sandbox-ai older than 0.1.37 (no Git helper "
-                                         "for one in the sandbox); start it again with the --git-token-* option")
-                    if not getattr(args, "git_token_in_sandbox", False):
+                        raise restart_refusal(
+                            f"{shown_run} takes no Git login during the run: {why}, and it was started with "
+                            "--token-proxy or by a sandbox-ai older than 0.1.37 (no Git helper for one in the "
+                            "sandbox); start it again with the --git-token-* option", record,
+                            [word for kind in ("env", "file", "secret")
+                             for value in getattr(args, f"git_token_{kind}", None) or []
+                             for word in (f"--git-token-{kind}", value)])
+                    if not getattr(args, "git_token_in_sandbox", False) and not fixes_module().choice_asked(
+                            f"{who(record, args.run)} cannot be given the Git login for "
+                            f"{printable(credential['url'])} through its connection proxy ({why}): put it into the "
+                            "sandbox's session directory instead, where the agent can read the token"):
                         raise ValueError(
                             f"{who(record, args.run)} cannot be given the Git login for {printable(credential['url'])} "
                             f"through its connection proxy: {why}. It can only be put into the sandbox's session "
@@ -1209,17 +1263,24 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                                                                     if host not in remembered(record)]))
         through = vpn_resolver(record) if resolver is resolve else None
         public_only = getattr(args, "public_only", False)
-        if public_only and (args.allow_domain or args.allow_tcp or getattr(args, "allow_udp", None) or args.allow or
+        # A domain released from a question (--allow-domain D, or below a shared service --allow-host D with its
+        # --allow-shared-wildcard '*.D') is the agent's choice too: its apex only to public addresses (r4 M3). Any
+        # other wildcard is not.
+        if public_only and (args.allow_tcp or getattr(args, "allow_udp", None) or args.allow or
                             args.presets or args.dns or
                             args.nameserver or getattr(args, "allow_host_port", None) or logins or args.api_key or
-                            not args.allow_host or any(h.startswith("*.") for h in args.allow_host)):
-            raise ValueError("--public-only goes with --allow-host NAME alone (names, no wildcard and no other "
-                             "option)")
+                            not args.allow_host or any(h.startswith("*.") and h[2:] not in args.allow_host
+                                                       for h in args.allow_host)):
+            raise ValueError("--public-only goes with --allow-host NAME or --allow-domain DOMAIN alone (no other "
+                             "wildcard, no other option)")
+        # (names alone, --public-only --keep: remembered as approvals; a domain is kept in the project file)
+        as_approvals = public_only and not any(h.startswith("*.") for h in args.allow_host)
         chosen = resolve_with(through) if through else resolver
         if args.command == "allow":
             confirm_shared(args)  # --allow-host '*.D' below a shared service: --yes, or asked on a terminal
-        request, names, hosts = request_for(args, args.command, public_resolver(chosen, notes) if public_only
-                                            else chosen, own=run_own(record) if args.allow_tcp else ())
+        apexes = {h[2:] for h in args.allow_host if h.startswith("*.")}
+        request, names, hosts = request_for(args, args.command, public_resolver(chosen, notes, apexes) if public_only
+                                            else chosen, own=run_own(record) if args.allow_tcp or public_only else ())
         tls = tls_request(args, record)
         request.update(tls)
         wildcards = request.pop("wildcards", [])
@@ -1250,8 +1311,10 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                                  "sandbox may reach it")
             own_port(record, ports)
             if not record.get("host_relay"):
-                raise ValueError(f"{launcher().printable(record.get('run', args.run))} cannot relay host ports: it was "
-                                 "started by a sandbox-ai older than 0.1.37; start it again with --allow-host-port")
+                raise restart_refusal(f"{launcher().printable(record.get('run', args.run))} cannot relay host ports: it "
+                                      "was started by a sandbox-ai older than 0.1.37; start it again with "
+                                      "--allow-host-port", record,
+                                      [word for port in ports for word in ("--allow-host-port", str(port))])
             if tor_record(record) and not record.get("vpn_bypass_host_ports"):
                 # As at the start: a host port lies past Tor (vpn.check_tor_host_ports).
                 raise ValueError(f"{launcher().printable(record.get('run', args.run))}: " + launcher().load_vpn_module()
@@ -1284,6 +1347,24 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                 raise ValueError(refused)
         if wildcards:
             change_wildcards(record, args.command, wildcards, apply=False, shared=shared)
+        if args.command == "revoke" and request["tcp"]:
+            # A TCP target the run did not get during it - opened by its start (its options, or released again at its
+            # resume) - cannot be taken back while it runs: the revoke changed nothing there and said nothing (r5 M2).
+            # Refused as a name is; its session does not release it again at its next resume.
+            try:
+                state = ask(record["directory"], {"op": "show"}) or {}
+                # (a supervisor that does not say what it holds: nothing is refused)
+                given_now = {(str(a), int(p)) for a, p in state["tcp"]} if isinstance(state.get("tcp"), list) else None
+            except (ValueError, OSError, TypeError):
+                given_now = None
+            started = [tcp_text(a, p) for a, p in request["tcp"]
+                       if given_now is not None and (str(a), int(p)) not in given_now]
+            if started:
+                forgotten = keep_module().note_released(record, [
+                    {"kind": "address", "value": value} for value in started], drop=True)
+                raise ValueError(f"{', '.join(started)} was opened by its start (its options, or released again at its "
+                                 "resume) and stays open until the run ends" + (
+                                     "; its next resume does not release it again" if forgotten else ""))
         if args.command == "revoke" and hosts:
             # The addresses these names had when they were allowed, minus those another name allowed during
             # the run still needs (a CDN serves many names from one address).
@@ -1303,7 +1384,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                                for a in pinned.get(name, []) if [a, port] not in request["tcp"]]
         if getattr(args, "keep", False):
             keep_allowed()  # as net show --keep: before anything changes
-            if public_only:
+            if as_approvals:
                 if not record.get("workspace"):
                     raise ValueError("the run does not name its workspace (started by an older sandbox-ai): nothing "
                                      "can be remembered for it")
@@ -1373,6 +1454,9 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                     restore.append(give_back_keys)
                     write_api_keys(record, kept_keys + (key_entries if args.command == "allow" else []))
             result = change_network(record, args, request, network, ports)
+            if isinstance(result, dict) and isinstance(result.get("notes"), list):
+                # (what the supervisor says of the change: a registry now unopened, which the package guard no longer sees)
+                notes.extend(str(note)[:600] for note in result.get("notes")[:8])
             if isinstance(result, dict) and result.get("open_kept"):  # (a run without the proxy: runtime.end_direct)
                 notes.append("a connection open now to what was taken back stays open until it ends ("
                              f"{launcher().printable(str(result['open_kept']))[:300]})")
@@ -1402,6 +1486,17 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             update_hosts(record, {}, remove=hosts)
         if hosts or args.allow_tcp:  # what `net show --keep` keeps (given.json): you gave it, no approval did
             note_given(record, args.command, hosts, [pair for found in tcp_given(args.allow_tcp) for pair in found])
+        if args.command == "revoke" or not getattr(args, "keep", False):
+            # Kept with its session at once (a revoke: dropped): its next resume offers it again however the run ends.
+            with contextlib.suppress(Exception):  # noqa: BLE001 - what was allowed holds for the run whatever this does
+                if keep_module().note_released(record, released_now(args, hosts, wildcards, shared, ports),
+                                               drop=args.command == "revoke") is None:
+                    out(f"{name}: " + approvals_module().NOT_KEPT)
+        if args.command == "revoke" and (hosts or args.allow_tcp or args.allow):
+            # The answered questions that gave it are marked taken back: no later end of the run reads them back as
+            # given (keep.remember_left trusts approvals/*.done; review 2026-12-21 r1 H1).
+            with contextlib.suppress(Exception):  # noqa: BLE001 - the revoke holds whatever this does
+                approvals_module().mark_taken_back(record, hosts, args.allow_tcp, args.allow)
         if wildcards:
             now = change_wildcards(record, args.command, wildcards, shared=shared)
             out(f"{name}: host wildcards: {', '.join(now) or 'none'}" + (
@@ -1467,7 +1562,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                        + "".join(f" --no-inspect {value}" for value in args.no_inspect)
                        + "".join(f" --upstream-ca {value}" for value in args.upstream_ca)
                        ).strip()
-            if getattr(args, "keep", False) and public_only:
+            if getattr(args, "keep", False) and as_approvals:
                 # As an answered lookup "always": its public addresses at every later start (remembered_pins).
                 for host in hosts:
                     approvals_module().remember(record["workspace"], host=host,
@@ -1494,4 +1589,9 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
         text = f"{exc.strerror}: {where}" if getattr(exc, "strerror", None) and where else \
             getattr(exc, "strerror", None) or exc
         (err or (lambda line: print(line, file=sys.stderr)))(f"sandbox-ai {prog}: {text}")
+        if getattr(exc, "restart", None) and err is None and not getattr(locals().get("args"), "json", False):
+            # (only a new start gives it: asked once on a terminal - No first - and that start run right here)
+            status = fixes_module().restart_offered(exc)
+            if status is not None:
+                return status
         return 1

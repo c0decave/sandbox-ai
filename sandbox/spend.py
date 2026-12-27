@@ -74,6 +74,9 @@ FILE = re.compile(r"spend-(\d{8}-\d{6})-([A-Za-z0-9._-]{1,128}?)\.jsonl(?:\.(\d{
 BY = ("run", "project", "agent", "provider", "model", "day", "billing")
 PERIODS = ("day", "month")
 TOKENS = ("in", "cached", "write", "write_1h", "out", "reasoning")
+# (the kinds in words: write_1h is part of write, reasoning of out)
+TOKEN_WORDS = {"in": "input", "cached": "cache read", "write": "cache write", "write_1h": "cache write 1 h",
+               "out": "output", "reasoning": "reasoning"}
 PRICE_KEYS = ("in", "out", "cached", "write", "write_1h")
 MODEL = re.compile(r"[\w.:/@+-]{1,200}", re.ASCII)
 PROVIDER = LazyRegex(r"[a-z0-9][a-z0-9_.:-]{0,63}")
@@ -496,6 +499,15 @@ def cost_text(row):
     if row["local"] and not parts:
         parts.append("0 (local)")
     return " ".join(parts) or "USD 0.00"
+
+
+def usage_tokens(usage):
+    """The kinds of tokens (TOKENS: in - input not read from or written to the cache -, cached, write, write_1h of
+    them, out, reasoning of them) of a usage object as the connection log keeps it (UsageScanner: the API's own
+    counters, any API) - the spend log's. Its counters summed by name are no kinds: Anthropic's input_tokens leaves
+    out the cache's, OpenAI's prompt_tokens has it in, total_tokens is both again, ephemeral_1h_input_tokens is part
+    of cache_creation_input_tokens."""
+    return runtime().spend_tokens(None, usage)
 
 
 def tokens_text(number):

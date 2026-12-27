@@ -159,6 +159,16 @@ def test_one_path_alone_is_restored(tmp_path):
         C.diff(meta["id"], paths=["../escape"])
 
 
+def test_a_host_folder_below_work_is_named_by_its_host_path():
+    """A workspace whose host folder lies below /work (a checkout in /work/...): its host path is its own, never read
+    as a path below /work in the sandbox (0.2.89 green run: run.sh by its host path was not restored)."""
+    root = {"host": "/work/projects/app", "sandbox": "/work", "first": True}
+    assert C.relative_in(root, "/work/projects/app/run.sh") == "run.sh"
+    assert C.relative_in(root, "/work/projects/app") == ""
+    assert C.relative_in(root, "/work/src/a.py") == "src/a.py"  # the sandbox's path
+    assert C.relative_in({"host": "/srv/app", "sandbox": "/work"}, "/srv/app/x") == "x"
+
+
 def test_a_path_restored_into_folders_that_are_gone_puts_them_back_as_they_were(tmp_path):
     """Review 3x-2: restoring src/pkg after the agent removed src made src anew - 0700 and the time of now, not as
     the checkpoint holds it; the folders on the way to a path get their modes and times back too."""
@@ -762,3 +772,21 @@ def test_a_mode_is_never_changed_through_a_link_swapped_in(tmp_path, monkeypatch
     restorer.chmod("f", 0o666)
     monkeypatch.undo()
     assert stat.S_IMODE(victim.stat().st_mode) == 0o600, "the mode went through the link to a file of the host"
+
+
+@pytest.mark.parametrize("args", [("checkpoint", "create", "nosuch"), ("checkpoint", "nosuch")])
+def test_class_review_r2c10_create_for_a_start_that_is_not_there_says_so(tmp_path, args):
+    """Class review R2C-10: `checkpoint create NAME` (and `checkpoint NAME`) for a start that is not there said "no
+    start named NAME has checkpoints" - restore's and list's words; for create the start itself is not there."""
+    import os
+    import subprocess
+    import sys
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("SANDBOX_AI_", "XDG_"))}
+    for name, folder in (("HOME", "h"), ("XDG_CONFIG_HOME", "c"), ("XDG_STATE_HOME", "s"), ("XDG_DATA_HOME", "d"),
+                         ("XDG_CACHE_HOME", "k"), ("XDG_RUNTIME_DIR", "r")):
+        (tmp_path / folder).mkdir(mode=0o700, exist_ok=True)
+        env[name] = str(tmp_path / folder)
+    done = subprocess.run([sys.executable, str(ROOT / "sandbox/main.py"), *args], capture_output=True, text=True,
+                          env=env, stdin=subprocess.DEVNULL, timeout=60)
+    assert done.returncode != 0 and "has checkpoints" not in done.stderr, done.stderr[-1000:]
+    assert "nothing named nosuch runs or is kept (see: sandbox-ai list)" in done.stderr, done.stderr[-1000:]

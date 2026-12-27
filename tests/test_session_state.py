@@ -298,7 +298,7 @@ def test_the_manifest_is_checked(tmp_path, st):
     with pytest.raises(st.ImportRefused, match="no manifest.json"):
         st.import_archive(m, crafted(tmp_path / "1.tar.gz", file, manifest=False), "x")
     with pytest.raises(st.ImportRefused, match="newer sandbox-ai"):
-        st.import_archive(m, crafted(tmp_path / "2.tar.gz", file, version=3), "x")
+        st.import_archive(m, crafted(tmp_path / "2.tar.gz", file, version=4), "x")  # (3: one with a canary's mark, 0.2.87)
     wrong = {"schema": "sandbox-ai-session-archive", "version": 2, "prefix": "evil",
              "members": {"evil/home/a": [5, "0" * 64]}, "parts": {}}
     with pytest.raises(st.ImportRefused, match="does not match its manifest"):
@@ -499,7 +499,9 @@ def test_what_the_host_says_is_said(tmp_path, st):
         assert said in " ".join(lines) and host.archives == [], lines
     host, lines = Host(imported=(1, "", "sandbox-ai session: there is a session work here already\n")), []
     assert st.transfer(m, "work", "ct1", run=host.run, run_stream=host.run_stream, out=lines.append) == 1
-    assert "cannot be imported on ct1" in " ".join(lines) and len(host.calls) == 2, lines
+    # (after the refused check the host is asked once whether its start lacks something a fix makes there: no)
+    assert "cannot be imported on ct1" in " ".join(lines) and len(host.calls) == 3, lines
+    assert host.calls[2][:3] == ["claude", "--dry-run", "--no-config"], host.calls[2]
     assert len(host.archives) == 1, "refused by the check there: the state itself was never sent"
     host, lines = Host(), []
     assert st.transfer(m, "work", "ct1", check=True, run=host.run, run_stream=host.run_stream, out=lines.append) == 0
@@ -658,3 +660,67 @@ def test_r4_3_an_export_says_artex_s_data_is_not_in_the_archive_and_how_to_take_
     monkeypatch.setattr(m, "artex_volumes_of", lambda key, strict=False: [])
     result, _ = export(st, tmp_path)
     assert not result.get("artex_data") and "ARTEX" not in "\n".join(st.export_lines(result))
+
+
+# --- dead-end audit r4, Q8: `session import` asks on a terminal, as `session copy` does -----------------------------
+
+class Typing:
+    """A terminal's standard input that types LINES, one per question."""
+
+    def __init__(self, lines):
+        self.lines, self.buffer = list(lines), object()
+
+    def isatty(self):
+        return True
+
+    def readline(self):
+        return (self.lines.pop(0) + "\n") if self.lines else ""
+
+
+def import_on_a_terminal(monkeypatch, capsys, words, lines):
+    """(exit status or the refusal, what was asked) of `sandbox-ai session import WORDS` with LINES typed."""
+    typing = Typing(lines)
+    monkeypatch.setattr(sys, "stdin", typing)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    try:
+        status = m.cli(["import", *words])
+    except ValueError as exc:
+        status = exc
+    return status, capsys.readouterr().err, typing
+
+
+def test_r4_q8_an_import_whose_name_is_taken_asks_and_takes_another_name(tmp_path, st, monkeypatch, capsys):
+    make_session(tmp_path)
+    _, out = export(st, tmp_path)
+    status, asked, typing = import_on_a_terminal(monkeypatch, capsys, [str(out), "--yes"], ["not a name!", "second"])
+    assert status == 0, status
+    assert asked.count("there is a session work here already. [r]eplace it") == 2 and "is no session name" in asked
+    assert m.resolve("second") and typing.lines == []
+
+
+def test_r4_q8_an_import_whose_name_is_taken_replaces_after_an_r_and_ends_on_enter(tmp_path, st, monkeypatch, capsys):
+    make_session(tmp_path)
+    _, out = export(st, tmp_path)
+    monkeypatch.setattr(m, "lost", lambda key, data: False)
+    status, asked, _ = import_on_a_terminal(monkeypatch, capsys, [str(out), "--yes"], [""])
+    assert isinstance(status, ValueError) and "--as NAME" in str(status) and "--replace" in str(status)
+    status, asked, _ = import_on_a_terminal(monkeypatch, capsys, [str(out), "--yes"], ["r"])
+    assert status == 0 and "[r]eplace it" in asked
+    # a program (--json) and a script (no terminal) are asked nothing
+    status, asked, typing = import_on_a_terminal(monkeypatch, capsys, [str(out), "--yes", "--json"], ["r"])
+    assert isinstance(status, ValueError) and typing.lines == ["r"] and "[r]eplace" not in asked
+
+
+def test_r4_q8_an_import_whose_workspace_is_not_here_asks_where_it_lies(tmp_path, st, monkeypatch, capsys):
+    _, workspace = make_session(tmp_path)
+    _, out = export(st, tmp_path)
+    moved = tmp_path / "elsewhere" / "proj"
+    moved.parent.mkdir()
+    workspace.rename(moved)
+    status, asked, typing = import_on_a_terminal(monkeypatch, capsys, [str(out), "--yes", "--as", "other"],
+                                                 [str(tmp_path / "nowhere"), str(moved)])
+    assert status == 0, status
+    assert asked.count("is not on this machine. The folder it lies in here") == 2 and "is no folder here" in asked
+    assert m.load(m.resolve("other"))["workspace"] == str(moved)
+    status, asked, _ = import_on_a_terminal(monkeypatch, capsys, [str(out), "--yes", "--as", "third"], [""])
+    assert isinstance(status, ValueError) and f"--map {workspace}=FOLDER" in str(status)

@@ -27,6 +27,7 @@ from . import backend
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .name_fields import alive
+from . import widgets
 from .widgets import (
     ask_first, background, explanation, output_text, plain_label, safe_tooltip, secret_value, set_enabled,
 )
@@ -161,6 +162,9 @@ class ExportDialog(QDialog):
         if status != 0:
             self.status.setText(tr("Not exported (exit {status}): see what sandbox-ai said below.", status=status))
             self.show_output((err or out).strip())
+            # (a too-old sandbox-ai, the host's SSH login, a locked store, a full disk: its fix beside the line,
+            # then the export again - audit r3 A6)
+            widgets.notice_about(self.status, (err or out).strip(), then=self.export_button.click, host=self.host)
             return
         self.written = path
         lines = [tr("Written: {path}", path=printable(path))]
@@ -272,7 +276,14 @@ class ImportDialog(QDialog):
         self.import_button.clicked.connect(lambda _=False: self.run(check=False))
         self.close_button = QPushButton(tr("Close"))
         self.close_button.clicked.connect(lambda _=False: self.reject())
+        # What the check names as missing here that is made right here (an identity, a pulled image, a secret's value):
+        # made on the import's host, then checked again - before, its command was a line to copy.
+        self.make_button = QPushButton(tr("Make what is missing…"))
+        self.make_button.setAccessibleName(tr("Make what is missing…"))
+        self.make_button.setHidden(True)
+        self.make_button.clicked.connect(lambda _=False: self.make_missing())
         buttons.addButton(self.check_button, QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.addButton(self.make_button, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.addButton(self.import_button, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.addButton(self.close_button, QDialogButtonBox.ButtonRole.RejectRole)
         layout.addWidget(buttons)
@@ -373,6 +384,7 @@ class ImportDialog(QDialog):
             self.update_buttons()
             return
         self.plan = self.last_plan = result
+        self.make_button.setHidden(not makeable(self.sai, result) or bool(result.get("written")))
         if not check and result.get("written"):
             self.done_with = result.get("board")
             self.status.setText(tr("Imported as {name}: shown on the Board page (not started).",
@@ -385,6 +397,68 @@ class ImportDialog(QDialog):
         self.fill_inputs(result)
         self.output.setPlainText(output_text(plan_text(result)))
         self.update_buttons()
+
+    def make_missing(self):
+        """What the last check named as missing here and makeable() makes: asked once (fix_step.ask), a secret's value
+        typed, made on the import's host in the background, then Check again."""
+        from . import fix_step
+        items = makeable(self.sai, self.last_plan or {})
+        if not items or self.running:
+            return
+        place = fix_step.place_of(self.host)
+        rows = [(index, text, False) for index, (_kind, _name, text, _command) in enumerate(items)]
+        chosen = fix_step.ask(self, place, rows, self.sai.fix_questions() if hasattr(self.sai, "fix_questions")
+                              else "all", tr("This is missing {place} for {what}:\n\n{list}\n\nDo it now? Then it goes on.",
+                                             place=place, what=tr("the import of {name}", name=printable(
+                                                 (self.last_plan or {}).get("board") or "")), list="{list}"))
+        todo, values = [items[index] for index in sorted(chosen)], {}
+        for kind, name, _text, _command in todo:
+            if kind != "secrets":
+                continue
+            # (the check named it as missing there: nothing is replaced, so the app's one policy asks nothing -
+            # secret-replace, exists False)
+            if not widgets.ask_first(self, "secret-replace", tr("Keep the key"), tr(
+                    "A secret {name} is kept already: replace its value? Everything that names it gets the new one.",
+                    name=printable(name)), tr("Replace"), detail={"exists": False}):
+                return
+            where = tr("on {host}", host=printable(self.host)) if self.host != "local" else ""
+            value = widgets.ask_secret_value(self, tr("Keep the key"), tr(
+                "The value of {name}{where}: it is kept as a secret of sandbox-ai (sandbox-ai secrets set {name}) and put "
+                "into the request by the connection proxy; it is never shown or logged.", name=printable(name),
+                where=(" " + where) if where else ""), tr("Keep"))
+            if not value or not self.sai.valid_secret(name, value):
+                return  # (not typed: nothing is made)
+            values[name] = value
+        if not todo:
+            return
+        host, sai = self.host, self.sai
+
+        def make():
+            failed = []
+            for kind, name, _text, command in todo:
+                status, out, err = sai.set_secret(name, values.pop(name), host) if kind == "secrets" else \
+                    sai.host_run(host, *command[1:], timeout=3600)
+                applog.log("INFO" if status == 0 else "WARNING", "bundle",
+                           f"made for the import on {printable(host)}: {kind} {printable(name)}: exit {status}")
+                if status != 0:
+                    failed.append(f"{printable(name)}: " + printable_text(((err or "") + (out or "")).strip())[-300:])
+            return failed
+
+        def made(failed, error):
+            if not alive(self):
+                return
+            self.running = False
+            if error is not None or failed:
+                self.status.setText(tr("Not made: {error}", error="; ".join(failed or [applog.error_text(error)])))
+                self.update_buttons()
+                return
+            self.run(check=True)
+        self.running = True
+        self.status.setText(tr("Being made {place}: {names}", place=place, names=", ".join(
+            printable(name) for _kind, name, _text, _command in todo)))
+        self.update_buttons()
+        background(make, owner=self.owner, work=True, timeout=3700 * len(todo), done=made,
+                   what=f"making what the import lacks on {host}")
 
     def fill_inputs(self, plan):
         """A field for each folder (its default the bundle's path) and each withheld value; what was typed stays."""
@@ -416,6 +490,34 @@ class ImportDialog(QDialog):
             # (hidden as typed, with its "Show value" toggle: widgets.secret_value, the one way a field hides a value)
             self.inputs_form.addRow(printable(f"{item['marker']} ({item.get('label') or ''})"), secret_value(edit))
             self.value_edits[match[1]] = edit
+
+
+def makeable(sai, plan):
+    """[(kind, name, text, command)] of what PLAN (board import --check --json) names as missing here that the app
+    makes right there: an identity (`identities add NAME`), a pulled image (`images pull REF@sha256:... --as NAME`) -
+    exactly those commands, checked word by word (they come from a bundle) - and a secret (its value typed)."""
+    from .images_page import IMAGE_NAME, IMAGE_REFERENCE
+    missing = plan.get("missing") if isinstance(plan.get("missing"), dict) else {}
+    found = []
+    for kind, items in missing.items():
+        for item in items if isinstance(items, list) else []:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str):
+                continue
+            commands = item.get("commands")
+            command = commands[0] if isinstance(commands, list) and len(commands) == 1 and \
+                isinstance(commands[0], list) and all(isinstance(word, str) for word in commands[0]) else None
+            if kind == "secrets" and sai.valid_secret(name):
+                found.append((kind, name, tr("Keep the secret {name} (its value typed now)", name=printable(name)), None))
+            elif kind == "identities" and command == ["sandbox-ai", "identities", "add", name] and \
+                    re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
+                found.append((kind, name, tr("Add the identity {name}", name=printable(name)), command))
+            elif kind == "images" and command is not None and len(command) == 6 and \
+                    command[:3] == ["sandbox-ai", "images", "pull"] and command[4:] == ["--as", name] and \
+                    IMAGE_NAME.fullmatch(name) and IMAGE_REFERENCE.fullmatch(command[3]) and "@sha256:" in command[3]:
+                found.append((kind, name, tr("Pull the image {name} ({image})", name=printable(name),
+                                             image=printable(command[3])), command))
+    return found
 
 
 def plan_text(plan):

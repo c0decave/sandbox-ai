@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
+from . import said_fix
 from . import theme, unlock_offer, widgets
 from .backend import SandboxAI, valid_run
 from .files import printable, printable_text
@@ -77,6 +78,8 @@ class LoginsBox(CredentialTab):
         # several at once (Ctrl, Shift): Remove… and the Delete key take them all; what acts on one login waits
         delete_key(self.list, self.remove)
         one_only(self.list, [self.edit_button, *self.single_buttons()])
+        # (audit r4 P16: greyed with the reason while no login is selected - the click did nothing)
+        widgets.some_only(self.list, [self.remove_button], tr("Select a login first."))
         # a double click (or Enter) on a login: Edit…
         self.list.cellDoubleClicked.connect(lambda _row, _column: self.edit())
 
@@ -318,7 +321,8 @@ class GitLoginsBox(LoginsBox):
         send_then(self, self.sai, entry["secret"], self.message, self.give_far_button,
                   lambda host: background(give_targets(self.sai, host), owner=self, source=self.give_far_button,
                                           timeout=90, done=lambda found, error: self.give_to(entry, found, error,
-                                                                                             host)))
+                                                                                             host)),
+                  origin=getattr(self, "host", LOCAL) or LOCAL)
 
     def edit(self, again=None):
         """AGAIN: the values of a dialog whose token could not be kept (typed in again, the token too)."""
@@ -831,6 +835,17 @@ class CredentialsPage(QWidget):
         delete_key(self.secrets, self.delete_secret)
         one_only(self.secrets, [give, edit])
         self.secret_buttons = [keep, delete, edit]
+
+        def removable():
+            # Remove… takes the secrets selected, or the one whose name is typed: greyed with the reason without
+            # either (audit r4 P16: it answered the click with a box "Select a secret first.")
+            if not widgets.held(delete):
+                widgets.set_enabled(delete, bool(self.name.text().strip() or widgets.selected_rows(self.secrets)),
+                                    tr("Select a secret first."))
+        self.secrets.itemSelectionChanged.connect(removable)
+        self.name.textChanged.connect(lambda _text: removable())
+        self.removable = removable
+        removable()
         self.generation = 0
         secrets.add_buttons(keep, edit, delete, give, protect)
         self.message = secrets.message
@@ -968,13 +983,14 @@ class CredentialsPage(QWidget):
         """This machine's secret for a sandbox on another host: sent there first (asked first), then given there as
         any secret of that host (the same dialog and question as Give to a running sandbox…)."""
         name = selected(self.secrets)
-        if not name or self.host() != LOCAL:
+        if not name:
             self.message.setText(tr("Choose a secret in the list first."))
             return
         send_then(self, self.sai, name, self.message, self.give_far_button,
                   lambda host: background(give_targets(self.sai, host), owner=self, source=self.give_far_button,
                                           timeout=90, done=lambda found, error: self.give_secret_to(name, found,
-                                                                                                    error, host)))
+                                                                                                    error, host)),
+                  origin=self.host() or LOCAL)
 
     def edit_secret(self):
         """Edit…: the selected secret's name (renamed everywhere sandbox-ai names it) and, with Replace value…, a
@@ -1174,7 +1190,8 @@ class CredentialsPage(QWidget):
         self.protection_unread.discard(host)
         if error is not None or not isinstance(result, (str, dict)):
             self.protection_unread.add(host)  # (not known: Unlock… is offered all the same - protection_step)
-            text = tr("Secrets backend: not known ({error})", error=printable_text(error)[:200])
+            text = tr("Secrets backend: not known ({error})", error=said_fix.inside(error, 200)) + \
+                said_fix.block_after(error)
         elif isinstance(result, dict):
             self.protections[host] = result
             store = result.get("backend")
@@ -1259,14 +1276,10 @@ class CredentialsPage(QWidget):
         once the secrets are unlocked (the secret that waited for it)."""
         host = self.host()
         step = self.protection_step(host)
-        where = "" if host == LOCAL else " " + tr("(on {host})", host=printable(host))
         if step == "lock":
             call = functools.partial(self.sai.secrets_lock, host)
         elif step == "unlock":
-            password = widgets.ask_password(
-                self, tr("Primary password"),
-                tr("The secrets{where} are encrypted. Type their primary password: they stay unlocked for 8 hours, "
-                   "or until Lock.", where=where), tr("Unlock"))
+            password = widgets.ask_password(self, unlock_offer.title(host), unlock_offer.question(host), tr("Unlock"))
             if not password:
                 return
             call = functools.partial(self.sai.secrets_unlock, password, host)
@@ -1330,18 +1343,22 @@ class CredentialsPage(QWidget):
 
         def read():
             rows = self.sai.login_status()
-            git, publish = [], []
-            try:
-                git, publish = self.sai.git_logins(), self.sai.publish_logins()
-            except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai: those tabs stay empty
-                applog.swallowed("credentials_page", "refresh.read: an older sandbox-ai: those tabs stay empty", _exc)
+            lists, problems = [], []
+            for function in (self.sai.git_logins, self.sai.publish_logins):
+                try:
+                    lists.append(function())
+                except Exception as _exc:  # noqa: BLE001 - shown on the page (never an empty tab that says "none")
+                    applog.swallowed("credentials_page", "refresh.read: shown on the page; the other tabs fill", _exc)
+                    lists.append([])
+                    problems.append(printable_text(_exc)[:300])
+            git, publish = lists
             try:
                 hosts = list(self.sai.remote_hosts())
             except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai, or no list of hosts: this machine's only
                 applog.swallowed("credentials_page", "refresh.read: an older sandbox-ai, or no list of hosts: t…", _exc)
                 hosts = []
             try:
-                return rows, self.sai.secrets(), None, git, publish, hosts
+                return rows, self.sai.secrets(), "; ".join(problems) or None, git, publish, hosts
             except Exception as exc:  # noqa: BLE001 - shown on the page
                 return rows, None, exc, git, publish, hosts  # not known: a replace is asked about
         # The keyring is asked with timeouts of its own (secret-tool: 10 s and 30 s); this one is the last word.
@@ -1442,7 +1459,7 @@ class CredentialsPage(QWidget):
             return
         if error is not None:
             self.remote_secrets.pop(host, None)
-            self.backend_label.setText(tr("{host}: no answer", host=printable(host)) + f" ({printable_text(error)[:300]})")
+            self.backend_label.setText(tr("{host}: no answer", host=printable(host)) + said_fix.bracketed(error, 300))
             return
         store, names = result
         self.remote_secrets[host] = list(names)
@@ -1555,9 +1572,10 @@ class CredentialsPage(QWidget):
             window.show_page("board")
         return True
 
-    def login(self, logout):
-        """`sandbox-ai login AGENT [--logout]` in a terminal tab on the host chosen (ssh -tt for another host)."""
-        agent, host = selected(self.logins), self.host()
+    def login(self, logout, agent=None):
+        """`sandbox-ai login AGENT [--logout]` in a terminal tab on the host chosen (ssh -tt for another host); AGENT
+        the one selected unless given (the Board's "Login from": the central one)."""
+        agent, host = agent or selected(self.logins), self.host()
         if agent not in self.sai.agents:
             widgets.inform(self, tr("Logins"), tr("Select an agent first."))
             return
@@ -1720,33 +1738,55 @@ def given_outcome(result, error):
 
 
 def show_far(button, host):
-    """The button that gives THIS machine's credential to a sandbox on another host: usable while the page shows this
-    machine's (another host's are given there with Give to a running sandbox…)."""
+    """The button that gives a credential of the place shown (this machine, or the host HOST) to a sandbox on
+    another one: its secret is sent from where it is kept (send_then), then given there."""
     button.setToolTip(safe_tooltip(tr(
         "For a sandbox on another host of sandbox-ai hosts: the secret is sent there first (asked first; its value "
         "goes over SSH on standard input into that host's secret store, never in a command line or a file - sandbox-ai "
         "secrets send NAME HOST), then given there")))
-    widgets.set_enabled(button, host in (None, LOCAL), why=tr(
-        "This is for this machine's credentials (choose This machine above). What is kept on {host} is given to a "
-        "sandbox there with Give to a running sandbox….", host=printable(host)))
+    widgets.set_enabled(button, True)
 
 
-def send_then(parent, sai, secret, message, source, then):
-    """This machine's SECRET for another host: which host (chosen from sandbox-ai hosts), asked first (secret-send),
-    sent there (`sandbox-ai secrets send SECRET HOST --yes`: the value goes from this machine's store over SSH on
-    standard input into `secrets set` there - never through the app), then THEN(host). A secret of that name kept
-    there already is replaced only after a second yes (secret-replace)."""
+def place_name(host):
+    """HOST for a sentence: this machine in words, a host by its name."""
+    return tr("this machine") if host in (None, LOCAL) else printable(host)
+
+
+def send_then(parent, sai, secret, message, source, then, origin=LOCAL):
+    """The SECRET of ORIGIN (this machine, or a host that keeps it) for another place: which one (chosen from sandbox-ai
+    hosts - for a host's secret this machine too), asked first (secret-send), sent there (`sandbox-ai secrets send
+    SECRET HOST --yes [--from ORIGIN]`: the value goes over SSH on standard input into `secrets set` there - never
+    through the app), then THEN(host). A secret of that name kept there already is replaced only after a second yes
+    (secret-replace)."""
+    origin = origin or LOCAL
+    far = origin != LOCAL
+
     def hosts_read(hosts, error):
-        hosts = [h for h in (hosts or []) if isinstance(h, str) and h != LOCAL] if error is None else []
+        hosts = [h for h in (hosts or []) if isinstance(h, str) and h not in (LOCAL, origin)] if error is None else []
+        if far and error is None:
+            hosts = [LOCAL, *hosts]
+        if not hosts and error is None:
+            # (no host yet: the Hosts page's Add host… from here, then the secret's sending goes on - audit r3 A9)
+            from . import hosts_page
+            message.setText(tr("No other host is known."))
+            if widgets.choose(parent, tr("Send a secret"), tr("No other host is known."),
+                              [("add", tr("Add a host…"))]) == "add":
+                hosts_page.add_host_from(parent, sai, lambda _name, _said: send_then(
+                    parent, sai, secret, message, source, then, origin))
+            return
         if not hosts:
-            message.setText(printable_text(error) if error is not None else tr(
-                "No other host is known: add one on the Hosts page (sandbox-ai hosts add NAME USER@HOST)."))
+            message.setText(printable_text(error))
             return
         dialog = HostDialog(parent, hosts, secret)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return
         host = dialog.host()
         if not ask_first(parent, "secret-send", tr("Send the secret"), tr(
+                "Send the secret {secret} of {origin} to {host}?\n\nIts value goes from {origin} over SSH, through "
+                "this computer's memory only, into the secret store of {host} (sandbox-ai secrets) and is kept there "
+                "from then on: whoever controls {host} can use it. It is never in a command line, a log or a file on "
+                "the way. To take it away there later: the Secrets tab with {host} chosen, Remove….",
+                secret=printable(secret), origin=printable(origin), host=place_name(host)) if far else tr(
                 "Send the secret {secret} of this machine to {host}?\n\nIts value goes over the SSH connection to "
                 "{host}, on standard input, into that host's secret store (sandbox-ai secrets) and is kept there from "
                 "then on: whoever controls {host} can use it. It is never in a command line, a log or a file on the "
@@ -1756,11 +1796,12 @@ def send_then(parent, sai, secret, message, source, then):
         send(host, False)
 
     def send(host, replace):
-        message.setText(tr("Sending the secret to {host}…", host=printable(host)))
+        message.setText(tr("Sending the secret to {host}…", host=place_name(host)))
         # (a store that is locked - this machine's, or HOST's that "did not keep it" - is asked about where it is)
-        background(unlock_offer.send_unlocking, sai, secret, host, replace,
+        background(unlock_offer.send_unlocking, sai, secret, host, replace, *([origin] if far else []),
                    owner=parent, work=True, source=source, timeout=180,
-                   what=f"sandbox-ai secrets send {secret} {host} --yes" + (" --replace" if replace else ""),
+                   what=f"sandbox-ai secrets send {secret} {host} --yes" + (" --replace" if replace else "") + (
+                       f" --from {origin}" if far else ""),
                    done=lambda result, error: sent(host, replace, result, error))
 
     def sent(host, replaced, result, error):
@@ -1772,14 +1813,14 @@ def send_then(parent, sai, secret, message, source, then):
                 send(host, True)
             else:
                 message.setText(tr("Not sent: the secret {name} on {host} stays as it is.", name=printable(secret),
-                                   host=printable(host)))
+                                   host=place_name(host)))
             return
         if status != 0:
             lines = (err or out).strip().splitlines()
-            message.setText(tr("Not sent to {host}: {error}", host=printable(host),
+            message.setText(tr("Not sent to {host}: {error}", host=place_name(host),
                                error=printable(lines[-1]) if lines else tr("the command said nothing")))
             return
-        message.setText(tr("The secret {name} is kept on {host} now.", name=printable(secret), host=printable(host)))
+        message.setText(tr("The secret {name} is kept on {host} now.", name=printable(secret), host=place_name(host)))
         then(host)
     background(sai.remote_hosts, owner=parent, source=source, timeout=60, done=hosts_read)
 
@@ -1792,6 +1833,31 @@ def say(message, text, failed=False):
         setter(text, failed)
     else:
         message.setText(text)
+
+
+def offer_on(message, words, action):
+    """A button WORDS beside MESSAGE (a give's outcome line: a NoticeLabel, a MessageArea) that does ACTION - what the
+    outcome's words named as a command before (audit r8 A8-11); nothing where the message has no room for one."""
+    offer = getattr(message, "offer", None)
+    if callable(offer):
+        offer(words, action)
+
+
+def offer_network(parent, sai, message, host, run):
+    """Show its network… beside a give's outcome: what RUN on HOST may reach now (`net show`), in its window."""
+    from . import allowances_window
+    offer_on(message, tr("Show its network…"), lambda: allowances_window.open_window(parent, sai, host or LOCAL, run))
+
+
+def revoke_variable(parent, sai, where, run, variable, called, message):
+    """The variable VARIABLE taken back from RUN's new shells on WHERE (`sandbox-ai secrets revoke RUN VARIABLE`
+    there); its outcome in MESSAGE."""
+    def done(result, error):
+        status, out, err = given_outcome(result, error)
+        say(message, where_given(where, tr("{name} is taken back from the new shells of {run}.", name=printable(
+            variable), run=called) if status == 0 else not_given_text(called, out, err)), status != 0)
+    background(sai.host_run, where, "secrets", "revoke", run, variable, owner=parent, work=True, timeout=150,
+               done=done)
 
 
 def give_api_key(parent, sai, where, run, secret, host, variable, keep, called, message, source, then=None):
@@ -1818,9 +1884,10 @@ def give_api_key(parent, sai, where, run, secret, host, variable, keep, called, 
             return
         say(message, where_given(where, with_notes(tr(
             "{run} has the key {name} now, for HTTPS requests to {host} only: in the sandbox, export "
-            "{name}={placeholder} and send that. To check: sandbox-ai net show {id}", run=called,
-            name=printable(variable), host=printable(host), placeholder=f"sandbox-ai-api-key-placeholder-{variable}",
-            id=printable(str(run))), out)))
+            "{name}={placeholder} and send that.", run=called,
+            name=printable(variable), host=printable(host), placeholder=f"sandbox-ai-api-key-placeholder-{variable}"),
+            out)))
+        offer_network(parent, sai, message, where, run)
         if then is not None:
             then()
     background(sai.host_run, where, "secrets", "give", run, secret, "--api-key", host, "--as", variable,
@@ -1852,8 +1919,10 @@ def give_variable(parent, sai, where, run, secret, variable, keep, called, messa
             return
         say(message, where_given(where, tr(
             "{run} has the variable {name} for new shells now (the value is not shown); the running agent's own "
-            "environment cannot change. To take it back from new shells: sandbox-ai secrets revoke {id} {name}",
-            run=called, name=printable(variable), id=printable(str(run)))))
+            "environment cannot change.", run=called, name=printable(variable))))
+        # (taken back from here, on its host - never the command in words: audit r8 A8-11)
+        offer_on(message, tr("Take it back…"), lambda: revoke_variable(parent, sai, where, run, variable, called,
+                                                                       message))
         if then is not None:
             then()
     background(sai.host_run, where, "secrets", "give", run, secret, "--env", "--as", variable,
@@ -1898,6 +1967,8 @@ def give_login(parent, sai, host, run, entry, keep, called, message, source, in_
             return
         say(message, sai.too_old_text(host, result, GIVE_LOGIN) or
             where_given(host, login_given_text(called, run, entry, result, error, in_sandbox)), status != 0)
+        if status == 0:
+            offer_network(parent, sai, message, host, run)
         if status == 0 and then is not None:
             then()
     background(sai.host_run, host, *args, owner=parent, work=True, source=source, timeout=150, done=done)
@@ -1932,12 +2003,11 @@ def login_given_text(called, run, entry, result, error, in_sandbox=False):
                                              "x-access-token")
     if in_sandbox:
         return with_notes(tr("{run} has the Git login for {url} (user {user}) now, in the sandbox: its git logs in "
-                             "with it until the run ends, and the agent can read the token. To check: sandbox-ai net "
-                             "show {id}", run=called, url=printable(url), user=printable(user),
-                             id=printable(str(run))), out)
+                             "with it until the run ends, and the agent can read the token.", run=called,
+                             url=printable(url), user=printable(user)), out)
     return with_notes(tr("{run} has the Git login for {url} (user {user}) now: its connection proxy logs in with it "
-                         "until the run ends; the token is not in the sandbox. To check: sandbox-ai net show {id}",
-                         run=called, url=printable(url), user=printable(user), id=printable(str(run))), out)
+                         "until the run ends; the token is not in the sandbox.",
+                         run=called, url=printable(url), user=printable(user)), out)
 
 
 # The forges whose host a secret is most likely given to for git push (besides the Git logins configured).
@@ -2280,7 +2350,7 @@ class HostDialog(QDialog):
         self.choice = QComboBox()
         self.choice.setAccessibleName(tr("Host"))
         for host in hosts:
-            self.choice.addItem(printable(host), host)
+            self.choice.addItem(tr("This machine") if host == LOCAL else printable(host), host)
         layout.addWidget(self.choice)
         layout.addWidget(explanation(tr("The secret is kept on that host first (asked next), then given to a sandbox "
                                         "that runs there.")))

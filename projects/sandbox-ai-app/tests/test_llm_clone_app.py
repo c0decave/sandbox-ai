@@ -69,6 +69,8 @@ def test_clone_on_a_host_older_than_the_command_says_to_update_it(qapp, sai, mon
     sai.answers[("ct1", ("llm", "clone", "gpu", "gpu-copy"))] = (2, "", usage)
     page.clone()
     text = page.status.text()
-    assert "ct1" in text and "hosts update ct1" in text and "invalid choice" not in text, text
+    assert "ct1" in text and "invalid choice" not in text, text
+    offer = page.status.__dict__.get("update_offer")
+    assert offer is not None and offer.isVisibleTo(page) and offer.text() == "Update sandbox-ai on ct1"
     assert page.clone_after is None
     page.close()

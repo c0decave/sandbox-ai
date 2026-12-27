@@ -67,6 +67,7 @@ PROVIDER_LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "
                    "melious": "Melious", "opencode": "OpenCode Go", "deepseek": "DeepSeek", "groq": "Groq",
                    "xai": "xAI", "google": "Google"}
 KIND_WORDS = {"api": "API key", "subscription": "plan login", "key": "key"}
+PLAN_LABELS = {"anthropic": "Claude", "openai": "ChatGPT"}  # (whose plan a plan login is)
 OPENROUTER_URL = "https://openrouter.ai/api/v1/key"
 OPENCODE_URL = "https://opencode.ai/inference/go/v1/usage"
 DEEPSEEK_URL = "https://api.deepseek.com/user/balance"
@@ -158,6 +159,21 @@ def load_defaults_settings():
     except (OSError, ValueError, RecursionError, AttributeError):
         document = None
     return settings(document)
+
+
+def poll_allowed_command(name):
+    """The `sandbox-ai defaults set usage_limits JSON` that adds the server NAME to what is polled ("poll"), every other
+    setting of the user's usage_limits kept as it is (dead-end r9 s5a: llm limits NAME --poll offers it)."""
+    try:
+        data = module("configio").read_config_bytes(module("configio").defaults_file())
+        document = json.loads(data).get("usage_limits")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        document = None
+    document = dict(document) if isinstance(document, dict) else {}
+    polled = [item for item in document.get("poll") or [] if isinstance(item, str)] \
+        if isinstance(document.get("poll"), list) else []
+    document["poll"] = [*polled, name] if name not in polled else polled
+    return ["sandbox-ai", "defaults", "set", "usage_limits", json.dumps(document, separators=(",", ":"))]
 
 
 # -- the store ---------------------------------------------------------------------------------------------------------
@@ -367,7 +383,15 @@ def account_label(provider, kind, alias):
     if str(provider).startswith("llm:"):
         return f"{name} (LLM server)"
     which = KIND_WORDS.get(kind, kind)
-    return f"{name} {which}" + ("" if alias in ("login", "key", None) else f" {alias}")
+    if kind == "subscription":  # (a plan is the product's: Claude Pro/Max, a ChatGPT plan - not the API's)
+        name = PLAN_LABELS.get(provider) or name
+    return f"{name} {which}" + ("" if alias in ("login", "key", None) else f" {alias_shown(alias)}")
+
+
+def alias_shown(alias):
+    """An alias as a label shows it: a plan login's account by its fingerprint alone (login-1a2b3c4d: 1a2b3c4d)."""
+    alias = str(alias)
+    return alias[6:] if alias.startswith("login-") else alias
 
 
 def clock_text(epoch, now=None):
@@ -826,6 +850,8 @@ class Job:
         found = {k: v for k, v in found.items() if v is not None}
         reached = found.get("reached") or [w["name"] for w in found.get("windows") or []
                                            if (w.get("used_pct") or 0) >= 100]
+        if found.get("alias"):  # (a plan login's account, as its answer named it: the proxy's record of it too)
+            self.alias = found["alias"]
         return {"provider": self.provider, "kind": self.kind, "alias": self.alias, "windows": found.get("windows") or [],
                 "status": "reached" if reached else "ok", **({"reached": reached} if reached else {}),
                 **{k: v for k, v in found.items() if k in ("plan", "credits", "extra")}, "seen_at": round(now, 3)}
@@ -872,15 +898,28 @@ def llm_job(provider, name, key):
 def subscription_job(agent, token):
     """The Job of a plan login: AGENT claude (anthropic.com/api/oauth/usage) or codex (the ChatGPT plan), asked with
     TOKEN() -> (access token, account id or None) of sandbox-ai's own login store."""
+    def claude(http, now):
+        said = {}
+
+        def kept(url, headers):  # (the answer's headers name the account: anthropic-organization-id)
+            status, got, body = http(url, headers)
+            said.update(got or {})
+            return status, got, body
+        found = parse_claude(get_json(kept, CLAUDE_USAGE_URL, bearer(token()[0], **{"anthropic-beta": "oauth-2025-04-20"}),
+                                      now), now)
+        if found is not None:  # (the alias the proxy gives the same login's answers: one account, not two)
+            found["alias"] = runtime().limits_login_alias(runtime().limits_account(None, list(said.items())))
+        return found
     if agent == "claude":
-        return Job("anthropic/login", "anthropic", "subscription", "login", lambda http, now: parse_claude(
-            get_json(http, CLAUDE_USAGE_URL, bearer(token()[0], **{"anthropic-beta": "oauth-2025-04-20"}), now), now),
-                   unofficial=True)
+        return Job("anthropic/login", "anthropic", "subscription", "login", claude, unofficial=True)
 
     def chatgpt(http, now):
         access, account = token()
-        return parse_chatgpt(get_json(http, CHATGPT_USAGE_URL, bearer(access, **(
+        found = parse_chatgpt(get_json(http, CHATGPT_USAGE_URL, bearer(access, **(
             {"ChatGPT-Account-Id": account} if account else {})), now), now)
+        if found is not None:
+            found["alias"] = runtime().limits_login_alias(account)
+        return found
     return Job("openai/login", "openai", "subscription", "login", chatgpt, unofficial=True)
 
 

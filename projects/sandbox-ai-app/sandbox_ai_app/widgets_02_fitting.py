@@ -16,6 +16,24 @@ TITLE_ROOM = 150
 _placed_over = []
 
 
+def grow_to_fit(widget):
+    """WIDGET at least as large as its size hint now - never smaller than it is: a part put into an open dialog (the
+    secret question) must not snap a dialog the human widened back to its hint (adjustSize did, class review R5-12)."""
+    hint = widget.sizeHint()
+    if hint.width() > widget.width() or hint.height() > widget.height():
+        widget.resize(max(widget.width(), hint.width()), max(widget.height(), hint.height()))
+
+
+def fit_placeholder(field, least=0):
+    """A line edit of a fixed width as wide as its placeholder in the language shown (frame, margins and the clear
+    button counted), at least LEAST: a fixed 150 px cut "X.Y.Z (leer: die neueste)" (class review R5-12)."""
+    margins = field.textMargins()
+    room = field.fontMetrics().horizontalAdvance(field.placeholderText()) + margins.left() + margins.right() + 24
+    if field.isClearButtonEnabled():
+        room += 20
+    field.setFixedWidth(max(int(least), room))
+
+
 @contextlib.contextmanager
 def placed_over(window):
     """While the block runs, the dialogs opened (of whichever window) are placed over WINDOW, on its screen."""

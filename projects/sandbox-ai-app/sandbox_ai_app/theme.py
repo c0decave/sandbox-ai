@@ -891,6 +891,9 @@ QPushButton[role="danger"] {{ color: {c['danger']}; border-color: {c['danger']};
 QPushButton[role="danger"]:disabled {{ color: {c['disabled']}; border-color: {c['disabled']}; }}
 QToolButton {{ padding: 4px 8px; border: 1px solid transparent; border-radius: {small}px; }}
 QToolButton:hover {{ border-color: {c['border']}; background: {c['alternate']}; }}
+QToolButton#filterChip {{ border-color: {c['border']}; background: {c['alternate']}; border-radius: 10px;
+                          padding: 1px 8px; }}
+QToolButton#filterChip:hover {{ border-color: {c['accent']}; }}
 {CHROME_BUTTONS}
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     border: 1px solid {c['border']}; border-radius: {small}px; padding: 4px 6px; background: {c['base']};
@@ -928,12 +931,12 @@ QTabBar#projectTabs::tab:selected {{ border-color: {c['border']}; background: {c
                                      font-weight: 600; border-top-left-radius: {small}px;
                                      border-top-right-radius: {small}px; }}
 QTabBar#projectTabs::tab:hover {{ color: {c['text']}; }}
-QFrame#terminalPane {{ border: 2px solid transparent; }}
-QFrame#terminalPane[focused="true"] {{ border-color: {c['accent']}; }}
+QFrame#terminalPane, QFrame#filePane {{ border: 2px solid transparent; }}
+QFrame#terminalPane[focused="true"], QFrame#filePane[focused="true"] {{ border-color: {c['accent']}; }}
 QToolButton#tabClose {{ padding: 0; border: none; }}
 QToolButton#tabClose:hover {{ background: {c['alternate']}; border-radius: {small}px; }}
-QToolButton#shellWand, QToolButton#hostShellButton {{ padding: 0; border: none; }}
-QToolButton#shellWand:hover, QToolButton#hostShellButton:hover {{
+QToolButton#shellWand, QToolButton#hostShellButton, QToolButton#tabReconnect {{ padding: 0; border: none; }}
+QToolButton#shellWand:hover, QToolButton#hostShellButton:hover, QToolButton#tabReconnect:hover {{
                                                                        background: {c['alternate']};
                                                                        border-radius: {small}px; }}
 QWidget#tabArrows {{ background: {c['window']}; border: none; }}
@@ -971,7 +974,19 @@ QSplitter::handle {{ background: {c['alternate']}; }}
 QMenu {{ background: {c['base']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 4px; }}
 QMenu::item {{ padding: 5px 18px; border-radius: {small}px; }}
 QMenu::item:selected {{ background: {c['highlight']}; color: {c['highlight_text']}; }}
-""" + extra + header_edges(c, bevel) + COMPACT_NAV + ("" if bevel else focus_rings(c))
+""" + extra + header_edges(c, bevel) + COMPACT_NAV + ("" if bevel else focus_rings(c)) + fix_mark(c, s)
+
+
+def fix_mark(c, s):
+    """A button that cannot do its own action now and offers what fixes that on a click (widgets.set_enabled's FIX,
+    the property fix="true"): a dashed border in the status colour "warn" - the same mark in every theme, after
+    their own button rules (audit r3 A16: it looked like any other button). The focus keeps its colour."""
+    return f"""
+QPushButton[fix="true"], QToolButton[fix="true"] {{ border-style: dashed; border-color: {s['warn']}; }}
+QComboBox[fix="true"], QLineEdit[fix="true"], QSpinBox[fix="true"], QPlainTextEdit[fix="true"] {{
+    border-style: dashed; border-color: {s['warn']}; }}
+QPushButton[fix="true"]:focus, QToolButton[fix="true"]:focus {{ border-style: dashed; border-color: {c['accent']}; }}
+"""
 
 
 def focus_rings(c):

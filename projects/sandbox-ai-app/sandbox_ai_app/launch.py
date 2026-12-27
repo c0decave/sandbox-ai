@@ -5,11 +5,12 @@ app's Qt comes with the extra: `pip install 'sandbox-ai-app[gui]'`. Without it t
 traceback. Standard library only, Python 3.9 too: it runs before anything of Qt is known to be there.
 """
 import importlib.util
-import os
 import sys
 
 # Never import from the current directory (main.py's reason: the app is often started from a workspace).
-sys.path[:] = [entry for entry in sys.path if entry not in ("", ".") and os.path.abspath(entry) != os.getcwd()]
+from .startdir import prepare as _prepare  # noqa: E402
+
+_prepare()  # (startdir.prepare: never the current folder on the import path; a gone one is no error)
 
 
 def missing_pyside(find_spec=importlib.util.find_spec):

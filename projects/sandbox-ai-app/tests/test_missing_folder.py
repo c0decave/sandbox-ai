@@ -107,7 +107,8 @@ def test_a_folder_a_start_would_refuse_is_refused_with_the_reason(page, homes, w
     assert wait(lambda: said)
     title, text = said[0]
     assert title == "Created, with a warning" and "XDG_RUNTIME_DIR" in text and "socket" in text, text
-    assert "read-only is the safer choice" in text and "Errno" not in text
+    # (the launcher's own sentence names the safer choice; the app's preamble went - 41f13f785)
+    assert "is the safer choice" in text and "Errno" not in text
     assert folder.is_dir()
 
 

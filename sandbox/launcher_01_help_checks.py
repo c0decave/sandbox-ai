@@ -223,6 +223,9 @@ def build_parser(agent=None):
                         "tracks stays in its objects (both said); repeatable")
     # NAME=DIR: the further workspace DIR (a --workspace) at /workspaces/NAME; what `workspace add --name` keeps.
     p.add_argument("--workspace-name", action="append", default=[], metavar="NAME=DIR", help=argparse.SUPPRESS)
+    # DIR, a further --workspace, read-only (the others as they are): what a restart for `workspace add --ro` names
+    # and a session keeps, so that a restart never mounts it writable (dead-end audit r8, C8-1).
+    p.add_argument("--workspace-read-only", action="append", default=[], metavar="DIR", help=argparse.SUPPRESS)
     # The workspaces are exactly as given: a project configuration in the working directory does not take over.
     # Starts the app, the web interface and `resume` build pass it (their working directory is not the project).
     p.add_argument("--workspaces-as-given", action="store_true", help=argparse.SUPPRESS)
@@ -415,9 +418,17 @@ def build_parser(agent=None):
                         "sends one)")
     p.add_argument("--allow-package", action="append", default=[], metavar="ECOSYSTEM:NAME[@VERSION]",
                    help="The package guard passes this package in this run without asking about its age or a new "
-                        "name: npm:left-pad, pypi:requests@2.32.0, crates:serde, go:github.com/x/y@v1.2.3; "
+                        "name: npm:left-pad, pypi:requests@2.32.0, crates:serde, go:github.com/x/y@v1.2.3, "
+                        "rubygems:rake, nuget:Newtonsoft.Json, maven:GROUP:ARTIFACT, packagist:VENDOR/NAME; "
                         "repeatable. Never a version on the list of known malicious packages. For every run of the "
                         "project: sandbox-ai packages allow")
+    p.add_argument("--package-registry", action="append", default=[], metavar="HOST[/PREFIX]=ECOSYSTEM",
+                   help="A mirror or a registry of your own the package guard reads as that ecosystem's (npm, pypi, "
+                        "crates, go, rubygems, nuget, maven, packagist): nexus.example.org/repository/npm-all=npm - "
+                        "below the prefix where the host serves more than packages; repeatable; defaults: "
+                        "package_registries. The public registries and their common mirrors are known without it. "
+                        "It opens no host (--allow-host does), and the host's TLS has to be inspected (not "
+                        "--no-inspect)")
     p.add_argument("--decide", action="append", default=[], type=decide_option, metavar="CATEGORY=VALUE",
                    help="One decision for every question of a kind in this run instead of one answer each: "
                         "CATEGORY is young-packages (a package version younger than the minimum age), new-packages "
@@ -630,10 +641,15 @@ def build_parser(agent=None):
                         "with no capabilities, a read-only root and its own limits. Its image is unchecked (nobody "
                         "reviewed it). Keys: image port ready ready-timeout env secret data keep user read-only memory "
                         "cpus pids device (device=: a device of this host for the service alone, never for the agent; "
-                        "sandbox-ai images --help). sandbox-ai's own, built once with sandbox-ai images build-image "
+                        "sandbox-ai images --help) cap=CAP[+CAP...] (capabilities for the service alone, e.g. NET_RAW; "
+                        "the start names what each allows) files=PATH (its files in a folder of the run: sandbox-ai "
+                        "service files) cmd=... entrypoint=... (its command, words as a shell splits them, no shell "
+                        "runs). sandbox-ai's own, built once with sandbox-ai images build-image "
                         "NAME --builtin NAME and started with their keys by --service NAME: android-emulator (the "
                         "Android emulator with /dev/kvm for itself: adb connect android-emulator:5555), adb (an adb "
-                        "server for a USB device: adb:device=usb:VENDOR:PRODUCT). Repeatable")
+                        "server for a USB device: adb:device=usb:VENDOR:PRODUCT), pcap (tcpdump with NET_RAW alone: "
+                        "every packet of the sandbox in rotating pcap files, pcap:filter=BPF; the setting pcap_limit). "
+                        "Repeatable")
     p.add_argument("--nested-containers", action="store_true",
                    help="Podman: the agent may run containers itself (podman, buildah, unshare -rn): it becomes root "
                         "of a user namespace of its own, with the subordinate IDs of the sandbox but the proxy's and "
@@ -661,6 +677,10 @@ def build_parser(agent=None):
                         "in a reused sandbox HOME (session, --state-dir) is kept. Without any auth option, the "
                         "host's files are copied automatically when present and the sandbox has none yet")
     p.add_argument("--no-auth", action="store_true", help="Disable automatic copying of host credentials")
+    p.add_argument("--claude-connectors", action="store_true",
+                   help="Claude Code: its claude.ai connectors (Gmail, Drive, Calendar, Claude Docs, artifacts) on. "
+                        "Off by default: their calls bypass sandbox-ai's MCP rules and approvals. While it runs: "
+                        "sandbox-ai kits connectors START on")
     p.add_argument("--auth-file", type=Path, help="Copy this JSON file to agent's standard auth path")
     p.add_argument("--auth-from-session", metavar="NAME",
                    help="Copy the login of the session NAME (sandbox-ai list; the same agent, running or with its "
@@ -1491,10 +1511,15 @@ def plan_toolchains(a):
             presets=tuple(PRESETS), policy_refuses=lambda kind, value: policy_refuses_registry(a, kind, value))
     except ValueError as exc:
         # One that is not in the store: offered to be added from the signed catalog (fixes.py), not only refused.
-        lacking = load_toolchains_module().missing(a.toolchain)
+        toolchains = load_toolchains_module()
+        lacking = toolchains.missing(a.toolchain)
         if not lacking:
             raise
-        raise FIXES.Missing(str(exc), [toolchain_fix(value) for value in lacking]) from None
+        # One the signed catalog has not for this machine (pyside6 on an arm64 Mac, a name it does not have): said
+        # as that, never an add that can only fail (audit 3 G17, audit 5 F3). Offline: offered, the add says it.
+        offline = bool(getattr(a, "toolchain_offline", False) or a.offline)
+        refused = {} if offline else dict(toolchains.catalog_refuses(lacking))
+        raise FIXES.Missing(str(exc), [toolchain_fix(value, refused.get(value, "")) for value in lacking]) from None
     a.allow_host = list(dict.fromkeys([*a.allow_host, *plan["hosts"]]))
     a.presets = list(dict.fromkeys([*a.presets, *plan["presets"]]))
     a.toolchain_plan = plan
@@ -1523,9 +1548,13 @@ def policy_refuses_registry(a, kind, value):
     return False
 
 
-def toolchain_fix(value):
+def toolchain_fix(value, refused=""):
     """The fix for the toolchain VALUE (NAME[@VERSION]) that is not in the store: added from the signed catalog (its
-    archive downloaded, its hash and signature checked - `toolchain add` refuses anything else)."""
+    archive downloaded, its hash and signature checked - `toolchain add` refuses anything else). REFUSED: why the
+    catalog has it not for this machine (toolchains.catalog_refuses) - then no add is offered, only that said."""
+    if refused:
+        return FIXES.fix("toolchain", value, f"the toolchain {value} is not in the store",
+                         "not available for this machine", refused=f"it cannot be added here: {refused}")
     recipes = load_toolchains_module().module("toolchain_recipes")
     terms = recipes.TERMS.get(recipes.LICENSED.get(str(value).partition("@")[0]))
     if terms:
@@ -2194,15 +2223,71 @@ def check_private_location(path, option, warn=None, own=(), refused=()):
             say(text)
             return text
     fixed, program_dirs = private_locations()
-    for private in fixed + program_dirs:
+    # A folder of its own in your data (~/.local/share/NAME, a server's data folder): it sees that folder alone - no
+    # warning for the folders it lies in (~/.local/share, ~/.local), unless it is or holds what runs as you or keys
+    # (SENSITIVE_DATA; user 2026-12-21: "was soll einem diese Meldung sagen???").
+    quiet = [folded(base) for base in data_locations()
+             if folded(base) in path.parents and not sensitive_data(path, folded(base))]
+    # (the nearest first: ~/.local/bin, a PATH folder, before ~/.local - the warning names its own risk)
+    for private in sorted(program_dirs + fixed, key=lambda item: -len(item.parts)):
         inside = path == folded(private) or folded(private) in path.parents
+        if inside and any(folded(private) == base or folded(private) in base.parents for base in quiet):
+            continue
         if inside or (path in folded(private).parents and not project_tool_dir(private, shown)):
-            text = (f"{option} {shown} {'lies in' if inside else 'contains'} {private}: the agent sees what is there "
-                    "(settings, keys), and where it may write, what it puts there (autostart entries, programs on your "
-                    "PATH) runs on this host")
+            text = (f"{option} {shown} {'lies in' if inside else 'contains'} {private}: "
+                    f"{private_risk(private, private in program_dirs)}")
             say(text)
             return text
     return None
+
+
+# What lies in your data folders (~/.local/share, ~/.local/state) that runs as you or holds keys: a folder there that is
+# one of these, or lies in or holds one, is warned about; any other folder of its own there (a server's data folder,
+# ~/.local/share/sandbox-ai-mcp-all/brain) sees itself alone - no warning (user 2026-12-21: "was soll einem diese
+# Meldung sagen???").
+SENSITIVE_DATA = ("applications", "autostart", "systemd", "keyrings", "gnupg", "password-store", "kwalletd",
+                  "containers", "flatpak", "nvim", "vim", "fish", "zsh", "bash-completion", "kservices5", "dbus-1",
+                  "Trash", "plasma", "gnome-shell", "evolution", "sandbox-ai",
+                  # the tools you run and what lets code run (review 2026-12-21): uv's and pipx's tool environments,
+                  # mise's, fnm's and nvm's runtimes, gems, pnpm's global packages, IDE plugins, direnv's allow list
+                  "uv", "pipx", "mise", "rtx", "fnm", "nvm", "gem", "pnpm", "npm", "JetBrains", "direnv")
+
+
+def data_locations():
+    """Your data folders, whose subfolders are not private as such (SENSITIVE_DATA are): ~/.local/share and
+    ~/.local/state (or where XDG_DATA_HOME and XDG_STATE_HOME point), resolved."""
+    home = Path.home()
+    found = []
+    for variable, default in (("XDG_DATA_HOME", ".local/share"), ("XDG_STATE_HOME", ".local/state")):
+        try:
+            found.append(Path(os.environ.get(variable) or home / default).expanduser().resolve())
+        except (OSError, RuntimeError):
+            continue
+    return found
+
+
+def sensitive_data(path, base):
+    """True for PATH (folded) in the data folder BASE (folded) that is, lies in or holds one of SENSITIVE_DATA."""
+    first = path.relative_to(base).parts[0] if path != base else ""
+    return folded(Path(first)).name in {folded(Path(name)).name for name in SENSITIVE_DATA}
+
+
+def private_risk(private, on_path=False):
+    """What the agent gets with PRIVATE (a private location), in one sentence: its real risk."""
+    home = Path.home().resolve()
+    name = str(private)
+    if on_path or private in (home / ".local" / "bin", home / ".bin", home / "bin"):
+        return "programs on your PATH: what the agent writes there runs on this host as you"
+    if private in (home / ".ssh", home / ".gnupg") or name.endswith("Keychains"):
+        return "your keys: the agent reads them"
+    if private == home / ".mozilla":
+        return "your Firefox profile: the agent reads its logins and cookies"
+    if private.name == "sandbox-ai" and private.parent.name in (".cache", "Caches") or "cache" in private.parent.name:
+        return "the copies sandbox-ai runs from: what the agent changes there runs on this host"
+    if name.endswith("LaunchAgents"):
+        return "your login items: what the agent writes there runs as you at your next login"
+    return "your programs' settings and data, with autostart entries and programs: what the agent writes there runs " \
+           "as you"
 
 
 def launcher_trees():

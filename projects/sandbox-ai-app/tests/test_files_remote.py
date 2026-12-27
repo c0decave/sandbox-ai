@@ -141,7 +141,7 @@ def test_folders_files_the_editor_markdown_properties_and_delete(served, wait):
     assert wait(lambda: len(page.dialogs) > count, 10)
     dialog = page.dialogs[-1]
     assert wait(lambda: not dialog.counting) and "; files: 1, folders: 1" in dialog.size.text()
-    assert not any(b.text() == "Owner…" for b in dialog.findChildren(QtWidgets.QPushButton)), "no owner change"
+    assert any(b.text() == "Owner…" for b in dialog.findChildren(QtWidgets.QPushButton)), "over SFTP (P5)"
     dialog.close()
     select(left, "a.txt")
     assert page.rename(left, left.by_name["a.txt"], "b.txt")
@@ -225,10 +225,18 @@ def test_a_changed_host_key_is_refused_and_never_added(setup, tmp_path, monkeypa
 def test_a_locked_key_offers_a_terminal_with_ssh(setup, tmp_path, monkeypatch, wait):
     page, ws, host, _ = setup
     page.ssh_program = failing("alice@fake: Permission denied (publickey).", "", tmp_path)
-    opened = []
-    monkeypatch.setattr(page, "open_terminal", lambda argv, title: opened.append(argv))
+    opened, ends, again = [], [], []
+    monkeypatch.setattr(page, "open_terminal", lambda argv, title, ended=None: (opened.append(argv),
+                                                                                 ends.append(ended)))
     assert page.connect_remote("alice@fake:2222")
     assert wait(lambda: opened, 10)
+    # (round 3, A8: once the terminal's ssh ends the connection is made again by itself - no "then connect again
+    # with SSH…")
+    text = next(text for title, text, *_ in widgets.SHOWN if title == "Unlock your key?")
+    assert "then connect again with SSH" not in text and "the connection is made again" in text
+    monkeypatch.setattr(page, "connect_remote", lambda *a, **k: again.append(a[0].text()) or True)
+    ends[0](0)
+    assert len(again) == 1 and "fake" in again[0]
     argv = opened[0]
     assert argv[0] == "ssh" and argv[-2:] == ["--", "fake"] and "BatchMode=yes" not in argv
     assert ["-p", "2222"] == argv[argv.index("-p"):argv.index("-p") + 2] and "passphrase" in page.message.text() or \
@@ -249,3 +257,33 @@ def test_the_choices_and_what_is_refused_before_anything_runs(setup, tmp_path, m
     for bad in ("-oProxyCommand=touch /tmp/x", "a b", "host;id"):
         assert page.connect_remote(bad) is False and "Not a remote system" in page.message.text()
     assert started == []
+
+
+@pytest.mark.parametrize("stderr, problem", [
+    ("alice@lab.example: Permission denied (publickey).", "key-refused"),
+    ("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @", "host-key-changed"),
+])
+def test_a_host_of_sandbox_ai_gets_the_fix_asked_in_place_then_connects_again(setup, tmp_path, monkeypatch, wait,
+                                                                              stderr, problem):
+    """Dead-end audit r2 A3/A4: for a host of `sandbox-ai hosts` the fix's question (ssh_offer) instead of a desktop
+    terminal with ssh or a box with OK; then the connection again."""
+    from sandbox_ai_app import ssh_offer
+    page, ws, host, _ = setup
+    page.sai.host_entries = lambda: [{"name": "local", "kind": "local"},
+                                     {"name": "lab", "kind": "ssh", "ssh": "alice@lab.example", "port": 22}]
+    monkeypatch.setattr(page.sai, "host_key_review", lambda name: {}, raising=False)
+    monkeypatch.setattr(ssh_offer, "FIXED_AT", {})
+    offers, opened = [], []
+    monkeypatch.setattr(ssh_offer, "offer", lambda parent, sai, name, what, then=None: offers.append((name, what, then)))
+    monkeypatch.setattr(page, "open_terminal", lambda argv, title, ended=None: opened.append(argv))
+    page.known_hosts = str(tmp_path / "known_hosts")
+    page.ssh_program = failing(stderr, "", tmp_path)
+    widgets.SHOWN.clear()
+    assert page.connect_remote("alice@lab.example")
+    assert wait(lambda: offers, 10), page.message.text()
+    assert [(name, what) for name, what, _then in offers] == [("lab", problem)]
+    assert not opened and not [title for title, *_ in widgets.SHOWN if title in ("Host key changed", "Unlock your key?")]
+    page.ssh_program = FAKE  # (fixed)
+    monkeypatch.setenv("FAKE_SFTP_HOME", str(tmp_path))
+    offers[0][2]()
+    assert wait(lambda: page.remotes, 10), page.message.text()

@@ -161,6 +161,32 @@ def test_the_layer_turns_on_again_only_what_a_feature_names():
     json.dumps(roles)  # a JSON document: YAML as omp reads it
 
 
+def test_an_llm_start_opens_on_its_model_not_on_omps_sign_in():
+    """0.2.88's report (omp --llm melious: "shows add/connect provider again"): in a HOME without omp's setupVersion
+    the interactive omp opened its setup wizard, whose first step is "Sign in to your providers" (19.2.1 and 19.4.7:
+    main.ts, cfgSetupVersion < CURRENT_SETUP_VERSION), although --llm's model is configured. With --llm the layer
+    turns the wizard off (startup.setupWizard, a setting overlays decide), whatever is enabled; without --llm (a
+    login of omp's own) it stays, and so does the layer the image holds."""
+    roles = {role: "sandbox-ai/m" for role in llm.OMP_ROLES}
+    for a in (ns(), ns("omp", *omp.FEATURES)):
+        assert omp.settings_layer(a, roles)["startup"]["setupWizard"] is False
+    assert "setupWizard" not in omp.settings_layer(ns()).get("startup", {})
+    assert "setupWizard" not in omp.baseline_layer().get("startup", {})
+    assert omp.settings_layer(ns("omp", "updates"), roles)["startup"] == {"setupWizard": False}
+
+
+def test_mcp_tools_are_the_models_own_tools_not_bash_commands():
+    """0.2.89's live check on the Mac (omp 19.4.7: "the model was never offered the demo server's tool version"): omp
+    mounts MCP tools as bash commands by default (tools.commands), so the model got only a list in its prompt. The
+    layer turns that off for every start, whatever is enabled, and so does the layer the image holds."""
+    assert omp.LAYER["tools.commands"] is False
+    for a in (None, ns(), ns("omp", *omp.FEATURES)):
+        assert omp.settings_layer(a)["tools"] == {"commands": False}
+    text = CONTAINERFILE.read_text()
+    baseline = re.search(r"printf '%s\\n' '(\{.*?\})' > /etc/omp/sandbox-ai\.yml", text).group(1)
+    assert json.loads(baseline)["tools"] == {"commands": False}
+
+
 def test_telemetry_hosts_are_refused_and_never_hidden():
     for opened in ({"no_inspect": ["qa.omp.sh"]}, {"no_inspect": ["*.omp.sh"]}, {"no_inspect": ["cloud.stencil.so"]},
                    {"no_inspect": ["bun.report"]}, {"egress_all_allow": True, "no_proxy": True}):
@@ -329,8 +355,8 @@ console.log(JSON.stringify({result, aborted, events: Object.keys(handlers).sort(
 
 def test_plan_says_what_is_on_and_off():
     plan = omp.plan(ns("omp", "updates"))
-    assert plan["version"] == omp.VERSION == "19.2.1" and plan["commit"] == omp.COMMIT
-    assert plan["published"] == "2026-11-25" and plan["runtime"] == {"bun": omp.EXTRA_PACKAGES["bun"]}
+    assert plan["version"] == omp.VERSION == "19.4.7" and plan["commit"] == omp.COMMIT
+    assert plan["published"] == "2026-12-06" and plan["runtime"] == {"bun": omp.EXTRA_PACKAGES["bun"]}
     assert plan["telemetry"]["switchable"] is False and plan["approvals"] is False
     assert plan["enabled"] == [{"feature": "updates", "hosts": ["registry.npmjs.org"]}]
     assert plan["off"] == ["model-catalog", "packages", "web-search", "collab"] and plan["own_sandbox"] is False
@@ -338,10 +364,10 @@ def test_plan_says_what_is_on_and_off():
 
 
 def test_the_release_is_at_least_fourteen_days_old():
-    """sandbox-ai's rule for third-party releases: the review was taken on 2026-12-12; omp's release (published
-    2026-11-25) and Bun's (2026-11-19) are older than 14 days, the lock's date 14 days before the review."""
-    assert omp.PUBLISHED == "2026-11-25" and omp.PUBLISHED <= "2026-11-28"
-    assert omp.LOCK_BEFORE == "2026-11-28T00:00:00Z" and omp.LOCK_BEFORE > omp.PUBLISHED
+    """sandbox-ai's rule for third-party releases: the update was taken on 2026-12-21; omp's release (published
+    2026-12-06) and Bun's (2026-11-19) are older than 14 days, the lock's date 14 days before the update."""
+    assert omp.PUBLISHED == "2026-12-06" and omp.PUBLISHED <= "2026-12-07"
+    assert omp.LOCK_BEFORE == "2026-12-07T00:00:00Z" and omp.LOCK_BEFORE > omp.PUBLISHED
 
 
 # --- the image: the reviewed release, the lock, its build -------------------------------------------------------------

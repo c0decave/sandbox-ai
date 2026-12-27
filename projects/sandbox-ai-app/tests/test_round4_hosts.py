@@ -244,7 +244,11 @@ def test_teams_rows_go_with_a_host_switch(qapp, shown, monkeypatch):
     page.teams_host = "local"
     page.table.selectRow(0)
     page.stop()
-    assert acted == [] and "Refresh first" in page.status.text()
+    # (round 3, A7: the page reads the chosen host's teams itself - before: "… Refresh first.")
+    read = []
+    monkeypatch.setattr(page, "refresh", lambda: read.append(page.host()))
+    page.stop()
+    assert acted == [] and read == ["ct1"] and "are read now" in page.status.text()
 
 
 def test_an_image_save_that_finishes_after_a_host_switch_is_not_shown(qapp, shown, monkeypatch):

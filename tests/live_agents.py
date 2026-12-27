@@ -12,15 +12,22 @@ llm.json, mcp.json and logs stay untouched; Podman's own configuration is linked
 A check writes what it saw - the answer, the tool call, the hosts the sandbox reached and refused, the telemetry hosts -
 as JSON into $SANDBOX_AI_LIVE_REPORT_DIR when it is set (scripts/live_check.py --agents collects them in its report).
 """
+import fcntl
 import fnmatch
 import importlib.util
 import json
 import os
 from pathlib import Path
+import pty
+import re
+import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
+import termios
+import time
 import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -357,6 +364,69 @@ def check_agent_answers_with_one_mcp_tool(tmp_path, agent):
         assert "LIVE-CHECK-ANSWER" in stdout, f"{spec['name']} did not print the model's answer\n{text}"
         assert not telemetry_in(module, reached), f"telemetry hosts reached: {telemetry_in(module, reached)}"
     finally:
+        live.close()
+
+
+ESCAPES = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[P^_][^\x1b]*\x1b\\|\x1b[ -~]")
+
+
+def screen_text(raw):
+    """What a terminal program drew (RAW: its output), its escapes and all white space taken out: a text the program
+    draws in pieces (styles, cursor moves) is found as one."""
+    return re.sub(r"\s+", "", ESCAPES.sub(b"", raw).decode(errors="replace"))
+
+
+def check_interactive_start_opens_on_its_model(tmp_path, agent, onboarding, ready, seconds=120, settle=20):
+    """The agent's interactive start on a terminal (a pseudo-terminal, 160x50, as a user's start has; --llm) opens on
+    the start's model: READY (a text of its prompt line, e.g. the model's provider) is drawn within SECONDS, and
+    ONBOARDING (a text of its own first-start setup, e.g. its sign-in step) not in the SETTLE seconds after it (omp
+    draws its prompt line first and its setup wizard over it a moment later)."""
+    live = Live(tmp_path)
+    work, logs = tmp_path / "work-tty", tmp_path / "logs-tty"
+    work.mkdir(exist_ok=True)
+    primary, secondary = pty.openpty()
+    fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+    command = [str(SAI), agent, "--workspace", str(work), "--no-config", "--no-auth", "--no-tmux", "--no-keep",
+               "--ask", "off", "--log-dir", str(logs), "--name", start_name(f"live-{agent}-tty"), "--llm", LLM,
+               "--no-provider-defaults"]
+    process = subprocess.Popen(command, env={**live.env, "TERM": "xterm-256color"}, stdin=secondary,
+                               stdout=secondary, stderr=secondary, start_new_session=True)
+    os.close(secondary)
+    raw, wanted, unwanted = b"", screen_text(ready.encode()), screen_text(onboarding.encode())
+    try:
+        deadline, settled = time.monotonic() + seconds, None
+        while time.monotonic() < (settled or deadline):
+            if select.select([primary], [], [], 1)[0]:
+                try:
+                    chunk = os.read(primary, 1 << 16)
+                except OSError:
+                    break  # the start ended
+                if not chunk:
+                    break
+                raw += chunk
+                seen = screen_text(raw)
+                if unwanted in seen:
+                    break
+                if settled is None and wanted in seen:
+                    settled = time.monotonic() + settle
+        seen = screen_text(raw)
+        report(f"{agent}-interactive", {"agent": agent, "ready": wanted in seen, "onboarding": unwanted in seen,
+                                        "exit": process.poll()})
+        tail = ESCAPES.sub(b"", raw).decode(errors="replace")[-3000:]
+        assert unwanted not in seen, f"the interactive start opened on its onboarding ({onboarding!r}), not on " \
+                                     f"--llm's model\n{tail}"
+        assert wanted in seen, f"the interactive start never showed {ready!r} within {seconds} s\n{tail}"
+    finally:
+        if process.poll() is None:
+            # sandbox-ai alone first: it takes its sandbox down with Podman's commands (its process group's SIGTERM
+            # ended those too and left the pod), then whatever is left
+            process.terminate()
+            try:
+                process.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=30)
+        os.close(primary)
         live.close()
 
 

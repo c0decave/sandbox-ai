@@ -620,10 +620,12 @@ AREA_TIPS = (
           "Wahl."),
          None, "sandbox-ai logs, --log-dir", "logs"),
     _tip("connections.filter", ("Filter", "Filter"),
-         ("Shows only requests whose host, path or method contains the text; “only refused and errors” shows what was "
-          "not let through or failed.",
-          "Zeigt nur Anfragen, deren Host, Pfad oder Methode den Text enthält; „nur Abgelehntes und Fehler“ zeigt, "
-          "was nicht durchgelassen wurde oder scheiterte."),
+         ("Shows only the requests whose row holds every word (-word hides, *.example.org is a host and the "
+          "names below it); Outcome › problems shows what was not let through or failed; More filters: "
+          "protocol, content type, size and time.",
+          "Zeigt nur die Anfragen, deren Zeile jedes Wort enthält (-wort blendet aus, *.example.org ist ein "
+          "Host und die Namen darunter); Ergebnis › Probleme zeigt, was nicht durchgelassen wurde oder "
+          "scheiterte; Weitere Filter: Protokoll, Inhaltstyp, Größe und Zeit."),
          None, "", "page-connections"),
     _tip("connections.table", ("Connections", "Verbindungen"),
          ("Every connection the proxy saw: allowed, asked or refused, with method, status, target and size. Search "
@@ -1509,9 +1511,9 @@ SETTING_TIPS = _terms(
     ("notify", "A desktop notification for each new question of a sandbox.",
      "Eine Desktop-Benachrichtigung für jede neue Frage einer Sandbox."),
     ("auto_tabs", "Each session or sandbox that starts gets one tab; its MCP servers, helpers and a team's other "
-     "members get none (Open terminal reaches them).",
-     "Jede startende Sitzung oder Sandbox bekommt einen Tab; ihre MCP-Server, Helfer und die anderen Mitglieder "
-     "eines Teams keinen (Terminal öffnen erreicht sie)."),
+     "members get none (Sessions: Attach in the app reaches them).",
+     "Jede startende Sitzung oder Sandbox bekommt einen Tab; ihre MCP-Server, Helfer und die anderen "
+     "Teammitglieder keinen (Sitzungen: In der App verbinden erreicht sie)."),
     ("reopen_terminals", "Tabs open at the app's end come back while their session runs. On: every other running "
      "session gets a tab too.",
      "Beim Beenden offene Tabs kommen wieder, solange ihre Sitzung läuft. An: Auch jede andere laufende Sitzung "

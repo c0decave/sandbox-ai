@@ -30,6 +30,8 @@ Jede Art, einen Agenten zu starten, und jede Startoption, mit Beispielen.
 - **Ein Befehl:** `sandbox-ai claude -w DIR` startet einen Agenten auf einem Projekt; jeder Agent hat unten seinen eigenen Abschnitt (Login, Vorgaben, Schalter).
 - **Argumente nach `--`** gehen unverändert an den Agenten; `--dry-run` gibt den ganzen Plan aus und legt nichts an.
 - **Fehlt einem Start etwas** (ein Image, ein MCP-Server, eine Toolchain), listet er alles auf und fragt einmal; `--fix` erledigt es ohne Frage ([Was einem Start fehlt](#was-einem-start-fehlt-angeboten-nicht-nur-abgelehnt)).
+- **Dort ebenfalls angeboten:** eine Projektdatei, der nicht vertraut wird (gezeigt, dann vertraut - oder der Start ohne sie, `--no-config`), nicht freigegebene Hooks eines Kits (optional: `--fix-only kit-hooks:KIT`), ein MCP-Server, der mit anderer Definition läuft (sein Stopp, eine Wahl), Podmans eigene Fehler (migrate, linger, der Doctor).
+- **Bevor etwas startet:** ein fehlendes Werkzeug des Hosts (Podman; auch für `--browser`, `--service`, `--artex`, `--cairn`, den SSH-Proxy) gehört zur selben Frage und zu `--fix-plan` (`tool:podman`; die root-Zeile erst nach einem getippten y); ein gesperrter Geheimnisspeicher, den ein `--secret-env` braucht, fragt sein Hauptpasswort gleich dort (`secrets:unlock` im Plan).
 - **Modelle:** Cloud-Modelle und ihr Effort mit `sandbox-ai models` ([Cloud-Modelle](#cloud-modelle-und-ihr-effort-sandbox-ai-models)); ein lokaler oder entfernter Server mit `--llm NAME[:MODEL]` ([LLM-Server](llm.md#llm-server-lokal-und-entfernt)).
 - **Fertige Starts:** [Presets](#presets); wie viel der Agent darf: `--mode` ([Sicherheit](security.md#sicherheitsmodi)); Namen, Lösen und Fortsetzen: [Sitzungen](sessions.md#jeder-start-namen-lösen-aufbewahren-fortsetzen).
 
@@ -94,7 +96,7 @@ Angeboten wird:
 
 Einzelheiten der Angebote:
 
-- **Was sandbox-ai nicht für Sie tun kann,** steht mit seinem Befehl in der Liste: ein Paket des Hosts (`sudo apt install -y catatonit`, sshfs; **sudo wird nie für Sie ausgeführt**), die udev-Regel eines Geräts, Art und Adresse eines LLM-Servers, Ihr eigenes `--service`-Image. Ein LLM-Server, der nicht antwortet, wird mit `sandbox-ai llm check NAME` genannt; der Start geht weiter.
+- **Was sandbox-ai nicht für Sie tun kann,** steht mit seinem Befehl in der Liste: ein Paket des Hosts (`sudo apt install -y catatonit`, sshfs; im Terminal gefragt, dann ausgeführt - **sudo fragt selbst nach dem Passwort**; nie durch `--fix` allein), die udev-Regel eines Geräts, Art und Adresse eines LLM-Servers, Ihr eigenes `--service`-Image. Ein LLM-Server, der nicht antwortet, wird mit `sandbox-ai llm check NAME` genannt; der Start geht weiter.
 - **Ein fehlender `--mount`-Ordner:**
   - Eine Quelle, die sich wie eine Datei liest (`~/.npmrc`, `data.json`), wird gezeigt, nicht angelegt; ob Datei oder Ordner, sagen Sie.
   - Ohne Frage angelegt: sandbox-ais eigener `~/sandbox-ai/PRESET/NAME`, der Standardordner einer Vorlage (`android-debugging`: `~/sandbox-ai/android-debugging/apks` und `.../out`; der Wert der Vorlage sagt `"create": true`). Der Start legt ihn an, leer (0700), und sagt es; ein Probelauf und `--fix-plan` legen nichts an. Nie über einen Link, der aus `~/sandbox-ai` hinausführt.
@@ -183,7 +185,7 @@ Eine Regel für jeden Agenten (ein Test geht die Tabelle durch den Launcher): **
 **Hermes Agent** (Nous Research, MIT) ist der vierte Agent, `sandbox-ai hermes`. Zuerst sein Image:
 
 ```bash
-sandbox-ai build hermes        # Hermes v0.22.5 wie geprüft: sein Tag gegen seinen Commit geprüft,
+sandbox-ai build hermes        # Hermes v0.23.6 wie geprüft: sein Tag gegen seinen Commit geprüft,
                                # seine Python-Abhängigkeiten per Hash festgelegt (sandbox/Containerfile.hermes.lock)
 sandbox-ai login hermes        # sein Nous-Portal-Login (Gerätecode), für jede Hermes-Sandbox behalten
 sandbox-ai hermes -w ~/src/app
@@ -232,7 +234,7 @@ sandbox-ai hermes --api-key api.anthropic.com=ANTHROPIC_API_KEY
 **Qwen Code** (QwenLM/qwen-code, Apache-2.0, ein Fork von Gemini CLI) ist `sandbox-ai qwen`. Es ist für lokale Modelle gemacht: LM Studio, Ollama, vLLM, llama.cpp mit `--llm`.
 
 ```bash
-sandbox-ai build qwen          # Qwen Code 0.26.4 wie geprüft: npms Paket und seine optionalen nativen
+sandbox-ai build qwen          # Qwen Code 0.29.5 wie geprüft: npms Paket und seine optionalen nativen
                                # Pakete per Hash festgelegt (sandbox/Containerfile.qwen.lock), npm ci --ignore-scripts
 sandbox-ai llm add lmstudio --kind lmstudio --url http://127.0.0.1:1234 --model qwen/qwen3-coder-30b
 sandbox-ai qwen --llm lmstudio --no-provider-defaults
@@ -285,7 +287,7 @@ sandbox-ai qwen --api-key dashscope.aliyuncs.com=DASHSCOPE_API_KEY
 - Eine Aufgabe, dann endet das Fenster: `sandbox-ai dsh -- headless "TASK"`.
 
 ```bash
-sandbox-ai build dsh           # DSH 0.2.1-rc.5 wie geprüft: 687 npm-Pakete per Hash festgelegt
+sandbox-ai build dsh           # DSH 0.3.0-rc.1 wie geprüft: 738 npm-Pakete per Hash festgelegt
                                # (sandbox/Containerfile.dsh.lock), npm ci --ignore-scripts
 sandbox-ai dsh --api-key api.deepseek.com=DEEPSEEK_API_KEY             # der Chat im Terminal
 sandbox-ai dsh --browser --api-key api.deepseek.com=DEEPSEEK_API_KEY   # der Chat und die Web-UI
@@ -306,7 +308,7 @@ sandbox-ai dsh --llm ollama --no-provider-defaults -- headless "run the tests"
 **Goose** (aaif-goose/goose, früher block/goose, Apache-2.0, eine Rust-CLI der Agentic AI Foundation) ist `sandbox-ai goose`. Es bringt Rezepte, einen Scheduler, Subagenten und MCP-Erweiterungen mit. Es hat keinen eigenen Modelldienst: Geben Sie ihm einen Schlüssel oder einen Modellserver.
 
 ```bash
-sandbox-ai build goose         # Goose 1.57.0 wie geprüft: die Binärdatei des Releases, gegen ihr
+sandbox-ai build goose         # Goose 1.62.0 wie geprüft: die Binärdatei des Releases, gegen ihr
                                # SHA-256 geprüft (sandbox/Containerfile.goose.lock); nie ein Skript in eine Shell geleitet
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai goose --api-key api.anthropic.com=ANTHROPIC_API_KEY
@@ -345,7 +347,7 @@ sandbox-ai goose --llm openrouter --no-provider-defaults -- run --text "fix the 
 - Es hat keinen eigenen Modelldienst: Geben Sie ihm einen Schlüssel oder einen Modellserver.
 
 ```bash
-sandbox-ai build openhands     # Agent Canvas 1.34.0 mit Agent Server 1.58.1 wie geprüft: npm und
+sandbox-ai build openhands     # Agent Canvas 1.54.0 mit Agent Server 1.69.0 wie geprüft: npm und
                                # Python beide per Hash festgelegt (Containerfile.openhands.lock,
                                # Containerfile.openhands-python.lock); beim Start wird nichts geholt
 sandbox-ai secrets set ANTHROPIC_API_KEY
@@ -385,7 +387,7 @@ sandbox-ai openhands --llm openrouter --no-provider-defaults -- task "fix the te
 **nanobot** (HKUDS/nanobot, MIT, ein Python-Agent mit Terminal-Client und WebUI) ist `sandbox-ai nanobot`. Ein leichter persönlicher Agent mit Gedächtnis („Dream“-Konsolidierung), Zielen, Subagenten, MCP und Chat-Kanälen. Er hat keinen eigenen Modelldienst: Geben Sie ihm einen Schlüssel oder einen Modellserver.
 
 ```bash
-sandbox-ai build nanobot       # nanobot 0.4.0 wie geprüft: sein PyPI-Wheel und jede Abhängigkeit per Hash festgelegt
+sandbox-ai build nanobot       # nanobot 0.5.0 wie geprüft: sein PyPI-Wheel und jede Abhängigkeit per Hash festgelegt
                                # (sandbox/Containerfile.nanobot.lock, Dateien mindestens 14 Tage alt)
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai nanobot --api-key api.anthropic.com=ANTHROPIC_API_KEY
@@ -425,7 +427,7 @@ sandbox-ai nanobot --browser --llm ollama -- webui --yes  # seine WebUI auf 127.
 - Nie in Letta Cloud (die Vorgabe des Upstreams); Letta Cloud ist ein ausdrückliches Opt-in.
 
 ```bash
-sandbox-ai build letta         # Letta Code 0.34.36 wie geprüft: npms Paket mit jeder Abhängigkeit
+sandbox-ai build letta         # Letta Code 0.34.93 wie geprüft: npms Paket mit jeder Abhängigkeit
                                # per Hash festgelegt (sandbox/Containerfile.letta.lock), kein Install-Skript
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai letta --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5
@@ -460,7 +462,7 @@ sandbox-ai letta --llm openrouter --no-provider-defaults -- -p -- "fix the tests
 - Warum, und jeder gemessene Host: [docs/OPENCODE2_REVIEW.md](../../../docs/OPENCODE2_REVIEW.md).
 
 ```bash
-sandbox-ai build opencode2     # OpenCode 2.2.5 wie geprüft: das Tarball des Plattformpakets aus npms
+sandbox-ai build opencode2     # OpenCode 2.5.1 wie geprüft: das Tarball des Plattformpakets aus npms
                                # Registry, gegen sein sha512 geprüft (sandbox/Containerfile.opencode2.lock)
 sandbox-ai opencode2           # OpenCode Zen auf opencode.ai, wie bei OpenCode 1
 sandbox-ai opencode2 --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5
@@ -494,7 +496,7 @@ sandbox-ai opencode2 -D -- run "fix the tests"
 **Pi** (earendil-works/pi, MIT; Mario Zechners Coding-Agent, früher `badlogic/pi-mono`, npm `@earendil-works/pi-coding-agent`) ist `sandbox-ai pi`. Ein kleiner Terminal-Agent: vier Werkzeuge (`read`, `bash`, `edit`, `write`), Sitzungen als Bäume, Verdichtung, Skills, Prompt-Vorlagen, Erweiterungen und MCP. Er fragt vor nichts (sein Entwurf): Die Sandbox ist die Grenze, und `-D` ändert für ihn nichts.
 
 ```bash
-sandbox-ai build pi            # Pi 1.4.0 wie geprüft: npms Paket mit jeder Abhängigkeit
+sandbox-ai build pi            # Pi 1.8.0 wie geprüft: npms Paket mit jeder Abhängigkeit
                                # per Hash festgelegt (sandbox/Containerfile.pi.lock), kein Install-Skript
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai pi --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5 --effort high
@@ -530,7 +532,7 @@ sandbox-ai login pi            # oder Pis eigenes /login (ein Abo oder ein Schl�
 **oh-my-pi** (`can1357/oh-my-pi`, MIT; ein Fork von Pi, npm `@oh-my-pi/pi-coding-agent`, der Befehl `omp`) ist `sandbox-ai omp`. Ein großer Terminal-Agent auf Bun: Sitzungen, Subagenten in Worktrees, eine Shell im Prozess mit portierten Coreutils, LSP- und Debugger-Werkzeuge, ein Browser-Werkzeug, Websuche, Skills, Plugins und MCP. Sein Standard-Freigabemodus ist yolo: Die Sandbox ist die Grenze, und `-D` ändert für ihn nichts.
 
 ```bash
-sandbox-ai build omp           # oh-my-pi 19.2.1 und das Bun, auf dem es läuft, wie geprüft: npm-Pakete
+sandbox-ai build omp           # oh-my-pi 19.4.7 und das Bun, auf dem es läuft, wie geprüft: npm-Pakete
                                # per Hash gesperrt (sandbox/Containerfile.omp.lock), kein Installationsskript
 sandbox-ai secrets set ANTHROPIC_API_KEY
 sandbox-ai omp --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5 --effort high
@@ -565,7 +567,7 @@ sandbox-ai omp --preset omp-local-llm --preset-value llm=ollama
 **Mistral Vibe** (`mistralai/mistral-vibe`, Apache-2.0, PyPI `mistral-vibe`, der Befehl `vibe`) ist `sandbox-ai vibe`. Mistrals Coding-Agent: ein Terminal-Client in Rust mit einem Python-App-Server, Subagenten, Skills, Hooks, MCP, Sitzungen und Worktrees. Sein Modell ist standardmäßig Mistrals API (La Plateforme, `--api-key api.mistral.ai=MISTRAL_API_KEY`) oder ein beliebiger OpenAI-kompatibler Server (`--llm`). Er fragt vor Befehlen (seine Richtlinie `accept-edits`); `-D` startet ihn mit `--auto-approve`.
 
 ```bash
-sandbox-ai build vibe          # Mistral Vibe 3.1.5 wie geprüft: sein Wheel und jede Abhängigkeit per Hash gesperrt
+sandbox-ai build vibe          # Mistral Vibe 3.2.1 wie geprüft: sein Wheel und jede Abhängigkeit per Hash gesperrt
                                # (sandbox/Containerfile.vibe.lock), CPython 3.14 von uv, kein Installationsskript
 sandbox-ai secrets set MISTRAL_API_KEY
 sandbox-ai vibe --api-key api.mistral.ai=MISTRAL_API_KEY --model mistral-large-4-0 --effort high
@@ -730,7 +732,7 @@ sandbox-ai claude --preset artex-pentest --preset-value target=10.10.10.5 --pres
 
 **Sein Image** trägt den Hash dessen, woraus es gebaut ist (`Containerfile.artex` und `artex-build/`, die Patches von sandbox-ai): ein Start verweigert ein Image aus anderen Dateien (`--artex: ARTEX's image is outdated ... sandbox-ai build artex`), `sandbox-ai outdated` und `sandbox-ai doctor` nennen es.
 
-Auf einem **anderen Host** (`sandbox-ai hosts run HOST -- claude --artex` oder das Board mit diesem Host) ist „dieser Rechner“ dieser Host: die Konsole liegt auf *dessen* 127.0.0.1 und ist von hier über einen SSH-Tunnel erreichbar. `hosts run` nennt den Befehl des Tunnels mit dem echten Port (`ssh -N -L PORT:127.0.0.1:PORT USER@ADRESSE`); `sandbox-ai hosts run HOST -- artex console NAME` zeigt dort Adresse und Passwort, und `sandbox-ai hosts run HOST --artex-tunnel -- artex console NAME` öffnet den Tunnel selbst, bis Strg+C.
+Auf einem **anderen Host** (`sandbox-ai hosts run HOST -- claude --artex` oder das Board mit diesem Host) ist „dieser Rechner“ dieser Host: die Konsole liegt auf *dessen* 127.0.0.1 und ist von hier über einen SSH-Tunnel erreichbar. `hosts run` nennt den Befehl des Tunnels mit dem echten Port (`ssh -N -L PORT:127.0.0.1:PORT USER@ADRESSE`); `sandbox-ai hosts run HOST -- artex console NAME` zeigt dort Adresse und Passwort, und `sandbox-ai hosts run HOST --artex-tunnel -- artex console NAME` öffnet den Tunnel selbst, bis Strg+C. In der Weboberfläche öffnet *ARTEX-Konsole… › Konsole öffnen* sie aus jedem Browser hinter der Web-Anmeldung, auf jedem Host.
 
 **sandbox-ais Patches** (`sandbox/artex-build/`, auch im Image unter `/opt/artex/sandbox-ai`):
 
@@ -899,7 +901,7 @@ sandbox-ai mcp add mcp:imap --env IMAP_HOST=imap.example.org --env IMAP_USER=me@
 - VPN-Profile und LLM-Server, die die Werte eines Presets nennen und die nicht registriert sind (oder die der Agent nicht nutzen kann);
 - die MCP-Server (`--mcp {value}`) und Veröffentlichungs-Logins (`--publish {value}`), die seine Optionen nennen und die noch nicht eingerichtet sind, je mit dem Befehl, der sie hinzufügt.
 
-**Eigene Presets** sind JSON-Dateien in `~/.config/sandbox-ai/presets/` (außerhalb jedes Workspace: Ein Agent darf nicht schreiben, womit er startet); eines mit der ID eines eingebauten Presets ersetzt es.
+**Eigene Presets** sind JSON-Dateien in `~/.config/sandbox-ai/presets/` (außerhalb jedes Workspace: Ein Agent darf nicht schreiben, womit er startet); eines mit der ID eines eingebauten Presets ersetzt es. In der App wird eine solche Datei, auf das Board gezogen, dort abgelegt (*Zu den Vorlagen von sandbox-ai legen*, nie über eine andere).
 
 - Ein Preset enthält nie ein Secret (Optionen nennen sie nur), darf kein Login hineinkopieren (`--copy-auth`, `--auth-file`, ...) und kein `--rules` tragen (eine `"rules"`-Datei daneben wird für es übergeben).
 - Nur eigene Presets dürfen Workspaces nennen (`--workspace {folder}`: allein Ihre, nie weitergegeben); ein eingebautes Preset oder eines aus einem weiteren Verzeichnis darf es nicht.

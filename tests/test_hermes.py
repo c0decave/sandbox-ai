@@ -563,7 +563,7 @@ def test_the_launcher_starts_hermes_after_the_answer_in_every_mode():
 HERMES_PYTHON_FOR_TESTS = os.environ.get("SANDBOX_AI_TEST_HERMES_PYTHON")
 
 
-@pytest.mark.skipif(not HERMES_PYTHON_FOR_TESTS, reason="SANDBOX_AI_TEST_HERMES_PYTHON: a Python with Hermes v0.22.5")
+@pytest.mark.skipif(not HERMES_PYTHON_FOR_TESTS, reason="SANDBOX_AI_TEST_HERMES_PYTHON: a Python with the pinned Hermes")
 def test_the_answer_with_the_pinned_hermes(tmp_path):
     """With the pinned Hermes itself (its venv: SANDBOX_AI_TEST_HERMES_PYTHON): before the answer its consent offer is
     undecided (asked); after it decided, also after Hermes saved config.yaml under the managed configuration - and with

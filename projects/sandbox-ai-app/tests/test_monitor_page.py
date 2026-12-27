@@ -340,25 +340,66 @@ def test_the_statistics_page_says_what_the_models_cost(qapp, env, wait):
         page.deleteLater()
 def test_the_idle_warning_says_what_fits_the_run():
     """Backlog A: a kept session is stopped and kept, a run that is not kept ends for good, an idle MCP server and a
-    helper are no run to stop with one click (their warning has no command: Apply stays off)."""
+    helper are no run to stop as they are (their warning has no command: Apply stops the server, or the helper's
+    session, asked first - round 8 A8-11/A8-19). No advice names a command."""
     values = {"memory": int(3.2 * GIB), "seconds": 7200}
     session = {"kind": "idle", "values": {**values, "role": "session"}, "argv": ["stop", "web"]}
-    assert warning_texts(session, "web")[1] == ("Stop idle session web: 3.2 GiB for 2.0 h; it is kept: sandbox-ai "
-                                                "resume web starts it again")
+    assert warning_texts(session, "web")[1] == "Stop idle session web: 3.2 GiB for 2.0 h; it is kept and can be resumed"
     run = {"kind": "idle", "values": {**values, "role": "run"}, "argv": ["stop", "web"]}
     assert warning_texts(run, "web")[1].endswith("it is not kept: what runs in it ends for good")
     mcp = {"kind": "idle", "values": {**values, "role": "mcp", "owner": "fetch"}, "argv": None}
-    assert "sandbox-ai mcp stop fetch" in warning_texts(mcp, "fetch")[1]
+    assert "uses fetch any more, stop it" in warning_texts(mcp, "fetch")[1]
     helper = {"kind": "idle", "values": {**values, "role": "helper", "owner": "web"}, "argv": None}
-    assert warning_texts(helper, "codex-h1")[1].endswith("it ends with web (sandbox-ai stop web)")
+    assert warning_texts(helper, "codex-h1")[1].endswith("it ends with web")
+    for warning in (session, run, mcp, helper):
+        assert "sandbox-ai" not in warning_texts(warning, "web")[1]
     old = {"kind": "idle", "values": values, "argv": ["stop", "api"]}  # (an older host's warning: no role)
     assert warning_texts(old, "api")[1] == "Stop idle run api: 3.2 GiB for 2.0 h"
     i18n.set_language("de")
     try:
         assert warning_texts(session, "web")[1].startswith("Untätige Sitzung web stoppen")
-        assert "sandbox-ai mcp stop fetch" in warning_texts(mcp, "fetch")[1]
+        assert "fetch" in warning_texts(mcp, "fetch")[1] and "sandbox-ai" not in warning_texts(mcp, "fetch")[1]
     finally:
         i18n.set_language("en")
+
+
+def test_apply_stops_an_idle_mcp_server_and_says_why_when_it_cannot(qapp, env, monkeypatch, wait):
+    """Round 8 A8-19: an idle MCP server's warning is chosen - Apply is not greyed with "choose a warning that
+    suggests..." (one is chosen): it stops that server on its host, asked first. A warning with no step says so."""
+    idle = {"kind": "idle", "level": "warning", "since": 1_800_000_000, "text": "git has been idle",
+            "advice": "an MCP server waits between calls", "argv": None,
+            "values": {"memory": 3 * GIB, "seconds": 7200, "role": "mcp", "owner": "git"}}
+    io = {"kind": "io", "level": "warning", "since": 1_800_000_000, "text": "web waits for the disk", "argv": None,
+          "advice": "the disk holds it back", "values": {"some": 40.0, "full": 5.0}}
+    register(env, "claude-web1", "web", "/p/web", mcp_servers=["git"])
+    register(env, "mcp-git", "git", "/srv", kind="mcp", mcp_name="git", agent=None)
+    live(env, "claude-web1", {"cpu": 0.5, "mem": GIB, "pids": 4}, [io])
+    live(env, "mcp-git", {"cpu": 0.0, "mem": 3 * GIB, "pids": 3}, [idle])
+    live(env, "host", {"cpu_pct": 4.0, "cpus": 8, "load1": 0.5, "mem_total": 32 * GIB, "mem_avail": 20 * GIB})
+    page = MonitorPage(backend.SandboxAI())
+    try:
+        page.show()
+        assert wait(lambda: page.warnings.rowCount() == 2, timeout=60)
+        rows = {page.warnings.item(row, 3).text(): row for row in range(2)}
+        assert any("MCP server" in text for text in rows) and any("disk" in text for text in rows), rows
+        server = next(row for text, row in rows.items() if "MCP server" in text)
+        disk = next(row for text, row in rows.items() if "disk" in text)
+        page.warnings.selectRow(disk)
+        assert not page.apply_button.isEnabled()
+        assert "no step" in page.apply_button.toolTip() and "Choose a warning" not in page.apply_button.toolTip()
+        page.warnings.selectRow(server)
+        assert page.apply_button.isEnabled(), page.apply_button.toolTip()
+        asked, ran = [], []
+        monkeypatch.setattr(monitor_page, "ask_first", lambda *a, **k: asked.append(a[1]) or True)
+        monkeypatch.setattr(page.sai, "host_run", lambda host, *argv, **k: ran.append((host, argv)) or (0, "", ""))
+        page.apply_button.click()
+        assert wait(lambda: [argv for _, argv in ran if argv[:1] == ("mcp",)], timeout=30)
+        assert asked == ["mcp-stop"] and [run for run in ran if run[1][:1] == ("mcp",)] == [
+            ("local", ("mcp", "stop", "git"))]
+    finally:
+        page.close()
+        page.deleteLater()
+        QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 
 
 def test_the_tests_live_file_is_never_seen_half_written(tmp_path, monkeypatch):

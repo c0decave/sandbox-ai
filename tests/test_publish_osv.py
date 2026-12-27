@@ -15,7 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_kit  # noqa: E402
-from test_packages_daily import FakeDumps  # noqa: E402
+from test_packages_daily import DATADOG, FakeDumps  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 needs_ssh = pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
@@ -143,8 +143,18 @@ def forge(request, monkeypatch):
 def setup(tmp_path, monkeypatch):
     monkeypatch.setenv("SANDBOX_AI_OSV_DUMPS", "http://127.0.0.1:9")
     monkeypatch.setenv("SANDBOX_AI_TOKEN", TOKEN)
+    monkeypatch.setenv("SANDBOX_AI_DATADOG_DATASET", "http://127.0.0.1:9/datadog")
+    # (the floors are the real lists': the fakes hold a handful of advisories - the floors have their own test)
+    monkeypatch.setattr(osv, "FLOORS", {**dict.fromkeys(osv.FLOORS, 0), "npm": 1, "pypi": 1, "crates": 1, "go": 1})
+    monkeypatch.setattr(osv, "DATADOG_FLOORS", {"npm": 1, "pypi": 1})
     key = release_kit.new_key(tmp_path / "key")
     return key, [(key.kind, key.key)]
+
+
+V2 = ["osv-malicious-2.json", "osv-malicious-2.json.sig",
+      *(f"osv-malicious-2-{ecosystem}.list.gz" for ecosystem in osv.packages().ECOSYSTEMS)]
+V1 = ["osv-malicious.json", "osv-malicious.json.sig",
+      *(f"osv-malicious-{ecosystem}.list.gz" for ecosystem in ("npm", "pypi", "crates", "go"))]
 
 
 def run(args, key, keys, fetch=None):
@@ -162,22 +172,25 @@ def test_the_copy_is_built_checked_and_uploaded_to_the_release_osv_malicious(for
     key, keys = setup
     dumps = FakeDumps()
     assert run([], key, keys, dumps) == 0
-    assert len(dumps.asked) == 4 and all(url.startswith("http://127.0.0.1:9/") for url in dumps.asked)
+    assert len(dumps.asked) == 8 and all(url.startswith("http://127.0.0.1:9/") for url in dumps.asked)
+    assert dumps.datadog == [f"http://127.0.0.1:9/datadog/samples/{name}/manifest.json" for name in ("npm", "pypi")]
     release = forge.releases["osv-malicious"]
     assert release["prerelease"] is True and release["draft"] is False                  # a data release, no version
     assert (release.get("make_latest") == "false") == (forge.kind == "github")           # GitHub: never "Latest"
     names = [asset["name"] for asset in release["assets"]]
-    assert sorted(names) == sorted(["osv-malicious.json", "osv-malicious.json.sig", "osv-malicious-npm.list.gz",
-                                    "osv-malicious-pypi.list.gz", "osv-malicious-crates.list.gz",
-                                    "osv-malicious-go.list.gz"])
-    assert names[-1] == "osv-malicious.json", "the manifest last: a client reads it first"
+    assert sorted(names) == sorted(V2 + V1)  # this format, and format 1 beside it for sandbox-ai until 0.2.86
+    assert names[-2:] == ["osv-malicious-2.json", "osv-malicious.json"], "the manifests last: a client reads them first"
     # what went up is what a client takes (checked again here, from the uploaded bytes)
     folder = tmp_path / "uploaded"
     folder.mkdir()
     for asset in release["assets"]:
         (folder / asset["name"]).write_bytes(forge.blobs[asset["id"]])
     taken = osv.packages().sync(str(folder), tmp_path / "taken" / "osv-malicious", keys=keys, out=lambda line: None)
-    assert taken["signed"] and taken["total"] == 8
+    # (9 of OSV's, and Datadog's dd-only-evil, left-pad 1.3.9, dd-only and requests 2.98.0)
+    assert taken["signed"] and taken["total"] == 13 and taken["format"] == 2
+    assert taken["sources"] == {"datadog": osv.DATADOG_SOURCE}
+    old = osv.packages().sync(str(folder), tmp_path / "old" / "osv-malicious", keys=keys, out=lambda line: None, only=1)
+    assert old["signed"] and old["total"] == 8 and old["format"] == 1 and old["sources"] == {}
     # the token travelled in the header of each request, and is nowhere in what was said
     assert forge.requests and all(r["auth"] == f"token {TOKEN}" for r in forge.requests)
     said = capsys.readouterr()
@@ -197,7 +210,7 @@ def test_a_second_run_replaces_the_assets_and_keeps_one_release(forge, setup):
     second = {a["name"]: a["id"] for a in forge.releases["osv-malicious"]["assets"]}
     assert sorted(second) == sorted(first) and not set(first.values()) & set(second.values())  # all replaced
     deleted = [r for r in forge.requests if r["method"] == "DELETE"]
-    assert len(deleted) == 6
+    assert len(deleted) == len(V1 + V2)
     assert forge.releases["osv-malicious"]["prerelease"] is True
 
 
@@ -215,7 +228,7 @@ def test_a_dump_that_did_not_come_whole_is_not_uploaded(forge, setup):
     key, keys = setup
     dumps = FakeDumps()
     dumps.zips["Go"] = dumps.zips["Go"][:0] or dump_without_advisories()
-    with pytest.raises(SystemExit, match="no advisory of go"):
+    with pytest.raises(SystemExit, match="too few advisories in the dumps: go 0 .at least 1."):
         run([], key, keys, dumps)
     assert forge.requests == []
 
@@ -253,8 +266,10 @@ def test_dumps_you_fetched_are_taken_with_from_and_nothing_is_downloaded(forge, 
     folder.mkdir()
     for theirs, data in FakeDumps().zips.items():
         (folder / f"{theirs}.zip").write_bytes(data)
-    assert run(["--from", str(folder)], key, keys, no_download) == 0
-    assert len(forge.releases["osv-malicious"]["assets"]) == 6
+    for name, document in DATADOG.items():
+        (folder / f"{name}.json").write_text(json.dumps(document))
+    assert run(["--from", str(folder), "--datadog", str(folder)], key, keys, no_download) == 0
+    assert len(forge.releases["osv-malicious"]["assets"]) == len(V1 + V2)
 
 
 def no_download(*args, **kwargs):
@@ -311,8 +326,9 @@ def publish_to(folder, key, generated):
     dumps.mkdir(exist_ok=True)
     for theirs, data in FakeDumps().zips.items():
         (dumps / f"{theirs}.zip").write_bytes(data)
-    manifest, files = pk.build([dumps], generated=generated)
-    pk.write_published(folder, manifest, files, key.path)
+    for shape in pk.FORMATS:  # (both, as scripts/publish_osv.py publishes them)
+        manifest, files = pk.build([dumps], generated=generated, format=shape)
+        pk.write_published(folder, manifest, files, key.path)
 
 
 @needs_ssh
@@ -326,7 +342,7 @@ def test_release_check_fails_without_a_fresh_signed_copy(served, setup, tmp_path
     publish_to(folder, key, osv.packages().stamp())
     Release.folder = folder
     found = check.check_osv(served, tmp_path / "work", keys=keys)
-    assert found["ok"] is True and found["age_days"] == 0 and found["entries"] == 8 and found["problem"] is None
+    assert found["ok"] is True and found["age_days"] == 0 and found["entries"] == 9 and found["problem"] is None
     # an old one
     old = tmp_path / "old"
     publish_to(old, key, "2020-01-01T00:00:00Z")
@@ -366,7 +382,7 @@ def test_a_ready_release_is_not_ready_while_the_copy_is_missing(served, setup, t
     lines = []
     check.table({**fine, "ci": False, "tried": True, "signature": {"signer": "k"}, "release": None,
                  "files": [{"name": "x", "present": True, "listed": True, "sha256": "ok", "test": None}]}, lines.append)
-    assert any(line.startswith("osv-malicious: 8 entries, made") and "0 days old" in line for line in lines)
+    assert any(line.startswith("osv-malicious: 9 entries, made") and "0 days old" in line for line in lines)
 
 
 def test_the_options_of_release_check_for_it():
@@ -408,7 +424,7 @@ def test_release_check_reads_the_copy_of_a_private_source_with_the_token_it_was_
     publish_to(folder, key, osv.packages().stamp())
     Private.folder = folder
     found = check.check_osv(private, tmp_path / "work", keys=keys)
-    assert found["ok"] is True and found["entries"] == 8 and found["problem"] is None, found
+    assert found["ok"] is True and found["entries"] == 9 and found["problem"] is None, found
     # (a request goes without the token first; only a 404 of the source's own host is asked again with it)
     assert Private.seen[0][2] is None and {header for _host, _path, header in Private.seen} == {None, f"token {TOKEN}"}
     monkeypatch.delenv("SANDBOX_AI_TOKEN")  # without one it is what it was: not there - and the check says why

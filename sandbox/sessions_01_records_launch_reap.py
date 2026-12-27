@@ -7,6 +7,17 @@ LOADING = threading.RLock()  # the lazily loaded helper modules below
 HERE = Path(__file__).resolve().parent
 
 
+def hidden_options():
+    """hidden_options.py (the launcher's own options of one start: INTERNAL_OPTIONS), loaded once in this process."""
+    loaded = sys.modules.get("sandbox_ai_hidden_options")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_hidden_options", HERE / "hidden_options.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_hidden_options", loaded)
+    return loaded
+
+
 def launch_log():
     """launchlog.py, the one copy of this process (launcher.log; DEBUG lines with SANDBOX_AI_DEBUG=1)."""
     loaded = sys.modules.get("sandbox_ai_launchlog")
@@ -500,7 +511,7 @@ def restart_args(data, config_args=(), binary=False):
         return data["agent_args"] or list(config_args)
     # The first start never came up: there is no conversation to continue.
     if data.get("ready") is False:
-        return data["agent_args"]
+        return task_words(data["agent"], data["agent_args"])
     base = list(data["agent_args"]) or list(config_args)
     # (-z TASK and --oneshot=TASK alike: what an option is named counts, with or without its value in one word)
     named = {arg.split("=", 1)[0] if arg.startswith("-") else arg for arg in base}
@@ -511,6 +522,26 @@ def restart_args(data, config_args=(), binary=False):
     return leading_options(data["agent"], base) + CONTINUE_ARGS[data["agent"]]
 
 
+# The agents whose first task is a bare word (OpenCode's: --prompt's value) that their CLI reads as options when it
+# starts with "-" (commander, clap, yargs): presets.prompt_args puts a space first since 0.2.86.
+DASH_TASK_AGENTS = ("claude", "codex", "opencode", "opencode2")
+
+
+def not_an_option(arg):
+    """ARG starts with "-" but can be no option: its name (before "=") holds a space or a line break - a task such
+    as "- fix the login" or "-fix it", kept bare by a start before 0.2.86."""
+    return arg.startswith("-") and arg != "-" and re.search(r"\s", arg.split("=", 1)[0]) is not None
+
+
+def task_words(agent, args):
+    """ARGS with every word that is a task, not an option (not_an_option), given a space first for the agents that
+    would read it as their options (DASH_TASK_AGENTS); up to a `--`, after which nothing is an option."""
+    if agent not in DASH_TASK_AGENTS:
+        return list(args)
+    end = args.index("--") if "--" in args else len(args)
+    return [" " + arg if index < end and not_an_option(arg) else arg for index, arg in enumerate(args)]
+
+
 def leading_options(agent, args):
     """The options at the start of ARGS with their values, up to the first prompt or subcommand.
     Conversation-selecting options are dropped; an unknown option right before a positional
@@ -519,8 +550,8 @@ def leading_options(agent, args):
     values, sessions, prompts = VALUE_OPTIONS[agent], SESSION_OPTIONS[agent], PROMPT_OPTIONS.get(agent, set())
     while index < len(args):
         arg = args[index]
-        if arg == "--" or not arg.startswith("-") or arg == "-":
-            break
+        if arg == "--" or not arg.startswith("-") or arg == "-" or not_an_option(arg):
+            break  # (a task kept bare by an older start, "-fix it": never an unknown switch kept before --continue)
         name = arg.split("=", 1)[0]
         if name in prompts:
             # The first task, with its value (one that starts with "-" too: a preset's "--prompt -fix it").
@@ -697,7 +728,14 @@ def relay_listening(socket_path):
     import socket
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        fd = os.open(socket_path, os.O_PATH | os.O_NOFOLLOW)
+        if not procinfo().HAS_O_PATH:  # (no O_PATH, no /proc/self/fd - macOS: looked at, then connected to by name)
+            info = os.lstat(socket_path)
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+                return False
+            client.settimeout(2)
+            client.connect(os.fspath(socket_path))
+            return True
+        fd = procinfo().open_path(socket_path, os.O_NOFOLLOW)
         try:
             info = os.fstat(fd)
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
@@ -1433,9 +1471,10 @@ def start_steps(a):
             "pod", "terminal"]
 
 
-def clear_stale_pod(name, data):
+def clear_stale_pod(name, data, earlier=True):
     """Remove the pod a stopped session left behind when its supervisor died without cleanup
     (crash, kill -9, host reboot); otherwise the restart fails because the pod name is taken.
+    EARLIER false: the pod of the run just killed (stop_locked), said so.
 
     Only a pod labelled with this session's directory is removed: a session of the same
     name under another XDG_STATE_HOME may still be running in it."""
@@ -1443,8 +1482,8 @@ def clear_stale_pod(name, data):
     if a.backend != "podman":
         return
     if launcher().remove_stale_pod(a, data["pod"], (session_dir(name) / "tmux").resolve()):
-        print(f"agent-sandbox: removed pod {data['pod']} left behind by an earlier run of session {name}",
-              file=sys.stderr)
+        print(f"agent-sandbox: removed pod {data['pod']} " + (f"left behind by an earlier run of session {name}"
+                                                             if earlier else "of the killed run"), file=sys.stderr)
 
 
 def logout_note(backend="podman"):
@@ -1452,6 +1491,19 @@ def logout_note(backend="podman"):
     with contextlib.suppress(Exception):  # noqa: BLE001 - a note, never a reason for a start to fail
         return starts().module("endcause").logout_ends_sandboxes(backend=backend)
     return None
+
+
+def launch_env(directory, event, data, extra=()):
+    """The environment of a start's supervisor (launch): where it writes what ended a failed start and its log, that
+    it is a restart, and what its resume released again (keep.again_at_resume, never saved): the words EXTRA (net
+    show names their source "again", the app says where to untick them) and the agent's names among them (DATA's
+    "again_approved", taken out: resolved public only, r4 M2)."""
+    again_approved = data.pop("again_approved", None)
+    return {**os.environ, "SANDBOX_AI_START_ERROR": str(directory / START_ERROR),
+            **({"SANDBOX_AI_AGAIN_APPROVED": json.dumps(again_approved)} if again_approved else {}),
+            **({"SANDBOX_AI_AGAIN_WORDS": json.dumps([str(word) for word in extra])} if extra else {}),
+            **({"SANDBOX_AI_RESUMED_START": "1"} if event != "start" else {}),
+            "SANDBOX_AI_SUPERVISOR_LOG": str(directory / "supervisor.log")}
 
 
 def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_config=False, kept=()):
@@ -1486,6 +1538,7 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
         data.pop("app_tab", None)
     # Without agent arguments the project configuration's agent_args apply.
     # Without a kept HOME the launcher makes a fresh one and discards it at the end.
+    env = launch_env(directory, event, data, extra)
     cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data), *extra, *kept,
            # a restart goes on with the conversation: --prompt (the first prompt of the start) is not given again
            *(["--no-first-prompt"] if event != "start" else []),
@@ -1493,6 +1546,7 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
            *state_dir_args(name, data),
            "--tmux-socket-dir", str(directory / "tmux"),
            "--pod-name", data["pod"], "--start-id", name, *(["--", *agent_args] if agent_args else [])]
+    launcher().FIXES.canary_keep(directory)  # (a canary's pause nobody answered: its mark outlives this file)
     (directory / "paused").unlink(missing_ok=True)
     (directory / "exit.json").unlink(missing_ok=True)
     (directory / START_ERROR).unlink(missing_ok=True)  # what ended its last start (failed_start)
@@ -1515,9 +1569,7 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
         # said as one block, its cause first (failed_start).
         process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                    start_new_session=True, cwd=data["cwd"],
-                                   env={**os.environ, "SANDBOX_AI_START_ERROR": str(directory / START_ERROR),
-                                        **({"SANDBOX_AI_RESUMED_START": "1"} if event != "start" else {}),
-                                        "SANDBOX_AI_SUPERVISOR_LOG": str(directory / "supervisor.log")})
+                                   env=env)
     LOG.info("session", f"{display(name, data)}: {event}: its supervisor runs as PID {process.pid} (run {run}, pod "
                         f"{data['pod']}); its output: {directory / 'supervisor.log'}")
     LOG.debug("session", f"the supervisor's command: {LOG.command_line(cmd)}")
@@ -1615,6 +1667,9 @@ def reap_supervisor(name, process, run, out=None, notify=None):
     end = live.supervisor_end(directory, run=run) if directory is not None else None  # its own word, if it said one
     cut, error, stopped, said = None, None, False, ""
     if directory is not None:
+        # What its run released for the run, kept with the session now: a pod stopped below takes its folder (R2-1).
+        with contextlib.suppress(Exception):  # noqa: BLE001 - the cut or the stop goes first, whatever this does
+            starts().keep_module().remember_left(directory)
         try:
             record = {**json.loads((directory / "run.json").read_text()), "directory": str(directory)}
             cut = net.cut_label((net.cut_one(record, "all", SUPERVISOR_GONE_BY) or {}).get("cut")) or None

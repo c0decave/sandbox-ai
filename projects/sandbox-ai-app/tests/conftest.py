@@ -149,6 +149,22 @@ except ImportError:
 
 
 @pytest.fixture(autouse=True)
+def nothing_said_lately():
+    """ran.py keeps what failed commands said lately with the host they ran on (whoever shows those words fixes them
+    there): what a test's faked host said is not what the next test's label shows."""
+    try:
+        from sandbox_ai_app import ran
+    except ImportError:
+        yield
+        return
+    ran.RECENT.clear()
+    del ran.HANDLED[:]
+    yield
+    ran.RECENT.clear()
+    del ran.HANDLED[:]
+
+
+@pytest.fixture(autouse=True)
 def dialog_rule_taken_back(monkeypatch):
     """widgets.fitting_dialogs() patches QDialog's and QMessageBox's showEvent and QDialog's hideEvent for the whole
     process (the app installs it once, main.py). A test that installs it (the layout tests of the dialogs, the

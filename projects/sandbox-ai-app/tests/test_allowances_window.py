@@ -542,14 +542,25 @@ def test_an_option_the_project_file_does_not_have_any_more_is_said_and_nothing_i
     assert not window.panel.strip.accept_button.isVisibleTo(window)
 
 
-def test_a_project_file_of_a_run_on_another_host_is_not_written_here(opened, wait, tmp_path):
+def test_a_project_file_of_a_run_on_another_host_is_written_and_trusted_there(opened, wait, tmp_path, monkeypatch):
+    """0.2.87 (remote parity): before, the row was left with "change it there"; now that host's file is read as its
+    sandbox-ai reads it, shown with the change, and written and trusted there (host_project) - never a file here."""
+    from sandbox_ai_app import host_project
     folder, sai, before = project_file(tmp_path)
-    window, sai = opened(sai, host="ct1")
+    shown = {"document": before, "digest": "d" * 64, "trusted": True, "trusted_digest": "d" * 64}
+    there = []
+    monkeypatch.setattr(host_project, "review", lambda sai_, host, directory: host_project.Review(shown))
+    monkeypatch.setattr(host_project, "write", lambda sai_, host, directory, document:
+                        there.append((host, directory, document)))
+    window, sai = opened(sai, host="ct1", board=lambda: None)
     select(window.panel, "registry.example.org")
     window.panel.remove_next.click()
     text = asked(window, wait)
-    assert "ct1" in text and "project file" in text and not window.panel.strip.accept_button.isVisibleTo(window)
-    assert sai.writes == [] and written(folder) == before
+    assert "ct1" in text and "--allow-host registry.example.org" in text
+    confirm(window, wait)
+    assert wait(lambda: there, 20)
+    assert there == [("ct1", str(folder), {**before, "options": ["-A", "keep.example", "--allow-pypi", "--cpus", "2"]})]
+    assert sai.writes == [] and written(folder) == before, "this machine's file of the same path: untouched"
 
 
 def test_a_project_row_without_the_files_path_is_explained_with_the_board(opened):
@@ -619,7 +630,8 @@ def test_a_host_without_session_options_is_told_to_update_and_the_rest_is_still_
     select(window.panel, "192.0.2.5:22")
     window.panel.remove_next.click()
     text = asked(window, wait)
-    assert "sandbox-ai hosts update ct1" in text and "Start it again without it" in text
+    assert "ct1" in text and "hosts update" not in text and "Start it again without it" in text
+    assert offered(window.panel.strip.label) == ("ct1", True), "the update beside the words"
     assert not window.panel.strip.accept_button.isVisibleTo(window)
 
 
@@ -685,6 +697,14 @@ def test_the_old_form_of_revoke_is_still_there_for_what_is_typed(opened):
 
 
 # -- keep, untaint, copy --
+
+def offered(label):
+    """(host, from_here) of "Update sandbox-ai on HOST" beside LABEL (widgets.NoticeLabel), else None."""
+    offer = label.__dict__.get("update_offer")
+    if offer is not None and not offer.isHidden():
+        return offer.target, offer.from_here
+    return getattr(label, "too_old", None)
+
 
 def asked(window, wait, what="a question or a note inside the window"):
     """The strip is shown (its question or its note) once the commands it waited for answered."""
@@ -802,7 +822,8 @@ def test_a_host_too_old_for_keep_only_is_told_to_update(opened, wait):
     window.panel.keep.click()
     assert wait(lambda: window.panel.problem.isVisibleTo(window), 20)
     text = window.panel.problem.text()
-    assert "ct1" in text and "sandbox-ai hosts update ct1" in text
+    assert "ct1" in text and "hosts update" not in text
+    assert offered(window.panel.problem) == ("ct1", True), "the update beside the words"
     assert not window.panel.strip.isVisibleTo(window) and not [1 for _h, a in sai.asked if "--yes" in a]
 
 
@@ -1062,7 +1083,7 @@ def test_a_terminal_tabs_while_it_runs_menu_opens_it_from_remove(window, monkeyp
     opened_window.close()
 
 
-def test_it_is_greyed_with_a_reason_for_a_paused_or_not_running_start(window):  # noqa: F811
+def test_it_says_why_and_offers_the_resume_for_a_paused_start(window):  # noqa: F811
     instance = running(window)
     instance.state = "paused"
     page = window.sandboxes
@@ -1070,7 +1091,8 @@ def test_it_is_greyed_with_a_reason_for_a_paused_or_not_running_start(window):  
     page.table.selectRow(0)
     page.update_buttons()
     button = page.run_named["allowances"]
-    assert not button.isEnabled() and "paused" in button.toolTip()
+    # (round 3, A4: a paused start's button says why, is marked and resumes it on a click - no greyed button)
+    assert button.property("fix") == "true" and "paused" in button.toolTip()
 
 
 def test_the_window_is_a_dialog_of_the_app_not_modal(opened):
@@ -1130,3 +1152,15 @@ def test_a_closed_window_keeps_no_widget_of_its_own_alive(qapp, wait):
         QtWidgets.QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     gc.collect()
     assert gone() is None, "the closed window's panel stayed"
+
+
+def test_what_a_resume_released_again_says_to_untick_it_at_the_next_release_again():
+    """r5 M2: a target released again at the resume (net show's source "again") was sent to the start's options,
+    where it is not: it is in what the last run released - unticked at the next Release again, or Resume without
+    them. Its source is named in every language."""
+    from sandbox_ai_app.allowances_window import start_hint, why_not_revoked
+    from sandbox_ai_app.approvals_sections import REACH_SOURCES
+    row = {"destination": "93.184.216.34:8443", "start": True, "source": "again"}
+    assert "Release again" in start_hint(row) and "Show on the Board" not in start_hint(row)
+    assert "Release again" in why_not_revoked(row)
+    assert "resume" in REACH_SOURCES["again"]

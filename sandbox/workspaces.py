@@ -19,7 +19,7 @@
 RUN as for `sandbox-ai net` (its run id or the name `sandbox-ai list` shows; may be left out when only one sandbox
 runs). For a stopped kept start, add keeps DIR for its next start instead (as resume NAME --workspace DIR would:
 nothing is mounted now, `sandbox-ai resume NAME` mounts it with the checks of a start) and remove takes such a one
-out again; a FILE and --ro wait for a running start.
+out again (--ro: kept read-only); a FILE waits for a running start.
 A directory added gets the checks of --workspace at a start (no HOME, temporary or run directory, no private
 location, nothing a sandbox may have planted a link in, no overlap with the run's workspaces, mounts and HOME,
 none of the files the launcher reads inside it, no directory of your PATH in it); it is read-only with --ro, and
@@ -162,7 +162,7 @@ def clone(c, source, identity, mode, kind="dir"):
     A file system of the kernel's own in it (proc, sysfs, cgroup ...) is yours to give: `workspace add` said so
     before (judged); a clone the kernel refuses fails with its error. Read-only for MODE ro; never
     set-user-ID or device files: without mount_setattr (Linux 5.12) nothing is added."""
-    fd = os.open(source, os.O_PATH | (os.O_DIRECTORY if kind == "dir" else 0) | os.O_NOFOLLOW | os.O_CLOEXEC)
+    fd = module("procinfo").open_path(source, (os.O_DIRECTORY if kind == "dir" else 0) | os.O_NOFOLLOW)
     tree = None
     try:
         info = os.fstat(fd)
@@ -197,7 +197,7 @@ def mount_point(name, create, kind="dir"):
     """(fd of /workspaces, fd of /workspaces/NAME or None) in the current mount namespace, neither through a link:
     the agent may have put anything there. CREATE makes the directory (KIND file: an empty regular file, the mount
     point of a file: the kernel mounts a file only on a file)."""
-    base = os.open(WORKSPACES_DIR, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    base = module("procinfo").open_path(WORKSPACES_DIR, os.O_DIRECTORY | os.O_NOFOLLOW)
     what = "directory" if kind == "dir" else "regular file"
     try:
         if create and kind == "dir":
@@ -208,8 +208,7 @@ def mount_point(name, create, kind="dir"):
                 os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
                                  dir_fd=base))
         # O_PATH with O_NOFOLLOW opens a link itself: refused below (not a directory, not a regular file).
-        target = os.open(name, os.O_PATH | (os.O_DIRECTORY if kind == "dir" else 0) | os.O_NOFOLLOW | os.O_CLOEXEC,
-                         dir_fd=base)
+        target = module("procinfo").open_path(name, (os.O_DIRECTORY if kind == "dir" else 0) | os.O_NOFOLLOW, dir_fd=base)
     except FileNotFoundError:
         if create:
             os.close(base)
@@ -262,11 +261,10 @@ def open_below(top, relative, kind):
     fd = os.dup(top)
     try:
         for part in parts[:-1]:
-            inner = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            inner = module("procinfo").open_path(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = inner
-        target = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
-                         | (os.O_DIRECTORY if kind == "dir" else 0), dir_fd=fd)
+        target = module("procinfo").open_path(parts[-1], os.O_NOFOLLOW | (os.O_DIRECTORY if kind == "dir" else 0), dir_fd=fd)
     finally:
         os.close(fd)
     mode = os.fstat(target).st_mode
@@ -288,7 +286,7 @@ def staged(c, source, identity, mode, hidden, blanks, stage, count):
               "mount the folder on its staging folder")
     finally:
         os.close(tree)
-    top = os.open(stage, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    top = module("procinfo").open_path(stage, os.O_DIRECTORY | os.O_NOFOLLOW)
     trees = []
     try:
         for item in hidden:
@@ -481,16 +479,16 @@ def unmount_blank(c, base, name, relative):
     folder that is no longer there, or is a link now, leaves it (the strict unmount of the workspace then refuses,
     --force detaches the whole tree)."""
     parts = PurePosixPath(relative).parts
-    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    flags, open_path = os.O_DIRECTORY | os.O_NOFOLLOW, module("procinfo").open_path
     try:
-        back = os.open(".", flags)
+        back = open_path(".", flags)
     except OSError:
         return
     try:
-        fd = os.open(name, flags, dir_fd=base)
+        fd = open_path(name, flags, dir_fd=base)
         try:
             for part in parts[:-1]:
-                inner = os.open(part, flags, dir_fd=fd)
+                inner = open_path(part, flags, dir_fd=fd)
                 os.close(fd)
                 fd = inner
             os.fchdir(fd)
@@ -782,17 +780,24 @@ def opened(value):
         raise ValueError("the workspace path contains a dangling symlink")
     # An agent of an earlier run may have planted a link to get a host directory mounted read-write.
     l.check_planted(str(source), "Workspace", l.exposed_before())
+    procinfo = l.procinfo()  # (Linux: O_PATH and /proc/self/fd; macOS has neither - live audit r3, R1)
+    fd = None
     try:
-        fd = os.open(source, os.O_PATH | os.O_CLOEXEC)  # O_PATH: a FIFO is not opened for reading (never waited on)
+        # As a path: a FIFO is not opened for reading (never waited on).
+        fd = procinfo.open_path(source)
     except FileNotFoundError:
         raise ValueError(f"{shown(source)}: no such directory or file") from None
     except NotADirectoryError:
         raise ValueError(f"{shown(source)}: not a directory") from None
-    real = Path(os.readlink(f"/proc/self/fd/{fd}"))
-    info = os.fstat(fd)
+    except OSError:
+        if procinfo.HAS_O_PATH or not stat.S_ISSOCK(os.stat(source).st_mode):
+            raise  # (macOS opens no socket at all: refused below as one, as on Linux)
+    info = os.fstat(fd) if fd is not None else os.stat(source)
+    real = Path(procinfo.fd_path(fd) or "") if fd is not None else source
     kind = "dir" if stat.S_ISDIR(info.st_mode) else "file" if stat.S_ISREG(info.st_mode) else None
     if kind is None or not real.is_absolute():
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
         what = ("a socket: whoever connects to it gets what runs behind it" if stat.S_ISSOCK(info.st_mode) else
                 "a device (use --device for a device)" if stat.S_ISCHR(info.st_mode) or stat.S_ISBLK(info.st_mode)
                 else "a FIFO" if stat.S_ISFIFO(info.st_mode) else "not a directory or a regular file")
@@ -1078,6 +1083,9 @@ def keep(record, host, add=True, named=None):
                      and options[i + 1].partition("=")[2] == host]
             if names:
                 del options[names[-1]:names[-1] + 2]
+            for at in reversed([i for i in range(len(options) - 1) if options[i] == "--workspace-read-only"
+                                and options[i + 1] == host]):
+                del options[at:at + 2]
             data["options"] = options
         sessions.save(name, data)
     return True
@@ -1115,9 +1123,9 @@ def next_start_targets(data, options, shared=None):
 def keep_for_next_start(entry, value, read_only=False, name=None, out=print):
     """`workspace add NAME DIR` for the stopped kept start ENTRY (stopped_start): DIR goes into its saved options as
     `sandbox-ai resume NAME --workspace DIR` would put it there (--workspace DIR; with NAME also --workspace-name
-    NAME=DIR), so that its next start mounts it at /workspaces/<name>, with every check of a start then. Nothing is
-    mounted now. A file (a start takes none) and --ro (it would come back writable, unless the start keeps every
-    workspace read-only) are refused with what to do instead."""
+    NAME=DIR), so that its next start mounts it at /workspaces/<name>, with every check of a start then; --ro keeps it
+    read-only (--workspace-read-only DIR). Nothing is mounted now. A file (a start takes none) is refused with what
+    to do instead."""
     sessions = module("sessions")
     key, shown_start = entry["id"], shown(entry["name"])
     source = remote_source(value)
@@ -1129,8 +1137,10 @@ def keep_for_next_start(entry, value, read_only=False, name=None, out=print):
         fd, real, _identity, kind = opened(value)
         os.close(fd)
     if kind != "dir":
-        raise ValueError(f"{shown_start} is stopped, and a file lasts for a run only (a start takes no file as a "
-                         f"workspace): start it first (sandbox-ai resume {shown_start}), then add the file")
+        error = ValueError(f"{shown_start} is stopped, and a file lasts for a run only (a start takes no file as a "
+                           f"workspace): start it first (sandbox-ai resume {shown_start}), then add the file")
+        error.code, error.resume = "paused", key  # (--json: resumed first, then added - live_refusal)
+        raise error
     if name is not None and (not NAME.fullmatch(name) or name in (".", "..")):
         raise ValueError(f"--name {shown(name)!r}: 1-64 letters, digits, '_', '.' or '-', starting with a letter or "
                          "a digit")
@@ -1138,10 +1148,6 @@ def keep_for_next_start(entry, value, read_only=False, name=None, out=print):
         data = sessions.load(key)
         still_stopped(key, data, shown_start)
         options = list(data.get("options", []))
-        if read_only and not any(option in ("--workspace-ro", "-W") for option in options):
-            raise ValueError(f"{shown_start} is stopped, and a workspace kept for its next start is mounted as its "
-                             f"start mounts the others (writable: it is not started with --workspace-ro): start it "
-                             f"first (sandbox-ai resume {shown_start}), then add it with --ro for that run")
         before = next_start_targets(data, options)
         if any(host_key(host) == str(real) for host, _ in before):
             raise ValueError(f"{shown(real)} is one of {shown_start}'s workspaces already (sandbox-ai resume "
@@ -1149,15 +1155,24 @@ def keep_for_next_start(entry, value, read_only=False, name=None, out=print):
         if name is not None and any(PurePosixPath(place).name == name for _, place in before[1:]):
             raise ValueError(f"{WORKSPACES_DIR}/{name} is where another workspace of {shown_start} is mounted at its "
                              "next start: choose another --name")
+        for host, _ in before if source is None else []:
+            # (checked now, as its start checks it: kept unchecked, every resume failed - dead-end audit r4, Q9)
+            other = PurePosixPath(host_key(host))
+            if other in PurePosixPath(str(real)).parents or PurePosixPath(str(real)) in other.parents:
+                raise ValueError(f"{shown(real)} overlaps {shown(other)}, a workspace of {shown_start} (one lies in "
+                                 "the other): a start takes no workspaces that overlap - add a folder beside it")
         options = sessions.added_options(data, workspaces=[str(real)])
         if name is not None:
             options += ["--workspace-name", f"{name}={real}"]
+        if read_only:  # (kept read-only for its starts: --workspace-read-only - r8 C8-1, it was refused)
+            options += ["--workspace-read-only", str(real)]
         place = next((target for host, target in next_start_targets(data, options)
                       if host_key(host) == str(real)), None)
         data["options"] = options
         sessions.save(key, data)
-    out(f"{shown_start} is stopped: {shown(real)} is kept for its next start, at {place or WORKSPACES_DIR} (rw); it "
-        f"is mounted, with the checks of a start, when it starts again: sandbox-ai resume {shown_start}")
+    out(f"{shown_start} is stopped: {shown(real)} is kept for its next start, at {place or WORKSPACES_DIR} "
+        f"({'ro' if read_only else 'rw'}); it is mounted, with the checks of a start, when it starts again: "
+        f"sandbox-ai resume {shown_start}")
     return 0
 
 
@@ -1191,7 +1206,8 @@ def forget_for_next_start(entry, value, out=print):
         index = removable[real(host)]
         del options[index:index + 2]
         names = [index for index in range(len(options) - 1) if options[index] == "--workspace-name"
-                 and real(options[index + 1].partition("=")[2]) == real(host)]
+                 and real(options[index + 1].partition("=")[2]) == real(host)
+                 or options[index] == "--workspace-read-only" and real(options[index + 1]) == real(host)]
         for index in reversed(names):
             del options[index:index + 2]
         data["options"] = options
@@ -1237,6 +1253,18 @@ def add(record, value, read_only=False, out=print, runner=run_helper, finder=fin
     of (add_remote): kept for the session as that source, never as the mount point of this run."""
     l = module("agent_sandbox")
     fd, real, identity, kind = opened(value)
+    for there in (("runs in podman machine's VM",) if l.machine_record(record) else ()) + \
+            (("runs on another Podman service (--podman-url)",) if record.get("podman_url") else ()):
+        # (macOS, another engine: its processes are not this host's - nothing can be mounted into it while it runs.
+        # The answer is the restart, as a toolchain's and an MCP server's: restart_words reads it - audit r3, R1)
+        os.close(fd)
+        if kind != "dir":  # (a start takes no file as a workspace: its folder is what a restart can give)
+            raise ValueError(f"{shown(record.get('run'))} {there}: a file cannot be mounted into it while it runs, "
+                             f"and a start takes folders only - add its folder ({shown(real.parent)})")
+        raise ValueError(f"{shown(record.get('run'))} {there}: a folder cannot be mounted into it while it runs - "
+                         "restart the session with it instead (sandbox-ai resume "
+                         f"{shown(session_of(record) or 'NAME')} --restart --workspace {shown(real)}"
+                         + (f" --workspace-read-only {shown(real)})" if read_only else ")"))
     globs = [glob for glob in record.get("hide") or [] if isinstance(glob, str)]
     hidden, hide_notes, staging = [], [], None
     if globs and kind == "dir":  # --hide: what the run's globs match here, hidden before the sandbox sees it
@@ -1663,6 +1691,8 @@ def main(argv, out=print):
     adder.add_argument("--ro", action="store_true", help="read-only")
     adder.add_argument("--name", metavar="NAME", help="at /workspaces/NAME (default: the directory's or file's name); "
                                                       "kept for the session under that name")
+    adder.add_argument("--json", action="store_true",
+                       help="a refusal as one JSON object on standard output, with what fixes it (for programs)")
     remover = commands.add_parser("remove", help="take an added workspace away again")
     remover.add_argument("args", nargs="+", metavar="[RUN] DIR|NAME")
     remover.add_argument("--force", action="store_true", help="also while a process in the sandbox uses it")
@@ -1688,19 +1718,59 @@ def main(argv, out=print):
             # A stopped kept start: what its next start mounts (as resume --workspace would add it).
             if not stopped_start(exc.entry):
                 raise
-            if args.command == "add":
+            if args.command != "add":
+                return forget_for_next_start(exc.entry, value, out=out)
+            try:
                 return keep_for_next_start(exc.entry, value, args.ro, name=args.name, out=out)
-            return forget_for_next_start(exc.entry, value, out=out)
-        if args.command == "add" and module("remotefs").is_remote(value):
-            add_remote(record, value, args.ro, out=out, name=args.name)
-        elif args.command == "add":
-            add(record, value, args.ro, out=out, name=args.name)
-        else:
-            remove(record, value, args.force, out=out)
+            except ValueError as refused:
+                # A file, which lasts for a run only: the start resumed right here (asked once on a terminal, --fix
+                # without asking), then the file added to it - dead-end round 9, slice 2 ("start it first").
+                if getattr(refused, "code", None) != "paused" or args.json or not module("fixes").resume_offered(
+                        exc.entry["name"], "stopped", "add the file"):
+                    raise
+            record = net.choose(net.running(), exc.entry["name"], command=f"workspace {args.command}")
+        def act():
+            if args.command == "add" and module("remotefs").is_remote(value):
+                add_remote(record, value, args.ro, out=out, name=args.name)
+            elif args.command == "add":
+                add(record, value, args.ro, out=out, name=args.name)
+            else:
+                remove(record, value, args.force, out=out)
+        try:
+            act()
+        except ValueError as exc:
+            # What the host lacks for it (sshfs for sshfs://: its package, as root) offered right here, as a start
+            # offers it, then added (r8 C8-6: the fixes sat on the refusal, and it only said "sshfs is not installed")
+            if not getattr(exc, "fixes", None) or args.command != "add" or getattr(args, "json", False):
+                raise
+            module("agent_sandbox").offer_fixes(exc, about="this folder", again="add it again")
+            act()
         return 0
     except (ValueError, OSError) as exc:
         print(f"sandbox-ai workspace: {exc}", file=sys.stderr)
+        if args.command == "add" and getattr(args, "json", False):
+            words = restart_words(exc, locals().get("record"), args)
+            if words:
+                exc.code = "restart"
+            return module("agent_sandbox").live_refused(exc, restart=words, out=out)
+        if args.command == "add":  # (only a restart takes it: asked on a terminal, done here - audit r2, C14)
+            status = module("fixes").restart_offered(exc, restart_words(exc, locals().get("record"), args))
+            if status is not None:
+                return status
         return 1
+
+
+def restart_words(error, record, args):
+    """The restart that gives the workspace of `workspace add ARGS` that only a new start of the run RECORD's session
+    takes (ERROR names that restart: --workspace DIR), as words after sandbox-ai; None for any other refusal. --ro
+    stays read-only (--workspace-read-only DIR: the restart mounted it writable - dead-end audit r8, C8-1)."""
+    session = session_of(record) if isinstance(record, dict) else None
+    if not session or "--restart --workspace" not in str(error):
+        return None
+    value = args.args[-1]
+    folder = value if module("remotefs").is_remote(value) else str(Path(value).expanduser().resolve())
+    return ["resume", session, "--restart", "--workspace", folder,
+            *(["--workspace-read-only", folder] if getattr(args, "ro", False) else [])]
 
 
 if __name__ == "__main__":

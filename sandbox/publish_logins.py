@@ -406,7 +406,9 @@ def give_refusal(run, kind):
           f"before every upload are rules of that start. Restart it with the login: sandbox-ai resume {name} "
           f"--restart --publish {kind}. The token alone, without those questions, as an API key of the running "
           f"sandbox: sandbox-ai secrets give {name} {secret} --api-key {host} --as {variable}", file=sys.stderr)
-    return 1
+    # (the restart with the login: asked once on a terminal, No first, and run right here - dead-end r9)
+    status = launcher().FIXES.restart_offered(None, words=["resume", name, "--restart", "--publish", kind])
+    return 1 if status is None else status
 
 
 def run_command(args, out):
@@ -426,7 +428,8 @@ def run_command(args, out):
             save(logins)
             out(f"{args.kind}: {', '.join(hosts_of(args.kind, host))} with the secret {args.secret}; "
                 f"a start uses it with --publish {args.kind}")
-            if launcher().load_secret_store_module().get(args.secret) is None:
+            if launcher().load_secret_store_module().get(args.secret) is None and not \
+                    launcher().FIXES.secret_offered(args.secret):  # (asked on a terminal: kept right there)
                 out(f"note: the secret {args.secret} is not kept yet: sandbox-ai secrets set {args.secret}")
             return 0
         if args.command == "edit":
@@ -449,7 +452,8 @@ def run_command(args, out):
             save(logins)
             out(f"{args.kind}: {', '.join(hosts_of(args.kind, entry['host']))} with the secret {entry['secret']}; "
                 f"a start uses it with --publish {args.kind}")
-            if launcher().load_secret_store_module().get(entry["secret"]) is None:
+            if launcher().load_secret_store_module().get(entry["secret"]) is None and not \
+                    launcher().FIXES.secret_offered(entry["secret"]):  # (asked on a terminal: kept right there)
                 out(f"note: the secret {entry['secret']} is not kept yet: sandbox-ai secrets set {entry['secret']}")
             out(f"note: this is for the starts from now on; a sandbox that runs with --publish {args.kind} keeps the "
                 f"login it was started with until it is restarted (sandbox-ai resume NAME --restart)")

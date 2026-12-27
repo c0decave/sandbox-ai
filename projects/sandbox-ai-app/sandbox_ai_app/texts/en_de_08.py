@@ -22,24 +22,15 @@ TEXTS = {
     'As Copy to host…, then stop the session here; its HOME stays until it is deleted ({command})': {
         'en': 'As Copy to host…, then stop the session here; its HOME stays until it is deleted ({command})',
         'de': 'Wie Auf Host kopieren…, dann wird die Sitzung hier gestoppt; ihr HOME bleibt, bis sie gelöscht wird ({command})'},
-    'Select a session of this machine first.': {
-        'en': 'Select a session of this machine first.',
-        'de': 'Wählen Sie zuerst eine Sitzung dieses Rechners.'},
     'This sandbox-ai cannot copy a session to another host yet ({command}): update it.': {
         'en': 'This sandbox-ai cannot copy a session to another host yet ({command}): update it.',
         'de': 'Dieses sandbox-ai kann noch keine Sitzung auf einen anderen Host kopieren ({command}): Aktualisieren Sie es.'},
-    'A session of {host}: only a session of this machine is copied or moved from here ({command} runs where the session is).': {
-        'en': 'A session of {host}: only a session of this machine is copied or moved from here ({command} runs where the session is).',
-        'de': 'Eine Sitzung von {host}: Von hier wird nur eine Sitzung dieses Rechners kopiert oder verschoben ({command} läuft dort, wo die Sitzung ist).'},
     'Only for sessions: a run without a kept start has no configuration to start again elsewhere.': {
         'en': 'Only for sessions: a run without a kept start has no configuration to start again elsewhere.',
         'de': 'Nur für Sitzungen: Ein Lauf ohne aufbewahrten Start hat keine Konfiguration, die anderswo erneut starten könnte.'},
     'The host it starts on (sandbox-ai hosts; this machine is not offered)': {
         'en': 'The host it starts on (sandbox-ai hosts; this machine is not offered)',
         'de': 'Der Host, auf dem sie startet (sandbox-ai hosts; dieser Rechner wird nicht angeboten)'},
-    'No host yet: add one on the Hosts page (sandbox-ai hosts add).': {
-        'en': 'No host yet: add one on the Hosts page (sandbox-ai hosts add).',
-        'de': 'Noch kein Host: Fügen Sie einen auf der Seite Hosts hinzu (sandbox-ai hosts add).'},
     'Name there': {
         'en': 'Name there',
         'de': 'Name dort'},
@@ -248,15 +239,6 @@ TEXTS = {
     'Update to the newest signed release in a terminal (sandbox-ai update); the version before is kept': {
         'en': 'Update to the newest signed release in a terminal (sandbox-ai update); the version before is kept',
         'de': 'In einem Terminal auf das neueste signierte Release aktualisieren (sandbox-ai update); die vorige Version bleibt erhalten'},
-    'This sandbox-ai runs from a package (the AppImage, the macOS app or the .pyz): it does not update itself. Download the new one from the release page.': {
-        'en': 'This sandbox-ai runs from a package (the AppImage, the macOS app or the .pyz): it does not update itself. Download the new one from the release page.',
-        'de': 'Dieses sandbox-ai läuft aus einem Paket (dem AppImage, der macOS-App oder der .pyz): Es aktualisiert sich nicht selbst. Laden Sie das neue von der Release-Seite herunter.'},
-    'This sandbox-ai is a git checkout ({path}): update it with git pull.': {
-        'en': 'This sandbox-ai is a git checkout ({path}): update it with git pull.',
-        'de': 'Dieses sandbox-ai ist ein Git-Checkout ({path}): Aktualisieren Sie es mit git pull.'},
-    'This sandbox-ai was not installed with install.sh: a pip installation updates with pip install -U sandbox-ai-app.': {
-        'en': 'This sandbox-ai was not installed with install.sh: a pip installation updates with pip install -U sandbox-ai-app.',
-        'de': 'Dieses sandbox-ai wurde nicht mit install.sh installiert: Eine pip-Installation aktualisieren Sie mit pip install -U sandbox-ai-app.'},
     'sandbox-ai updated to {version}: restart the app to use it': {
         'en': 'sandbox-ai updated to {version}: restart the app to use it',
         'de': 'sandbox-ai auf {version} aktualisiert: Starten Sie die App neu, um es zu nutzen'},
@@ -371,9 +353,6 @@ TEXTS = {
     "The selected sandbox reads its HTTP rules anew: your rules.json, its ruleset files and its project's rules as they are now; the administrator's and the security mode's stay (sandbox-ai rules reload)": {
         'en': "The selected sandbox reads its HTTP rules anew: your rules.json, its ruleset files and its project's rules as they are now; the administrator's and the security mode's stay (sandbox-ai rules reload)",
         'de': 'Die gewählte Sandbox liest ihre HTTP-Regeln neu: Ihre rules.json, ihre Regelwerk-Dateien und die Regeln ihres Projekts, wie sie jetzt sind; die des Administrators und des Sicherheitsmodus bleiben (sandbox-ai rules reload)'},
-    'The start is on another host: sandbox-ai rules show there lists its rulesets.': {
-        'en': 'The start is on another host: sandbox-ai rules show there lists its rulesets.',
-        'de': 'Der Start ist auf einem anderen Host: sandbox-ai rules show dort listet seine Regelwerke.'},
     'This start has no rulesets: its options alone decide what it may do.': {
         'en': 'This start has no rulesets: its options alone decide what it may do.',
         'de': 'Dieser Start hat keine Regelwerke: Allein seine Optionen entscheiden, was er darf.'},
@@ -428,15 +407,6 @@ TEXTS = {
     'MCP servers that belong to no start: select one of them below to act on it.': {
         'en': 'MCP servers that belong to no start: select one of them below to act on it.',
         'de': 'MCP-Server, die zu keinem Start gehören: Wählen Sie einen darunter, um auf ihn zu wirken.'},
-    'An MCP server that belongs to no start that runs: started on its own (sandbox-ai mcp start), or the start it was started for ended.': {
-        'en': 'An MCP server that belongs to no start that runs: started on its own (sandbox-ai mcp start), or the start it was started for ended.',
-        'de': 'Ein MCP-Server, der zu keinem laufenden Start gehört: für sich gestartet (sandbox-ai mcp start), oder der Start, für den er gestartet wurde, endete.'},
-    'belongs to no start': {
-        'en': 'belongs to no start',
-        'de': 'gehört zu keinem Start'},
-    'Belongs to {name}': {
-        'en': 'Belongs to {name}',
-        'de': 'Gehört zu {name}'},
     'Cut the internet': {
         'en': 'Cut the internet',
         'de': 'Internet kappen'},
@@ -861,9 +831,6 @@ TEXTS = {
     'Add member': {
         'en': 'Add member',
         'de': 'Mitglied hinzufügen'},
-    'Its terminal is not open yet: try again in a moment.': {
-        'en': 'Its terminal is not open yet: try again in a moment.',
-        'de': 'Sein Terminal ist noch nicht offen: Versuchen Sie es gleich noch einmal.'},
     'Limit': {
         'en': 'Limit',
         'de': 'Grenze'},
@@ -975,9 +942,6 @@ TEXTS = {
     'Open a window for this sandbox alone: its agents, shell, browser, files, network, questions and kill switch in panes you arrange': {
         'en': 'Open a window for this sandbox alone: its agents, shell, browser, files, network, questions and kill switch in panes you arrange',
         'de': 'Ein Fenster nur für diese Sandbox öffnen: ihre Agenten, Shell, Browser, Dateien, Netzwerk, Fragen und Kill-Switch in Bereichen, die Sie anordnen'},
-    'No sandbox runs this project now: start it first.': {
-        'en': 'No sandbox runs this project now: start it first.',
-        'de': 'Keine Sandbox lässt dieses Projekt jetzt laufen: Starten Sie sie zuerst.'},
     'No sandbox runs': {
         'en': 'No sandbox runs',
         'de': 'Keine Sandbox läuft'},
@@ -1029,9 +993,6 @@ TEXTS = {
     'Every cut lifted': {
         'en': 'Every cut lifted',
         'de': 'Jede Kappung aufgehoben'},
-    'It could not be done: {error}': {
-        'en': 'It could not be done: {error}',
-        'de': 'Nicht möglich: {error}'},
     'Cut: {names}.': {
         'en': 'Cut: {names}.',
         'de': 'Gekappt: {names}.'},
@@ -1047,9 +1008,6 @@ TEXTS = {
     'Not lifted:': {
         'en': 'Not lifted:',
         'de': 'Nicht aufgehoben:'},
-    'To lift it: File › Lift every cut…, Kill switch › Lift the cut on the Sessions page, or sandbox-ai net cut --all-runs off.': {
-        'en': 'To lift it: File › Lift every cut…, Kill switch › Lift the cut on the Sessions page, or sandbox-ai net cut --all-runs off.',
-        'de': 'Zum Aufheben: Datei › Jede Kappung aufheben…, Kill-Switch › Kappung aufheben auf der Seite Sitzungen, oder sandbox-ai net cut --all-runs off.'},
     'Show the sandboxes': {
         'en': 'Show the sandboxes',
         'de': 'Die Sandboxen zeigen'},
@@ -1066,9 +1024,6 @@ TEXTS = {
     'One report of every run of this log folder: statistics, every destination and why it was allowed or refused, and a security report of what was not allowed - as PDF, HTML or Markdown (sandbox-ai report --log-dir)': {
         'en': 'One report of every run of this log folder: statistics, every destination and why it was allowed or refused, and a security report of what was not allowed - as PDF, HTML or Markdown (sandbox-ai report --log-dir)',
         'de': 'Ein Bericht über jeden Lauf dieses Protokollordners: Statistik, jedes Ziel und warum es erlaubt oder abgelehnt wurde, und ein Sicherheitsbericht über das, was nicht erlaubt war - als PDF, HTML oder Markdown (sandbox-ai report --log-dir)'},
-    "Only for this machine's logs: on {host}, sandbox-ai report there writes it.": {
-        'en': "Only for this machine's logs: on {host}, sandbox-ai report there writes it.",
-        'de': 'Nur für die Protokolle dieses Rechners: auf {host} schreibt ihn sandbox-ai report dort.'},
     'This sandbox-ai writes no reports yet: update it (sandbox-ai update).': {
         'en': 'This sandbox-ai writes no reports yet: update it (sandbox-ai update).',
         'de': 'Dieses sandbox-ai schreibt noch keine Berichte: Aktualisieren Sie es (sandbox-ai update).'},
@@ -1369,9 +1324,6 @@ TEXTS = {
     'The kill switch': {
         'en': 'The kill switch',
         'de': 'Der Kill-Switch'},
-    'The kill switch cuts it. What you allow meanwhile stays cut until the cut is lifted (Sessions › Kill switch).': {
-        'en': 'The kill switch cuts it. What you allow meanwhile stays cut until the cut is lifted (Sessions › Kill switch).',
-        'de': 'Der Kill-Switch kappt es. Was Sie währenddessen erlauben, bleibt gekappt, bis die Kappung aufgehoben ist (Sitzungen › Kill-Switch).'},
     'The kill switch holds: what you allowed stays cut until the cut is lifted.': {
         'en': 'The kill switch holds: what you allowed stays cut until the cut is lifted.',
         'de': 'Der Kill-Switch hält: Was Sie erlaubt haben, bleibt gekappt, bis die Kappung aufgehoben ist.'},
@@ -1399,9 +1351,6 @@ TEXTS = {
     'Untrusted content': {
         'en': 'Untrusted content',
         'de': 'Nicht vertrauenswürdiger Inhalt'},
-    'Untrusted content entered the run, and the rules for tainted runs hold. `sandbox-ai net untaint` takes that back, if you trust what entered.': {
-        'en': 'Untrusted content entered the run, and the rules for tainted runs hold. `sandbox-ai net untaint` takes that back, if you trust what entered.',
-        'de': 'Nicht vertrauenswürdiger Inhalt kam in den Lauf, und die Regeln für Läufe mit Taint gelten. `sandbox-ai net untaint` nimmt das zurück, wenn Sie dem Hereingekommenen vertrauen.'},
     'What your sandboxes ask, what they were refused and why, and what they may reach. What you change here holds for the running sandbox at once.': {
         'en': 'What your sandboxes ask, what they were refused and why, and what they may reach. What you change here holds for the running sandbox at once.',
         'de': 'Was Ihre Sandboxen fragen, was ihnen abgelehnt wurde und warum, und was sie erreichen dürfen. Was Sie hier ändern, gilt sofort für die laufende Sandbox.'},
@@ -1411,9 +1360,6 @@ TEXTS = {
     'Why it was refused': {
         'en': 'Why it was refused',
         'de': 'Warum es abgelehnt wurde'},
-    'You blocked it always for this project (Inspection › Remembered › Forget lifts it).': {
-        'en': 'You blocked it always for this project (Inspection › Remembered › Forget lifts it).',
-        'de': 'Sie haben es für dieses Projekt immer gesperrt (Inspektion › Gemerkt › Vergessen hebt das auf).'},
     'Closed, not allowed: {why}': {
         'en': 'Closed, not allowed: {why}',
         'de': 'Rückfrage geschlossen, nicht erlaubt: {why}'},
@@ -1745,9 +1691,6 @@ TEXTS = {
     'But this release has no video about {page}.': {
         'en': 'But this release has no video about {page}.',
         'de': 'Aber dieses Release hat kein Video zu {page}.'},
-    'Choose a project first (the + above the page opens one).': {
-        'en': 'Choose a project first (the + above the page opens one).',
-        'de': 'Wählen Sie zuerst ein Projekt (das + über der Seite öffnet eines).'},
     'Watch the video about this page: {page}': {
         'en': 'Watch the video about this page: {page}',
         'de': 'Das Video zu dieser Seite ansehen: {page}'},
@@ -2294,9 +2237,6 @@ TEXTS = {
     'Could not unload {model}: {error}': {
         'en': 'Could not unload {model}: {error}',
         'de': '{model} konnte nicht entladen werden: {error}'},
-    'The sandbox-ai of {host} has no llm loaded yet: update it there (Hosts › Update sandbox-ai).': {
-        'en': 'The sandbox-ai of {host} has no llm loaded yet: update it there (Hosts › Update sandbox-ai).',
-        'de': 'Das sandbox-ai von {host} hat noch kein llm loaded: Aktualisieren Sie es dort (Hosts › sandbox-ai aktualisieren).'},
     'Could not read what {name} has loaded: {error}': {
         'en': 'Could not read what {name} has loaded: {error}',
         'de': 'Was {name} geladen hat, konnte nicht gelesen werden: {error}'},

@@ -2769,7 +2769,7 @@ def test_attach_live_and_start_for_refuse_a_gone_image_before_the_server_starts(
         else:
             m.attach("gowitness", "web", start_server=True, out=live.out)
     assert f"MCP server gowitness: its image {image} is not there" in str(caught.value)
-    assert caught.value.fixes[0]["commands"] == [["podman", "pull", image]]
+    assert caught.value.fixes[0]["commands"] == [["sandbox-ai", "mcp", "pull", "gowitness", "--image", image]]
     assert json.loads((run / "run.json").read_text())["mcp_servers"] == [] and relays.names() == []
 
 
@@ -2883,15 +2883,16 @@ def test_a_pull_that_fails_for_another_reason_says_its_error_and_is_not_made_aga
     assert len(calls) == 1 and any("pinging container registry" in line for line in out), out
 
 
-def test_on_macos_an_added_catalog_server_says_that_a_start_there_refuses_it(tmp_path, monkeypatch):
+def test_on_macos_an_added_catalog_server_is_one_that_runs_there(tmp_path, monkeypatch):
     """Live matrix 2026-12-21: on a Mac `mcp add time` succeeded (amd64 image) and only the start said that catalog
-    servers do not run on macOS yet: `add` says it too."""
+    servers do not run on macOS yet. 0.2.89: they run there (podman machine's VM, tests/test_mcp_macos_images.py) -
+    what does not is refused before the download - so an added one says no such warning."""
     sources = catalog(tmp_path, [BINWALK], signed=False)
     out = []
     monkeypatch.setattr(m.sys, "platform", "darwin")
     m.add("binwalk", catalogs=sources, pull=False, out=out.append, unsigned=True)
-    assert out[-1].startswith("sandbox-ai mcp: warning: on macOS catalog servers do not run yet: a start here refuses "
-                              "binwalk"), out
+    assert not any("on macOS" in line or "do not run yet" in line for line in out), out
+    assert "binwalk" in m.definitions()
     monkeypatch.setattr(m.sys, "platform", "linux")
     out.clear()
     m.add("binwalk", local="binwalk-linux", catalogs=sources, pull=False, out=out.append, unsigned=True)
@@ -2926,3 +2927,7 @@ def test_on_macos_a_helper_refused_while_it_runs_names_the_restart_that_gives_it
     assert "sandbox-ai resume web --restart --helper codex" in str(caught.value), str(caught.value)
     with pytest.raises(ValueError, match=r"sandbox-ai mcp attach demo web --restart"):
         m.attach_live("demo", "web", out=live.out)
+    # (audit r3, R3: a program gets the restart as words - code "restart" -, not a refusal with a line to copy)
+    assert caught.value.code == "restart" and caught.value.restart == ["resume", "web", "--restart", "--helper", "codex"]
+    refused = m.launcher().live_refusal(pytest.raises(ValueError, m.attach_live, "demo", "web", out=live.out).value)
+    assert refused["code"] == "restart" and refused["restart"] == ["mcp", "attach", "demo", "web", "--restart"]

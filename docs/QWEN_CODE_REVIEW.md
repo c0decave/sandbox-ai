@@ -217,3 +217,28 @@ project's (`settings.ts`: mergeSettings) and their `hooks` are concatenated with
   code base is large and moves fast (a release every one to three days); many features (channels, daemon, browser
   and computer use, extensions) reach out or run servers - off or absent here, each to be reviewed before it is
   offered; not live-tested in a sandbox when reviewed; it has been since (see above). The review is repeated for every release taken in.
+
+## Update to 0.29.5 (2026-12-21)
+
+| | |
+|---|---|
+| Version | `0.29.5`: npm `@qwen-code/qwen-code@0.29.5`, published 2026-12-06 15:34 UTC, the newest release at least 14 days old (0.29.6 of 2026-12-07 and the 0.30 line are younger) |
+| Commit | `a0e171c6590aee49c8f4301c77daabe8f466e959` (`git ls-remote`: `refs/tags/v0.29.5`; the package's `gitHead`) |
+| Package | integrity `sha512-NBJyw3RpgjubZzd/isc4L5H17ZjA4Exsu2akCkluc+QUAq3Qzp3ZgUZupLlPSwHyYZe60Uwl3RqnVARR+nf6Iw==`; still a bundle with `"type": "module"` and `cli-entry.js` as its command, so the telemetry guard's import goes in as before |
+| Lock | `scripts/agent_npm_lock.py qwen` with `--before=2026-12-07`; new optional packages: `@qwen-code/native-linux-*` (a Rust session scan/search index, kept); Bun (`@oven/bun-*` 1.4.4) and the voice capture are still removed after the install |
+
+What changed for sandbox-ai (release notes of 0.27.0, 0.28.0 and 0.29.0: "No known breaking changes"; the bundle's
+hosts and variables compared with 0.26.4's):
+- The settings format is still `$version` 4 (`SETTINGS_VERSION=4`): the read-only system settings are never migrated.
+- The telemetry switches are unchanged: `QWEN_USAGE_STATISTICS_ENABLED`, `QWEN_TELEMETRY_ENABLED`, `privacy` and
+  `telemetry` settings, `--telemetry*`; no new telemetry or analytics host in the bundle. New hosts: `api.qwen.ai`
+  and `auth.qwen.ai` (Qwen's subscription provider and its login, used only when chosen; not opened by sandbox-ai).
+- The tool ids (`tool-names.ts`) are unchanged. Hook events: `FileChanged` is new (added to kits.HOOK_EVENTS); hooks
+  gained `onFailure: continue|block` (the default stays continue).
+- Removed variables `QWEN_CODE_MEMORY_BASE_DIR` and `QWEN_CODE_MEMORY_PROJECT_SCOPE`: sandbox-ai never set them.
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (qwen)` runs it.
+- Adapted: Qwen Code 0.29 removed its heuristic loop detection with `model.skipLoopDetection` and
+  `model.loopProtection` (`REMOVED_MODEL_SETTINGS`; a settings file naming them gets a warning at every start), so
+  `--llm`'s settings no longer set them (llm.qwen_settings); sandbox-ai's loop guard on the wire and
+  `model.maxSessionTurns` stay. `model.catalogRefresh` is new; `QWEN_CODE_MODELS_DEV_REFRESH=off` still wins over it.
+- Not re-checked: the folded thinking (agent_sandbox.THINKING_NONE names 0.26.4's verified behaviour).

@@ -11,6 +11,7 @@ import tempfile
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
+QtGui = pytest.importorskip("PySide6.QtGui", reason="PySide6 is not installed")
 from PySide6 import QtCore, QtGui  # noqa: E402
 from sandbox_ai_app import backend, widgets  # noqa: E402
 
@@ -162,9 +163,15 @@ def test_the_update_command_with_and_without_sudo(tmp_path):
     with pytest.raises(backend.NoSudo) as refused:
         backend.self_update_command(sai, "root", which=lambda name: None)
     assert str(refused.value) == f"{command} update"
-    for route in ("package", "checkout", "other"):
-        with pytest.raises(ValueError):
-            backend.self_update_command(sai, route)
+    with pytest.raises(ValueError):
+        backend.self_update_command(sai, "package")  # (its release page: the window opens it)
+    # every other copy has its command, run in a terminal tab (user 2026-12-23: "immer direkt aus der App")
+    assert backend.self_update_command(sai, "checkout", where="/src/sandbox-ai") == \
+        ["git", "-C", "/src/sandbox-ai", "pull", "--ff-only"]
+    assert backend.self_update_command(sai, "other")[1:] == ["-m", "pip", "install", "-U", "sandbox-ai-app"]
+    assert backend.self_update_command(sai, "root", which=lambda name: "/bin/su" if name == "su" else None) == \
+        ["/bin/su", "root", "-c", f"{command} update"]
+    assert backend.self_update_command(sai, "user", rollback=True)[-2:] == ["update", "--rollback"]
 
 
 def test_the_restart_command_waits_for_this_app(tmp_path, monkeypatch):
@@ -242,19 +249,20 @@ def test_update_now_only_with_an_update_and_a_copy_that_updates_itself(window, m
     assert window.actions["self-update"].isEnabled() and window.update_now_button.accessibleName()
     window.update_checked(0, "installed: 0.10.1 (/x)\navailable: 0.10.1 (https://example.org)\n", "")
     assert window.update_notice.isHidden() and not window.actions["self-update"].isEnabled()
-    for kind, said in (("package", "package"), ("checkout", "git pull"), ("other", "pip install -U")):
+    for kind, said, button in (("package", "package", "Open the release page"), ("checkout", "git pull", "Update now…"),
+                               ("other", "pip install -U", "Update now…")):
         route(monkeypatch, kind)
-        window.update_checked(0, NEWER, "")
-        assert not window.update_notice.isHidden() and window.update_now_button.isHidden()
-        assert "update with: sandbox-ai update" in window.update_label.text()  # the hint stays
-        assert said in window.update_label.toolTip() and not window.actions["self-update"].isEnabled()
+        window.update_checked(0, NEWER, "")  # (each copy its own way, one click: never only the words)
+        assert not window.update_notice.isHidden() and not window.update_now_button.isHidden()
+        assert window.update_now_button.text() == button and window.actions["self-update"].isEnabled()
+        assert said in window.update_now_button.toolTip()
     window.update_checked(1, "", "not installed by install.sh")  # no information: the last notice is left as it was
     route(monkeypatch, "root", "/usr/local/lib/sandbox-ai")
     window.update_checked(0, NEWER, "")
     assert not window.update_now_button.isHidden() and "sudo" in window.update_now_button.toolTip()
 
 
-def test_update_now_for_a_copy_that_replaces_itself_and_the_command_for_one_that_cannot(window, monkeypatch):
+def test_update_now_for_a_copy_that_replaces_itself_and_the_way_of_one_that_cannot(window, monkeypatch):
     route(monkeypatch, "self", "/home/u/Applications/sandbox-ai-x86_64.AppImage")
     window.update_checked(0, NEWER, "")
     assert not window.update_now_button.isHidden() and window.actions["self-update"].isEnabled()
@@ -268,8 +276,16 @@ def test_update_now_for_a_copy_that_replaces_itself_and_the_command_for_one_that
     monkeypatch.setattr(backend, "update_blocker", lambda directory: "/opt is not writable for you; run the update as "
                         "someone who may write it: sudo -H /opt/sandbox-ai-x86_64.AppImage cli update")
     window.update_checked(0, NEWER, "")
-    assert window.update_now_button.isHidden()
-    assert "sudo -H /opt/sandbox-ai-x86_64.AppImage cli update" in window.update_label.toolTip()
+    assert window.update_now_button.text() == "Open the release page"
+    assert "sudo -H /opt/sandbox-ai-x86_64.AppImage cli update" in window.update_now_button.toolTip()
+    opened = []
+    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
+    window.update_now()
+    assert opened and opened[0].endswith("/releases/latest") and runs == [window.sai.command("update")]
+    route(monkeypatch, "checkout", "/home/u/src/sandbox-ai")
+    window.update_checked(0, NEWER, "")
+    window.update_now()
+    assert runs[-1] == ["git", "-C", "/home/u/src/sandbox-ai", "pull", "--ff-only"]
 
 
 def test_update_now_asks_and_runs_in_a_terminal(window, monkeypatch):
@@ -345,7 +361,7 @@ def test_the_end_of_a_command_in_a_terminal_tab_is_seen(monkeypatch):
     window = SimpleNamespace(sai=SimpleNamespace(settings=lambda: {"terminal": "app"}), show_page=lambda key: None,
                              own_starts=[], project=None,
                              terminals=SimpleNamespace(open=lambda argv, title, directory, done: done(view)),
-                             terminal_window=lambda argv, title, ended=None: windows.append(ended) or True)
+                             terminal_window=lambda argv, title, ended=None, tab=True: windows.append(ended) or True)
     assert ui.MainWindow.in_terminal(window, ["sandbox-ai", "update"], "update", ended=ended.append)
     view.exited.emit(0)
     assert ended == [0] and windows == []
@@ -400,12 +416,12 @@ def test_a_newer_signed_release_is_in_the_status_line_and_notified_once(window, 
     assert len(window.notified) == 1, "nothing told when it is up to date"
 
 
-def test_a_newer_release_for_a_copy_that_cannot_replace_itself_is_told_with_the_way(window, monkeypatch):
+def test_a_newer_release_for_a_checkout_is_told_with_its_update_button(window, monkeypatch):
     route(monkeypatch, "checkout", "/home/u/src/sandbox-ai")
     window.update_checked(0, OLDER_CHECK, "")
-    assert window.update_now_button.isHidden() and "0.1.188 is available" in window.update_label.text()
+    assert not window.update_now_button.isHidden() and "0.1.188 is available" in window.update_label.text()
     (title, text, level, action), = window.notified
-    assert "0.1.188 is available" in title and "git pull" in text and action is None
+    assert "0.1.188 is available" in title and action == ("Update now…", window.update_now)
     assert "<p" not in text, "plain text, not the tooltip's markup"
 
 

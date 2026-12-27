@@ -991,7 +991,12 @@ class Precheck:
                         f"more than {PRECHECK_AT_ONCE} checks at once")}).encode() + b"\n")
                 connection.close()
                 continue
-            threading.Thread(target=self.handle, args=(connection,), daemon=True).start()
+            try:
+                threading.Thread(target=self.handle, args=(connection,), daemon=True).start()
+            except RuntimeError:  # no thread to be had (the pids limit): this connection only, its slot given back
+                connection.close()
+                self.slots.release()
+                time.sleep(0.1)
 
 
 def precheck_listener(path=PRECHECK_SOCKET):

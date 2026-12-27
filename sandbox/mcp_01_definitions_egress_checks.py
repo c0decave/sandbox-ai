@@ -246,6 +246,22 @@ def egress_module():
     return _egress
 
 
+_machine = None
+
+
+def machine_module():
+    """mcp_machine.py: on macOS an image server's bridge in podman machine's VM, its Linux host."""
+    global _machine
+    if _machine is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_mcp_machine", HERE / "mcp_machine.py")
+        with LOADING:
+            if _machine is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _machine = loaded
+    return _machine
+
+
 def checked_hosts(hosts, where):
     """HOSTS (a catalog entry's ["NAME:PORT"]) as an allowlist server keeps them; ValueError otherwise."""
     if not isinstance(hosts, list) or not hosts or len(hosts) > HOSTS_LIMIT:
@@ -271,7 +287,9 @@ def checked_allowed(key, values, where):
     for value in values:
         try:
             if key == "allow_tcp":
-                rt.egress_endpoint(value)
+                address = rt.egress_endpoint(value)[0]
+                if rt.egress_metadata(address):  # (opened only as you name it: its plain address - metadata_said)
+                    rt.metadata_exact(address)
             elif key == "allow_hosts":
                 rt.egress_host(value)
             elif ipaddress.ip_network(value, strict=False).prefixlen == 0:
@@ -562,8 +580,9 @@ def target_release(host, port):
             return None, (f"{name} has no dot: give its address (--allow-tcp IP:{port}) or its full name "
                           f"(--allow-host NAME:{port})"), False
         return "--allow-host", f"{name}:{port}", False
-    if rt.egress_metadata(ip):
-        return None, f"{ip} is a cloud's metadata service: never released", False
+    if rt.egress_metadata(ip):  # (never proposed: only you open it, named exactly with --allow-tcp ADDRESS:PORT)
+        return None, (f"{ip} is a cloud's metadata service: never proposed (--allow-tcp {ip}:{port} opens it, with a "
+                      "warning)"), False
     if ip.is_loopback or ip.is_unspecified:
         return None, f"{ip} is the server's own container there, not this host: give the address of the machine", False
     return "--allow-tcp", f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}", rt.egress_refused(ip)
@@ -1467,12 +1486,85 @@ def parse_start_env(value):
 
 def start_env(a):
     """{server: {VAR: (kind, detail)}} a start asks for (its --mcp-env, a later one for a variable over an earlier
-    one)."""
+    one), and the project of the start for a server that keeps what it is told under a project (project_env)."""
     found = {}
     for value in getattr(a, "mcp_env", None) or []:
         name, variable, kind, detail = parse_start_env(value)
         found.setdefault(name, {})[variable] = (kind, detail)
+    for name, variable, project in project_env(a, found):
+        found.setdefault(name, {})[variable] = ("value", project)
     return found
+
+
+def project_value(text, fallback=PROJECT_FALLBACK):
+    """TEXT (a project's or a folder's name) in the form a project variable takes (PROJECT_VARIABLES: Engram's): lower
+    case, letters, digits, '.', '_' and '-' only (anything else one '-'), no run of '-', '_' or '.', beginning with a
+    letter or digit, at most 63; FALLBACK where nothing of it is left."""
+    value = re.sub(r"[^a-z0-9._-]+", "-", str(text).lower())
+    value = re.sub(r"[-_]{2,}", "-", re.sub(r"\.{2,}", ".", value))
+    value = re.sub(r"^[^a-z0-9]+", "", value)[:63].rstrip("-_.")
+    return value or fallback
+
+
+def project_env(a, given=None):
+    """[(server, VAR, project)] of the start A's servers that keep what they are told under a project
+    (PROJECT_VARIABLES, by their source): VAR of each is the start's project - its --project-name, else its first
+    workspace's folder name (project_value) - so that its memory is that project's, in an instance of the project's
+    own (instance_for: the variable is the start's). Never over what the human gave: the definition's own value or
+    secret, a variable its definition passes from the environment where that has it, the start's --mcp-env (GIVEN)."""
+    workspaces = getattr(a, "workspaces", None) or []
+    names = [name for name in getattr(a, "mcp", None) or [] if isinstance(name, str)]
+    if not workspaces or not names:
+        return []
+    try:
+        servers = definitions(getattr(a, "project_document", None))
+    except (OSError, ValueError):
+        return []
+    label = getattr(a, "project_name", None) or PurePosixPath(str(workspaces[0]).rstrip("/")).name
+    found = []
+    for name in dict.fromkeys(names):
+        definition = servers.get(name)
+        variable = PROJECT_VARIABLES.get(definition.get("source")) if isinstance(definition, dict) else None
+        if variable is None or variable in (given or {}).get(name, {}) or \
+                variable in (definition.get("env_values") or {}) or variable in (definition.get("env_secrets") or {}):
+            continue
+        if variable in [*definition.get("env", []), *definition.get("env_optional", [])] and \
+                os.environ.get(variable) is not None:
+            continue  # (passed from your environment: yours)
+        found.append((name, variable, project_value(label)))
+    return found
+
+
+def vpn_type(profile):
+    """The type of the VPN profile PROFILE (wireguard, openvpn, tor ...), None where there is none or it is not read."""
+    if not isinstance(profile, str) or not profile:
+        return None
+    try:
+        return launcher().load_vpn_module().load_profile(profile).get("type")
+    except Exception:  # noqa: BLE001 - a profile that is not read: its own start says why
+        return None
+
+
+def server_needs(definition, behind=None, given=(), environ=None):
+    """What the server DEFINITION needs that it is not given here, by design (LIMITED_SERVERS, by its source): "a
+    device" (frida: none of its device's variables has a value - its definition's own, a secret, your environment
+    where it passes one on, the start's --mcp-env (GIVEN: names) or a link to a service of the start), "Tor"
+    (onion-search: not behind a Tor profile - BEHIND: the type of the VPN it runs behind, default its own one's), or
+    None."""
+    found = LIMITED_SERVERS.get(definition.get("source")) if isinstance(definition, dict) else None
+    if found is None:
+        return None
+    needs, variables = found
+    if needs == "Tor":
+        return None if (behind if behind is not None else vpn_type(definition.get("vpn"))) == "tor" else needs
+    environ = os.environ if environ is None else environ
+    have = {*(definition.get("env_values") or {}), *(definition.get("env_secrets") or {}), *given}
+    have |= {name for name in [*definition.get("env", []), *definition.get("env_optional", [])]
+             if environ.get(name)}
+    link = definition.get("service_link")
+    if isinstance(link, dict) and isinstance(link.get("variable"), str):
+        have.add(link["variable"])
+    return None if have & set(variables) else needs
 
 
 # Variables that change what code a program runs: the loader's libraries (LD_*, macOS' DYLD_*), an interpreter's

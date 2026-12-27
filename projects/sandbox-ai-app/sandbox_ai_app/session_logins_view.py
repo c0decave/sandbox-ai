@@ -24,6 +24,7 @@ from . import applog
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .name_fields import alive
+from .short_notices import short_notice
 from .widgets import (
     ask_first, background, explanation, fill, flow, inform, list_menu, plain_label, row_key, selected_rows, set_enabled,
     table,
@@ -103,8 +104,8 @@ class SessionLoginDialog(QDialog):
             self.fields[label] = field
             form.addRow(label, field)
         layout.addLayout(form)
-        layout.addWidget(plain_label(tr("What a session's login file says about its account was written by the agent "
-                                        "in that sandbox: shown as the file says, not checked."), role="secondary"))
+        layout.addWidget(explanation(tr("What a session's login file says about its account was written by the agent "
+                                        "in that sandbox: shown as the file says, not checked.")))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -256,7 +257,7 @@ class SessionLoginsBox(QWidget):
             return False
         text = self.import_text(row)
         if text is None:
-            inform(self, tr("Import as central login"), tr("It is the central login already."))
+            short_notice(self, tr("Import as central login"), tr("It is the central login already."))
             return False
         if not ask_first(self, "login-import", tr("Import as central login"), text, tr("Import")):
             return False

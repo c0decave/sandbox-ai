@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog, backend, tables, theme, widgets
+from . import said_fix
 from .files import printable, printable_text
 from .host_choice import on_host
 from . import remote_chooser as RC
@@ -973,12 +974,14 @@ class KitsPage(QWidget):
                path=printable(folder)) if kind == "default" else
             tr("{why} What you add goes to a kit of yours: you choose it (or a new one) first.", why=read_only))
         use_why = (none if kit is None else
-                   tr("The current project is on this machine: choose this machine as the host.")
-                   if self.host() != LOCAL else
                    tr("This kit is part of every sandbox already.") if kind in ("always", "default") else
-                   tr("Choose a project first (the + above the page opens one).") if not self.project else
+                   None if self.host() != LOCAL else  # (a host's project: its folder is asked for, use_on_host)
+                   tr("No project is chosen yet.") if not self.project else
                    tr("The current project uses it already.") if kit["name"] in self.project_kits else None)
+        # (audit r4 P17: without a project a click opens the project chooser, then uses the kit in what was chosen)
         set_enabled(self.use_button, use_why is None, use_why,
+                    fix=(lambda: self.use()) if kit is not None and kind not in ("always", "default")
+                    and self.host() == LOCAL and not self.project else None,
                     tooltip=tr("Add --kit NAME to the project's .sandbox-ai.json: shown first, then written and "
                                "trusted"))
         if self.host() == LOCAL and not self.sai.has_kit_hooks():
@@ -1026,8 +1029,8 @@ class KitsPage(QWidget):
         token = self.market_token
         if host == LOCAL and not self.sai.has_marketplaces():
             self.market_old = True
-            self.clear_markets(tr("This sandbox-ai has no marketplace browser yet (it came with 0.1.78); update it "
-                                  "with: sandbox-ai update"))
+            self.clear_markets(backend.too_old(tr("This sandbox-ai has no marketplace browser yet (it came with "
+                                                  "0.1.78)."), LOCAL))
             self.update_market_buttons()
             return
         self.market_old = False
@@ -1043,9 +1046,9 @@ class KitsPage(QWidget):
         self.market_reading = False
         if isinstance(error, backend.HostTooOld):
             self.market_old = True
-            self.clear_markets(tr("The sandbox-ai on {host} has no marketplace browser yet (it came with 0.1.78): "
-                                  "update the host (Hosts › Update sandbox-ai). Its kits on the tab Kits work as before.",
-                                  host=self.hosts.label(host)))
+            self.clear_markets(backend.too_old(tr("The sandbox-ai on {host} has no marketplace browser yet (it came "
+                                                  "with 0.1.78). Its kits on the tab Kits work as before.",
+                                                  host=self.hosts.label(host)), host))
         elif error is not None:
             self.clear_markets(tr("Cannot list the marketplaces: {error}", error=printable_text(error)))
         else:
@@ -1475,7 +1478,9 @@ class KitsPage(QWidget):
         host = self.host() if host is None else host
         shown = self.market_host if market else self.kits_host
         if shown not in (None, host):  # rows of another host: never acted on here
-            warn(self, title or tr("Kits"), tr("The kits shown are {old}'s, not {host}'s: Refresh first.",
+            # (the page reads the chosen host's itself - audit r3 A7: "… Refresh first.")
+            (self.refresh_markets if market else self.refresh)()
+            warn(self, title or tr("Kits"), tr("The kits shown were {old}'s: those of {host} are read now.",
                                                old=self.hosts.label(shown), host=self.hosts.label(host)))
             return
         if action in WIDENS:
@@ -1523,10 +1528,14 @@ class KitsPage(QWidget):
         was chosen, is dropped). False when another change runs - one that started while a question was open: said,
         never dropped without a word."""
         host = self.host() if host is None else host
-        title = title if host == LOCAL else f"{title} ({host})"
+        asked, title = title, title if host == LOCAL else f"{title} ({host})"
         if self.task.running:
-            self.show_message(tr("{title}: not started - another change began while it was asked about. Start it "
-                                 "again once that one has ended.", title=title), "bad")
+            # (never "start it again once that one has ended": it waits for it and starts by itself)
+            from . import live_fixes
+            self.show_message(tr("{title}: another change began while it was asked about - it starts once that one "
+                                 "has ended.", title=title), "warn")
+            live_fixes.wait_then(self, lambda: not self.task.running,
+                                 lambda: self.start_change(work, asked, text, host, draft), seconds=1800)
             return False
         self.message.setText("")
         return self.task.call_watched(self.sai, work, lambda result, error: self.done(host, title, result, error,
@@ -1575,7 +1584,8 @@ class KitsPage(QWidget):
         if host != self.host():
             return
         if self.task.cancelled or status == backend.CANCELLED:
-            self.show_message(tr("{title}: cancelled. What sandbox-ai did up to then stays; Refresh shows the kits.",
+            self.show_message(tr("{title}: cancelled. What sandbox-ai did up to then stays; the kits are read "
+                                 "again.",
                                  title=title), "notice-warn")
         elif status != 0:
             self.show_message(title + ": " + (text or tr("Failed (exit status {status}).", status=status)), "bad")
@@ -1833,8 +1843,39 @@ class KitsPage(QWidget):
 
     def use(self):
         kit = self.current()
-        if kit is not None:
+        if kit is not None and self.host() != LOCAL:
+            self.use_on_host(self.host(), kit["name"])
+        elif kit is not None:
             self.enable_kit.emit(kit["name"])
+
+    def use_on_host(self, host, name):
+        """Use the kit NAME in a project of HOST: its folder is chosen there, --kit NAME added to its .sandbox-ai.json
+        as that host reads it, shown with what changes, written and trusted there (host_project)."""
+        from . import host_project
+        from . import remote_chooser as RC
+        folder = RC.choose_folder(self, host, tr("Use in the current project…").rstrip("…"), "project", sai=self.sai)
+        if not folder:
+            return
+        path = host_project.path_of(folder)
+
+        def read(document, error):
+            if error is not None or document is None:
+                warn(self, tr("No project configuration"), self.on_host(tr(
+                    "{path} cannot be read: {error}", path=printable(path),
+                    error=printable_text(str(error)) if error is not None else "No such file")))
+                return
+            options = [str(word) for word in document.get("options") or []]
+            if any(word == f"--kit={name}" or word == "--kit" and options[index + 1:index + 2] == [name]
+                   for index, word in enumerate(options)):
+                short_notice(self, tr("Use in the current project…").rstrip("…"),
+                             self.on_host(tr("The current project uses it already.")))
+                return
+            intro = tr("Write {path} with this content and trust exactly it? The details show the changes against "
+                       "the version you trusted last, and the whole file.", path=printable(path))
+            host_project.ask_and_write(self, self.sai, host, folder, {**document, "options": [*options, "--kit", name]},
+                                       intro, source=self.use_button)
+        background(lambda: host_project.read(self.sai, host, folder), owner=self, source=self.use_button, timeout=150,
+                   done=read)
 
     def install(self, update):
         """`sandbox-ai plugins all [--update]` in the background (Claude's, Codex's and OpenCode 2's kit plugins, one
@@ -1847,13 +1888,13 @@ class KitsPage(QWidget):
         kit = self.current()
         if kit is not None and kit.get("kind") == "builtin" and kit["name"] not in chosen:
             chosen.append(kit["name"])
-        everyone = self.host() == LOCAL  # another host's sandbox-ai may not know `plugins all` yet
-        self.run_plugins(f"sandbox-ai plugins {'all' if everyone else 'claude'}" + (" --update" if update else ""),
+        # (another host too: host_plugins falls back to claude where its sandbox-ai knows no `plugins all` yet)
+        self.run_plugins("sandbox-ai plugins all" + (" --update" if update else ""),
                          tr("Updating the installed plugins…") if update else
                          tr("Installing the kits' plugins into the plugin store…"),
                          tr("Plugins updated") if update else tr("Plugins installed"),
                          tr("Plugins not updated") if update else tr("Plugins not installed"),
-                         update=update, kits=chosen, agent="all" if everyone else "claude")
+                         update=update, kits=chosen, agent="all")
 
     def run_plugins(self, title, text, ok_title, failed_title, **options):
         """`sandbox-ai plugins claude ...` (SandboxAI.host_plugins with OPTIONS) on the host chosen, in the page's
@@ -1878,7 +1919,7 @@ class KitsPage(QWidget):
         said = tr("cancelled") if cancelled else tr("exit status {status}", status=status)
         applog.log("INFO" if status == 0 else "WARNING" if cancelled else "ERROR", "plugins",
                    f"{title}: {said}" + (f"\n{text}" if text else ""))
-        last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
+        last = said_fix.ending(text).strip()
         if cancelled:
             self.notice.emit("warning", failed_title, tr("{title}: cancelled.", title=title))
         elif status != 0:

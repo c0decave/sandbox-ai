@@ -103,13 +103,25 @@ def can_start(instance):
         "browser" in (record.get("components_live") or [])
 
 
+def restartable(instance):
+    """Whether INSTANCE is a running kept start (here or on a host) without a browser that cannot take one while
+    it runs: Restart with it gives it (restart_offer) - never a plainly greyed button (audit r5 S12)."""
+    if instance is None or instance.kind != "session" or str(getattr(instance, "key", "")).startswith("ended:"):
+        return False
+    record = getattr(instance, "record", None) or {}
+    return instance.state == "running" and not record.get("browser") and not can_start(instance) and \
+        backend.valid_run(getattr(instance, "name", "") or "")
+
+
 def why_not_now(instance):
     """Why INSTANCE (a running kept start without a browser) cannot get one while it runs, said with what helps; None
     when it can (can_start)."""
     if can_start(instance):
         return None
     if instance is not None and instance.state == "paused":
-        return tr("It is paused: resume it first, then start its browser.")
+        from . import live_fixes  # (its resume is the fix: asked once, resumed on its host, then the browser)
+        return live_fixes.reason(tr("It is paused: resume it first, then start its browser."),
+                                 getattr(instance, "host", None), getattr(instance, "name", None))
     return tr("This run was started without it, by a sandbox-ai that cannot add one while it runs: Restart with it "
               "starts the session again with its browser (its conversation continues).")
 
@@ -261,7 +273,10 @@ class Starter:
             applog.log("WARNING", "browser", f"the browser of {printable(self.instance.name)} did not stop: "
                                              f"{applog.redact(str(error))[:600]}")
             self.progress(printable_text(str(error))[:600])
-            inform(self.page, tr("Browser"), tr("Its browser did not stop: {why}", why=printable_text(str(error))))
+            # (a warning, not information: a failure, with the box's own fixes - Unlock, the SSH offer, Update, Resume
+            # - that stop it again; weekly review R2-C)
+            inform(self.page, tr("Browser"), tr("Its browser did not stop: {why}", why=printable_text(str(error))),
+                   warning=True, unlock=lambda: self.stop(asked=True, then=then), unlock_host=self.host)
             return self.finish(None)
         record = dict(getattr(self.instance, "record", None) or {})
         record["browser"] = None
@@ -333,7 +348,10 @@ class Starter:
         elif code == "restart" and getattr(error, "restart", None):
             self.offer_restart(error)
         else:
-            inform(self.page, tr("Browser"), tr("Its browser did not start: {why}", why=printable_text(str(error))))
+            # (a warning: the box's own fixes - Unlock, the SSH offer, Update - come with it and start it again;
+            # as information they were skipped: dead-end audit r2, A22)
+            inform(self.page, tr("Browser"), tr("Its browser did not start: {why}", why=printable_text(str(error))),
+                   warning=True, unlock=lambda: self.run(*self.wanted, asked=True), unlock_host=self.host)
         return self.finish(None)
 
     def offer_build(self, target="browser"):

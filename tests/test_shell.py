@@ -186,7 +186,7 @@ def test_where_no_shell_is_opened(scenario, tmp_path, recorded, capsys):
     if scenario == "happy":
         make_start("web", tmp_path, pid=41, paused=True)
         assert st.main(["shell", "web"]) == 1
-        assert "is paused; run: sandbox-ai resume web" in capsys.readouterr().err
+        assert "web is paused: resume it first (sandbox-ai resume web)" in capsys.readouterr().err
     elif scenario == "sad":
         make_start("old", tmp_path, pid=44, sockets=("attach.sock",))  # started before 0.1.97: no shell relay
         assert st.main(["shell", "old"]) == 1

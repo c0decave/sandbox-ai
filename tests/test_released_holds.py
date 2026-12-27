@@ -395,15 +395,18 @@ def test_net_allow_domain_opens_the_names_below_as_they_are_looked_up(box):
     seen = {q["id"] for q in box.questions()}
 
     def answer():  # the host's watch: answers a lookup below the wildcard by itself (approvals.answer_wildcard)
-        question = box.wait_question(seen, "dns")
+        question = box.wait_question(seen, "dns", wait=60)
         if question:
             record = dict(box.record)
             ap.answer_wildcard(question, record, ap.under_wildcard(question, record),
                                answer_with=lambda *a, **k: ap.answer(*a, resolver=box.resolver, **k))
+    # (the box's 2 s for an answer are for the tests that wait for none: on a stalled machine the host's answer
+    # came later once, and the stub said SERVFAIL - this lookup waits as long as the host may take)
+    box.broker.timeout = 60
     thread = threading.Thread(target=answer, daemon=True)
     thread.start()
-    assert box.lookup("img.example.org") == (0, [OTHER4]), "held, answered on the host, then resolved"
-    thread.join(10)
+    assert box.lookup("img.example.org", wait=60) == (0, [OTHER4]), "held, answered on the host, then resolved"
+    thread.join(60)
     assert box.pinned()["img.example.org"] == [OTHER4] and box.firewall(OTHER4, 443) and box.proxy_allows(OTHER4, 443)
     assert box.lookup("img.example.org") == (0, [OTHER4])
 

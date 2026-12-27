@@ -31,7 +31,7 @@ def test_the_api_lists_reads_again_and_updates_only_confirmed(logged_in):
     logged_in.runner.answers[("outdated", "--update")] = (0, json.dumps({**FOUND, "done": {"errors": []}}), "")
     status, out = logged_in("POST", "/api/hosts/ct1/outdated", {"update": True, "restart": True, "confirm": True})
     assert status == 200, out
-    assert logged_in.runner.calls[-1][1][-5:] == ["outdated", "--update", "--yes", "--json", "--restart"]
+    assert logged_in.runner.calls[-1][1][-6:] == ["outdated", "--update", "--yes", "--json", "--restart", "--no-images"]
     for bad in ({}, {"refresh": True, "update": True}, {"refresh": "yes"}):
         assert logged_in("POST", "/api/hosts/ct1/outdated", bad)[0] == 400
 
@@ -100,6 +100,7 @@ def test_the_pages_show_and_ask_first(tmp_path):
     assert "runs an older image: radare2" in result["state"]
     assert result["before"] == 0, "asked in the page first"
     assert result["sent"] == [["/api/hosts/ct1/mcp/radare2/restart", {"older": True, "confirm": True}]]
-    assert "sandbox-ai toolchain update jdk@17" in result["doctor"] and "17.0.20+8 -> 17.0.21+9" in result["doctor"]
+    # (each row updates from its own button since 0.2.87, the command its title: test_web_direct_fix)
+    assert "Update…" in result["doctor"] and "17.0.20+8 -> 17.0.21+9" in result["doctor"]
     assert result["updateBefore"] == 0
     assert result["updateSent"] == [["/api/hosts/ct1/outdated", {"update": True, "confirm": True}]]

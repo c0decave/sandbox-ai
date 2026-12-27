@@ -163,9 +163,9 @@ TEXTS = {
     'Drop: {names}': {
         'en': 'Drop: {names}',
         'de': 'Ablegen: {names}'},
-    "{path} is a preset of sandbox-ai itself: keep it in {folder} and it is listed under sandbox-ai's presets in the gallery.": {
-        'en': "{path} is a preset of sandbox-ai itself: keep it in {folder} and it is listed under sandbox-ai's presets in the gallery.",
-        'de': '{path} ist eine Vorlage von sandbox-ai selbst: Legen Sie sie in {folder} ab, dann steht sie in der Galerie unter den Vorlagen von sandbox-ai.'},
+    "{name} is kept among sandbox-ai's presets: the gallery lists it.": {
+        'en': "{name} is kept among sandbox-ai's presets: the gallery lists it.",
+        'de': '{name} liegt jetzt bei den Vorlagen von sandbox-ai: Die Galerie listet sie.'},
     '{name} is on the board already': {
         'en': '{name} is on the board already',
         'de': '{name} ist schon auf dem Board'},
@@ -308,9 +308,6 @@ TEXTS = {
     'Every host that answered is up to date.': {
         'en': 'Every host that answered is up to date.',
         'de': 'Jeder Host, der geantwortet hat, ist aktuell.'},
-    'This machine updates on the page System (or: sandbox-ai update).': {
-        'en': 'This machine updates on the page System (or: sandbox-ai update).',
-        'de': 'Dieser Rechner wird auf der Seite System aktualisiert (oder: sandbox-ai update).'},
     'Updating {host} ({index} of {count})…': {
         'en': 'Updating {host} ({index} of {count})…',
         'de': '{host} wird aktualisiert ({index} von {count})…'},
@@ -411,9 +408,6 @@ TEXTS = {
     'The board changed while this was read: open the problem again.': {
         'en': 'The board changed while this was read: open the problem again.',
         'de': 'Das Board hat sich beim Lesen geändert: Öffnen Sie das Problem erneut.'},
-    '{start} is not listed on the Sessions page (yet): read it again there, then Remove now.': {
-        'en': '{start} is not listed on the Sessions page (yet): read it again there, then Remove now.',
-        'de': '{start} steht (noch) nicht auf der Seite Sitzungen: dort neu einlesen, dann Jetzt entfernen.'},
     'Not a decision the launcher reads: {words}. Changing a drop-down removes them.': {
         'en': 'Not a decision the launcher reads: {words}. Changing a drop-down removes them.',
         'de': 'Keine Entscheidung, die der Launcher liest: {words}. Eine Änderung an einer Auswahl entfernt sie.'},
@@ -451,12 +445,6 @@ TEXTS = {
     'The launcher accepts these options, with a warning: {message}': {
         'en': 'The launcher accepts these options, with a warning: {message}',
         'de': 'Der Launcher nimmt diese Optionen an, mit einer Warnung: {message}'},
-    'You decide what a sandbox gets: it is given, and the launcher says what it means (read-only is the safer '
-    'choice):': {
-        'en': 'You decide what a sandbox gets: it is given, and the launcher says what it means (read-only is the '
-              'safer choice):',
-        'de': 'Sie entscheiden, was eine Sandbox bekommt: Sie bekommt es, und der Launcher sagt, was das bedeutet '
-              '(nur lesbar ist die sicherere Wahl):'},
     'Create the folder': {
         'en': 'Create the folder',
         'de': 'Ordner anlegen'},
@@ -514,9 +502,6 @@ TEXTS = {
     'Copy the fix command': {
         'en': 'Copy the fix command',
         'de': 'Befehl zum Beheben kopieren'},
-    'Copies the command of the selected check; run it in a terminal yourself': {
-        'en': 'Copies the command of the selected check; run it in a terminal yourself',
-        'de': 'Kopiert den Befehl der gewählten Prüfung; führen Sie ihn selbst in einem Terminal aus'},
     'What was found': {
         'en': 'What was found',
         'de': 'Was gefunden wurde'},
@@ -757,9 +742,6 @@ TEXTS = {
     'Allow for {run} on {host}': {
         'en': 'Allow for {run} on {host}',
         'de': 'Für {run} auf {host} erlauben'},
-    'Asked on {host}: the answer goes there, over SSH.': {
-        'en': 'Asked on {host}: the answer goes there, over SSH.',
-        'de': 'Gefragt auf {host}: Die Antwort geht dorthin, über SSH.'},
     'Delete session {name} and its HOME on this machine? This cannot be undone.': {
         'en': 'Delete session {name} and its HOME on this machine? This cannot be undone.',
         'de': 'Die Sitzung {name} und ihr HOME auf diesem Rechner löschen? Das lässt sich nicht rückgängig machen.'},
@@ -1406,9 +1388,6 @@ TEXTS = {
     'Looking for the secret {name}…': {
         'en': 'Looking for the secret {name}…',
         'de': 'Das Geheimnis {name} wird gesucht…'},
-    'No answers on {host} yet.': {
-        'en': 'No answers on {host} yet.',
-        'de': 'Noch keine Antworten auf {host}.'},
     'Not added: the secret {name} stays as it is.': {
         'en': 'Not added: the secret {name} stays as it is.',
         'de': 'Nicht hinzugefügt: Das Geheimnis {name} bleibt, wie es ist.'},
@@ -1610,9 +1589,6 @@ TEXTS = {
     'As whom': {
         'en': 'As whom',
         'de': 'Als wer'},
-    'Command (double-click the row or Copy copies it): {command}': {
-        'en': 'Command (double-click the row or Copy copies it): {command}',
-        'de': 'Befehl (ein Doppelklick auf die Zeile oder Kopieren kopiert ihn): {command}'},
     'Folders used last': {
         'en': 'Folders used last',
         'de': 'Zuletzt genutzte Ordner'},
@@ -1676,9 +1652,6 @@ TEXTS = {
     'The signed release, downloaded by the host': {
         'en': 'The signed release, downloaded by the host',
         'de': 'Die signierte Version, vom Host heruntergeladen'},
-    'This machine installs with install.sh (or: sandbox-ai update).': {
-        'en': 'This machine installs with install.sh (or: sandbox-ai update).',
-        'de': 'Dieser Rechner installiert mit install.sh (oder: sandbox-ai update).'},
     "This machine's copy ({version})": {
         'en': "This machine's copy ({version})",
         'de': 'Die Kopie dieses Rechners ({version})'},
@@ -1812,9 +1785,6 @@ TEXTS = {
     'The file also sets (no part of the board shows it; Apply trusts it too): {list}': {
         'en': 'The file also sets (no part of the board shows it; Apply trusts it too): {list}',
         'de': 'Die Datei legt außerdem fest (kein Teil des Boards zeigt es; Übernehmen vertraut auch dem): {list}'},
-    'The sandbox-ai on {host} is too old for this: `sandbox-ai {command}` there does not know {options}. Update the host (Hosts › Update sandbox-ai), then try again.': {
-        'en': 'The sandbox-ai on {host} is too old for this: `sandbox-ai {command}` there does not know {options}. Update the host (Hosts › Update sandbox-ai), then try again.',
-        'de': 'Das sandbox-ai auf {host} ist dafür zu alt: `sandbox-ai {command}` kennt dort {options} nicht. Aktualisieren Sie den Host (Hosts › sandbox-ai aktualisieren) und versuchen Sie es dann erneut.'},
     'The whole file that will be trusted:': {
         'en': 'The whole file that will be trusted:',
         'de': 'Die ganze Datei, der vertraut wird:'},
@@ -2313,9 +2283,9 @@ TEXTS = {
     'Delete these {count} variants and their images? Projects that start one with --image-variant stop working.': {
         'en': 'Delete these {count} variants and their images? Projects that start one with --image-variant stop working.',
         'de': 'Diese {count} Varianten und ihre Images löschen? Projekte, die eine davon mit --image-variant starten, funktionieren dann nicht mehr.'},
-    "Forget these {count} entries? Their projects' next sandboxes ask again. Sandboxes running now keep what they already allowed until they end (take it back there with Sessions › Revoke…, sandbox-ai net revoke).": {
-        'en': "Forget these {count} entries? Their projects' next sandboxes ask again. Sandboxes running now keep what they already allowed until they end (take it back there with Sessions › Revoke…, sandbox-ai net revoke).",
-        'de': 'Diese {count} Einträge vergessen? Die nächsten Sandboxen ihrer Projekte fragen wieder. Laufende Sandboxen behalten, was sie schon erlaubt bekommen haben, bis sie enden (dort zurücknehmen mit Sitzungen › Zurücknehmen…, sandbox-ai net revoke).'},
+    "Forget these {count} entries? Their projects' next sandboxes ask again. Sandboxes running now keep what they already allowed until they end (take it back there with Sessions › Revoke…).": {
+        'en': "Forget these {count} entries? Their projects' next sandboxes ask again. Sandboxes running now keep what they already allowed until they end (take it back there with Sessions › Revoke…).",
+        'de': 'Diese {count} Einträge vergessen? Die nächsten Sandboxen ihrer Projekte fragen wieder. Laufende Sandboxen behalten, was sie schon erlaubt bekommen haben, bis sie enden (dort zurücknehmen mit Sitzungen › Zurücknehmen…).'},
     'Forgotten: {count} of {total}.': {
         'en': 'Forgotten: {count} of {total}.',
         'de': 'Vergessen: {count} von {total}.'},
@@ -2352,6 +2322,18 @@ TEXTS = {
     'Write a starter ruleset (GitHub without gists and issue writes) to a file outside every workspace and add it': {
         'en': 'Write a starter ruleset (GitHub without gists and issue writes) to a file outside every workspace and add it',
         'de': 'Ein Start-Regelwerk (GitHub ohne Gists und ohne Schreiben in Issues) in eine Datei außerhalb jedes Arbeitsordners schreiben und hinzufügen'},
+    "Choose the start's host first.": {
+        'en': "Choose the start's host first.",
+        'de': 'Wählen Sie zuerst den Host des Starts.'},
+    'Writing the example on {host}…': {
+        'en': 'Writing the example on {host}…',
+        'de': 'Das Beispiel wird auf {host} geschrieben…'},
+    'Not written on {host}: {error}': {
+        'en': 'Not written on {host}: {error}',
+        'de': 'Auf {host} nicht geschrieben: {error}'},
+    'Written on {host}: {path}. Change it to your needs; Check reads it.': {
+        'en': 'Written on {host}: {path}. Change it to your needs; Check reads it.',
+        'de': 'Auf {host} geschrieben: {path}. Passen Sie es an Ihre Bedürfnisse an; Prüfen liest es.'},
     'Written: {path}. Change it to your needs; Check reads it.': {
         'en': 'Written: {path}. Change it to your needs; Check reads it.',
         'de': 'Geschrieben: {path}. Passen Sie es an Ihre Bedürfnisse an; Prüfen liest es.'},
@@ -2361,9 +2343,6 @@ TEXTS = {
     'One ruleset file per line, outside every workspace. A ruleset allows, asks or denies each HTTP request and MCP tool call; the strictest decision of all rulesets wins. For example, GitHub without gists and issue writes, a release asked first:': {
         'en': 'One ruleset file per line, outside every workspace. A ruleset allows, asks or denies each HTTP request and MCP tool call; the strictest decision of all rulesets wins. For example, GitHub without gists and issue writes, a release asked first:',
         'de': 'Eine Regelwerk-Datei pro Zeile, außerhalb jedes Arbeitsordners. Ein Regelwerk erlaubt, fragt oder verweigert jede HTTP-Anfrage und jeden MCP-Werkzeugaufruf; die strengste Entscheidung aller Regelwerke gilt. Zum Beispiel GitHub ohne Gists und ohne Schreiben in Issues, ein Release wird zuerst gefragt:'},
-    'The start is on another host: write the ruleset there, then name its file here.': {
-        'en': 'The start is on another host: write the ruleset there, then name its file here.',
-        'de': 'Der Start ist auf einem anderen Host: Schreiben Sie das Regelwerk dort und nennen Sie seine Datei hier.'},
     'New ruleset from the example': {
         'en': 'New ruleset from the example',
         'de': 'Neues Regelwerk aus dem Beispiel'},
@@ -2454,18 +2433,9 @@ TEXTS = {
     "Not an LLM server's name: {name}": {
         'en': "Not an LLM server's name: {name}",
         'de': 'Kein Name eines LLM-Servers: {name}'},
-    'This folder has no project configuration: a start here takes only the options you give it. Save as project configuration… on the Board page writes one.': {
-        'en': 'This folder has no project configuration: a start here takes only the options you give it. Save as project configuration… on the Board page writes one.',
-        'de': 'Dieser Ordner hat keine Projektkonfiguration: Ein Start hier nimmt nur die Optionen, die Sie ihm geben. Als Projektkonfiguration speichern… auf der Seite Board legt eine an.'},
     'You reviewed this file and trusted exactly its content: every start in this folder applies its options. If it changes, it is not used until you trust it again.': {
         'en': 'You reviewed this file and trusted exactly its content: every start in this folder applies its options. If it changes, it is not used until you trust it again.',
         'de': 'Sie haben diese Datei geprüft und genau ihrem Inhalt vertraut: Jeder Start in diesem Ordner wendet ihre Optionen an. Ändert sie sich, wird sie erst wieder verwendet, wenn Sie ihr erneut vertrauen.'},
-    'The file changed since you trusted it: the launcher refuses to start here until you review and trust it again (Review and trust… on the Board page).': {
-        'en': 'The file changed since you trusted it: the launcher refuses to start here until you review and trust it again (Review and trust… on the Board page).',
-        'de': 'Die Datei hat sich geändert, seit Sie ihr vertraut haben: Der Launcher startet hier erst, wenn Sie sie erneut prüfen und ihr vertrauen (Prüfen und vertrauen… auf der Seite Board).'},
-    'Nobody has trusted this file yet: the launcher refuses to start here until you review and trust it (Review and trust… on the Board page).': {
-        'en': 'Nobody has trusted this file yet: the launcher refuses to start here until you review and trust it (Review and trust… on the Board page).',
-        'de': 'Dieser Datei hat noch niemand vertraut: Der Launcher startet hier erst, wenn Sie sie prüfen und ihr vertrauen (Prüfen und vertrauen… auf der Seite Board).'},
     'The file is there but cannot be read: the launcher cannot use it.': {
         'en': 'The file is there but cannot be read: the launcher cannot use it.',
         'de': 'Die Datei ist da, lässt sich aber nicht lesen: Der Launcher kann sie nicht verwenden.'},
@@ -2570,9 +2540,6 @@ TEXTS = {
     'The parameters of {name} are saved.': {
         'en': 'The parameters of {name} are saved.',
         'de': 'Die Parameter von {name} sind gespeichert.'},
-    'The sandbox-ai of {host} has no model parameters yet (sandbox-ai llm params): update it there.': {
-        'en': 'The sandbox-ai of {host} has no model parameters yet (sandbox-ai llm params): update it there.',
-        'de': 'Das sandbox-ai von {host} kennt noch keine Modellparameter (sandbox-ai llm params): Aktualisieren Sie es dort.'},
     'Could not read the parameters: {error}': {
         'en': 'Could not read the parameters: {error}',
         'de': 'Die Parameter konnten nicht gelesen werden: {error}'},

@@ -276,7 +276,7 @@ const byId = (id) => body.all().find(n => n.id === id);
   byId("team-mode-codex").value = "high";
   byId("team-llm-claude").value = "lab:qwen3";
   byId("team-role-qwen").value = "not a member";
-  buttonIn(main, "Start the team in a terminal").fire("click");
+  buttonIn(main, "Start the team in a terminal").fire("click"); await settle();   // the team's fix plan is asked first
   result.started = vm.runInContext("terminalsOpened.slice()", context);
   vm.runInContext('clear(__main); setLanguage("de");', context);
   await vm.runInContext("pages.teams(__main)", context); await settle();

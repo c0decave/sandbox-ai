@@ -36,7 +36,9 @@ const buttonIn = (node, text) => node.all().find(n => n.tagName === "button" && 
 def test_a_stopped_starts_row_says_why_and_offers_the_why_text(tmp_path):
     result = run_driver(tmp_path, WHY_DRIVER, "why")
     assert result["state"][0] == "stopped: out of memory"
-    assert "Why it ended: the kernel's OOM killer ended 2 processes. More: sandbox-ai why q1" in result["state"][1]
+    # (no command to copy: the row's Why… shows the rest - dead-end round 2, W23)
+    assert "Why it ended: the kernel's OOM killer ended 2 processes" in result["state"][1]
+    assert "sandbox-ai why" not in result["state"][1]
     assert result["card"][0] == "Why q1 ended (ct1)" and result["card"][1]
     assert result["card"][2] == ["/api/hosts/ct1/starts/q1/why"]
     assert result["own"] == "stopped"  # its agent's own end: no news

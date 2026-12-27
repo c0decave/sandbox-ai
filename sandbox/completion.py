@@ -691,6 +691,7 @@ NAMED = {
     # a running start's kits (kits_live.py): the start, and for attach the kit given to it
     ("kits", "attach", "start"): start_names, ("kits", "attach", "kit"): kit_names,
     ("kits", "detach", "start"): start_names, ("kits", "restart-agent", "start"): start_names,
+    ("kits", "connectors", "start"): start_names,
     **{("kits", sub, "name"): plugin_kit_names for sub in ("add-plugin", "remove-plugin", "enable-plugin",
                                                             "disable-plugin", "add-marketplace", "remove-marketplace",
                                                             "import-marketplace")},
@@ -840,6 +841,7 @@ def browser_sizes():
     return ["1024x768", "1280x800", "1366x768", "1600x1000", "1920x1080", "2560x1440"]
 
 FREE_TEXT = {
+    "--seen": "the fingerprint of a host key as you saw it on the host (hosts trust-key)",
     # session import: the manifest digest a check of the archive reported (--check --json: manifest_sha256)
     "--checked": "the manifest_sha256 a check of the same archive reported (session import)",
     # an item of what a running start got (sandbox-ai keep NAME lists their ids; its supervisor is not asked on a Tab)
@@ -906,8 +908,14 @@ FREE_TEXT = {
     ("session", "duplicate", "new"): "the new session's name, of your own",
     ("prompts", "save", "name"): "the new prompt's name, of your own (letters, digits, spaces and . _ : ( ) + -)",
     ("prompts", "copy", "new_name"): "the name of the copy, of your own",
+    # folder own: named from --root's folder, which a Tab does not read (the shell's files are those of this folder)
+    ("folder", "own", "names"): "a file or folder below --root DIR, named from there",
+    # folder list, put and get (the web interface's files of a host): the same - a name below --root's folder
+    **dict.fromkeys((("folder", "list", "name"), ("folder", "put", "name"), ("folder", "get", "name")),
+                    "a file or folder below --root DIR, named from there"),
     # the package guard: a package of a registry, named by you (never looked up anywhere: not on a Tab either)
     "--allow-package": "a package you name: ECOSYSTEM:NAME[@VERSION]",
+    "--package-registry": "a mirror or registry of your own: HOST[/PREFIX]=ECOSYSTEM",
     "--fix-only": "the id of a fix as this start's --fix-plan names it (image:..., mcp:NAME): known only then",
     "--sha256": "the SHA-256 you got for the file (64 hex digits)",
     "--source-sha256": "the source archive's SHA-256 mcp add --build-plan said (64 hex digits)",
@@ -975,10 +983,18 @@ FREE_TEXT = {
     "--values": "an option of the project file's options list (sandbox-ai wizard options lists them)",
     ("llm", "load", "model"): "a model of that server (asked over the network: not on a Tab)",
     ("llm", "unload", "model"): "a model of that server (asked over the network: not on a Tab)",
+    # logs --connections: a part of the answers' media type, a time range of the log (the log is not read on a Tab)
+    "--content-type": "a part of the answers' media type (image, json, text/html ...)",
+    "--time": "a time range of the log: 10:15-11:00, 10:15-, -11:00, or a day such as 2026-12-19",
+    # service restart: a service of the running start (its supervisor is not asked on a Tab); service get --offset
+    ("service", "restart", "name"): "the name of a service of the running start (sandbox-ai list)",
+    "--offset": "a byte of the file to go on from (service get --json: 4 MiB a time)",
 }
 
 # Secrets are not listed: reading their names may ask the keyring to unlock, which a Tab must never do.
 VALUES = {"--groups": lambda: ["images", "mcp", "toolchains", "data"],  # install --all, --plan (comma-separated)
+          # outdated / update --hosts: HOST,... or all (comma-separated)
+          "--hosts": lambda: ["all", *(host_names() or [])],
           # logs --connections' filters (conn_filter: its outcomes; a method and a status class - any status is taken)
           "--method": lambda: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"],
           "--status": lambda: ["1xx", "2xx", "3xx", "4xx", "5xx", "none", "refused"],
@@ -1090,10 +1106,11 @@ def value_candidates(action, option):
     return []
 
 
-COMMA_LISTS = ("--with",)  # options whose value is NAME,NAME... (the launcher's --with: companion_list)
+COMMA_LISTS = ("--with", "--hosts")  # options whose value is NAME,NAME... (the launcher's --with: companion_list)
 BUILD_OPTIONS = ("-pu", "--podman-url", "-p", "--pin", "-u", "--uv", "-n", "--node", "-e", "--extension-only", "--variant")
 # update: main.py's UPDATE_HELP (install.sh's options and the update mode's), and `update mode` (updates.py).
-UPDATE_OPTIONS = ("--check", "--apply", "--install", "--rollback", "--while-running", "--scheduled", "--version",
+UPDATE_OPTIONS = ("--all", "--yes", "--dry-run", "--json", "--newest", "--no-restart", "--hosts",
+                  "--check", "--apply", "--install", "--rollback", "--while-running", "--scheduled", "--version",
                   "--source", "--force", "--allow-downgrade", "--user", "--system", "--prefix", "--uninstall", "--help")
 UPDATE_MODE_OPTIONS = ("--at", "--source", "--json", "--help")
 UPDATE_MODES = ("off", "notify", "download", "auto")

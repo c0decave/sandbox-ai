@@ -208,7 +208,7 @@ def test_a_host_without_llm_limits_is_told_as_too_old_not_as_its_usage_text(env,
         usage_view.read(sai, "box")
     text = str(caught.value)
     assert "usage:" not in text and "invalid choice" not in text
-    assert "`sandbox-ai llm limits`" in text and "hosts update box" in text
+    assert "`sandbox-ai llm limits`" in text and backend.too_old_said(text) == ("box", True)  # (its update button)
 
 
 # --- 8. an error is shown before the poll's note ---------------------------------------------------------------------

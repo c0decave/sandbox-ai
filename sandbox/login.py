@@ -289,7 +289,8 @@ def cli(argv):
                         help="With --status, --sessions or --from-session: as JSON (--status --json: for each agent "
                              "where its sandboxes' login comes from and whether there is one)")
     parser.add_argument("--host", metavar="HOST",
-                        help="With --status or --from-session: on this host of sandbox-ai hosts (over SSH)")
+                        help="On this host of sandbox-ai hosts (over SSH): its --status, --from-session, or AGENT's login "
+                             "made there")
     a, options = parser.parse_known_args(argv)
     extra = [name for name in ("yes", "replace", "dry_run", "expect") if getattr(a, name) not in (False, None)]
     if extra and not a.from_session:
@@ -307,11 +308,12 @@ def cli(argv):
             print(json.dumps(status_data(), indent=2))
             return 0
         return status()
-    if a.host not in (None, "", "local") and not a.from_session:
-        parser.error("--host goes with --status or --from-session (a login on another host: sandbox-ai hosts run "
-                     "HOST -- login AGENT)")
     if not a.agent:
         parser.error("name an agent, or use --status")
+    if a.host not in (None, "", "local") and not a.from_session:
+        # (a login on another host is that host's own login, made there over SSH on this terminal - dead-end r9 s5a;
+        # it used to name `sandbox-ai hosts run HOST -- login AGENT` to type)
+        return remote_login(a.host, a.agent, a.logout, options, login_args)
     if a.from_session:
         if a.logout or options or login_args is not None:
             parser.error("--from-session imports a session's login: no --logout, launcher options or login "
@@ -331,12 +333,21 @@ def session_login():
     return loaded
 
 
+def remote_login(host, agent, logout=False, options=(), login_args=None, call=None):
+    """`sandbox-ai login AGENT --host HOST`: the login made on HOST (sandbox-ai hosts run HOST -- login AGENT ...,
+    over SSH, this terminal its sign-in's); its exit status."""
+    words = ["hosts", "run", host, "--", "login", agent, *(["--logout"] if logout else []), *options,
+             *(["--", *login_args] if login_args is not None else [])]
+    return (call or subprocess.call)(launcher().FIXES.runnable(["sandbox-ai", *words]))
+
+
 def remote_status(host, out=print, as_json=False):
     """sandbox-ai login --status [--json] on HOST (over SSH), its lines as they are (escaped)."""
     spec = importlib.util.spec_from_file_location("sandbox_ai_hosts_for_login", HERE / "hosts.py")
     hosts = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hosts)
-    code, said, err = hosts.run(host, ["login", "--status", *(["--json"] if as_json else [])], timeout=90)
+    code, said, err = hosts.run_updated(host, ["login", "--status", *(["--json"] if as_json else [])],
+                                        again="ask it again", timeout=90)[:3]
     for line in (said if code == 0 else err or said).splitlines():
         out(launcher().printable(line))
     return code

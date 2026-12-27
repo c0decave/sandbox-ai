@@ -394,7 +394,7 @@ def test_it_is_greyed_with_a_reason_for_a_paused_start_and_the_allowances_window
     page.show_instances()
     page.table.selectRow(0)
     page.update_buttons()
-    assert not page.run_named["test-actions"].isEnabled() and "paused" in page.run_named["test-actions"].toolTip()
+    assert widgets.fix_of(page.run_named["test-actions"]) and "paused" in page.run_named["test-actions"].toolTip()
     from test_allowances_window import FakeSai as AllowancesSai
     sai = AllowancesSai()
     shown = AW.AllowancesWindow(None, sai, "local", RUN)
@@ -473,9 +473,13 @@ def test_a_host_older_than_0_2_76_is_told_to_update_and_nothing_is_sent_to_it(op
     """Final review B: the window of a run on a host without the URL guard's decisions read its list as if it had them and
     ended at Apply in the words of the old usage line ("CATEGORY=VALUE with CATEGORY one of young-packages ...")."""
     window, sai = opened(OldHostSai(), host="ct1")
-    assert not window.apply_button.isEnabled() and not window.keep_button.isEnabled()
+    assert widgets.fix_of(window.apply_button) and widgets.fix_of(window.keep_button)
     text = window.notice.text() + " " + window.apply_button.toolTip()
-    assert "ct1" in text and "update" in text.lower() and "0.2.76" in text, text
+    assert "ct1" in text and "0.2.76" in text, text
+    assert backend.too_old_said(window.notice.text()) == ("ct1", False)  # (its update button: update_offer)
+    from PySide6.QtWidgets import QPushButton
+    update = window.findChild(QPushButton, "update_button")
+    assert update is not None and update.isVisibleTo(window) and update.text() == "Update sandbox-ai on ct1"
     choose(window, "sqli", "allow")
     window.send()
     assert sai.sent() == [], "nothing goes to a host that cannot take it"

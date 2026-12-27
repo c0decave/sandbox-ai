@@ -76,8 +76,11 @@ def test_a_secret_question_is_allowed_for_the_run_at_most_on_the_page(env, qapp,
                and "in the body, base64" in cell for cell in shown), shown
     select(page, "1763500000-9-1")
     assert page.allow_button.isEnabled() and page.allow_run_button.isEnabled()
-    assert not page.allow_always_button.isEnabled()
-    assert "sandbox-ai secret-guard allow google-api-key@paste.example" in page.allow_always_button.toolTip()
+    # (Allow always… does the guard's allow-list command itself after one question - audit r4 P7,
+    # tests/test_r4_approvals_scope.py -: no command to copy in its tooltip)
+    from sandbox_ai_app import widgets
+    assert widgets.fix_of(page.allow_always_button) is not None
+    assert "sandbox-ai secret-guard allow" not in page.allow_always_button.toolTip()
     assert "at most for this run" in page.allow_always_button.toolTip()
     calls = answers_to(page, monkeypatch)
     page.allow_run_button.click()

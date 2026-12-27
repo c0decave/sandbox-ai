@@ -16,7 +16,7 @@ from .usage_view import UsageIndicator
 from . import (
     applog, backend, button_icons, dock_fold, help_view, l10n, labels, short_notices, start_link, theme, widgets,
 )
-from .files import printable, printable_text
+from .files import error_words, printable, printable_text
 from .widgets import safe_tooltip, set_enabled, show_text
 from .i18n import tr
 
@@ -329,50 +329,98 @@ class WindowChromeMixin:
         page = self.sandboxes
         mode = job["mode"]
         self.cut_jobs.append(job)
-        title = tr("Emergency stop: every sandbox's network is cut") if mode == "all" else tr("Every cut lifted")
-
-        def where(name, host):
-            return printable(name) if host == LOCAL else tr("{name} on {host}", name=printable(name),
-                                                            host=printable(host))
 
         def done(result, error):
             self.cut_jobs.remove(job)
             if not self.cut_jobs and self.cut_next is not None:
                 following, self.cut_next = self.cut_next, None
                 self.start_every_cut(following)
-            if error is not None:
-                self.notify(title, tr("It could not be done: {error}", error=printable_text(error)[:300]), level="error")
-                return
-            reached, failures = [], []
-            for host, outcome in sorted(result.items(), key=lambda item: item[0] != LOCAL):
-                report = backend.cut_report(outcome)
-                if report is None:
-                    said = [line for line in (str(outcome[2] or "") + str(outcome[1] or "")).splitlines() if line.strip()]
-                    failures.append(f"{tr('this machine') if host == LOCAL else printable(host)}: "
-                                    f"{printable_text(said[-1] if said else outcome[0])[:200]}")
-                    continue
-                for entry in report:
-                    if entry["ok"]:
-                        reached.append(where(entry["name"], host))
-                    else:
-                        failures.append(f"{where(entry['name'], host)}: {printable(entry['error'])[:200]}")
-            if job["quiet"] and not failures:
-                return  # the emergency stop once more, after a lift that was on its way: said already
-            if mode == "all":
-                text = tr("Cut: {names}.", names=", ".join(reached)) if reached else tr("No sandbox runs.")
-            else:
-                text = tr("Lifted: {names}.", names=", ".join(reached)) if reached else tr("No sandbox runs.")
-            if failures:
-                text += "\n" + (tr("Not cut:") if mode == "all" else tr("Not lifted:")) + " " + "; ".join(failures)
-            if mode == "all":
-                text += "\n" + tr("To lift it: File › Lift every cut…, Kill switch › Lift the cut on the Sessions "
-                                  "page, or sandbox-ai net cut --all-runs off.")
-            self.notify(title, text, level="error" if failures else "warning" if mode == "all" else "success",
-                        action=(tr("Show the sandboxes"), lambda: (self.show_page("sandboxes"),
-                                                                   self.sandboxes.show_sessions())))
-            page.refresh_soon(again=True)
-            page.refresh_remote()
+            self.cut_reported(mode, result, error, quiet=job["quiet"])
         background(self.sai.cut_every_host, mode, owner=page, work=True, timeout=backend.CUT_WAIT + 90, done=done)
+
+    def cut_title(self, mode):
+        return tr("Emergency stop: every sandbox's network is cut") if mode == "all" else tr("Every cut lifted")
+
+    def cut_reported(self, mode, result, error, quiet=False, retry=None):
+        """The outcome of the emergency stop (MODE "all") or of Lift every cut ("off") - RESULT {host: (status, out,
+        err)} - said: what was reached in a notification; what failed always in the window (the setting
+        notifications is off by default: audit r8 A8-2), one warning per host that failed, the error first, with that
+        host's fix (Unlock…, Update…, its SSH fix, Run in a terminal…) or Try again, and then the cut once more on
+        that host alone. RETRY: what runs again when the whole call failed (default: the same for every host)."""
+        page = self.sandboxes
+        title = self.cut_title(mode)
+
+        def where(name, host):
+            return printable(name) if host == LOCAL else tr("{name} on {host}", name=printable(name),
+                                                            host=printable(host))
+        if error is not None:
+            self.cut_failed(mode, None, printable_text(error)[:1500], retry or (lambda: self.request_cut(mode)))
+            return
+        reached, failures, failed_hosts = [], [], {}
+        for host, outcome in sorted(result.items(), key=lambda item: item[0] != LOCAL):
+            report = backend.cut_report(outcome)
+            if report is None:
+                said = [line for line in (str(outcome[2] or "") + str(outcome[1] or "")).splitlines() if line.strip()]
+                failures.append(f"{tr('this machine') if host == LOCAL else printable(host)}: "
+                                f"{printable_text(said[-1] if said else outcome[0])[:200]}")
+                failed_hosts[host] = printable_text("\n".join(said) or str(outcome[0]))[-1500:]
+                continue
+            for entry in report:
+                if entry["ok"]:
+                    reached.append(where(entry["name"], host))
+                else:
+                    failures.append(f"{where(entry['name'], host)}: {printable(entry['error'])[:200]}")
+                    failed_hosts.setdefault(host, "")
+                    failed_hosts[host] += f"{printable(entry['name'])}: {printable(entry['error'])[:300]}\n"
+        if quiet and not failures:
+            return  # the emergency stop once more, after a lift that was on its way: said already
+        if mode == "all":
+            text = tr("Cut: {names}.", names=", ".join(reached)) if reached else tr("No sandbox runs.")
+        else:
+            text = tr("Lifted: {names}.", names=", ".join(reached)) if reached else tr("No sandbox runs.")
+        if failures:
+            text += "\n" + (tr("Not cut:") if mode == "all" else tr("Not lifted:")) + " " + "; ".join(failures)
+        # (after an emergency stop, the way back is the notification's button - never menus and a command in words:
+        # audit r8 A8-20)
+        self.notify(title, text, level="error" if failures else "warning" if mode == "all" else "success",
+                    action=(tr("Lift every cut…"), self.lift_every_cut) if mode == "all" else
+                    (tr("Show the sandboxes"), lambda: (self.show_page("sandboxes"), self.sandboxes.show_sessions())))
+        for host, said in failed_hosts.items():
+            if host == "sandbox-ai hosts":  # (the list of hosts was not read: every host's cut once more)
+                self.cut_failed(mode, None, said, lambda: self.request_cut(mode))
+            else:
+                self.cut_failed(mode, host, said.strip(), lambda host=host: self.cut_host(mode, host))
+        page.refresh_soon(again=True)
+        page.refresh_remote()
+
+    def cut_host(self, mode, host):
+        """The emergency stop or Lift every cut (MODE) once more on HOST alone (after its fix, or Try again)."""
+        background(self.sai.cut_everywhere, mode, [host], owner=self.sandboxes, work=True,
+                   timeout=backend.CUT_WAIT + 90, done=lambda result, error: self.cut_reported(
+                       mode, result, error, retry=lambda: self.cut_host(mode, host)))
+
+    def cut_failed(self, mode, host, said, again):
+        """What HOST (None: the call as a whole) said when MODE's cut failed there - SAID -, in the window: its error
+        first; a refusal with a fix from here is that fix (asked at once, or its button beside OK) and AGAIN runs after
+        it; any other failure has Try again (AGAIN)."""
+        from . import ssh_offer
+        title = self.cut_title(mode)
+        name = tr("this machine") if host == LOCAL else printable(host) if host else None
+        error = (tr("Not cut on {host}.", host=name) if mode == "all" else tr("Not lifted on {host}.", host=name)) \
+            if name else (tr("The emergency stop could not be done.") if mode == "all" else
+                          tr("Every cut could not be lifted."))
+        if widgets.refusal_said(said) or host and ssh_offer.problem_of(said, ran_on=host) is not None:
+            widgets.warn(self, title, said, error=error, unlock=again, unlock_host=host or LOCAL, modal=False)
+            return
+        words = tr("Try again on {host}", host=name) if name else tr("Try again")
+        if widgets.AUTO_ANSWER is not None:  # the tests' answer
+            widgets.SHOWN.append((title, f"{error}\n{said}", None))
+            return
+        box, retry = widgets.question_box(self, title, f"{error}\n{said}", words)
+        box.setWindowModality(Qt.WindowModality.NonModal)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        retry.clicked.connect(lambda _=False: again())
+        box.show()
 
     def show_log_file(self):
         """The end of the app's log (app.log): errors with time, component and versions; in debug mode every step."""
@@ -385,7 +433,7 @@ class WindowChromeMixin:
                 stream.seek(max(0, size - (256 << 10)))
                 text = stream.read().decode("utf-8", "replace")
         except OSError as exc:
-            text = tr("No log yet: {error}", error=printable_text(str(exc)))
+            text = tr("No log yet: {error}", error=error_words(exc))
         show_text(self, tr("Log: {path}", path=printable(str(path))),
                   (tr("Debug mode is on.") if applog.debugging() else
                    tr("Debug mode is off (Settings › Window): only errors and warnings are logged.")) + "\n\n" + text)
@@ -654,7 +702,7 @@ class WindowChromeMixin:
                     dock.widget() is widget or dock.widget().isAncestorOf(widget)):
                 self.set_panel(name, True)
         reveal = getattr(getattr(self, page, None), "reveal", None)
-        if callable(reveal):  # a control the page has folded away (Terminals: Sessions) opens
+        if callable(reveal):  # a control the page has folded away opens
             reveal(target)
         child = widget
         while child is not None and child is not self:
@@ -957,12 +1005,11 @@ class WindowChromeMixin:
         for name, attribute in splitters.get(key, ()):
             s.splitter(name, getattr(page, attribute))
         if key == "connections":
-            s.text("connections-filter", page.filter)
-            s.check("connections-refused", page.refused)
             s.check("connections-follow", page.follow)
-            page.keep_search_state(s)  # the filters and the search, as they were left
+            page.keep_search_state(s)  # the filters and the search, as they were left (0.2.85's keys taken over)
             s.check("connections-parsed", page.parsed)  # the parsed record instead of the wire: as it was left
             s.choice("connections-view", page.view_box)
+            s.check("connections-json", page.format_json)  # Format JSON: off by default (the wire as it went), as left
             s.check("connections-response", page.show_response)  # the Response pane: shown unless hidden by the human
             s.check("connections-proxy", page.show_proxy)  # the TLS proxy pane (offered with the default tls_debug)
         elif key == "traffic":
@@ -974,8 +1021,6 @@ class WindowChromeMixin:
             s.tab("sandboxes", page.tabs)  # its tab (sessions or schedules), as it was left
         elif key == "approvals" and hasattr(page, "keep_details"):
             page.keep_details(s)  # its Details opened or folded, as it was left
-        elif key == "terminals" and getattr(page, "starts", None) is not None:
-            s.check("terminals-sessions", page.sessions_fold)  # folded or opened, as it was left
         if key == "terminals" and hasattr(page, "reopen"):
             # The terminal tabs of the starts that ran on when the app ended: attached again (never started).
             page.store = s
@@ -1436,20 +1481,45 @@ class WindowChromeMixin:
             self.restoring_docks = False
         self.update_docks()
 
-    def settings_dialog(self):
+    def settings_dialog(self, host="local", loaded=None):
         from .settings import SettingsDialog
-        dialog = SettingsDialog(self.sai, self)
+        dialog = SettingsDialog(self.sai, self, **({} if host == "local" else {"host": host, "loaded": loaded}))
         dialog.changed.connect(self.apply_setting)
         dialog.intro_requested.connect(self.play_intro)
         return dialog
 
-    def open_settings(self, policy=False, updates=False):
-        dialog = self.settings_dialog()
+    def open_settings(self, policy=False, updates=False, take=False, tab=None, host=None):
+        """TAKE: the Updates tab takes what is outdated once it read it (the question was asked: outdated_checked).
+        TAB: the tab of this title shown (a greyed control that names a setting opens it: hosts_page). HOST: that
+        host's defaults (read first, as the dialog's own host chooser reads them) instead of this machine's."""
+        if host not in (None, "local"):
+            from . import defaults_on_host
+            # (read in the background; what it could not read is said in the dialog)
+            background(defaults_on_host.load, self.sai, host, owner=self, timeout=90,
+                       done=lambda loaded, error: self.show_settings(policy, updates, take, tab, host, loaded if
+                                                                     error is None else ({}, None, str(error))))
+            return
+        self.show_settings(policy, updates, take, tab)
+
+    def show_settings(self, policy=False, updates=False, take=False, tab=None, host=None, loaded=None):
+        """open_settings, with the defaults of a host read (LOADED)."""
+        dialog = self.settings_dialog(host or "local", loaded)
+        for index in range(dialog.tabs.count() if tab else 0):
+            if dialog.tabs.tabText(index).replace("&", "") == tab:
+                dialog.tabs.setCurrentIndex(index)
         if policy:
             dialog.show_policy()
         if updates:
             dialog.show_updates()
+        if take and getattr(getattr(dialog, "updates", None), "outdated", None) is not None:
+            dialog.updates.outdated.take_when_read()
         dialog.exec()
+        while getattr(dialog, "next_host", None):  # the defaults of another host chosen: the dialog anew, for it
+            host, loaded, tab = dialog.next_host, dialog.next_loaded, dialog.tabs.currentIndex()
+            widgets.drop_after_exec(dialog)
+            dialog = self.settings_dialog(host, loaded)
+            dialog.tabs.setCurrentIndex(tab)
+            dialog.exec()
         widgets.drop_after_exec(dialog)  # (made anew each time)
         return dialog
 

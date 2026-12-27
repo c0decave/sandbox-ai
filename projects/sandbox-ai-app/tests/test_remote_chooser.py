@@ -396,14 +396,22 @@ def test_a_host_that_does_not_answer_a_new_folder_never_holds_up_the_window(host
     RC.choose(None, "lab", "Folder", sai=Sai())
 
 
-def test_new_folder_before_a_folder_is_listed_is_refused(host, tmp_path, monkeypatch, wait):
-    monkeypatch.setattr(RC, "SSH", failing("ssh: connect to host lab.example port 22: Connection refused", "",
-                                           tmp_path))
+def test_new_folder_before_a_folder_is_listed_connects_and_goes_on(host, tmp_path, monkeypatch, wait):
+    """Round 3, A7 (before: "Not connected to lab: list one of its folders first, then make the new folder."): New
+    folder… connects itself, and once a folder is listed it asks the name and makes the folder."""
+    flag = tmp_path / "up"
+    monkeypatch.setattr(RC, "SSH", failing("ssh: connect to host lab.example port 22: Connection refused",
+                                           f'[ -e {flag} ] && exec {FAKE[0]} {" ".join(FAKE[1:])} "$@"', tmp_path))
+    named(monkeypatch, "build")
 
     def answer(dialog):
         assert wait(lambda: "type the path" in dialog.status.text(), 20), dialog.status.text()
-        assert not dialog.new_folder_button.isEnabled()
-        assert dialog.make_folder("build") is False and "not connected" in dialog.status.text().lower()
+        assert dialog.make_folder("") is False
+        assert wait(lambda: "type the path" in dialog.status.text() and not dialog.busy, 20)  # (still down: said)
+        assert "list one of its folders first" not in dialog.status.text()
+        flag.write_text("")
+        assert dialog.make_folder("") is False
+        assert wait(lambda: (host / "build").is_dir(), 30), dialog.status.text()
         return ""
     driven(monkeypatch, wait, answer, listed=False)
     RC.choose(None, "lab", "Folder", sai=Sai())

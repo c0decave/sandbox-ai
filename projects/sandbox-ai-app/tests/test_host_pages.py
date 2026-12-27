@@ -230,7 +230,7 @@ def test_kits_of_a_host(qapp, sai, monkeypatch):
     page.refresh()
     assert asked(sai)[-1] == ("kits", "list", "--json") and page.table.rowCount() == 1
     page.table.selectRow(0)
-    assert not page.use_button.isEnabled(), "the current project is on this machine"
+    assert page.use_button.isEnabled(), "0.2.87: a project of that host is asked for (test_kits_host_project.py)"
     # The skill folder: chosen from ct1's folders (remote_chooser), never typed blind or this machine's
     from sandbox_ai_app import remote_chooser
     hosts_asked = []
@@ -251,7 +251,8 @@ def test_kits_of_a_host(qapp, sai, monkeypatch):
                           "sandbox-ai kits trust-hooks mine (ct1)")
     page.install(True)
     assert wait_until(qapp, lambda: not page.task.running, 30)
-    assert ("plugins", "claude", "--update") in asked(sai), "on ct1, in the background (no terminal)"
+    # (0.2.87: every agent's kit plugins there too - `plugins all`; claude only where that host knows no `all` yet)
+    assert ("plugins", "all", "--update") in asked(sai), "on ct1, in the background (no terminal)"
     assert opened[-1][0][-3:] == ["trust-hooks", "--", "mine"]
     answer(sai, ["plugins", "--status"], "claude    plugin store /x\n          plugins: none")
     page.status_button.click()
@@ -398,6 +399,36 @@ def test_the_activity_of_a_host_is_asked_again_while_following(qapp, sai, monkey
     page.look_again()
     assert page.model.rowCount() == 2, "only what is new is added"
     assert not page.connections_button.isEnabled()
+    # (0.2.87, remote parity P13) a host's network event leads to that host's connections, a file event to its folder
+    # there - before, both were "Only for this machine's sandboxes".
+    third = second + [{"kind": "network", "id": "n", "time": "2026-11-07T10:00:06Z", "summary": "allowed", "run": "s1",
+                       "details": {"target": "pypi.org"}},
+                      {"kind": "file", "id": "f", "time": "2026-11-07T10:00:07Z", "summary": "write", "run": "s1",
+                       "details": {"path": "/work/src/a.py"}}]
+    answer(sai, tail, "\n".join(json.dumps(r) for r in third))
+    page.look_again()
+    went = []
+
+    class Connections:
+        filter = type("F", (), {"setText": staticmethod(lambda text: went.append(("filter", text)))})
+
+        @staticmethod
+        def open_remote(host, source):
+            went.append(("connections", host, source))
+
+    class Window:
+        connections, files = Connections, object()
+        show_page = staticmethod(lambda key: went.append(("page", key)))
+        show_local_folder = staticmethod(lambda folder, host, anywhere=False: went.append(("files", folder, host,
+                                                                                         anywhere)) or True)
+    page.main_window = Window
+    page.starts["s1"] = {"workspaces": [{"sandbox": "/work", "host": "/srv/w"}]}
+    from test_activity_page import select
+    assert select(page, "n") and page.connections_button.isEnabled()
+    assert page.show_connections()
+    assert went == [("connections", "ct1", ["s1"]), ("filter", "pypi.org"), ("page", "connections")]
+    assert select(page, "f") and page.files_button.isEnabled()
+    assert page.show_file() and went[-1] == ("files", "/srv/w/src", "ct1", True)
     page.since.setText("10m")
     page.restart()
     assert asked(sai)[-1] == (*tail, "--since=10m")
@@ -567,7 +598,8 @@ def test_images_changes_go_to_the_host_the_question_named(qapp, sai, monkeypatch
 
 
 def test_a_confirmed_kits_deletion_is_never_dropped_without_a_word(qapp, sai, monkeypatch):
-    """Another kits change started while the question was open: the deletion does not start then - and says so."""
+    """Another kits change started while the question was open: the deletion says so and starts once that one has
+    ended (round 3, A7 - before: "not started … Start it again once that one has ended.")."""
     import threading
     from conftest import wait_until
     from sandbox_ai_app import kits_page
@@ -585,10 +617,12 @@ def test_a_confirmed_kits_deletion_is_never_dropped_without_a_word(qapp, sai, mo
         return True
     monkeypatch.setattr(kits_page, "ask_first", meanwhile)
     page.delete_several([page.kits[f"user:{n}"] for n in ("one", "two")])
-    assert "not started" in page.message.text() and "Delete" in page.message.text()
+    assert "it starts once that one has ended" in page.message.text() and "Delete" in page.message.text()
+    assert not [a for a in asked(sai) if a[:2] == ("kits", "delete")], "not while the other change runs"
     release.set()
+    assert wait_until(qapp, lambda: [a for a in asked(sai) if a[:2] == ("kits", "delete")], 30), \
+        "the confirmed deletion runs by itself afterwards"
     assert wait_until(qapp, lambda: not page.task.running, 30)
-    assert not [a for a in asked(sai) if a[:2] == ("kits", "delete")]
     page.deleteLater()
 
 

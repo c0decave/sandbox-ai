@@ -64,6 +64,7 @@ import pwd
 import secrets
 import shutil
 import signal
+import re
 import stat
 import subprocess
 import sys
@@ -185,8 +186,26 @@ class Refused(ValueError):
     """A path or copy the browser does not do (the message is in the app's language)."""
 
 
+class ReadOnly(Refused):
+    """A save refused because the file may not be written by its permission bits (MODE: its mode now). The editor
+    offers to make it writable for its owner and saves then (audit r4 P19: it said "Change its permissions
+    first.")."""
+
+    def __init__(self, text, mode=None):
+        super().__init__(text)
+        self.mode = mode
+
+
 class Cancelled(Refused):
     pass
+
+
+class OverBudget(Refused):
+    """A copy, move or count stopped at its budget (LIMIT bytes, MAX_ENTRIES entries): what it made is gone, and the
+    human may do it again without the limit (UNLIMITED)."""
+
+
+UNLIMITED = 1 << 62  # a budget that never runs out: the human chose it after the refusal (OverBudget)
 
 
 class Changed(Refused):
@@ -259,6 +278,50 @@ def printable_text(text):
     if text.replace("\n", "").replace("\t", "").isprintable():  # (nearly every text: as it is, no look at each character)
         return text
     return "".join(c if c in "\n\t" else printable(c) for c in text)
+
+
+# The words of the system's refusals the app says itself (error_words): in the app's language, never Python's
+# "[Errno 13] Permission denied: '/x'" (weekly review R2-C, B7: raw errno text in boxes and status lines).
+OS_ERRORS = {errno.EACCES: N_("permission denied"), errno.EPERM: N_("not permitted"),
+             errno.ENOENT: N_("not found"), errno.ENOSPC: N_("no space left on the device"),
+             errno.EDQUOT: N_("the disk quota is used up"), errno.EEXIST: N_("it exists already"),
+             errno.EISDIR: N_("it is a folder"), errno.ENOTDIR: N_("not a folder"),
+             errno.EROFS: N_("the file system is read-only"), errno.ENOTEMPTY: N_("the folder is not empty"),
+             errno.ETIMEDOUT: N_("timed out"), errno.ECONNREFUSED: N_("the connection was refused"),
+             errno.EHOSTUNREACH: N_("the host cannot be reached"), errno.ENAMETOOLONG: N_("the name is too long"),
+             errno.ELOOP: N_("too many symbolic links"), errno.EBUSY: N_("it is in use")}
+ERRNO_SAID = re.compile(r"\[Errno (\d{1,4})\] ([^\n:\[\]]{1,200})(?:: '([^'\n]{0,4096})')?(?: -> '([^'\n]{0,4096})')?")
+
+
+def errno_words(number, said=""):
+    """The words for the error NUMBER (errno): OS_ERRORS' in the app's language, else what the system SAID."""
+    return tr(OS_ERRORS[number]) if number in OS_ERRORS else str(said or os.strerror(number))
+
+
+def error_words(error, named=True):
+    """ERROR for the screen: an OSError as "PATH: why" (NAMED; else the why alone, where the text names the path
+    itself) in the app's language - never Python's "[Errno 13] Permission denied: '/x'"; anything else as it says
+    itself. Control characters escaped."""
+    if isinstance(error, OSError) and isinstance(error.errno, int) and (error.strerror or error.errno in OS_ERRORS):
+        why = errno_words(error.errno, error.strerror)
+        names = [os.fsdecode(name) for name in (error.filename, error.filename2)
+                 if isinstance(name, (str, bytes)) and name] if named else []
+        return printable_text(f"{' → '.join(names)}: {why}" if names else why)
+    return printable_text(str(error))
+
+
+def errno_said(text):
+    """TEXT (a message) with every Python errno form in it ("[Errno 2] No such file or directory: 'x'", from the
+    app's own calls or from what sandbox-ai said) said as error_words says it: "x: not found"."""
+    text = str(text)
+    if "[Errno " not in text:
+        return text
+
+    def said(found):
+        why = errno_words(int(found[1]), found[2])
+        names = [name for name in (found[3], found[4]) if name]
+        return f"{' → '.join(names)}: {why}" if names else why
+    return ERRNO_SAID.sub(said, text)
 
 
 def parts(relative):
@@ -403,7 +466,7 @@ class Budget:
         self.too_many_text, self.progress = too_many, progress
 
     def too_many(self):
-        return Refused(tr(self.too_many_text, count=self.entries))
+        return OverBudget(tr(self.too_many_text, count=self.entries))
 
     def check(self):
         if _closing or self.cancelled():
@@ -423,7 +486,7 @@ class Budget:
         if self.progress is not None:
             self.progress.bytes += size
         if self.used > self.limit:
-            raise Refused(tr("More than {size}; copy a smaller part.", size=size_text(self.limit)))
+            raise OverBudget(tr("More than {size}; copy a smaller part.", size=size_text(self.limit)))
 
 
 def kind_of(mode):
@@ -956,8 +1019,8 @@ class Root:
             if now is not None and not os.access(name, os.W_OK, dir_fd=parent):
                 if os.fstatvfs(parent).f_flag & getattr(os, "ST_RDONLY", 1):  # (no change of permissions helps there)
                     raise Refused(tr("{name} is on a read-only file system: it was not written.", name=printable(name)))
-                raise Refused(tr("{name} is read-only for you (its permissions or its owner): it was not written. "
-                                 "Change its permissions first.", name=printable(name)))
+                raise ReadOnly(tr("{name} is read-only for you (its permissions or its owner): it was not written.",
+                                  name=printable(name)), now.st_mode)
             if expected is not None and now is None:
                 raise gone(name)
             if expected is not None and _identity(now) != tuple(expected):

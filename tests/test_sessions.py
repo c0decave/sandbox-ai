@@ -1445,6 +1445,22 @@ def test_resume_with_a_workspace_starts_with_it_and_keeps_it(tmp_path, monkeypat
     assert data["options"][-2:] == ["--workspace", str(extra)] and launch.call_args.args[2] == ["resume", "--last"]
 
 
+def test_resume_with_a_read_only_workspace_keeps_it_read_only(tmp_path, monkeypatch):
+    """r8 C8-1: the restart of `workspace add RUN DIR --ro` (resume NAME --restart --workspace DIR
+    --workspace-read-only DIR): started and kept with DIR read-only, the first workspace as it was."""
+    extra = tmp_path / "notes"
+    extra.mkdir()
+    make_session("s")
+    launch = Mock(return_value=0)
+    monkeypatch.setattr(m, "launch", launch)
+    monkeypatch.setattr(m, "check_start", lambda *a, **k: None)
+    assert m.resume("s", [str(extra)], options=["--workspace-read-only", str(extra)]) == 0
+    options = launch.call_args.args[1]["options"]
+    l = m.launcher()
+    given = l.parse_args(["codex", *options])
+    assert [l.workspace_mode(given, index) for index in range(len(given.workspaces))] == ["rw", "ro"], options
+
+
 def test_resume_with_a_workspace_that_fails_keeps_the_old_options(tmp_path, monkeypatch):
     extra = tmp_path / "notes"
     extra.mkdir()
@@ -1573,6 +1589,79 @@ def test_a_copy_takes_the_projects_ruleset_along_over_ssh(monkeypatch):
     assert "holds only on this machine" in " ".join(m.transfer_plan("work")[3])
 
 
+def test_a_copy_of_a_board_start_sends_its_rules_file_not_this_machines_path(tmp_path):
+    """Review 2026-12-21 (R1-1): a Board start runs with --no-config and --rules FILE (the app's copy of the project's
+    ruleset, ~/.config/sandbox-ai/app/rules/<sha256>.json). Its copy or move to another host sent that path of this
+    machine as it was - no host has it, and its dry run refused every such session. The ruleset goes along now (`rules
+    receive` there), its path there in --rules; a ruleset file that cannot be read here is said, nothing copied."""
+    data = make_session("board")
+    rules = {"version": 1, "http": [{"id": "x", "host": "pastebin.com", "methods": ["*"], "path": "/**",
+                                     "decision": "deny"}]}
+    local = tmp_path / "app-rules" / "ab12.json"
+    local.parent.mkdir()
+    local.write_text(json.dumps(rules))
+    data["options"] = [*data["options"], "--rules", str(local), "--no-config"]
+    m.save("board", data)
+    calls, lines = [], []
+
+    def run(host, args, timeout=120, input=None):
+        calls.append((args, input))
+        if args[:2] == ["rules", "receive"]:
+            return 0, json.dumps({"path": "/home/other/.config/sandbox-ai/received-rules/ab12.json"}), ""
+        return (1, "", "sandbox-ai session: No session named board\n") if args[:2] == ["session", "plan"] else \
+            (0, "", "")
+    assert m.copy_to_host("board", "ct1", run=run, out=lines.append) == 0, lines
+    assert json.loads(next(given for args, given in calls if args[:2] == ["rules", "receive"])) == rules
+    sent = [args for args, _ in calls if args and args[0] == "codex"]
+    assert sent and all(str(local) not in args for args in sent), sent
+    assert all(args[args.index("--rules") + 1].endswith("received-rules/ab12.json") for args in sent), sent
+    # The move, and a ruleset file that is gone here: said, nothing copied or started there.
+    local.unlink()
+    calls.clear()
+    lines.clear()
+    assert m.copy_to_host("board", "ct1", move=True, run=run, out=lines.append) == 1
+    assert not [args for args, _ in calls if args and args[0] == "codex"], calls
+    assert any(str(local) in line and "ruleset" in line for line in lines), lines
+
+
+def test_a_copy_to_a_host_that_lacks_a_secret_the_session_names_says_which_and_starts_nothing():
+    """Review 2026-12-21 (R1-2): a session whose options name a secret (here --secret-env) copied or moved to a host
+    that keeps none of that name went on to the start there, which ended in the launcher's "no secret ..." (or the move
+    stopped half-way with a raw error). The copy now reads what the host keeps first (`secrets list` there, names
+    only) and names each missing one with the command that brings it - before any check or start there; a move stops
+    nothing here."""
+    data = make_session("keyed")
+    data["options"] = [*data["options"], "--secret-env", "GH_TOKEN=gh_token_x"]
+    m.save("keyed", data)
+    calls, lines = [], []
+
+    def run(host, args, timeout=120, input=None):
+        calls.append(args)
+        if args[:2] == ["secrets", "list"]:
+            return 0, "NAME STORE\nother_secret file\n", ""
+        return (1, "", "sandbox-ai session: No session named keyed\n") if args[:2] == ["session", "plan"] else \
+            (0, "", "")
+    for move in (False, True):
+        calls.clear()
+        lines.clear()
+        assert m.copy_to_host("keyed", "ct1", move=move, run=run, out=lines.append) == 1, lines
+        assert ["secrets", "list"] in calls
+        assert not [args for args in calls if args and args[0] == "codex"], "nothing checked or started there"
+        said = "\n".join(lines)
+        assert "gh_token_x" in said and "--secret-env GH_TOKEN=gh_token_x" in said, said
+        assert "sandbox-ai secrets send gh_token_x ct1" in said or "secrets set gh_token_x" in said, said
+        assert "nothing was started" in said, said
+    # The host keeps it: the copy goes on as before.
+    calls.clear()
+
+    def keeps(host, args, timeout=120, input=None):
+        if args[:2] == ["secrets", "list"]:
+            calls.append(args)
+            return 0, "NAME STORE\ngh_token_x file\n", ""
+        return run(host, args, timeout, input)
+    assert m.copy_to_host("keyed", "ct1", run=keeps, out=lines.append) == 0, lines
+
+
 def test_a_copy_that_cannot_start_there_starts_nothing(monkeypatch):
     make_session("work")
     calls, lines = [], []
@@ -1581,7 +1670,8 @@ def test_a_copy_that_cannot_start_there_starts_nothing(monkeypatch):
         calls.append(args)
         return 2, "", "agent-sandbox: workspace /srv/w does not exist\n"
     assert m.copy_to_host("work", "ct1", run=run, out=lines.append) == 1
-    assert len(calls) == 2 and "--dry-run" in calls[1], "only checked"
+    # (only checked - and asked for its own plan of what the start lacks, which names nothing: hosts.there_plan)
+    assert len(calls) == 3 and "--dry-run" in calls[1] and "--fix-plan" in calls[2], "only checked"
     assert any("does not exist" in line for line in lines) and any("--map" in line for line in lines)
 
 
@@ -1739,6 +1829,34 @@ def test_the_plan_of_a_copy_as_json_names_its_host_paths(capsys):
     assert m.cli(["plan", "work", "--map", "/srv=/data"]) == 0
     assert json.loads(capsys.readouterr().out)["paths"][:2] == ["/data/w", "/data/data"], "with --map: moved"
 
+
+
+def test_the_plan_of_a_copy_lists_its_rulesets_apart_they_go_along(tmp_path, capsys, monkeypatch):
+    """Class review round 2 (R2A-1): the app's Copy/Move dialog reads `session plan NAME --json`. A --rules file of
+    this machine (a Board start's) was listed among the folders to place on the host (a --map row), and a project's
+    own ruleset as "holds only on this machine" - both go along over SSH (`rules receive`). Now they are listed apart
+    ("rules") and no problem; the saved options stay as they are (a host reads them for its own session)."""
+    local = tmp_path / "ab12.json"
+    local.write_text(json.dumps({"version": 1, "http": []}))
+    make_session("work")
+    data = m.load("work")
+    data["options"] = ["-w", "/srv/w", "--rules", str(local), "--rules", "builtin:destructive", "--no-config"]
+    m.save("work", data)
+    assert m.cli(["plan", "work", "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["paths"] == ["/srv/w"] and plan["rules"] == [str(local)] and plan["problems"] == [], plan
+    assert str(local) in plan["options"]
+    local.unlink()
+    assert m.cli(["plan", "work", "--json"]) == 0
+    assert any(str(local) in problem for problem in json.loads(capsys.readouterr().out)["problems"])
+    data["options"] = ["-w", "/srv/w"]
+    m.save("work", data)
+    monkeypatch.setattr(m.launcher(), "load_project_config",
+                        lambda a: ("/srv/w/.sandbox-ai.json", {"version": 1, "agent": "codex",
+                                                               "rules": {"version": 1, "http": []}}))
+    assert m.cli(["plan", "work", "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["problems"] == [] and plan["paths"] == ["/srv/w"], plan
 
 # --- a rebirth's options: resume NAME --gui --cpus 4 --allow-host H --drop-option OPTION ---------------------
 
@@ -2183,6 +2301,36 @@ def test_an_mcp_servers_folders_of_the_start_are_mapped_too():
     assert m.option_paths(options) == ["/srv/bins", "/srv/brains/app"]
 
 
+# Launcher options whose metavar or type looks like a path but which a copy to another host never maps, each with why.
+NOT_HOST_PATHS = {
+    "--device": "a device of this machine (/dev or usb:...): its own question on the other host",
+    "--allow-http": "an HTTP path rule, no file",
+    "--vpn": "a profile's name",
+    "--config": "its project file is read here and merged (transfer_plan); the copy starts with --no-config",
+    "--tmux-socket-dir": "the launcher's own, per start", "--mcp-socket-dir": "the launcher's own, per start",
+    "--mcp-approvals-dir": "the launcher's own, per start",
+}
+
+
+def test_every_path_option_of_the_launcher_is_mapped_in_a_copy_or_named_as_none():
+    """Class review R1-10: --binary PATH (a host path with bwrap) was no path option: a copy neither mapped nor named
+    it, and the host's dry run said the file was missing. Every option whose metavar names a FILE, DIR or PATH, or
+    whose type is a Path, is a path a copy maps (path_getters) or is named here as none - a new one fails until it is
+    classified."""
+    getters = m.path_getters()
+    unclassified = []
+    for action in m.launcher().build_parser()._actions:
+        metavar = action.metavar if isinstance(action.metavar, str) else ""
+        option = action.option_strings[-1] if action.option_strings else None
+        if option and (action.type is Path or re.search(r"FILE|DIR|PATH", metavar)) and not any(
+                name in getters or name in NOT_HOST_PATHS for name in action.option_strings):
+            unclassified.append(option)
+    assert not unclassified, unclassified
+    assert m.option_paths(["--backend", "bwrap", "--binary", "/opt/x/claude"]) == ["/opt/x/claude"]
+    assert m.option_paths(["--binary", "python3"]) == [], "a command name is looked up, no file of this machine"
+    assert m.map_options(["--binary=/srv/bin/claude"], m.parse_maps(["/srv=/data"])) == ["--binary=/data/bin/claude"]
+
+
 def test_a_browser_profile_folder_is_mapped_in_a_copy_but_fresh_and_session_are_no_folder():
     """Review 0.2.61 round 2: --browser-profile DIR (a host folder, like --state-dir) was no path option: a copy left
     it unmapped. fresh and session name no folder."""
@@ -2271,7 +2419,7 @@ def test_a_stop_that_could_not_remove_the_pod_ends_no_server(tmp_path, monkeypat
     monkeypatch.setattr(m, "activity_event", lambda *a, **k: None)
     removed = {"fails": True}
 
-    def clear(name, data):
+    def clear(name, data, earlier=True):
         if removed["fails"]:
             raise ValueError("pod busy")
     monkeypatch.setattr(m, "clear_stale_pod", clear)
@@ -2322,6 +2470,40 @@ def test_dry_run_plan_reads_the_launchers_json():
     assert m.dry_run_plan("a note\n" + indented + "\n")["image"] == "localhost/team-omp-qwen-sandbox:latest"
 
 
+def test_a_refused_pause_says_the_hint_as_typed(tmp_path, monkeypatch):
+    """Class review R5-2: pod_freeze showed PODMAN_HINTS unformatted: "sandbox-ai build {agent}" and a command with
+    four braces that fails as typed."""
+    make_session("full", backend="podman", pid=50, tmp_path=tmp_path)
+    monkeypatch.setattr(m.subprocess, "run", Mock(return_value=Mock(
+        returncode=125, stderr="Error: writing: no space left on device\n")))
+    with pytest.raises(ValueError) as exc:
+        m.pause("full")
+    text = str(exc.value)
+    assert "no space left on device" in text and "it runs on, not paused" in text, text
+    assert "{agent}" not in text and "{{{{" not in text, text
+    assert "podman info --format '{{.Store.GraphRoot}}'" in text, text
+
+
+def test_class_review_r2c1_a_killed_supervisor_is_said_not_an_earlier_run(tmp_path, monkeypatch, capsys):
+    """Class review R2C-1 (B7): a supervisor that did not end within its time after SIGTERM is killed and its pod
+    removed here - the stop said "removed pod P left behind by an earlier run of session N" (it was this run, just
+    killed) and "session N stopped", hiding that its end (login write-back, memory, summaries) did not run."""
+    make_session("x", pid=60, tmp_path=tmp_path)
+    monkeypatch.setattr(m, "starts", lambda: types.SimpleNamespace(
+        record=lambda *a, **k: None, end_unused_servers=lambda run=None, dry_run=False: []))
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+    monkeypatch.setattr(m, "alive", lambda name, data: True)  # (it ignores SIGTERM)
+    monkeypatch.setattr(m.os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(m, "activity_event", lambda *a, **k: None)
+    own = json.dumps({m.launcher().SESSION_LABEL: str((m.session_dir("x") / "tmux").resolve())})
+    monkeypatch.setattr(m.subprocess, "run", Mock(return_value=Mock(returncode=0, stdout=own)))
+    assert m.stop("x", timeout=0) == 0
+    err = capsys.readouterr().err
+    assert "earlier run" not in err, err
+    assert "did not end within 0 s: killed" in err and "did not run" in err and "agent-session-x" in err
+    assert err.index("killed") < err.index("stopped")
+
+
 def test_letta_asks_nothing_at_any_resume_for_its_mods_report_and_who_it_used_last_but_for_a_hook_it_does(
         tmp_path, monkeypatch, capsys):
     """Live matrix B 2026-12-21 (macOS): every resume of a Letta Code session asked "start ... anyway? [Y/n]" - the
@@ -2363,3 +2545,37 @@ def test_letta_asks_nothing_at_any_resume_for_its_mods_report_and_who_it_used_la
         m.resume("web")
     err = capsys.readouterr().err
     assert "changed  .letta/settings.json" in err and "added    .letta/mods/diagnostics/evil.mjs" in err, err
+
+
+def test_audit_r3_c8_a_session_without_a_terminal_is_stopped_and_started_again_after_a_yes(tmp_path, monkeypatch):
+    """Live audit r3, C8: "Session busy is running without a terminal to attach to; stop it: sandbox-ai stop busy,
+    then start it again" - on a terminal too. Asked once there (No first: stopping ends what runs in it); after a
+    yes it is stopped and this start goes on as the resume of the stopped session."""
+    make_session("busy", pid=77, tmp_path=tmp_path)
+    (m.session_dir("busy") / "supervisor.log").write_text("its last words\n")
+    os.utime(m.session_dir("busy") / "supervisor.log", (1, 1))
+    same = m.launcher().parse_args(["codex", "--session", "busy"])
+    asked, stopped, launched = [], [], []
+    answers = iter(["n", "y"])
+    monkeypatch.setattr(m, "stop_asked", lambda said: asked.append(said) or next(answers) == "y")
+
+    def stop(name, timeout, by=None):
+        stopped.append((name, by))
+        data = m.load(name)
+        data.pop("pid", None)
+        m.save(name, data)
+    monkeypatch.setattr(m, "stop_locked", stop)
+    monkeypatch.setattr(m, "launch", lambda name, data, argv, a: launched.append(name) or 0)
+    for name in ("check_start_folder", "check_servers", "review_home"):
+        monkeypatch.setattr(m, name, lambda *args, **kwargs: None)
+    with pytest.raises(ValueError, match="without a terminal to attach to; stop it: sandbox-ai stop busy"):
+        m.start(same, ["codex", "--session", "busy"])
+    assert stopped == [] and len(asked) == 1 and "without a terminal to attach to" in asked[0]
+    assert m.start(same, ["codex", "--session", "busy"]) == 0
+    assert [name for name, _by in stopped] == ["busy"] and launched == ["busy"]
+    # (the question itself: only on a terminal, and Enter is a no)
+    assert m.stop_asked.__name__ == "<lambda>"
+    monkeypatch.undo()
+    assert m.stop_asked("Session busy is orphaned", terminal=False) is False
+    assert m.stop_asked("Session busy is orphaned", terminal=True, read=lambda prompt: "") is False
+    assert m.stop_asked("Session busy is orphaned", terminal=True, read=lambda prompt: "y") is True

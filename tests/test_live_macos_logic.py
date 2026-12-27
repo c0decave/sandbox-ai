@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -181,8 +182,8 @@ def test_a_whole_run_on_a_mac_with_stand_ins(tmp_path, monkeypatch):
                     "--dmg-new", str(new.parent)], out=lines.append, stdin=io.StringIO("")) == 0
     report = json.loads(next((tmp_path / "out").glob("REPORT-*.json")).read_text())
     outcomes = {check["name"]: check["outcome"] for check in report["checks"]}
-    assert {name: outcomes[name] for name in ("macos-doctor", "macos-devices", "macos-app", "macos-update")} == \
-        dict.fromkeys(("macos-doctor", "macos-devices", "macos-app", "macos-update"), "passed")
+    mac = ("macos-doctor", "macos-devices", "macos-stop", "macos-app", "macos-update")
+    assert {name: outcomes[name] for name in mac} == dict.fromkeys(mac, "passed")
     for name in ("release-gates", "firejail-hides-control", "kits-attach", "devices-scan", "devices-live"):
         assert outcomes[name] == "skipped", name
     checks = {check["name"]: check for check in report["checks"]}
@@ -297,7 +298,8 @@ def test_without_mac_the_macos_tests_skip_saying_so(tmp_path):
     done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", "--agent-live",
                            f"--basetemp={tmp_path / 'bt'}", "tests/test_live_macos.py"],
                           cwd=ROOT, capture_output=True, text=True, env=env, timeout=600)
-    assert done.returncode == 0 and "5 skipped" in done.stdout and "it runs on a Mac" in done.stdout, \
+    every = len(re.findall(r"^def test_", (ROOT / "tests/test_live_macos.py").read_text(), re.M))  # (each one skips)
+    assert done.returncode == 0 and f"{every} skipped" in done.stdout and "it runs on a Mac" in done.stdout, \
         done.stdout[-2000:]
 
 

@@ -98,8 +98,11 @@ class PairList(QWidget):
         self.use_button.setVisible(bool(self.pairs))
         self.intro.setVisible(bool(self.pairs))  # (an explanation: shown only with the setting on)
         self.empty.setText("" if self.pairs or not shown else
-                           tr("No model of this server to pair: add or load one on the server (LLM servers page)."))
+                           tr("No model of this server to pair: add or load one on the server."))
         self.empty.setVisible(bool(self.empty.text()))
+        if self.empty.text():  # (the page its words name, behind a button - go_to; before: "(LLM servers page)")
+            from . import go_to
+            go_to.offer(self.empty, tr("Open the LLM servers page"), "llm")
         self.selection_changed()
 
     def chosen(self):

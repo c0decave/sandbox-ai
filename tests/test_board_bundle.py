@@ -441,6 +441,9 @@ def test_withheld_values_and_missing_secrets_are_listed_with_how_to_give_them(he
                                            "fix": "sandbox-ai secrets set GH_PUSH"}]
     assert [m["name"] for m in plan["missing"]["env"]] == ["LANG_X"]
     assert [m["name"] for m in plan["missing"]["identities"]] == ["work"]
+    # (0.2.87: what makes it with no more input, for the app and the web to run - an identity, a pulled image)
+    assert plan["missing"]["identities"][0]["commands"] == [["sandbox-ai", "identities", "add", "work"]]
+    assert "commands" not in plan["missing"]["vpn"][0] and "commands" not in plan["missing"]["secrets"][0]
     assert [m["name"] for m in plan["missing"]["vpn"]] == ["mv"]
     plan = planned(document, values=["db-postgres-password=dev-only"])
     assert plan["ok"] and "db:image=postgres,env=POSTGRES_PASSWORD=dev-only" in plan["start"]["options"]
@@ -610,8 +613,11 @@ def test_an_import_that_fails_half_way_takes_back_the_image_records_it_wrote(her
                                     "images": [{"name": "cache", "record": record}], "settings": {}})
     received = bb.read_bundle_bytes(io.BytesIO(json.dumps(document).encode()))
     choices = bb.Choices()
+    monkeypatch.setattr(bb, "image_id", lambda image, run=None: None)  # not here: pulled by its digest
     plan = bb.plan_import(received, choices, secrets=set())
     assert plan["ok"], plan["problems"]
+    assert plan["missing"]["images"][0]["commands"] == [["sandbox-ai", "images", "pull", record["image"], "--as",
+                                                         "cache"]]
     monkeypatch.setattr(bb, "image_id", lambda image, run=None: "b" * 64)  # the image is here
     monkeypatch.setattr(bb, "imported_state", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(OSError, match="disk full"):
@@ -829,3 +835,24 @@ def test_a_builtin_ruleset_travels_by_its_name():
     assert bb.export_option(e, "--rules", "builtin:destructive", False, set(), None) == ["--rules", "builtin:destructive",
                                                                                          False]
     assert e.parts["rules"] == []
+
+
+def main_py(tmp_path, *args):
+    """sandbox-ai ARGS through main.py, with folders of its own below TMP_PATH."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("SANDBOX_AI_", "XDG_"))}
+    for name, folder in (("HOME", "h"), ("XDG_CONFIG_HOME", "c"), ("XDG_STATE_HOME", "s"), ("XDG_DATA_HOME", "d"),
+                         ("XDG_CACHE_HOME", "k"), ("XDG_RUNTIME_DIR", "r")):
+        (tmp_path / folder).mkdir(mode=0o700, exist_ok=True)
+        env[name] = str(tmp_path / folder)
+    return subprocess.run([sys.executable, str(ROOT / "sandbox/main.py"), *args], capture_output=True, text=True,
+                          env=env, cwd=tmp_path, stdin=subprocess.DEVNULL, timeout=120)
+
+
+def test_class_review_r2c8_a_folder_given_for_the_bundle_is_named_not_its_fd(tmp_path):
+    """Class review R2C-8: `board import DIR` said "[Errno 21] Is a directory: 3" (the descriptor's number; Python's
+    FileIO refused it before the regular-file check could say what is wrong)."""
+    folder = tmp_path / "a-folder"
+    folder.mkdir()
+    done = main_py(tmp_path, "board", "import", str(folder))
+    assert done.returncode != 0 and f"{folder}: not a regular file" in done.stderr, done.stderr[-1000:]
+    assert "Errno" not in done.stderr

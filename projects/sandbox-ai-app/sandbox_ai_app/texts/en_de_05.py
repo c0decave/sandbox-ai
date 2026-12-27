@@ -232,9 +232,6 @@ TEXTS = {
     'No kit of this name: the launcher refuses to start': {
         'en': 'No kit of this name: the launcher refuses to start',
         'de': 'Kein Kit mit diesem Namen: der Launcher verweigert den Start'},
-    'No kits yet: create one on the Kits & plugins page.': {
-        'en': 'No kits yet: create one on the Kits & plugins page.',
-        'de': 'Noch keine Kits: legen Sie eines auf der Seite Kits & Plugins an.'},
     'Not for {agent}: only for {agents}': {
         'en': 'Not for {agent}: only for {agents}',
         'de': 'Nicht für {agent}: nur für {agents}'},
@@ -382,9 +379,9 @@ TEXTS = {
     'This sandbox-ai cannot list its kits (sandbox-ai kits is missing): type their names below.': {
         'en': 'This sandbox-ai cannot list its kits (sandbox-ai kits is missing): type their names below.',
         'de': 'Dieses sandbox-ai kann seine Kits nicht auflisten (sandbox-ai kits fehlt): Tragen Sie die Namen unten ein.'},
-    'This sandbox-ai cannot stop a run from outside (sandbox-ai net stop is missing; update it). End the run in its terminal.': {
-        'en': 'This sandbox-ai cannot stop a run from outside (sandbox-ai net stop is missing; update it). End the run in its terminal.',
-        'de': 'Dieses sandbox-ai kann einen Lauf nicht von außen stoppen (sandbox-ai net stop fehlt; aktualisieren Sie es). Beenden Sie den Lauf in seinem Terminal.'},
+    'This sandbox-ai cannot stop a run from outside (sandbox-ai net stop is missing; update it).': {
+        'en': 'This sandbox-ai cannot stop a run from outside (sandbox-ai net stop is missing; update it).',
+        'de': 'Dieses sandbox-ai kann einen Lauf nicht von außen stoppen (sandbox-ai net stop fehlt; aktualisieren Sie es).'},
     'This sandbox-ai has no kits command (sandbox-ai kits); update it with: sandbox-ai update': {
         'en': 'This sandbox-ai has no kits command (sandbox-ai kits); update it with: sandbox-ai update',
         'de': 'Dieses sandbox-ai hat keinen Befehl kits (sandbox-ai kits); aktualisieren Sie es mit: sandbox-ai update'},
@@ -652,9 +649,9 @@ TEXTS = {
     'The selected secret for a sandbox that runs: as an API key (sandbox-ai secrets give RUN NAME --api-key HOST; its proxy puts the key in on the wire, the agent only sees a placeholder) or, for a Git server, as a Git login (sandbox-ai git-logins give RUN URL --secret NAME)': {
         'en': 'The selected secret for a sandbox that runs: as an API key (sandbox-ai secrets give RUN NAME --api-key HOST; its proxy puts the key in on the wire, the agent only sees a placeholder) or, for a Git server, as a Git login (sandbox-ai git-logins give RUN URL --secret NAME)',
         'de': 'Das gewählte Geheimnis für eine laufende Sandbox: als API-Schlüssel (sandbox-ai secrets give LAUF NAME --api-key HOST; ihr Proxy setzt den Schlüssel auf der Leitung ein, der Agent sieht nur einen Platzhalter) oder, für einen Git-Server, als Git-Login (sandbox-ai git-logins give LAUF URL --secret NAME)'},
-    '{run} has the key {name} now, for HTTPS requests to {host} only: in the sandbox, export {name}={placeholder} and send that. To check: sandbox-ai net show {id}': {
-        'en': '{run} has the key {name} now, for HTTPS requests to {host} only: in the sandbox, export {name}={placeholder} and send that. To check: sandbox-ai net show {id}',
-        'de': '{run} hat den Schlüssel {name} jetzt, nur für HTTPS-Anfragen an {host}: in der Sandbox export {name}={placeholder} und diesen senden. Zum Prüfen: sandbox-ai net show {id}'},
+    '{run} has the key {name} now, for HTTPS requests to {host} only: in the sandbox, export {name}={placeholder} and send that.': {
+        'en': '{run} has the key {name} now, for HTTPS requests to {host} only: in the sandbox, export {name}={placeholder} and send that.',
+        'de': '{run} hat den Schlüssel {name} jetzt, nur für HTTPS-Anfragen an {host}: in der Sandbox export {name}={placeholder} und diesen senden.'},
     'Not given to {run}: {error}': {
         'en': 'Not given to {run}: {error}',
         'de': 'Nicht an {run} übergeben: {error}'},
@@ -1418,9 +1415,6 @@ TEXTS = {
     'Replace every match (one step to undo)': {
         'en': 'Replace every match (one step to undo)',
         'de': 'Jeden Treffer ersetzen (in einem Schritt rückgängig zu machen)'},
-    "The hex editor never changes a file's size: replace in the text view.": {
-        'en': "The hex editor never changes a file's size: replace in the text view.",
-        'de': 'Der Hex-Editor ändert nie die Größe einer Datei: Ersetzen Sie in der Textansicht.'},
     'Read-only: nothing is replaced.': {
         'en': 'Read-only: nothing is replaced.',
         'de': 'Nur zum Lesen: Es wird nichts ersetzt.'},
@@ -1545,9 +1539,6 @@ TEXTS = {
     'Remote image, not loaded: {url}': {
         'en': 'Remote image, not loaded: {url}',
         'de': 'Entferntes Bild, nicht geladen: {url}'},
-    'Replace in the text: Edit.': {
-        'en': 'Replace in the text: Edit.',
-        'de': 'Im Text ersetzen: Bearbeiten.'},
     'Show the file rendered as Markdown': {
         'en': 'Show the file rendered as Markdown',
         'de': 'Die Datei als gerendertes Markdown zeigen'},
@@ -1695,9 +1686,6 @@ TEXTS = {
     'Open a terminal': {
         'en': 'Open a terminal',
         'de': 'Ein Terminal öffnen'},
-    'Owners are not changed on a remote system from here.': {
-        'en': 'Owners are not changed on a remote system from here.',
-        'de': 'Besitzer werden auf einem entfernten System nicht von hier aus geändert.'},
     'Remote system': {
         'en': 'Remote system',
         'de': 'Entferntes System'},
@@ -1788,9 +1776,6 @@ TEXTS = {
     'the connection ended': {
         'en': 'the connection ended',
         'de': 'die Verbindung ist beendet'},
-    '{error}\n\nOpen a terminal with ssh to {host}? There you can enter a passphrase (or run ssh-add to keep the key in your agent); then connect again with SSH….': {
-        'en': '{error}\n\nOpen a terminal with ssh to {host}? There you can enter a passphrase (or run ssh-add to keep the key in your agent); then connect again with SSH….',
-        'de': '{error}\n\nEin Terminal mit ssh zu {host} öffnen? Dort können Sie eine Passphrase eingeben (oder ssh-add ausführen, um den Schlüssel in Ihrem Agenten zu halten); verbinden Sie danach erneut mit SSH….'},
     '{host} did not answer within {seconds} s; the connection was ended.': {
         'en': '{host} did not answer within {seconds} s; the connection was ended.',
         'de': '{host} hat nicht innerhalb von {seconds} s geantwortet; die Verbindung wurde beendet.'},
@@ -1844,14 +1829,7 @@ TEXTS = {
     'The folder the copy was staged in was replaced while it was filled (by a link to another folder?); nothing was copied from it.': {
         'en': 'The folder the copy was staged in was replaced while it was filled (by a link to another folder?); nothing was copied from it.',
         'de': 'Der Ordner, in dem die Kopie zwischengelagert wurde, wurde ersetzt, während er gefüllt wurde (durch einen Link auf einen anderen Ordner?); nichts wurde daraus kopiert.'},
-    '{name} is read-only for you (its permissions or its owner): it was not written. Change its permissions first.': {
-        'en': '{name} is read-only for you (its permissions or its owner): it was not written. Change its permissions first.',
-        'de': '{name} ist für Sie schreibgeschützt (durch seine Rechte oder seinen Besitzer): Es wurde nicht geschrieben. Ändern Sie zuerst seine Rechte.'},
     # -- the file manager, review pass 19: a remote file nobody may write, a file gone while edited, a move kept --
-    '{name} is read-only (its permissions): it was not written. Change its permissions first.': {
-        'en': '{name} is read-only (its permissions): it was not written. Change its permissions first.',
-        'de': '{name} ist schreibgeschützt (durch seine Rechte): Es wurde nicht geschrieben. Ändern Sie zuerst seine '
-              'Rechte.'},
     '{name} is no longer there: it was removed, renamed or moved since it was opened.': {
         'en': '{name} is no longer there: it was removed, renamed or moved since it was opened.',
         'de': '{name} ist nicht mehr da: Es wurde gelöscht, umbenannt oder verschoben, seit es geöffnet wurde.'},

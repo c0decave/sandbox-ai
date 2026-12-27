@@ -100,8 +100,8 @@ def test_the_offer_asks_hidden_unlocks_on_the_host_and_repeats_what_failed_once(
     asked, again = typed(monkeypatch, PASSWORD), []
     assert unlock_offer.retry_if_locked(None, sai, "ct1", (1, "", STORE_WORDS), lambda: again.append(1)) is True
     assert wait(lambda: again)
-    assert len(asked) == 1 and asked[0][0] == "Primary password" and asked[0][2] == "Unlock"
-    assert "(on ct1)" in asked[0][1] and "8 hours" in asked[0][1], asked
+    assert len(asked) == 1 and asked[0][0] == "Unlock secrets - ct1" and asked[0][2] == "Unlock"
+    assert asked[0][1] == "Primary password of the secrets on ct1:", asked
     assert [(h, a) for h, a, _ in cli.log if a[:2] == ("secrets", "unlock")] == [("ct1", ("secrets", "unlock", "--password-stdin"))]
     assert [s for _, a, s in cli.log if a[:2] == ("secrets", "unlock")] == [PASSWORD + "\n"], "on standard input only"
     assert not any(PASSWORD in " ".join(a) for _, a, _ in cli.log) and "ct1" not in cli.locked and again == [1]
@@ -154,7 +154,10 @@ def test_an_older_host_without_password_stdin_is_told_to_update_it(qapp, sai, cl
     typed(monkeypatch, PASSWORD)
     unlock_offer.offer(None, sai, "ct1", lambda: shown.append("then"))
     assert wait(lambda: shown)
-    assert "update" in shown[0].lower() and "ct1" in shown[0] and "then" not in shown and PASSWORD not in shown[0]
+    # (0.2.87: no update to copy in the words - the warning has "Update sandbox-ai on ct1" beside OK: too_old_said is
+    # what update_offer.box_button asks)
+    assert "newer version" in shown[0] and "ct1" in shown[0] and "then" not in shown and PASSWORD not in shown[0]
+    assert backend.too_old_said(shown[0]) == ("ct1", True), "its update is offered in the warning"
 
 
 # -- the worker threads: the question in the dialog that is open ----------------------------------------------------
@@ -231,17 +234,14 @@ def real_boxes(qapp, monkeypatch):
 
 
 @pytest.mark.parametrize("words", [STORE_WORDS, LLM_WORDS])
-def test_a_warning_that_says_the_secrets_are_locked_has_unlock_and_it_unlocks_the_pages_host(
+def test_a_warning_that_says_the_secrets_are_locked_asks_the_password_and_unlocks_the_pages_host(
         qapp, sai, cli, wait, monkeypatch, real_boxes, words):
     lock(cli, "ct1")
     page = Page(sai)
     asked, then = typed(monkeypatch, PASSWORD), []
     widgets.warn(page, "Not started", "The launcher refuses: " + words, unlock=lambda: then.append(1))
-    assert wait(lambda: open_box() is not None)
-    box = open_box()
-    assert "Unlock…" in buttons_of(box) and "OK" in buttons_of(box)
-    next(b for b in box.findChildren(QPushButton) if b.text() == "Unlock…").click()
     assert wait(lambda: then)
+    assert open_box() is None and len(asked) == 1, "the password asked at once: no message with OK and Unlock… first"
     assert [h for h, a, _ in cli.log if a[:2] == ("secrets", "unlock")] == ["ct1"] and "ct1" not in cli.locked
     page.deleteLater()
 
@@ -260,18 +260,23 @@ def test_a_warning_of_something_else_has_no_unlock_and_a_plain_unlock_says_to_do
     from sandbox_ai_app import short_notices
     monkeypatch.setattr(short_notices, "short_notice", lambda parent, title, text, *a, **k: notices.append(text))
     widgets.warn(page, "Not copied", "Not copied: " + STORE_WORDS)  # (no repeat given)
-    assert wait(lambda: open_box() is not None)
-    next(b for b in open_box().findChildren(QPushButton) if b.text() == "Unlock…").click()
     assert wait(lambda: notices)
-    assert "do it again" in notices[0]
+    assert notices[0] == "The secrets are unlocked."  # (said as done, never "do it again": audit 2026-12-25, R12)
     page.deleteLater()
 
 
-def test_a_message_that_is_no_warning_gets_no_unlock(qapp, sai, wait, real_boxes):
+def test_a_message_that_is_no_warning_gets_no_unlock(qapp, sai, wait, real_boxes, monkeypatch):
     page = Page(sai)
-    widgets.inform(page, "Done", STORE_WORDS)
+    widgets.inform(page, "Done", "Kept: the key.")
     assert wait(lambda: open_box() is not None)
     assert "Unlock…" not in buttons_of(open_box())
+    open_box().close()
+    # (audit r6 F11, on purpose: the locked store's words in an information box are a warning with its fix - the
+    # password is asked in its place, as for a warning. Before: a box with OK only)
+    asked = []
+    monkeypatch.setattr(widgets, "ask_password", lambda parent, title, text, accept: asked.append(str(title)) or None)
+    widgets.inform(page, "Done", STORE_WORDS)
+    assert wait(lambda: len(asked) == 1)
     page.deleteLater()
 
 
@@ -308,11 +313,9 @@ def test_a_warning_that_passes_on_another_hosts_locked_store_unlocks_that_host_n
     page = Page(sai, host="local")
     asked, then = typed(monkeypatch, PASSWORD), []
     widgets.warn(page, "Send the secret", "Not sent to ct1: " + SENT_WORDS, unlock=lambda: then.append(1))
-    assert wait(lambda: open_box() is not None)
-    next(b for b in open_box().findChildren(QPushButton) if b.text() == "Unlock…").click()
     assert wait(lambda: then)
     assert [h for h, a, _ in cli.log if a[:2] == ("secrets", "unlock")] == ["ct1"] and "ct1" not in cli.locked
-    assert "(on ct1)" in asked[0][1], "the question names the host whose password is typed"
+    assert asked[0][0] == "Unlock secrets - ct1", "the question names the host whose password is typed"
     page.deleteLater()
 
 
@@ -324,7 +327,7 @@ def test_the_unlock_beside_a_message_about_another_hosts_store_unlocks_that_host
     asked = typed(monkeypatch, PASSWORD)
     button.ask()
     assert wait(lambda: cli.count("secrets", "unlock") == 1)
-    assert [h for h, a, _ in cli.log if a[:2] == ("secrets", "unlock")] == ["ct1"] and "(on ct1)" in asked[0][1]
+    assert [h for h, a, _ in cli.log if a[:2] == ("secrets", "unlock")] == ["ct1"] and "ct1" in asked[0][1]
     assert button.show_for(STORE_WORDS), "its own host's again"
     typed(monkeypatch, PASSWORD)
     lock(cli)
@@ -400,7 +403,7 @@ def test_the_boards_check_that_is_refused_as_locked_offers_unlock_then_checks_ag
     asked = typed(monkeypatch, PASSWORD)
     board.unlock_button.click()
     assert wait(lambda: checks)
-    assert asked and "this computer" not in asked[0][1] and cli.count("secrets", "unlock") == 1
+    assert asked and asked[0][0] == "Unlock secrets - this computer" and cli.count("secrets", "unlock") == 1
     verdict_of(board, "", plan={"agent": "claude"})
     assert board.unlock_button.isHidden(), "the launcher accepts the board: no Unlock…"
 
@@ -432,12 +435,9 @@ def test_the_boards_send_of_a_key_whose_own_store_is_locked_unlocks_this_machine
     monkeypatch.setattr(widgets, "confirm", lambda *a, **k: True)  # "Send it"
     asked = typed(monkeypatch, PASSWORD)
     board.offer_send("KEY", "ct1", True)
-    assert wait(lambda: open_box() is not None)
-    assert "Not sent" in "".join(label.text() for label in open_box().findChildren(QtWidgets.QLabel))
-    next(b for b in open_box().findChildren(QPushButton) if b.text() == "Unlock…").click()
     assert wait(lambda: cli.count("secrets", "unlock") == 1)
     assert [h for h, a, _ in cli.log if a[:2] == ("secrets", "unlock")] == ["local"] and "local" not in cli.locked
-    assert "(on ct1)" not in asked[0][1]
+    assert asked[0][0] == "Unlock secrets - this computer" and "ct1" not in asked[0][1] and open_box() is None
 
 
 def test_a_dry_run_refused_as_locked_unlocks_and_runs_the_dry_run_again(
@@ -445,12 +445,10 @@ def test_a_dry_run_refused_as_locked_unlocks_and_runs_the_dry_run_again(
     lock(cli)
     runs = []
     monkeypatch.setattr(board, "dry_run", lambda also=None: runs.append(also))
-    board.dry_run_done((None, backend.Refusal(DRY_RUN_REFUSAL)), None, None, "the button")
-    assert wait(lambda: open_box() is not None)
-    assert "Unlock…" in buttons_of(open_box())
     typed(monkeypatch, PASSWORD)
-    next(b for b in open_box().findChildren(QPushButton) if b.text() == "Unlock…").click()
+    board.dry_run_done((None, backend.Refusal(DRY_RUN_REFUSAL)), None, None, "the button")
     assert wait(lambda: runs) and runs == ["the button"], "the same dry run, for the same button"
+    assert open_box() is None
 
 
 def test_a_start_the_launcher_refused_as_locked_unlocks_and_starts_again(board, cli, wait, monkeypatch, real_boxes):
@@ -459,11 +457,10 @@ def test_a_start_the_launcher_refused_as_locked_unlocks_and_starts_again(board, 
     board.ways, board.ways_state = [], None
     starts = []
     monkeypatch.setattr(board, "start", lambda embedded=False, session=None, recheck=True: starts.append((embedded, session)))
-    assert board.start_refused(False, None, recheck=False) is True
-    assert wait(lambda: open_box() is not None)
     typed(monkeypatch, PASSWORD)
-    next(b for b in open_box().findChildren(QPushButton) if b.text() == "Unlock…").click()
+    assert board.start_refused(False, None, recheck=False) is True
     assert wait(lambda: starts) and starts == [(False, None)]
+    assert open_box() is None
 
 
 # -- the Secrets tab: Unlock… for every host, also when the status could not be read --------------------------------
@@ -885,16 +882,13 @@ def test_the_state_dialogs_offer_unlock_when_the_command_ended_locked_and_run_ag
     "sandbox-ai resume: Session failed to start: could not start\n" + STORE_WORDS + "\nLog: /l\n",
     # a warning below the reason says it
     "sandbox-ai resume: Session failed to start: could not start\nwarning: " + STORE_WORDS + "\nLog: /l\n"])
-def test_a_failed_start_has_unlock_whether_the_reason_the_body_or_a_warning_says_the_store_is_locked(
+def test_a_failed_start_asks_the_password_whether_the_reason_the_body_or_a_warning_says_the_store_is_locked(
         qapp, sai, cli, wait, monkeypatch, real_boxes, output):
     lock(cli, "ct1")
     page = Page(sai)
     asked, then = typed(monkeypatch, PASSWORD), []
     widgets.warn(page, "Resume s1", output, unlock=lambda: then.append(1))
-    assert wait(lambda: open_box() is not None)
-    box = open_box()
-    assert "Unlock…" in buttons_of(box)
-    next(b for b in box.findChildren(QPushButton) if b.text() == "Unlock…").click()
     assert wait(lambda: then)
+    assert open_box() is None and len(asked) == 1
     assert [h for h, a, _ in cli.log if a[:2] == ("secrets", "unlock")] == ["ct1"]
     page.deleteLater()

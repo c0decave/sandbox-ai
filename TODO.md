@@ -89,9 +89,11 @@ Open (precise):
   at /sandbox/tmux and /sandbox/browser is visible inside Firejail; (4) the exec'd client (uid 0) passes
   connect_relay's owner check of the relay's socket; (5) launchd starts the LaunchAgent in the Aqua session and the
   single-instance guard keeps a second app away.
-- MCP servers from catalog images (their bridge runs on the host, its socket out of the VM's reach) are refused on
-  macOS with a message; a bridge inside the VM (a helper container that may run `podman run`, or a TCP bridge
-  with peer authentication) is still to be designed. `mcp attach --live` cannot hand a socket's descriptor into
+- MCP servers from catalog images run in podman machine's VM since 0.2.89 (the Linux bridge, through `podman
+  machine ssh`, its socket in the Podman volume the agents mount; sandbox/mcp_machine.py). Still refused there,
+  before the download: a server behind a VPN, one linked to a service of its start, an endpoint server (Burp: its
+  relay would need the Mac's endpoint from the VM), a Bubblewrap-only one, duckdb on arm64 (amd64-only image,
+  crashes under qemu: needs an arm64 catalog build). `mcp attach --live` cannot hand a socket's descriptor into
   the VM (refused with a message; --restart works). The MCP volumes are never removed (a few bytes each).
 - The supervisor's connections to the Mac under a VPN profile: the VPN's kill switch (vpn_runtime) may drop them.
 - `sandbox-ai usage`, `devices` and `workspace add|remove` read /proc, cgroups and mount namespaces of this host:
@@ -843,9 +845,9 @@ container and pod command lines, the checks with faked answers, MCP, policy and 
 - **Lookups during a run** (done 2026-11-10): names allowed while a sandbox runs (`net allow --allow-host`, approved
   lookups, wildcard names) are resolved by the VPN's resolvers in its running container (`podman exec ...
   vpn_runtime.py resolve`; run.json `vpn_container`). Open: live test with real Podman.
-- **Image pinning**: `Containerfile.vpn` pins wireguard-go (v0.0.20231211, built with `golang:1.22-bookworm`; it
-  is optional, left out with a warning when Go's module proxy cannot be reached) and Tailscale (v1.104.2, a tag:
-  Docker Hub was not reachable where it was pinned, so no digest yet; add `@sha256:...` from a host with network).
+- **Image pinning**: `Containerfile.vpn` pins wireguard-go (0.0.20250522, built with `golang:1.27.4-bookworm` by digest; it
+  is optional, left out with a warning when Go's module proxy cannot be reached) and Tailscale (v1.106.4, tag and
+  digest of its multi-arch index, 2026-12-21).
   The Debian packages are the newest of the base image's release. `Containerfile.tor` (Tor in an image of its own
   since 2026-11-10) takes Debian's tor, obfs4proxy and GeoIP packages.
 - **Old combined image**: before 2026-11-10 `localhost/sandbox-ai-vpn` also carried Tor; a Tor profile now needs

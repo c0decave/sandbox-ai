@@ -383,12 +383,15 @@ class SessionStart:
         (the launcher refused the start for it, or the host says so now), with the buttons of session_ask."""
         if not status:
             return
-        said = ""
+        said = tail = ""
         if view is not None:
             try:
-                said = terminal_text.refusal(view.start_tail())
+                tail = view.start_tail()
+                said = terminal_text.refusal(tail)
             except Exception as exc:  # noqa: BLE001 - the tab is gone: the status alone
                 applog.swallowed("session_start", "SessionStart.start_ended: the tab's end", exc)
+        if self.start_fix(status, view, tail, said, host, session, go_on):
+            return
         applog.log("WARNING", "start", f"the start of {agent}" + (f" as session {printable(session)}" if session else "")
                    + f" on {printable(host)} ended with exit status {status}: "
                    + (applog.redact(said)[:600] or "its terminal says why"))
@@ -415,6 +418,42 @@ class SessionStart:
             self.say_refusal(view, text, [(label, act(key)) for key, label in offered])
         background(lambda: self.sai.session_seen(host, session), owner=self, timeout=SEEN_WAIT, done=done,
                    what=f"what is there under the session name {session} on {host} (its start was refused)")
+
+    def start_fix(self, status, view, tail, said, host, session, go_on):
+        """A start that ended for something with a fix from here: its host's SSH failure (a changed host key, a
+        refused key, no sandbox-ai there: ssh_offer) or locked secrets on its host (unlock_offer: the password
+        question that names the host) - asked at once in place of ssh's or the launcher's raw words, the start again
+        after it (GO_ON). True when it is offered (live audit 2026-12-25, R1 and R7)."""
+        from . import backend, ssh_offer, unlock_offer
+
+        def again():
+            go_on(session)
+
+        def short(text):
+            bar = getattr(view, "bar", None) if view is not None else None
+            if bar is not None:
+                try:
+                    bar.say(text, seconds=0, level="warn")
+                except RuntimeError:  # the tab was closed meanwhile
+                    pass
+            self.session_notice(text, role="notice-warn")
+        found = ssh_offer.tab_problem(self.sai, host, status, tail)
+        if found is not None and not ssh_offer.fixed_recently(*found) and \
+                callable(getattr(self.sai, "host_key_review", None)):
+            applog.log("INFO", "start", f"the start on {printable(host)} met {found[1]}: its fix is offered, then the "
+                                        "start again")
+            short(tr("Not started") + ": " + ssh_offer.title(*found))
+            ssh_offer.offer(self, self.sai, found[0], found[1], again)
+            return True
+        if said and unlock_offer.locked(said):
+            store = unlock_offer.store_host(said, host)
+            if not backend.SandboxAI.unlocked_recently(store):
+                applog.log("INFO", "start", f"the start on {printable(host)} met locked secrets on {printable(store)}: "
+                                            "the primary password is asked, then the start again")
+                short(tr("Not started") + ": " + unlock_offer.title(store))
+                unlock_offer.offer(self, self.sai, store, again)
+                return True
+        return False
 
     def say_refusal(self, view, text, actions):
         """TEXT - why a start did not run - in the line above its terminal (VIEW's) and on the page (the Board's

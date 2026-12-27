@@ -234,7 +234,7 @@ def test_tables_splitters_filters_and_folders_come_back(window, env, monkeypatch
     window.connections.split.setSizes([300, 100])
     window.connections.split.splitterMoved.emit(300, 1)
     window.connections.filter.setText("pypi")
-    window.connections.refused.setChecked(True)
+    window.connections.f_outcome.setCurrentIndex(window.connections.f_outcome.findData("problems"))  # (was refused)
     window.connections.follow.setChecked(False)
     picked = env / "picked"
     picked.mkdir()
@@ -252,7 +252,7 @@ def test_tables_splitters_filters_and_folders_come_back(window, env, monkeypatch
         assert header.sectionSize(0) == 333, "a width the human gave is not fitted away"
         sizes = again.connections.split.sizes()
         assert sizes[0] > sizes[1]
-        assert again.connections.filter.text() == "pypi" and again.connections.refused.isChecked()
+        assert again.connections.filter.text() == "pypi" and again.connections.f_outcome.currentData() == "problems"
         assert not again.connections.follow.isChecked()
         deadline = time.monotonic() + 10  # the log folders are listed in the background
         while again.connections.directory.currentData() != str(logs) and time.monotonic() < deadline:

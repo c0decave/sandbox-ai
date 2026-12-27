@@ -120,7 +120,7 @@ def test_a_start_the_launcher_refuses_says_its_lines(qapp, homes, monkeypatch):
         def launch_argv(self, *args, **kwargs):
             raise ValueError(REFUSAL)
     window.sai = Refusing()
-    for name, value in (("refused_options", lambda title: False), ("require_workspace", lambda title: True),
+    for name, value in (("refused_options", lambda title, again=None: False), ("require_workspace", lambda title: True),
                         ("check_prerequisites", lambda then=None, why=None: False), ("host", lambda: ui.LOCAL),
                         ("argv", lambda: []), ("agent_arguments", lambda: []), ("workspace", lambda: str(homes))):
         setattr(window, name, value)

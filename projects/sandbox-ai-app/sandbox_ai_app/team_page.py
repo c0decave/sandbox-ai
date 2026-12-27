@@ -29,7 +29,8 @@ from PySide6.QtWidgets import (
 from .backend import TEAM_AGENTS as AGENTS  # sandbox-ai's team.AGENTS, not every agent of the app (backend.AGENTS)
 from .files import printable, printable_text
 from .i18n import N_, tr
-from . import stop_keep, widgets
+from . import live_fixes, stop_keep, widgets
+from . import said_fix
 from .widgets import (
     ask_first, background, explanation, fill, flow, multi_select, outcome, plain_label, report_each, run_each,
     safe_tooltip, selected_keys, set_enabled, several, table, warn,
@@ -92,8 +93,7 @@ def vpn_check(profiles, chosen, shared_openvpn):
             notes.append(tr("{profile}: each member gets a new ephemeral Tailscale node.", **values))
         elif entry.get("type") == "tailscale":
             return notes, tr("{profile} would run in {count} members at once ({members}): a Tailscale node can run "
-                             "in only one place at a time. Use an ephemeral profile (vpn add … --ephemeral) or one "
-                             "per member.", **values)
+                             "in only one place at a time. Use an ephemeral profile or one per member.", **values)
         elif kind == "once":
             return notes, tr("{profile} would run in {count} members at once ({members}): a WireGuard key works in one "
                              "sandbox at a time - the same key twice gets the same tunnel address, and the server sends "
@@ -294,6 +294,35 @@ class StartDialog(QDialog):
         self.shared_openvpn.setVisible(bool(openvpn))
         self.vpn_notes.setText("\n".join([self.listing_note, *notes] if self.listing_note else notes))
         self.problem.setText(problem or "")
+        if problem:  # (a profile of its own made here - never "vpn add … --ephemeral" in words: audit r8 A8-11)
+            self.problem.offer(tr("New VPN profile…"), self.new_vpn_profile)
+
+    def new_vpn_profile(self):
+        """A new VPN profile on the team's host (the VPN page's dialog), then the pickers list it."""
+        from . import unlock_offer, vpn_page
+        sai = unlock_offer.sai_of(self)
+        if sai is not None:
+            vpn_page.add_profile(self, sai, done=lambda name: name and self.read_profiles(sai, name), host=self.host)
+
+    def read_profiles(self, sai, name):
+        from .unlock_offer import alive
+        background(sai.host_vpn_profiles, self.host, owner=self, timeout=90,
+                   done=lambda found, error: alive(self) and error is None and self.profiles_read(found, name))
+
+    def profiles_read(self, found, name):
+        """The pickers with the host's profiles FOUND (NAME: the one just made), what was chosen kept."""
+        self.profiles = {e["profile"]: e for e in found if isinstance(e, dict) and isinstance(e.get("profile"), str)
+                         and e["profile"].isprintable()}
+        for box in [self.vpn, *[pair[1] for pair in self.member_vpn.values()]]:
+            kept, empty = box.currentData(), box.itemText(0)
+            box.blockSignals(True)
+            box.clear()
+            box.addItem(empty, None)
+            for profile, entry in sorted(self.profiles.items()):
+                box.addItem(vpn_label(entry), profile)
+            box.setCurrentIndex(max(0, box.findData(kept)))
+            box.blockSignals(False)
+        self.vpn_changed()
 
     def choose(self):
         from . import remote_chooser as RC
@@ -476,7 +505,10 @@ class TeamPage(QWidget):
         """The host chosen, when the teams shown are its own; None (and said) when they are another's."""
         host = self.host()
         if self.teams_host not in (None, host):
-            self.status.setText(tr("The teams shown are {old}'s, not {host}'s: Refresh first.",
+            # (never acted on: the row chosen is another host's. The page reads the chosen host's itself - audit r3
+            # A7: "… Refresh first.")
+            self.refresh()
+            self.status.setText(tr("The teams shown were {old}'s: those of {host} are read now.",
                                    old=self.hosts.label(self.teams_host), host=self.hosts.label(host)))
             return None
         return host
@@ -603,8 +635,10 @@ class TeamPage(QWidget):
         if name is not None and self.shown is not None and self.shown.get("name") == name:
             states = self.shown.get("states") if isinstance(self.shown.get("states"), dict) else {}
             lead = self.shown.get("lead")
-            set_enabled(self.attach_button, states.get(lead) in ("running", "paused"),
-                        tr("The lead does not run: start the team again, or resume its session."))
+            # (the lead's session is resumed on its host after one question, then attached - live_fixes.reason)
+            set_enabled(self.attach_button, states.get(lead) in ("running", "paused"), live_fixes.reason(
+                tr("The lead does not run: start the team again, or resume its session."), self.host(),
+                member_name(name, lead) if lead in AGENTS else None))
 
     # -- actions --
 
@@ -636,16 +670,25 @@ class TeamPage(QWidget):
             warn(self, tr("Start a team"), printable_text(exc))
             return
         title = f"sandbox-ai team start {name}" + ("" if host == LOCAL else f" ({host})")
-        from . import drafts, secret_copy
+        from . import drafts, fix_step, secret_copy
 
         def launch():
             drafts.drop(key)  # handed to the terminal, which says how it went: what was typed is done with
             self.terminal(argv, title)
             self.status.setText(tr("Team {name} starts in the terminal; Refresh once it says so.", name=name))
+
+        def checked():
+            # What its members' starts lack on the host (`team start ... --fix-plan`: an image, an MCP server, a
+            # toolchain...): asked once, made there, then the terminal - before, the first member's refusal said
+            # "What fixes it (copy these lines), then start again" in it.
+            fix_step.before(self, self.sai, [(host, lambda: self.sai.team_fix_plan(
+                host, name, agents, workspace, options, vpn=vpn, member_vpn=member_vpn, shared_openvpn=shared,
+                roles=roles, member_options=member_options))], launch, tr("the team {name}", name=printable(name)),
+                runner=lambda *args, **kwargs: background(*args, **kwargs))
         # (the secrets its servers and profiles name that the host lacks: asked about first, copied on a yes)
-        if not secret_copy.gate(self, host, secret_copy.team_words(options, vpn, member_vpn, member_options), launch,
+        if not secret_copy.gate(self, host, secret_copy.team_words(options, vpn, member_vpn, member_options), checked,
                                 runner=lambda *args, **kwargs: background(*args, **kwargs)):
-            launch()
+            checked()
 
     def attach(self):
         name, host = self.chosen(), self.acting_host()
@@ -784,7 +827,7 @@ class TeamPage(QWidget):
         if status != 0:
             warn(self, tr("Team {name}", name=name), said or tr("Failed (exit status {status}).", status=status),
                  modal=False)
-        self.status.setText(said.splitlines()[-1] if said else "")
+        self.status.setText(said_fix.ending(said))
         self.refresh()
         if self.chosen() == name:
             self.show_team(name)

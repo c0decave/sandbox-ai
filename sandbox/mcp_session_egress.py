@@ -363,6 +363,7 @@ class Questions:
         self.token = str(secrets.randbelow(10 ** 9))  # (approvals.ID: digits)
         self.serial = 0
         self.limited = None
+        self.joined = False  # ask(): the id given is another connection's open question for the same destination
 
     def write(self, name, value):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -397,9 +398,13 @@ class Questions:
 
     def ask(self, fields):
         """File a question with FIELDS (name, address, port ...); its ID, or None past a limit (LIMITED)."""
-        self.limited = None
+        self.limited, self.joined = None, False
         with self.counted() as count:
             count["open"] = [i for i in count["open"] if not (self.directory / f"{i}.done").exists()]
+            twin = self.twin(count["open"], fields)
+            if twin is not None:  # (another connection of this server asks the same: one question, one answer)
+                self.joined = True
+                return twin
             if count["asked"] >= RUN_QUESTIONS:
                 self.limited = "total"
                 return None
@@ -415,6 +420,28 @@ class Questions:
                                      **self.details, "pid": os.getpid(), **fields})
         self.write(f"{ident}.state", {"state": "open", "time": stamp, "timeout": self.timeout, "tries": 1})
         return ident
+
+    def twin(self, open_ids, fields):
+        """The open, unanswered question among OPEN_IDS (the run's) that asks what FIELDS would ask - the same server,
+        instance and session (details), the same destination and port -, or None: another connection of the server
+        filed it, and this one joins it instead of asking the human twice (two identical rows: user 2026-12-25)."""
+        for ident in open_ids:
+            if (self.directory / f"{ident}.answer").exists():
+                continue
+            try:
+                question = json.loads((self.directory / f"{ident}.json").read_text())
+            except (OSError, ValueError, RecursionError):
+                continue
+            if isinstance(question, dict) and question.get("kind") == KIND and all(
+                    question.get(key) == self.details.get(key) for key in ("server", "instance", "session", "run")) \
+                    and question.get("destination") == fields.get("destination") and \
+                    question.get("port") == fields.get("port"):
+                return ident
+        return None
+
+    def closed(self, ident):
+        """Question IDENT was closed without an answer left to read (its asker ended, or it was swept)."""
+        return (self.directory / f"{ident}.done").exists() and self.answer(ident) is None
 
     def said_total(self):
         """True the first time it is asked for the run (the limit of its questions is said once, not at each one)."""
@@ -725,8 +752,11 @@ class Gate:
             if ident is None:
                 self.limit_reached(fields)
                 return None
+            joined = getattr(self.questions, "joined", False) is True
             self.pending[(subject, port)] = {"id": ident, "since": self.clock(), "address": address, "name": name,
-                                             "timed_out": False, "check": check}
+                                             "timed_out": False, "check": check, "joined": joined}
+        if joined:  # (asked by another connection of this server already: its answer is this one's too)
+            return ident
         self.say(f"sandbox-ai mcp: egress: {self.server} wants {fields['destination']}: asked (question {ident}; "
                  f"sandbox-ai approvals allow {ident})")
         return ident
@@ -813,6 +843,13 @@ class Gate:
         applied = 0
         for (subject, port), item in waiting:
             reply = self.questions.answer(item["id"])
+            if reply is None and item.get("joined"):
+                # (another connection's question: its time and its end are that one's; closed without an answer,
+                # this connection asks for itself at its next try)
+                if self.questions.closed(item["id"]):
+                    with self.lock:
+                        self.pending.pop((subject, port), None)
+                continue
             if reply is None:
                 if not item["timed_out"] and self.clock() - item["since"] >= self.questions.timeout:
                     item["timed_out"] = True
@@ -858,8 +895,10 @@ class Gate:
                 reason = "refused"
                 if scope in ("run", "always"):
                     self.keep("deny", subject, port)
-            with contextlib.suppress(OSError):
-                self.questions.done(item["id"], reply, reason)
+            if not item.get("joined") or not (self.questions.directory / f"{item['id']}.done").exists():
+                # (a joined question's result is its asker's to write; written here only where that one is gone)
+                with contextlib.suppress(OSError):
+                    self.questions.done(item["id"], reply, reason)
             applied += 1
         return applied
 
@@ -873,6 +912,8 @@ class Gate:
         with self.lock:
             waiting, self.pending = list(self.pending.values()), {}
         for item in waiting:
+            if item.get("joined"):  # (another connection's question: it stays that one's)
+                continue
             with contextlib.suppress(OSError):
                 self.questions.done(item["id"], {"decision": "deny", "scope": "once"},
                                     "no answer before the server's connection ended")

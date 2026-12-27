@@ -102,7 +102,12 @@ def test_the_home_of_the_clone_shares_no_file_with_the_original_not_even_a_hard_
     mine, theirs = tree(home), tree(copy)
     assert {ino for _, ino, _ in theirs.values()}.isdisjoint({ino for _, ino, _ in mine.values()})
     assert all(links == 1 for _, _, links in theirs.values()), "no file of the copy is a link of another"
-    assert not [p for p in copy.rglob("*") if p.is_symlink()], "a link names the original's HOME: never taken along"
+    # (a link that stays inside the HOME goes along since 78f909d95 - as a relative one, which names the clone's
+    # own folder; before, no link was taken along at all. Never one that names the original's HOME.)
+    links = {str(p.relative_to(copy)): os.readlink(p) for p in copy.rglob("*") if p.is_symlink()}
+    assert links == {".claude/to-projects": "projects"}, "a link names the clone's own HOME, never the original's"
+    assert (copy / ".claude/to-projects").resolve() == (copy / ".claude/projects").resolve()
+    assert not (copy / ".claude/to-projects" / "-work/conv.jsonl").samefile(home / ".claude/projects/-work/conv.jsonl")
     # the conversation: written on the clone, not on the original - and the other way round
     before = digests(home)
     put(copy, ".claude/projects/-work/conv.jsonl", '{"type": "user"}\n{"type": "assistant", "on": "clone"}\n')

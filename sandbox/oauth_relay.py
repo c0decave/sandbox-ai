@@ -704,8 +704,9 @@ def command_words(pid, run=subprocess.run):
     if sys.platform.startswith("linux"):
         return []
     try:  # (macOS: no /proc)
-        done = run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5, check=False,
-                   stdin=subprocess.DEVNULL)
+        # (-ww: every word; without a terminal ps cuts the line at 80 columns, the catcher's words with it)
+        done = run(["ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5,
+                   check=False, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return []
     return done.stdout.split() if done.returncode == 0 else []

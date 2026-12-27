@@ -147,7 +147,8 @@ class Instance:
     RUN: its name in the run registry while it runs (what `sandbox-ai net`, `devices` and `limits` take)."""
 
     def __init__(self, kind, key, name, run=None, session=None, mcp=None, project="", agent="", backend="",
-                 started="", state="", proxy=None, pid=None, record=None, foreground=False, host="local", ident=None):
+                 started="", state="", proxy=None, pid=None, record=None, foreground=False, host="local", ident=None,
+                 created=""):
         self.kind, self.key, self.name, self.run, self.session, self.mcp = kind, key, name, run, session, mcp
         # Its id, which stays when it is renamed (a session's directory, a start's id there): what KEY is made of.
         self.ident = ident or name
@@ -155,6 +156,12 @@ class Instance:
         self.project, self.agent, self.backend, self.started, self.state = project, agent, backend, started, state
         self.proxy, self.pid, self.record = proxy, pid, record or {}
         self.foreground = foreground  # a kept start without tmux: nothing to attach to
+        # When the start was made (not its last run): an id is a session's first name, so a later session of the same
+        # name has the same id - this tells them apart (its notes: notes_store.session_folder).
+        made = created or (self.record.get("created") if isinstance(self.record, dict) else "")
+        self.created = made if isinstance(made, str) else ""
+        from . import canary_pause
+        canary_pause.note(self)  # (whose pause it is, as last listed: what a "resume it first" asks then)
 
     def __repr__(self):
         return f"Instance({self.kind!r}, {self.key!r}, state={self.state!r})"
@@ -207,6 +214,47 @@ def process_started(pid, proc=Path("/proc"), info=None):
     except (OSError, ValueError, IndexError, StopIteration, TypeError):
         return None
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+
+
+def end_launcher(pid, agents=AGENTS, proc=Path("/proc"), info=None, signals=None):
+    """End the sandbox-ai launcher PID of this user that the registry does not (yet) list - a start still starting,
+    or one an older sandbox-ai started: `sandbox-ai net stop` has no name for it, so it gets what its own terminal
+    would send it, SIGTERM (the launcher ends its sandbox and cleans up as at Ctrl+C: its handler makes the signal a
+    normal exit). Only a process that is such a launcher now (launcher_processes) is signalled, through a pidfd
+    opened before that check where the system has them: a PID reused meanwhile is never hit. ValueError says why
+    not."""
+    import signal
+    signals = signals or signal
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        raise ValueError("not a process id") from None
+    if pid <= 1:
+        raise ValueError("not a process id")
+    handle = None
+    if callable(getattr(os, "pidfd_open", None)) and callable(getattr(signals, "pidfd_send_signal", None)):
+        try:
+            handle = os.pidfd_open(pid)
+        except ProcessLookupError:
+            raise ValueError(f"process {pid} has ended") from None
+        except OSError:
+            handle = None  # (a kernel without pidfds: the check right before the signal)
+    try:
+        if not any(found == pid for found, *_ in launcher_processes(agents, proc, info)):
+            raise ValueError(f"process {pid} is no sandbox-ai launcher of yours (any more)")
+        try:
+            if handle is not None:
+                signals.pidfd_send_signal(handle, signals.SIGTERM)
+            else:
+                os.kill(pid, signals.SIGTERM)
+        except ProcessLookupError:
+            raise ValueError(f"process {pid} has ended") from None
+        except OSError as exc:
+            raise ValueError(f"process {pid} could not be ended: {exc.strerror or exc}") from None
+    finally:
+        if handle is not None:
+            os.close(handle)
+    return pid
 
 
 def launcher_processes(agents=AGENTS, proc=Path("/proc"), info=None):
@@ -299,6 +347,24 @@ def run_state(record):
         except OSError:
             pass
     return "running"
+
+
+def paused_by(directory):
+    """Whose pause the start in DIRECTORY has, as `sandbox-ai list --json` says it: {"paused_by": "canary",
+    "canary": what it met} when a canary paused it (canary.py writes "canary" and its record's summary into the
+    paused file) - or had paused it before it was stopped, ended or copied with the canary unanswered: the durable
+    mark `canary-mark` beside it holds the same two lines (fixes.canary_lines reads the paused file, else the mark;
+    0.2.87) - else {} (the human's own pause, no pause, not readable)."""
+    for name in ("paused", "canary-mark"):
+        try:
+            with open(Path(str(directory)) / name, "rb") as stream:
+                lines = stream.read(2048).decode(errors="replace").splitlines()
+        except (OSError, TypeError, ValueError):
+            continue
+        if lines and lines[0].startswith("canary"):
+            return {"paused_by": "canary",
+                    "canary": "".join(c for c in (lines[1] if len(lines) > 1 else "") if c.isprintable())[:300].strip()}
+    return {}
 
 
 def runs_of_starts(runs, ids):
@@ -498,8 +564,8 @@ class QuestionCache:
                 live.update(paths)
                 if kind == "answered":
                     answered.append((name, record, {**question, "result": result}))
-                elif kind == "open":
-                    pending.append((name, record, question))
+                elif kind == "open":  # (a workbench's question for a package mirror: the mirrors offered)
+                    pending.append((name, record, local_mirrors(question, record)))
         self.listings = listings
         for store in (self.parsed, self.results):  # forget the files of ended runs
             for key in [k for k in store if k.rsplit(".", 1)[0] + ".json" not in live]:
@@ -569,6 +635,35 @@ def name_offer(question):
     if not isinstance(offer, dict) or not isinstance(offer.get("name"), str) or offer.get("proof") not in NAME_PROOFS:
         return None
     return offer["name"], offer["proof"]
+
+
+# The package mirrors of a workbench (sandbox-ai's bench.MIRRORS: a test keeps them alike), offered for the run in one
+# answer on a question about one of them in a run with a workbench (approvals allow ID --mirrors).
+BENCH_MIRRORS = {"Debian": ("deb.debian.org",), "PyPI": ("pypi.org", "files.pythonhosted.org"),
+                 "npm": ("registry.npmjs.org",), "crates.io": ("crates.io", "index.crates.io", "static.crates.io")}
+
+
+def local_mirrors(question, record):
+    """QUESTION (a connection question of this machine's run RECORD) with the package mirrors it offers, as sandbox-ai's
+    approvals list --json says them ("mirrors"): in a run with a workbench, about one of them; else QUESTION."""
+    if not isinstance(question, dict) or question.get("kind") != "connect" or not isinstance(record, dict) or \
+            not any(isinstance(item, dict) and (item.get("bench") is True or item.get("builtin") == "bench")
+                    for item in record.get("services") or []):
+        return question
+    hosts = [host for group in BENCH_MIRRORS.values() for host in group]
+    offer = question.get("name_offer")
+    names = [question.get("host"), question.get("name"), offer.get("name") if isinstance(offer, dict) else None]
+    if not any(isinstance(name, str) and name.lower().rstrip(".") in hosts for name in names):
+        return question
+    return {**question, "mirrors": {"hosts": hosts, "sets": "; ".join(
+        f"{label}: {', '.join(group)}" for label, group in BENCH_MIRRORS.items())}}
+
+
+def mirrors_offer(question):
+    """The package mirrors a connection QUESTION of a workbench (--service bench) offers for the run, {"hosts",
+    "sets"}, or None: approvals allow ID --mirrors allows them all until the sandbox stops."""
+    offer = question.get("mirrors") if isinstance(question, dict) else None
+    return offer if isinstance(offer, dict) and offer.get("hosts") else None
 
 
 def every_address_offer(question):
@@ -733,6 +828,14 @@ class RemoteQuestion(dict):
                              offer["name"]) and offer.get("proof") in NAME_PROOFS:
             self["name_offer"] = {"name": offer["name"], "proof": offer["proof"],
                                   **({"every_address": True} if offer.get("every_address") is True else {})}
+        # The package mirrors a workbench's question offers for the run (approvals list --json "mirrors": allow
+        # ID --mirrors): kept only checked.
+        mirrors = item.get("mirrors")
+        if self.get("kind") == "connect" and isinstance(mirrors, dict) and isinstance(mirrors.get("hosts"), list):
+            hosts = [host for host in mirrors["hosts"][:20] if isinstance(host, str) and HOST_NAME.fullmatch(host)]
+            sets = printable(mirrors["sets"])[:400] if isinstance(mirrors.get("sets"), str) else ", ".join(hosts)
+            if hosts:
+                self["mirrors"] = {"hosts": hosts, "sets": sets}
         # The name it claims and the domains a release from it may name (approvals list --json "claimed",
         # "domains"), and whether its run asked about that name before ("again"): kept only checked.
         if self.get("kind") == "connect" and isinstance(item.get("destination"), str) and \
@@ -754,6 +857,14 @@ class RemoteQuestion(dict):
                 again.get(k), int) and not isinstance(again.get(k), bool)}, **(
                 {"released": "yes"} if again.get("released") else {}), **(
                 {"address_only": True} if again.get("address_only") is True else {})}
+        # What Allow always of a connection keeps (approvals list --json "remembers": the address, the name and how
+        # it is proven), said in the app's language - never read from that host's English sentence (r3 L6).
+        remembers = item.get("remembers")
+        if self.get("kind") == "connect" and isinstance(remembers, dict) and isinstance(remembers.get("tcp"), str):
+            self["remembers"] = {"tcp": printable(remembers["tcp"])[:60], **(
+                {"host": remembers["host"], "verified": remembers["verified"]}
+                if isinstance(remembers.get("host"), str) and HOST_NAME.fullmatch(remembers["host"])
+                and remembers.get("verified") in ("on connection", "certificate", "pinned") else {})}
         # What this app says the question with, in its own language (approvals list --json: a connection's protocol
         # and the name released for HTTPS only, a lookup's name, a name used at an address you opened), checked.
         if self.get("kind") == "connect":
@@ -802,6 +913,8 @@ class RemoteQuestion(dict):
                 self["result"]["released"] = True
             if isinstance(result.get("name"), str) and HOST_NAME.fullmatch(result["name"]):
                 self["result"]["name"] = result["name"]  # (the name allowed, not only the address: Allow the name)
+            if result.get("kept") == "always":  # (the project keeps it: Allow always, Block always - r3 L2)
+                self["result"]["kept"] = "always"
         # A tool call's arguments in full (approvals.question_details there): lines kept, escaped here too, bounded.
         if isinstance(item.get("details"), str) and item["details"]:
             self["details"] = bounded_details(item["details"])
@@ -1086,22 +1199,34 @@ class NoSudo(ValueError):
     """A system installation to update, and no sudo on PATH: the message says how to run it as root."""
 
 
-def self_update_command(sai, route, which=None):
+def self_update_command(sai, route, which=None, rollback=False, where=None):
     """argv of the update of this machine's sandbox-ai for ROUTE (update_route), to run in a terminal where the human
     sees it: `sandbox-ai update` with the app's Python; for "root" `sudo sandbox-ai update` - this installation's own
     `sandbox-ai` command (root's files, run with root's python3; never the app's Python, which this user may write)
-    after sudo from PATH, which asks for the password in that terminal (the app never sees it). NoSudo without sudo
-    (its text: what to run as root instead); ValueError for a route that `sandbox-ai update` does not update."""
+    after sudo from PATH, which asks for the password in that terminal (the app never sees it); without sudo `su root
+    -c ...` (root's password, asked there). NoSudo without either (its text: what to run as root instead). ROLLBACK:
+    `update --rollback` instead. A git checkout (WHERE: its folder): `git -C WHERE pull --ff-only`; a pip installation
+    that does not replace itself: `pip install -U sandbox-ai-app` with the app's Python. ValueError for a route that
+    no command updates (a package: its release page)."""
+    words = ["update", *(["--rollback"] if rollback else [])]
     if route in ("user", "self"):  # ("self": a package or a pip installation that replaces itself)
-        return sai.command("update")
+        return sai.command(*words)
+    if route == "checkout" and where and not rollback:
+        return ["git", "-C", str(where), "pull", "--ff-only"]
+    if route == "other" and not rollback:
+        return [sys.executable, "-m", "pip", "install", "-U", "sandbox-ai-app"]
     if route != "root":
         raise ValueError(f"sandbox-ai update does not update this copy ({route})")
     launcher = Path(sai.directory).parent / "sandbox-ai"
     command = [str(launcher)] if launcher.is_file() and os.access(launcher, os.X_OK) else sai.command()
-    sudo = (which or shutil.which)("sudo")
-    if not sudo:
-        raise NoSudo(shlex.join([*command, "update"]))
-    return [sudo, "--", *command, "update"]
+    which = which or shutil.which
+    sudo = which("sudo")
+    if sudo:
+        return [sudo, "--", *command, *words]
+    su = which("su")
+    if su:
+        return [su, "root", "-c", shlex.join([*command, *words])]
+    raise NoSudo(shlex.join([*command, *words]))
 
 
 def version_key(version):
@@ -1179,7 +1304,32 @@ def help_options(text):
         # (--ask allow came with sandbox-ai 0.1.80; choice_unknown).
         for name, values in re.findall(r"(?<![\w-])(--[a-z0-9][a-z0-9-]*) \{([^{}\s]*)\}", head):
             found |= {f"{name}={value}" for value in values.split(",") if value}
+    if "--service" in found and re.search(r"(?<![\w-])cap=CAP", str(text)):
+        found.add(SERVICE_CAP_MARK)  # (its help names cap=: the keys of 0.2.89 - cap files filter cmd entrypoint, pcap)
     return found
+
+
+# The --service keys sandbox-ai 0.2.89 brought (and its template pcap): a host whose --help names no cap= refuses
+# them at the start ("expected KEY=VALUE with KEY one of ...") - found out before, its update offered (unknown_options).
+SERVICE_CAP_MARK = "--service=cap"
+SERVICE_NEW_KEYS = re.compile(r"(?:^[a-z0-9-]+:|,)(?:cap|files|filter|cmd|entrypoint)=")
+SERVICE_NEW_TEMPLATES = ("pcap", "bench")  # (its built-in templates of 0.2.89: the capture, the workbench)
+
+
+def service_too_new(value, known):
+    """True when the --service VALUE uses what the launcher with the options KNOWN (help_options) is too old for."""
+    if "--service" not in known or SERVICE_CAP_MARK in known:
+        return False
+    value = str(value or "")
+    return bool(SERVICE_NEW_KEYS.search(value)) or value.partition(":")[0] in SERVICE_NEW_TEMPLATES
+
+
+def service_new_words(value):
+    """"--service NAME (cap= files=)": what of the --service VALUE a launcher too old for it lacks."""
+    name, _, keys = str(value or "").partition(":")
+    used = [key for key in ("cap", "files", "filter", "cmd", "entrypoint")
+            if re.search(rf"(?:^|,){key}=", keys)]
+    return f"--service {name}" + (f" ({' '.join(f'{key}=' for key in used)})" if used else "")
 
 
 def choice_unknown(option, value, known):
@@ -1243,9 +1393,61 @@ def dropped_options(options, values, known=None):
          and choice_unknown(o, values[o.long], known)]
 
 
+# The launcher's own options of one start (hidden from its --help): what it sets itself for a session, a helper, a
+# team member or the app's terminal handling - each start gets its own. Taken from a recorded start onto the Board they
+# were sent to a host again, and a host of the same version was told it "does not know" them (they are not in its
+# --help; user report 2026-12-21). Never the human's: not kept on the Board, not sent with its start, never in a preset.
+# The launcher's own list (sandbox-ai's hidden_options.py) replaces this one in place once its parser is read
+# (take_hidden); this is what holds before, and a test keeps it the same (class review R1-3).
+INTERNAL_OPTIONS = {"--tmux-socket-dir": True, "--pod-name": True, "--start-id": True, "--mcp-socket-dir": True,
+                    "--mcp-approvals-dir": True, "--helper-of": True, "--vpn-lent-by": True, "--team-member": True,
+                    "--workspaces-as-given": False, "--last-config": False, "--no-first-prompt": False,
+                    "--dns-lists-allow": True}  # {option: takes a value}
+
+
+def without_internal(argv):
+    """ARGV (launcher options, then "--" and the agent's own arguments) without INTERNAL_OPTIONS and their values:
+    the agent's arguments after "--" stay as they are."""
+    result, tokens, index = [], [str(token) for token in argv], 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            return result + tokens[index:]
+        name, equals, _ = token.partition("=")
+        index += 1
+        if name in INTERNAL_OPTIONS:
+            if INTERNAL_OPTIONS[name] and not equals and index < len(tokens) and tokens[index] != "--":
+                index += 1  # its value
+            continue
+        result.append(token)
+    return result
+
+
+# Options of the human's the launcher hides from its --help (a host's KNOWN is read from that): known to every host
+# the app starts on (--workspace-name: sandbox-ai 0.1.92) - never named as unknown there.
+HIDDEN_KNOWN = ["--workspace-name", "--workspace-read-only"]  # (a list: take_hidden replaces it in place)
+
+
+def take_hidden(launcher, actions):
+    """INTERNAL_OPTIONS and HIDDEN_KNOWN, in place, as the launcher LAUNCHER says them: its hidden_options (sandbox-ai
+    0.2.87), else read from its parser ACTIONS - every option hidden from --help that is not one of the human's."""
+    human = getattr(launcher, "HUMAN_HIDDEN", None)
+    human = list(human) if isinstance(human, (tuple, list)) else list(HIDDEN_KNOWN)
+    own = getattr(launcher, "INTERNAL_OPTIONS", None)
+    if not isinstance(own, dict):
+        own = {action.option_strings[-1]: action.nargs != 0 for action in actions
+               if action.option_strings and action.help == argparse.SUPPRESS
+               and not set(action.option_strings) & set(human)}
+    if own != INTERNAL_OPTIONS:
+        INTERNAL_OPTIONS.clear()
+        INTERNAL_OPTIONS.update(own)
+    HIDDEN_KNOWN[:] = human
+
+
 def unknown_options(options, argv, known):
     """The options of ARGV (up to a "--") a host's launcher does not know (KNOWN), once each, in order; the values of
     this launcher's OPTIONS are skipped."""
+    known = set(known) | set(HIDDEN_KNOWN)
     by_name = {option.long: option for option in options}
     found, index, tokens = [], 0, list(argv)
     while index < len(tokens):
@@ -1264,6 +1466,10 @@ def unknown_options(options, argv, known):
             index += 1  # its value
         if name in known and choice_unknown(option, value, known) and f"{name} {value}" not in found:
             found.append(f"{name} {value}")  # a value it is too old for (--ask allow)
+        if name == "--service" and service_too_new(value, known):
+            said = service_new_words(value)  # (its name and the new keys only: never a variable's value)
+            if said not in found:
+                found.append(said)
     return found
 
 
@@ -1396,7 +1602,7 @@ def board_import_args(path, host="local", as_name=None, maps=(), values=(), rena
 
 
 def session_transfer_args(command, name, host, new_name=None, maps=(), check=False, replace=False, state=None,
-                          progress=False, **extra):
+                          progress=False, source=None, delete_source=False, **extra):
     """The words after `sandbox-ai` of `session copy|move NAME HOST [--as NEW] [--map=LOCAL=REMOTE]... [--check]
     [--replace]`, checked: COMMAND copy or move, NAME and NEW session names, HOST one of sandbox-ai hosts (never this
     machine), MAPS [(local, remote)] absolute paths (a local one without '='); a pair that does not move anything is
@@ -1404,11 +1610,26 @@ def session_transfer_args(command, name, host, new_name=None, maps=(), check=Fal
     counts as lines of standard error: session_progress_supported). ValueError says what is wrong."""
     if command not in ("copy", "move"):
         raise ValueError(f"not copy or move: {printable(command)}")
+    if delete_source and (command != "move" or check or state is False):
+        # (DELETE_SOURCE: a move with its state deletes the session where it was once it runs there, its HOME too -
+        # never a copy, a check, or a move of only its configuration: its HOME would be nowhere)
+        raise ValueError("only a move with its state deletes the session it leaves behind")
     if not isinstance(name, str) or not SESSION_NAME.fullmatch(name):
         raise ValueError("not a session's name")
-    if not isinstance(host, str) or host == "local" or not REMOTE_HOST.fullmatch(host):
+    if source not in (None, "", "local"):
+        # A session of the host SOURCE (`session copy SOURCE:NAME HOST`, relayed by this machine): to another host or
+        # to this machine ("local"), always with its state.
+        if not isinstance(source, str) or not REMOTE_HOST.fullmatch(source):
+            raise ValueError("not a host of sandbox-ai hosts")
+        if not isinstance(host, str) or host == source or not (host == "local" or REMOTE_HOST.fullmatch(host)):
+            raise ValueError("choose where it goes: this machine or another host than its own")
+        if state is False:
+            raise ValueError("a session of another host goes with its state (not only its configuration)")
+        args = ["session", command, f"{source}:{name}", host]
+    elif not isinstance(host, str) or host == "local" or not REMOTE_HOST.fullmatch(host):
         raise ValueError("choose a host of sandbox-ai hosts (not this machine)")
-    args = ["session", command, name, host]
+    else:
+        args = ["session", command, name, host]
     if new_name not in (None, "", name):
         if not isinstance(new_name, str) or not SESSION_NAME.fullmatch(new_name):
             raise ValueError("a session's name is 1-40 letters, digits, '_', '.' or '-', beginning with a letter or "
@@ -1426,7 +1647,7 @@ def session_transfer_args(command, name, host, new_name=None, maps=(), check=Fal
     if moved > TRANSFER_MAPS:
         raise ValueError("too many folders at once")
     return (args + (["--check"] if check else []) + (["--replace"] if replace else []) + state_words(state, **extra)
-            + (["--progress", "json"] if progress else []))
+            + (["--delete-source"] if delete_source else []) + (["--progress", "json"] if progress else []))
 
 
 def state_words(state=None, with_workspace=False, include_secrets=False, grant=False, include_caches=False):
@@ -1549,11 +1770,12 @@ def kits_detach_args(start, value, restart=False, scope=None):
     return ["kits", "detach", start, value, *([f"--{scope}"] if scope else []), *flags]
 
 
-def restart_agent_args(start):
-    """`kits restart-agent START --json`: its agent started again inside the running sandbox."""
+def restart_agent_args(start, accept=False):
+    """`kits restart-agent START --json`: its agent started again inside the running sandbox; ACCEPT: although its
+    agent's start files changed in the workspace (--accept-workspace-changes, the human's word)."""
     if not valid_run(start):
         raise ValueError("not a start's name")
-    return ["kits", "restart-agent", start, "--json"]
+    return ["kits", "restart-agent", start, *(["--accept-workspace-changes"] if accept else []), "--json"]
 
 
 def mcp_work_mount(value):
@@ -1768,7 +1990,7 @@ MCP_HOST_PORT = r"(?=.{1,253}:)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\
 
 def mcp_allow_option(kind, value):
     """The option of `mcp allow` for KIND (MCP_ALLOW_KINDS) and VALUE, its form checked (sandbox-ai checks the
-    rest: never a metadata service, never every address). ValueError says what is wrong."""
+    rest: a metadata service only as ADDRESS:PORT, with a warning; never every address). ValueError says what is wrong."""
     text = str(value or "").strip()
     if kind == "tcp":
         match = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\]:([0-9]{1,5})|([0-9.]+):([0-9]{1,5})", text)
@@ -2070,15 +2292,33 @@ def older_shown(older):
             for item in older[:32] if isinstance(item, dict) and isinstance(item.get("instance"), str)]
 
 
+MCP_NEEDS = ("a device", "Tor")  # mcp.py LIMITED_SERVERS: what a server needs by design
+
+
+def needs_shown(needs):
+    """What the app shows of mcp.server_needs (a host's "needs" too): one of MCP_NEEDS, None for anything else."""
+    return needs if needs in MCP_NEEDS else None
+
+
 OUTDATED_MODES = ("off", "notify", "ask", "auto")  # outdated.py MODES
 OUTDATED_KEYS = {"mcp": "mcp_update_mode", "toolchain": "toolchain_update_mode"}  # outdated.py KEYS
 OUTDATED_KINDS = ("mcp", "mcp-instance", "toolchain", "image", "burp")
+# outdated --update builds each image listed: minutes each, a dozen of them, and a long build is no failure (Cancel
+# stops it): a day, as the command's own --hosts gives each host
+OUTDATED_UPDATE_SECONDS = 24 * 3600
+
+
+def only_words(only):
+    """[--only=KINDS] of `sandbox-ai outdated` (ONLY: mcp, toolchain, image)."""
+    return [f"--only={','.join(only)}"] if only else []
 
 
 def outdated_data(data):
     """What `sandbox-ai outdated --json` printed, checked and bounded: {"items": [{"kind", "category", "name", "what",
-    "command", "key", "signed", "auto" (True or why not)}], "count", "read", "modes", "window", "security_mode",
-    "told": [items told now], "asked", "taken", "waiting"}. ValueError for another shape."""
+    "command", "key", "signed", "auto" (True or why not), "code", "params" (what the code's sentence is filled with)}],
+    "count", "read", "modes", "window", "security_mode", "told": [items told now], "asked", "taken", "waiting", "done":
+    {"images": [{"name", "status" updated|failed|left, "detail"}], "running": [{"name", "kind", "restartable"}]} (what
+    --update did with the images, and the starts still on the image from before)}. ValueError for another shape."""
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         raise ValueError("not the answer of sandbox-ai outdated --json")
 
@@ -2093,8 +2333,18 @@ def outdated_data(data):
                           "what": printable_text(str(item.get("what") or ""))[:300],
                           "command": printable(str(item.get("command") or ""))[:200],
                           "key": printable(str(item.get("key") or ""))[:300], "signed": item.get("signed") is True,
-                          "auto": True if item.get("auto") is True else printable_text(str(item.get("auto") or ""))[:300]})
+                          "auto": True if item.get("auto") is True else printable_text(str(item.get("auto") or ""))[:300],
+                          "code": printable(str(item.get("code") or ""))[:40], "params": words(item.get("params"))})
         return found[:500]
+
+    def words(params):  # what a code's sentence is filled with: short printable words, or lists of them
+        return {printable(str(key))[:40]: [printable_text(str(v))[:300] for v in value[:20]] if isinstance(value, list)
+                else printable_text(str(value))[:300]
+                for key, value in list((params if isinstance(params, dict) else {}).items())[:12]}
+    done = data.get("done") if isinstance(data.get("done"), dict) else {}
+
+    def rows(key):
+        return [row for row in done.get(key) or [] if isinstance(row, dict) and isinstance(row.get("name"), str)]
     modes = data.get("modes") if isinstance(data.get("modes"), dict) else {}
     return {"items": items(data["items"]), "count": len(items(data["items"])),
             "read": data["read"] if isinstance(data.get("read"), (int, float)) and not isinstance(data["read"], bool)
@@ -2104,7 +2354,77 @@ def outdated_data(data):
             "security_mode": printable(str(data.get("security_mode") or ""))[:20],
             "told": items(data.get("told")), "asked": data.get("asked") is True,
             "taken": [printable(str(name))[:120] for name in data.get("taken") or [] if isinstance(name, str)][:50],
+            "done": {"images": [{"name": printable(row["name"])[:80], "status": row["status"],
+                                 "detail": printable_text(str(row.get("detail") or ""))[:300]}
+                                for row in rows("images") if row.get("status") in ("updated", "failed", "left")][:100],
+                     "running": [{"name": printable(row["name"])[:120], "kind": printable(str(row.get("kind") or ""))[:20],
+                                  "restartable": row.get("restartable") is True} for row in rows("running")][:200]},
             "waiting": [printable_text(str(why))[:300] for why in data.get("waiting") or []][:50]}
+
+
+UPDATE_ALL_STEPS = ("self", "catalogs", "images", "restart", "hosts")  # update_all.py's steps
+UPDATE_ALL_STATES = ("updated", "failed", "left", "current")
+
+
+def update_all_data(data):
+    """What `sandbox-ai update --all --json` printed, checked and bounded: {"plan": {"self": {"do", "done", "what",
+    "installed", "available"}, "catalogs": {"items": [{"kind", "name", "what"}], "problems"}, "images": {"build":
+    [{"label", "why", "used_by", "args"}], "left": [{"label", "why"}], "note", "after_self"}, "restart": {"mode",
+    "names"}, "hosts": [{"name", "note", "plan"}]}, "results": [{"step", "name", "status", "detail"}], "restart":
+    {"pending": [{"name", "host", "kind"}]}, "ok"} ("results" and "ok" only after a run). ValueError for another
+    shape."""
+    if not isinstance(data, dict) or not isinstance(data.get("plan"), dict):
+        raise ValueError("not the answer of sandbox-ai update --all --json")
+
+    def word(value, limit=80):
+        return printable(str(value or ""))[:limit]
+
+    def words(value, limit=300):
+        return printable_text(str(value or ""))[:limit]
+
+    def rows(values, limit=200):
+        return [value for value in (values if isinstance(values, list) else []) if isinstance(value, dict)][:limit]
+
+    def plan_of(plan, depth=0):
+        own = plan.get("self") if isinstance(plan.get("self"), dict) else {}
+        catalogs = plan.get("catalogs") if isinstance(plan.get("catalogs"), dict) else {}
+        images = plan.get("images") if isinstance(plan.get("images"), dict) else {}
+        restart = plan.get("restart") if isinstance(plan.get("restart"), dict) else {}
+        names = [*[word(name) for name in restart.get("running") or [] if isinstance(name, str)],
+                 *[word(entry.get("name")) for entry in rows(restart.get("old"))],
+                 *[word(entry.get("name")) for entry in rows(catalogs.get("instances"))]]
+        return {"self": {"do": own.get("do") is True, "done": own.get("done") is True, "what": words(own.get("what")),
+                         "installed": word(own.get("installed"), 40), "available": word(own.get("available"), 40)},
+                "catalogs": {"items": [{"kind": word(item.get("kind"), 20), "name": word(item.get("name")),
+                                        "what": words(item.get("what"))} for item in rows(catalogs.get("items"))],
+                             "problems": [words(problem) for problem in catalogs.get("problems") or []
+                                          if isinstance(problem, str)][:20]},
+                "images": {"build": [{"label": word(item.get("label")), "why": words(item.get("why")),
+                                      "used_by": [word(name) for name in item.get("used_by") or []
+                                                  if isinstance(name, str)][:50],
+                                      "args": [word(arg) for arg in item.get("args") or [] if isinstance(arg, str)][:12]}
+                                     for item in rows(images.get("build"))],
+                           "left": [{"label": word(item.get("label")), "why": words(item.get("why"))}
+                                    for item in rows(images.get("left"))],
+                           "note": words(images.get("note")) or None, "after_self": images.get("after_self") is True},
+                "restart": {"mode": restart.get("mode") if restart.get("mode") in ("ask", "yes", "no") else "ask",
+                            "names": list(dict.fromkeys(names))[:200]},
+                "hosts": [{"name": word(host.get("name")), "note": words(host.get("note")) or None,
+                           "plan": plan_of(host["plan"], depth + 1) if isinstance(host.get("plan"), dict) and not depth
+                           else None} for host in rows(plan.get("hosts"), 50)]}
+    found = {"plan": plan_of(data["plan"])}
+    if "results" in data:
+        found["results"] = [{"step": result["step"], "name": word(result.get("name"), 120),
+                             "status": result["status"], "detail": words(result.get("detail"), 600)}
+                            for result in rows(data.get("results"), 500)
+                            if result.get("step") in UPDATE_ALL_STEPS and result.get("status") in UPDATE_ALL_STATES]
+        pending = (data.get("restart") or {}).get("pending") if isinstance(data.get("restart"), dict) else []
+        found["restart"] = {"pending": [{"name": word(entry.get("name")), "kind": word(entry.get("kind"), 20),
+                                         "host": word(entry["host"]) if isinstance(entry.get("host"), str) else None}
+                                        for entry in rows(pending) if isinstance(entry.get("name"), str)
+                                        and entry.get("restartable") is not False]}
+        found["ok"] = not any(result["status"] == "failed" for result in found["results"])
+    return found
 
 
 def short_digest(value):

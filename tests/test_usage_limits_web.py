@@ -62,7 +62,7 @@ def test_the_line_in_english(tmp_path):
     found = run(tmp_path, "en")
     assert found["line"].startswith("5h 54% used, weekly 8% used, tokens/min 25% used (30,000 left); resets ") or \
         found["line"].startswith("5h 54% used, weekly 8% used, tokens/min 25% used (30,000 left); balance 12.5 USD; resets ")
-    assert found["label"] == "Anthropic plan login" and found["llm"] == "mine (LLM server)"
+    assert found["label"] == "Claude plan login" and found["llm"] == "mine (LLM server)"
     assert found["refused"].startswith("reached: 5h, spend limit; resets ")
     assert found["expired"] == "5h reset" and found["junk"] == "" and found["accounts"] == 1
 
@@ -164,16 +164,16 @@ def drawn(tmp_path, language, warn=80, show="left"):
 def test_the_usage_view_has_a_card_per_account_with_plan_logins_and_a_bar_per_window(tmp_path):
     found = drawn(tmp_path, "en")
     cards = {c["title"].split(" - ")[0]: c for c in found["cards"]}
-    assert sorted(cards) == ["Anthropic plan login", "OpenAI API key a1b2c3d4", "OpenAI plan login"]
+    assert sorted(cards) == ["ChatGPT plan login", "Claude plan login", "OpenAI API key a1b2c3d4"]
     assert all(c["labelled"] for c in found["cards"])  # (a region named by its heading: for a screen reader)
-    claude = cards["Anthropic plan login"]
-    assert claude["title"] == "Anthropic plan login - max - as of 2 min ago"
+    claude = cards["Claude plan login"]
+    assert claude["title"] == "Claude plan login - max - as of 2 min ago"
     by_name = {b["name"]: b for b in claude["bars"]}
     assert (by_name["5h"]["level"], by_name["5h"]["value"], by_name["5h"]["text"]) == ("ok", 37, "37 % left - resets in 2 h 10 min")
     assert (by_name["weekly"]["level"], by_name["weekly"]["text"]) == ("warn", "15 % left - resets in 3 d - (running low)")
     assert by_name["weekly"]["label"] == "weekly: 15 % left, running low"
-    codex = cards["OpenAI plan login"]
-    assert codex["title"] == "OpenAI plan login - as of 5 h ago (may be out of date)"
+    codex = cards["ChatGPT plan login"]
+    assert codex["title"] == "ChatGPT plan login - as of 5 h ago (may be out of date)"
     assert [(b["name"], b["level"], b["value"]) for b in codex["bars"]] == [("5h", "full", 0), ("weekly", "ok", 80)]
     assert "(reached)" in codex["bars"][0]["text"] and "(may be out of date)" in codex["bars"][0]["text"]
     key = {b["name"]: b for b in cards["OpenAI API key a1b2c3d4"]["bars"]}
@@ -188,7 +188,7 @@ def test_the_usage_view_has_a_card_per_account_with_plan_logins_and_a_bar_per_wi
     assert found["durations"] == ["under 1 min", "under 1 min", "1 min", "1 h", "2 h 10 min", "1 d 1 h", "3 d 4 h"]
     assert found["ages"] == ["as of just now", "as of just now", "as of just now", "as of 5 min ago", "as of 5 h ago"]
     # (the compact bars of an LLM server's card name the account when there are several)
-    assert found["compact"][0]["name"].startswith("OpenAI plan login 5h")
+    assert found["compact"][0]["name"].startswith("ChatGPT plan login 5h")
 
 
 @needs_node
@@ -196,7 +196,7 @@ def test_the_colour_follows_what_is_left_not_the_warn_share_of_the_notifications
     """0.2.83: green, orange at 30 % left or less, red at 5 % or less - the warn share says when you are told only."""
     def levels(warn, show="left"):
         found = drawn(tmp_path, "en", warn, show)
-        claude = [c for c in found["cards"] if c["title"].startswith("Anthropic")][0]
+        claude = [c for c in found["cards"] if c["title"].startswith("Claude")][0]
         return {b["name"]: b["level"] for b in claude["bars"]}
     assert levels(80) == levels(50) == levels(90) == levels(80, "used") == {"5h": "ok", "weekly": "warn"}
 
@@ -204,7 +204,7 @@ def test_the_colour_follows_what_is_left_not_the_warn_share_of_the_notifications
 @needs_node
 def test_the_bars_say_the_share_used_when_the_setting_turns_it_back(tmp_path):
     found = drawn(tmp_path, "en", show="used")
-    claude = [c for c in found["cards"] if c["title"].startswith("Anthropic")][0]
+    claude = [c for c in found["cards"] if c["title"].startswith("Claude")][0]
     by_name = {b["name"]: b for b in claude["bars"]}
     assert (by_name["5h"]["value"], by_name["5h"]["text"]) == (63, "63 % used - resets in 2 h 10 min")
     assert by_name["weekly"]["label"] == "weekly: 85 % used, running low"
@@ -213,8 +213,8 @@ def test_the_bars_say_the_share_used_when_the_setting_turns_it_back(tmp_path):
 @needs_node
 def test_the_usage_view_in_german(tmp_path):
     found = drawn(tmp_path, "de")
-    claude = [c for c in found["cards"] if c["title"].startswith("Anthropic")][0]
-    assert claude["title"] == "Anthropic Plan-Anmeldung - max - Stand: vor 2 min"
+    claude = [c for c in found["cards"] if c["title"].startswith("Claude")][0]
+    assert claude["title"] == "Claude Plan-Anmeldung - max - Stand: vor 2 min"
     five = [b for b in claude["bars"] if b["name"] == "5h"][0]
     assert five["text"] == "37 % übrig - Reset in 2 h 10 min" and five["label"] == "5h: noch 37 %"
     weekly = [b for b in claude["bars"] if b["name"] == "wöchentlich"][0]

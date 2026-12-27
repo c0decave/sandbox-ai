@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from . import applog, board as B
 from .files import printable, printable_text
+from .again import alive
 from .i18n import tr
 from .widgets import background, plain_label, safe_tooltip
 
@@ -85,6 +86,11 @@ class ProblemDetails(QDialog):
             "you choose is made there, and the board is checked again. Nothing is started.")))
         self.fix_button.clicked.connect(lambda: self.fix())
         self.fix_button.hide()
+        # (what needs root: its commands in a terminal tab on the board's host, then the plan read again - audit r3
+        # A8: "Not done for you: · … (command)" with the command only to copy)
+        self.root_button = buttons.addButton(tr("Run in a terminal…"), QDialogButtonBox.ButtonRole.ActionRole)
+        self.root_button.clicked.connect(lambda: self.run_others())
+        self.root_button.hide()
         self.part_button = buttons.addButton(tr("Show the part"), QDialogButtonBox.ButtonRole.ActionRole)
         self.part_button.clicked.connect(lambda: self.show_part())
         self.part_button.setVisible(node is not None and node in page.items)
@@ -143,6 +149,25 @@ class ProblemDetails(QDialog):
         self.lacking.setText("\n".join(lines))
         self.lacking.show()
         self.fix_button.setVisible(bool(offered) or bool(self.page.fixable_itself()))
+        from . import root_fix
+        runs = [item for item in others if root_fix.runnable(item)]
+        self.root_button.setVisible(bool(runs))
+        self.root_button.setToolTip(safe_tooltip(tr(
+            "Runs what is not done for you in a terminal tab on the board's host (sudo asks there), then looks "
+            "again: {what}", what="; ".join(printable(item.get("missing") or "?") for item in runs))))
+
+    def run_others(self):
+        """The fixes sandbox-ai only shows (root's), all in one terminal tab on the board's host after one question;
+        once they ended well the plan is read again."""
+        from . import root_fix
+        _offered, others = problem_fixes(self.plan)
+        runs = [item for item in others if root_fix.runnable(item)]
+        if not runs:
+            return False
+        commands = [command for item in runs for command in item["commands"]]
+        return root_fix.run(self, self.page.sai, self.page.host(), commands, tr("Fix"),
+                            what="\n".join("· " + printable(item.get("missing") or "?") for item in runs),
+                            ended=lambda status: status == 0 and alive(self) and self.read_plan())
 
     def fix(self):
         page = self.page

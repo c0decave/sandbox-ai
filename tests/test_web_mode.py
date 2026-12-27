@@ -130,7 +130,8 @@ def test_a_host_without_the_command_says_update_it_and_an_error_is_its_words(api
     runner.answers[("mode",)] = (2, "", "sandbox-ai: unknown command 'mode'; see sandbox-ai --help")
     with pytest.raises(w.Refused) as old:
         api.mode_show({"host": "ct1", "name": "web"}, {})
-    assert "update it on the Hosts page" in str(old.value) and old.value.status == 502
+    # (host-too-old since the direct-fix round: the page offers its update right there, then asks again)
+    assert "does not know" in str(old.value) and old.value.code == "host-too-old"
     runner.answers[("mode",)] = (1, json.dumps({"error": "no sandbox is running"}), "sandbox-ai mode: no sandbox is running")
     with pytest.raises(w.Refused, match="no sandbox is running"):
         api.mode_show({"host": "ct1", "name": "web"}, {})

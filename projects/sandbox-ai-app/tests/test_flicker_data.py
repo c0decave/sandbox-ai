@@ -319,20 +319,6 @@ def list_json(host, step):
             for instance in starts_of(host, 40, step) if instance.state in ("running", "paused")]
 
 
-def test_terminals_list_of_starts(big, env, monkeypatch):  # noqa: F811
-    step = [0]
-    original = backend.SandboxAI.host_json
-    monkeypatch.setattr(backend.SandboxAI, "host_json", lambda self, host, *args, **kw: list_json(host, step[0])
-                        if args[:2] == ("list", "--json") else original(self, host, *args, **kw))
-    window = big()
-    window.terminals.sessions_fold.setChecked(True)
-
-    def change(round_):
-        step[0] = round_
-    found, staged = measure(window, "terminals", change)
-    assert not found, report(found, staged)
-
-
 @pytest.mark.parametrize("slow_spend", [False, True, "usage"])
 def test_monitor(big, env, monkeypatch, slow_spend):  # noqa: F811
     """30 sandboxes whose samples change at every look (cpu and memory), warnings that come and go, and the host's line.

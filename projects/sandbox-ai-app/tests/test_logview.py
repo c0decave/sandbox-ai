@@ -146,15 +146,18 @@ def test_the_log_window_is_on_every_page_folded_at_first(window, qapp):
 def test_a_question_is_answered_from_its_notification(window, monkeypatch):
     """One prompt per question: the app's, with Allow once, Allow for this run, Allow always, Deny for this run and
     Block always (the Approvals page's answer with its caps; never asked once more, "always" neither) and the way to
-    its page; a canary only leads to its page."""
-    actions = window.question_actions(("local", "claude-1", "q1"))
-    assert [label for label, _ in actions] == ["Allow once", "Allow for this run", "Allow always", "Deny for this run",
-                                               "Block always", "Open approvals"]
+    its page; a canary only leads to its page. Block always only for a question it can check (5fd0b7c57: one rule
+    on every surface) - one not known (yet) gets none."""
+    unknown = window.question_actions(("local", "claude-1", "q1"))
+    assert [label for label, _ in unknown] == ["Allow once", "Allow for this run", "Allow always", "Deny for this run",
+                                               "Open approvals"]
     sent = []
     monkeypatch.setattr(window.approvals, "answer", lambda decision, scope, entry=None, parent=None, asked=False, **kw:
                         sent.append((decision, scope, entry, asked)))
     question = {"id": "q1", "kind": "dns", "name": "a.example"}
     window.approvals.questions = {("local", "claude-1", "q1"): ("claude-1", question, "local")}
+    actions = window.question_actions(("local", "claude-1", "q1"))
+    assert "Block always" in [label for label, _ in actions], [label for label, _ in actions]
     dict(actions)["Allow for this run"]()
     dict(actions)["Allow always"]()
     dict(actions)["Block always"]()

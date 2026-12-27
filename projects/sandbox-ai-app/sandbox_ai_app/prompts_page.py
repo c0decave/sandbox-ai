@@ -7,6 +7,7 @@ own. The list is `prompts list -j`, a prompt in full `prompts show NAME -j`, and
 `prompts show NAME --agent AGENT -j`. Every button's command is also on the list's right-click menu."""
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
@@ -16,11 +17,13 @@ from PySide6.QtWidgets import (
     QSplitter, QVBoxLayout, QWidget,
 )
 
-from . import state, widgets
-from .files import printable, printable_text
+from . import applog, state, widgets
+from .files import error_words, printable, printable_text
 from .i18n import N_, tr
 from .name_fields import alive
-from .widgets import background, explanation, fill, flow, list_menu, plain_label, safe_tooltip, selected_keys, table
+from .widgets import (
+    background, explanation, fill, flow, list_menu, plain_label, safe_tooltip, selected_keys, set_enabled, table,
+)
 
 KINDS = ("instructions", "task")
 KIND_WORDS = {"instructions": N_("Instructions"), "task": N_("Task")}
@@ -54,6 +57,11 @@ class PromptsPage(QWidget):
         self.sai = sai
         self.entries, self.current, self.token, self.busy = [], None, 0, False
         layout = QVBoxLayout(self)
+        # Whose library: this machine's, or a host's - a start on a host reads that host's (--instructions, --prompt).
+        from .host_choice import HostChooser
+        self.hosts = HostChooser(sai, tr("The prompts of this machine, or of a host (over SSH)"))
+        self.hosts.changed.connect(lambda _host: self.host_changed())
+        layout.addWidget(self.hosts)
         layout.addWidget(explanation(tr(
             "Saved prompts for your agents. Instructions are told to the agent every turn, appended to its built-in "
             "prompt or replacing it where it can; a task is its first prompt. Templates are read-only: duplicate one "
@@ -167,13 +175,22 @@ class PromptsPage(QWidget):
         self.save_button.setToolTip(safe_tooltip(
             tr("The built-in templates are read-only: Duplicate… keeps a copy under your own name to adapt.") if builtin
             else tr("Keep this prompt as one of your own (a file of your user in ~/.config/sandbox-ai/prompts)")))
-        self.duplicate_button.setEnabled(free and entry is not None)
+        none = tr("Select a prompt first.") if entry is None else None
+        set_enabled(self.duplicate_button, free and entry is not None, none)
         self.delete_button.setEnabled(free and own)
         self.delete_button.setToolTip(safe_tooltip(
             tr("The built-in templates cannot be deleted.") if builtin else tr("Delete the prompt of your own")))
-        self.export_button.setEnabled(free and entry is not None)
+        set_enabled(self.export_button, free and entry is not None, none)
         self.import_button.setEnabled(free)
         self.new_button.setEnabled(free)
+
+    def host(self):
+        return self.hosts.host() or "local"
+
+    def host_changed(self):
+        """Another machine's library: nothing of the one shown before stays in the editor."""
+        self.new()
+        self.refresh()
 
     # -- reading --
 
@@ -181,24 +198,38 @@ class PromptsPage(QWidget):
         self.token += 1
         token = self.token
 
-        def read():
-            return self.sai.call("prompts", "list", "-j", timeout=LIST_SECONDS)
-        background(read, owner=self, timeout=LIST_SECONDS + 30, done=lambda result, error: self.listed(result, error, token))
+        host = self.host()
+        ask = functools.partial(self.sai.host_run, host)  # (the machine shown when it was asked)
 
-    def listed(self, result, error, token):
+        def read():
+            return ask("prompts", "list", "-j", timeout=LIST_SECONDS)
+        background(read, owner=self, timeout=LIST_SECONDS + 30,
+                   done=lambda result, error: self.listed(result, error, token, host))
+
+    def listed(self, result, error, token, host="local"):
         if token != self.token or not alive(self):
             return
         if error is not None or not result or result[0] != 0:
             self.entries = []
             fill(self.list, [])
-            self.say(tr("This sandbox-ai has no prompt library yet (sandbox-ai prompts): update it.") if result and
-                     "invalid choice" in (result[2] or "") else printable_text(error or (result[2] if result else "") or "?")[-400:])
+            old = bool(result) and "invalid choice" in (result[2] or "")
+            # (a host without the library: ITS sandbox-ai is the one to update - audit r4 P3: the page of h1 offered
+            # this machine's update, which has the library)
+            self.say(tr("This sandbox-ai has no prompt library yet (sandbox-ai prompts): update it.")
+                     if old and host == "local" else
+                     self.sai.too_old_text(host, result, ("prompts", "list")) or printable_text(result[2])[-400:]
+                     if old else printable_text(error or (result[2] if result else "") or "?")[-400:])
             self.update_buttons()
             return
         try:
             data = json.loads(result[1])
-        except (ValueError, RecursionError):
-            data = []
+        except (ValueError, RecursionError) as exc:  # (said, never an empty library: Refresh asks again)
+            applog.swallowed("prompts_page", "listed: the answer of prompts list --json is not JSON", exc)
+            self.entries = []
+            fill(self.list, [])
+            self.say(tr("The prompts could not be read: {error}", error=printable_text(str(exc))[:300]))
+            self.update_buttons()
+            return
         self.entries = [e for e in data if isinstance(e, dict) and isinstance(e.get("id"), str)] \
             if isinstance(data, list) else []
         fill(self.list, [[printable(e.get("name")), kind_text(e.get("kind")),
@@ -214,8 +245,10 @@ class PromptsPage(QWidget):
             return
         name = entry["id"]
 
+        ask = functools.partial(self.sai.host_run, self.host())  # (the machine shown when it was asked)
+
         def read():
-            return self.sai.call("prompts", "show", name, "-j", timeout=60)
+            return ask("prompts", "show", name, "-j", timeout=60)
 
         def done(result, error):
             if not alive(self) or self.entry() is None or entry_key(self.entry()) != name:
@@ -249,8 +282,10 @@ class PromptsPage(QWidget):
             return
         agent, name = self.preview_agent.currentData(), entry["id"]
 
+        ask = functools.partial(self.sai.host_run, self.host())  # (the machine shown when it was asked)
+
         def read():
-            return self.sai.call("prompts", "show", name, "--agent", agent, "-j", timeout=60)
+            return ask("prompts", "show", name, "--agent", agent, "-j", timeout=60)
 
         def done(result, error):
             if not alive(self) or self.entry() is None or entry_key(self.entry()) != name \
@@ -332,7 +367,7 @@ class PromptsPage(QWidget):
             try:
                 Path(target).write_text(out, encoding="utf-8")
             except OSError as exc:
-                self.say(tr("Not done: {error}", error=printable_text(exc.strerror or str(exc))))
+                self.say(tr("Not done: {error}", error=error_words(exc, named=False)))
                 return
             self.say(tr("Written: {file}", file=printable(target)))
         self.run(["prompts", "export", entry["id"]], written, refreshed=False)
@@ -348,7 +383,7 @@ class PromptsPage(QWidget):
                 raise OSError(tr("larger than {size} KiB: no prompt", size=FILE_LIMIT >> 10))
             text = data.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            self.say(tr("Not done: {error}", error=printable_text(getattr(exc, "strerror", None) or str(exc))))
+            self.say(tr("Not done: {error}", error=error_words(exc, named=False)))
             return
         self.import_text(text, replace=False)
 
@@ -358,8 +393,9 @@ class PromptsPage(QWidget):
             if not alive(self):
                 return
             said = printable_text((error if error is not None else (result[2] or result[1] if result else "")) or "?").strip()
-            if error is None and result and result[0] != 0 and "is kept already" in said and not replace and widgets.confirm(
-                    self, tr("Import…").rstrip("…"), tr("A prompt of that name is kept already. Replace it?"), tr("Replace")):
+            if error is None and result and result[0] != 0 and "is kept already" in said and not replace and widgets.ask_first(
+                    self, "prompt-replace", tr("Import…").rstrip("…"),
+                    tr("A prompt of that name is kept already. Replace it?"), tr("Replace")):
                 self.import_text(text, replace=True)
                 return
             if error is not None or not result or result[0] != 0:
@@ -371,7 +407,8 @@ class PromptsPage(QWidget):
         self.busy = True
         self.say(tr("Working…"))
         self.update_buttons()
-        background(lambda: self.sai.call("prompts", "import", "-", *(["--force"] if replace else []), timeout=60, input=text),
+        ask = functools.partial(self.sai.host_run, self.host())
+        background(lambda: ask("prompts", "import", "-", *(["--force"] if replace else []), timeout=60, input=text),
                    timeout=90, work=True, owner=self, done=finished)
 
     def run(self, words, done, refreshed=True):
@@ -390,4 +427,11 @@ class PromptsPage(QWidget):
             else:
                 done(result[1])
             self.update_buttons()
-        background(lambda: self.sai.call(*words, timeout=60), timeout=90, work=True, owner=self, done=finished)
+        ask = functools.partial(self.sai.host_run, self.host())
+        # (a host: the text on standard input, never an argument of the command there - prompts save --file -)
+        text = None
+        if self.host() != "local" and "--text" in words:
+            at = words.index("--text")
+            text, words = words[at + 1], [*words[:at], "--file", "-", *words[at + 2:]]
+        background(lambda: ask(*words, timeout=60, **({} if text is None else {"input": text})), timeout=90, work=True,
+                   owner=self, done=finished)

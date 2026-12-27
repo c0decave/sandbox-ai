@@ -742,7 +742,7 @@ def test_hermes_files(scenario):
 def test_load_dsh_module(scenario):
     module = s.load_dsh_module()
     if scenario == "happy":
-        assert module is s.load_dsh_module() and module.VERSION == "0.2.1-rc.5"
+        assert module is s.load_dsh_module() and module.VERSION == "0.3.0-rc.1"
         assert module.command_args([]) == ["chat"], "the chat in the terminal (dsh.command builds its command line)"
         assert module.command_args(["web"]) == ["web", "--patch", module.PATCH, "--no-open", "--host", "127.0.0.1",
                                                 "--port", "3080"]
@@ -768,7 +768,7 @@ def test_load_qwen_module(scenario):
 def test_load_goose_module(scenario):
     module = s.load_goose_module()
     if scenario == "happy":
-        assert module is s.load_goose_module() and module.VERSION == "1.57.0"
+        assert module is s.load_goose_module() and module.VERSION == "1.62.0"
         assert module.parse(["scheduler,model-catalog"]) == ["scheduler", "model-catalog"]
     elif scenario == "sad":
         with pytest.raises(ValueError, match="not a Goose feature"):
@@ -782,8 +782,8 @@ def test_load_goose_module(scenario):
 def test_load_openhands_module(scenario):
     module = s.load_openhands_module()
     if scenario == "happy":
-        assert module is s.load_openhands_module() and module.VERSION == "1.34.0"
-        assert module.SERVER_VERSION == "1.58.1" and module.parse(["automations"]) == ["automations"]
+        assert module is s.load_openhands_module() and module.VERSION == "1.54.0"
+        assert module.SERVER_VERSION == "1.69.0" and module.parse(["automations"]) == ["automations"]
     elif scenario == "sad":
         with pytest.raises(ValueError, match="not an OpenHands feature"):
             module.parse(["telemetry"])
@@ -797,7 +797,7 @@ def test_load_openhands_module(scenario):
 def test_load_nanobot_module(scenario):
     module = s.load_nanobot_module()
     if scenario == "happy":
-        assert module is s.load_nanobot_module() and module.VERSION == "0.4.0"
+        assert module is s.load_nanobot_module() and module.VERSION == "0.5.0"
         assert module.parse(["scheduler,web-search"]) == ["scheduler", "web-search"]
     elif scenario == "sad":
         with pytest.raises(ValueError, match="not a nanobot feature"):
@@ -811,7 +811,7 @@ def test_load_nanobot_module(scenario):
 def test_load_letta_module(scenario):
     module = s.load_letta_module()
     if scenario == "happy":
-        assert module is s.load_letta_module() and module.VERSION == "0.34.36"
+        assert module is s.load_letta_module() and module.VERSION == "0.34.93"
         assert module.parse(["cloud,updates"]) == ["cloud", "updates"]
     elif scenario == "sad":
         with pytest.raises(ValueError, match="not a Letta Code feature"):
@@ -826,7 +826,7 @@ def test_load_letta_module(scenario):
 def test_load_opencode2_module(scenario):
     module = s.load_opencode2_module()
     if scenario == "happy":
-        assert module is s.load_opencode2_module() and module.VERSION == "2.2.5"
+        assert module is s.load_opencode2_module() and module.VERSION == "2.5.1"
         assert module.parse(["plugins,updates"]) == ["plugins", "updates"]
     elif scenario == "sad":
         with pytest.raises(ValueError, match="not an OpenCode 2 feature"):
@@ -857,7 +857,7 @@ def test_opencode2_content(scenario):
 def test_load_pi_module(scenario):
     module = s.load_pi_module()
     if scenario == "happy":
-        assert module is s.load_pi_module() and module.VERSION == "1.4.0"
+        assert module is s.load_pi_module() and module.VERSION == "1.8.0"
         assert module.parse(["packages,share"]) == ["packages", "share"]
     elif scenario == "sad":
         with pytest.raises(ValueError, match="not a Pi feature"):
@@ -873,7 +873,7 @@ def test_load_pi_module(scenario):
 def test_load_vibe_module(scenario):
     module = s.load_vibe_module()
     if scenario == "happy":
-        assert module is s.load_vibe_module() and module.VERSION == "3.1.5"
+        assert module is s.load_vibe_module() and module.VERSION == "3.2.1"
         assert module.parse(["updates,account"]) == ["updates", "account"]
     elif scenario == "sad":
         with pytest.raises(ValueError, match="not a Mistral Vibe feature"):
@@ -981,7 +981,7 @@ def test_vibe_note_skill(scenario, tmp_path):
 def test_load_omp_module(scenario):
     module = s.load_omp_module()
     if scenario == "happy":
-        assert module is s.load_omp_module() and module.VERSION == "19.2.1"
+        assert module is s.load_omp_module() and module.VERSION == "19.4.7"
         assert module.parse(["packages,collab"]) == ["packages", "collab"]
     elif scenario == "sad":
         with pytest.raises(ValueError, match="not an oh-my-pi feature"):

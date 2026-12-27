@@ -311,10 +311,10 @@ def test_plan_says_what_is_on_and_off():
 
 
 def test_the_release_is_at_least_fourteen_days_old():
-    """sandbox-ai's rule for third-party releases: the review was taken on 2026-12-12; Vibe's release (uploaded to PyPI
-    2026-11-24, GitHub release the same day) is older than 14 days, the lock's date 14 days before the review."""
-    assert vibe.PUBLISHED == "2026-11-24" and vibe.PUBLISHED <= "2026-11-28"
-    assert vibe.LOCK_BEFORE == "2026-11-28T00:00:00Z" == lock_script.CUTOFF and vibe.LOCK_BEFORE > vibe.PUBLISHED
+    """sandbox-ai's rule for third-party releases: the update was taken on 2026-12-21; Vibe's release (uploaded to PyPI
+    2026-12-03, GitHub release the same day) is older than 14 days, the lock's date 14 days before the update."""
+    assert vibe.PUBLISHED == "2026-12-03" and vibe.PUBLISHED <= "2026-12-07"
+    assert vibe.LOCK_BEFORE == "2026-12-07T00:00:00Z" == lock_script.CUTOFF and vibe.LOCK_BEFORE > vibe.PUBLISHED
     assert vibe.VERSION == lock_script.VERSION and re.fullmatch(r"[0-9a-f]{40}", vibe.COMMIT)
     assert vibe.PYTHON == lock_script.PYTHON
 
@@ -360,7 +360,7 @@ def test_the_lock_script_resolves_wheels_only_before_the_cutoff():
     assert '"--only-binary", ":all:"' in source and '"--exclude-newer", CUTOFF' in source
     assert '"--generate-hashes"' in source and '"--universal"' in source
     header = lock_script.HEADER
-    assert vibe.VERSION in header and "2026-11-28" in header and "CPython 3.14" in header
+    assert vibe.VERSION in header and "2026-12-07" in header and "CPython 3.14" in header
 
 
 @pytest.fixture

@@ -1684,11 +1684,14 @@ def test_a_preset_whose_server_is_in_both_catalogs_adds_the_one_it_names(fresh):
     folder = next(value for value in item["commands"][0] if value.startswith("/work="))
     assert item["commands"] == [["sandbox-ai", "mcp", "add", "mcp:binwalk", "--unsigned", "--mount", folder]]
     assert folder.endswith("/sandbox-ai/firmware-iot/firmware:ro")
-    # Started without the preset, the name alone is still yours to choose.
+    # Started without the preset, the name alone is still yours to choose: one question, each catalog's add an
+    # answer of it (0.2.87, audit 5 F11: it was a manual line "choose one: ... | ..." with nothing to choose).
     done = fresh[0].run("claude", "--mcp", "binwalk", "--no-tmux", "--fix-plan")
-    item = {item["id"]: item for item in json.loads(done.stdout)["fixes"]}["mcp:binwalk"]
-    assert item["verdict"] == "manual" and "choose one: sandbox-ai mcp add mcp:binwalk | sandbox-ai mcp add hub:binwalk" \
-        in item["why"]
+    ways = {item["id"]: item for item in json.loads(done.stdout)["fixes"] if item["id"].endswith(":binwalk")}
+    assert sorted(ways) == ["mcp:hub:binwalk", "mcp:mcp:binwalk"], sorted(ways)
+    for ident, item in ways.items():
+        assert item["verdict"] == "offered" and item["choice"] == "catalog:mcp:binwalk", item
+        assert item["commands"][0][:4] == ["sandbox-ai", "mcp", "add", ident[len("mcp:"):]], item["commands"]
 
 
 def test_a_language_preset_on_a_fresh_install_end_to_end(tmp_path):
@@ -1779,9 +1782,9 @@ def test_what_macos_refuses_of_a_preset_is_said_before_it_is_tried():
     servers, devices of a Linux host) with no word in the gallery or in `presets check`."""
     forensics, firmware = PRESETS["forensics"], PRESETS["firmware-iot"]
     assert P.macos_missing(forensics, {"evidence": "/x"}, platform="linux") == []
-    said = P.macos_missing(forensics, {"evidence": "/x"}, platform="darwin")
-    assert len(said) == 3 and all(line.startswith("not on macOS") for line in said), said
-    assert "hub:sleuthkit" in said[0]
+    # (0.2.89: catalog image servers run on a Mac, in podman machine's VM - only what does not yet is said:
+    # tests/test_mcp_macos_images.py, duckdb on arm64)
+    assert P.macos_missing(forensics, {"evidence": "/x"}, platform="darwin") == []
     device = P.macos_missing(firmware, {"firmware": "/x", "kvm": "/dev/kvm"}, platform="darwin")
     assert any("--device /dev/kvm" in line for line in device), device
     assert not any("--device" in line for line in P.macos_missing(firmware, {"firmware": "/x", "kvm": ""},

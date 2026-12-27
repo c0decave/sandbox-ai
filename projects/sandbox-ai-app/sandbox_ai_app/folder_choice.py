@@ -104,7 +104,14 @@ class FolderChoice(QWidget):
         mode, folder = self.mode(), self.folder()
         self.copy_path.setEnabled(mode == COPY)
         self.other_path.setEnabled(mode == OTHER)
+        # (greyed with its reason - dead-end audit r5 S14: the field and its "…" belong to the choice above them)
+        for field, choice, on in ((self.copy_path, self.copy, mode == COPY), (self.other_path, self.other,
+                                                                               mode == OTHER)):
+            field.setToolTip("" if on else safe_tooltip(tr(
+                "For “{choice}”: choose that first.", choice=choice.text().rstrip(":"))))
         self.note.setVisible(mode == SHARED)
-        missing = mode != SHARED and folder.startswith("/") and not os.path.exists(folder)
+        # (a session of another host: its folders are not this machine's - nothing is said of them here)
+        missing = getattr(self, "local", True) and mode != SHARED and folder.startswith("/") and \
+            not os.path.exists(folder)
         self.status.setText(tr("This folder is not there: it is made first.") if missing else "")
         self.changed.emit()

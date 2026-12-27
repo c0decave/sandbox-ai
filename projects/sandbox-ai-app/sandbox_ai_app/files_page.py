@@ -103,6 +103,7 @@ from __future__ import annotations
 
 import fnmatch
 import grp
+import json
 import os
 import posixpath
 import pwd
@@ -128,10 +129,13 @@ from shiboken6 import isValid
 
 from . import applog
 from . import l10n
-from . import files, state as app_state, widgets
+from . import said_fix
+from . import files, pane_tree, state as app_state, widgets
 from .file_editor import key_text
+from . import files_denied
+from .files_denied import FilesPageDeniedMixin, Where
 from .files import printable
-from .host_choice import follow_hosts, follow_note, valid_host
+from .host_choice import follow_hosts, follow_note, on_host, valid_host
 from .i18n import N_, language, tr
 from .state import choose_files, choose_folder
 from .widgets import (
@@ -154,13 +158,15 @@ FILES_PAGE_PARTS = (
     "files_page_03_frame.py",
     "files_page_04_transfers.py",
     "files_page_05_menus.py",
+    "files_page_06_panes.py",
 )
 
 for _part in FILES_PAGE_PARTS:
     run_part(globals(), _part)
 
 
-class FilesPage(FilesPageFrameMixin, FilesPageTransfersMixin, FilesPageMenusMixin, QWidget):
+class FilesPage(FilesPageFrameMixin, FilesPageTransfersMixin, FilesPageMenusMixin, FilesPagePanesMixin,
+                FilesPageDeniedMixin, QWidget):
     """Two panes: a sandbox's folder and this machine (see the module's docstring). The attributes of the old
     one-pane page (roots, table, relative, entries, go, up, list, open_row, chosen, download, upload, replace)
     stand for the sandbox pane."""

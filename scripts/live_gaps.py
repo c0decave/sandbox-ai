@@ -539,9 +539,15 @@ MAC_CHECKS = (
     Check("macos-devices",
           "sandbox-ai devices scan on this Mac: valid JSON, every listed node exists, nothing offered for --device "
           "that a start here refuses; a start with --device is refused with the reason (the sandbox runs in podman "
-          "machine's Linux VM)",
-          ("macos",), (f"{MAC}::test_live_macos_devices",), timeout=300,
+          "machine's Linux VM); demo-device start, status and stop find the device and stop ends it (no /proc)",
+          ("macos",), (f"{MAC}::test_live_macos_devices", f"{MAC}::test_live_macos_demo_device"), timeout=300,
           source="board-devices on macOS (stand-ins only)"),
+    Check("macos-stop",
+          "a real claude session in a terminal on this Mac, plain and paused, stopped with `sandbox-ai stop`: each "
+          "stop within 15 s, the supervisor's whole end ran (exit status 143, its proxy summary), no pod named "
+          "\"left behind by an earlier run\"",
+          ("macos",), (f"{MAC}::test_live_macos_stop_ends_the_run_in_seconds_with_its_whole_end",), timeout=900,
+          source="class review R2C-1: the remote podman client given SIGCONT never ended (stand-ins only)"),
     Check("macos-app",
           "sandbox-ai.app (--app, else the one in --dmg-new): its signature holds (codesign --verify), its command "
           "line says its version and that it is the macOS app, the app starts against the sandbox-ai inside it on "

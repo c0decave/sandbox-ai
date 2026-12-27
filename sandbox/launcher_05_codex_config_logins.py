@@ -1602,8 +1602,21 @@ def privacy_context(a):
 
 def workspace_mode(a, index):
     """ro or rw for the workspace at INDEX of workspace_targets(a): --workspace-ro makes every one read-only, the
-    security mode high (modes.py) all but the first."""
-    return "ro" if a.workspace_ro or (index and getattr(a, "mode_other_workspaces_ro", False)) else "rw"
+    security mode high (modes.py) all but the first, --workspace-read-only DIR that one (a remote folder by its source,
+    also once its mount point took its place: a.remote_given)."""
+    if a.workspace_ro or (index and getattr(a, "mode_other_workspaces_ro", False)):
+        return "ro"
+    named = getattr(a, "workspace_read_only", None) or []
+    if not named:
+        return "rw"
+    given = getattr(a, "remote_given", None) or {}
+
+    def key(value):
+        value = given.get(value, value)
+        if isinstance(value, str) and value[:16].lower().startswith(("sshfs://", "nfs://", "smb://")):
+            return load_remotefs_module().parse(value)["source"]
+        return os.path.realpath(os.path.expanduser(value))
+    return "ro" if key(a.workspaces[index]) in {key(value) for value in named} else "rw"
 
 
 def privacy_workspaces(a):
@@ -1742,10 +1755,16 @@ def machine_host():
         raise ValueError(f"SANDBOX_AI_MACHINE_HOST must be an IPv4 address: {value!r}") from None
 
 
+# Set in podman machine's VM for the processes of an MCP server's bridge (mcp_machine.MACHINE_SIDE_ENV): the runs they
+# serve are the Mac's, their sockets in the VM as for the Mac.
+MACHINE_SIDE_ENV = "SANDBOX_AI_MACHINE_SIDE"
+
+
 def machine_record(record):
-    """A run (its run.json RECORD) whose sockets are in podman machine's VM: started on this Mac with Podman."""
-    return sys.platform == "darwin" and isinstance(record, dict) and record.get("backend") == "podman" \
-        and not record.get("podman_url")
+    """A run (its run.json RECORD) whose sockets are in podman machine's VM: started on this Mac with Podman (asked
+    from the Mac, or from the VM by an MCP server's bridge there: MACHINE_SIDE_ENV)."""
+    return (sys.platform == "darwin" or os.environ.get(MACHINE_SIDE_ENV) == "1") and isinstance(record, dict) and \
+        record.get("backend") == "podman" and not record.get("podman_url")
 
 
 def run_container(record):
@@ -2177,9 +2196,8 @@ def load_keep_module():
     spec = importlib.util.spec_from_file_location("sandbox_keep", HERE / "keep.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    here = sys.modules.get(__name__)
-    if here is not None and getattr(here, "load_keep_module", None) is load_keep_module:
-        module.module("net")._launcher = here
+    # (this launcher, as every submodule gets it: a run's end - remember_at_end - never loads a second one)
+    module.module("net")._launcher = RunningLauncher()
     return module
 
 
@@ -2187,17 +2205,16 @@ def keep_at_end(a, status):
     """A terminal start whose agent ended by itself (no `sandbox-ai stop` asked already): what the run got that its
     project file lacks, asked on this terminal (or saved: your keep_at_stop) while its run directory is there. Not for
     an MCP server, a probe or a start that did not run. A session (its terminal is tmux's) is asked nothing: what its
-    run released for the run is kept with it for its next resume (keep.remember_at_end), which asks."""
-    if status is None or a.mcp_socket_dir or a.probe or not getattr(a, "control_dir", None):
+    run released for the run is kept with it for its next resume (keep.remember_at_end), which asks - so too a run
+    that ended abnormally (STATUS None: an exception, a signal) or with no terminal to ask on (review 2026-12-21 R2-1)."""
+    if a.mcp_socket_dir or a.probe or not getattr(a, "control_dir", None):
         return None
-    if a.tmux_socket_dir:
+    if a.tmux_socket_dir or status is None or not (sys.stdin.isatty() and sys.stdout.isatty()):
         try:
             load_keep_module().remember_at_end(a.control_dir)
         except Exception as exc:  # noqa: BLE001 - the end of the run goes on: the resume offers what was kept
             print(f"agent-sandbox: what the run released for the run was not kept: {printable(str(exc))[:300]}",
                   file=sys.stderr)
-        return None
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return None
     try:
         return load_keep_module().at_end(a.control_dir)

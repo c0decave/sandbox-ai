@@ -44,16 +44,16 @@ def test_the_connections_rows_colour_it_amber_and_say_a_later_allowance(qapp):
                 "approval": {"decision": "allow", "scope": "run"}},
                {"time": "2026-11-25T10:03:00Z", "event": "denied", "destination": "203.0.113.7:443",
                 "reason": "not allowed by the network options"}]
-    page = ui.ConnectionsPage.__new__(ui.ConnectionsPage)  # (only its rows)
-    page.filter, page.refused, page.row_cache = QtWidgets.QLineEdit(), QtWidgets.QCheckBox(), {}
-    page.limits, page.row_show = type("Feed", (), {"data": None})(), "left"  # (no setting read: left)
+    page = ui.ConnectionsPage(backend.SandboxAI())
+    page.limits.data, page.row_show = None, "left"  # (no setting read: left)
+    page.records = records
     shown = page.rows(records, 0)
     assert [bad for _, _, bad, _ in shown] == ["warn", True, False, True]
     assert shown[1][0][4].endswith("- before it was allowed at 2026-11-25T10:02:00Z")
     assert "before it was allowed" not in shown[3][0][4]
-    page.refused.setChecked(True)
+    page.f_outcome.setCurrentIndex(page.f_outcome.findData("problems"))  # (0.2.86: "only refused and errors")
     shown = page.rows(records, 0)
-    assert len(shown) == 3, "only refused and errors: the failure stays in the list"
+    assert len(shown) == 3, "only the problems: the failure stays in the list"
     assert shown[1][0][4].endswith("- before it was allowed at 2026-11-25T10:02:00Z"), "the allowance is known"
 
 

@@ -56,6 +56,12 @@ def test_presets_list_keeps_a_space_after_a_long_preset_name(host):
     assert any(line.split()[0] == "showcase-second-opinion" for line in rows)
 
 
+def own_lines(said, text):
+    """How often SAID holds TEXT as a line of its own: a slow start's progress note ("still starting (15 s): TEXT")
+    names the step again and is no line said twice (it came on a loaded machine)."""
+    return sum(1 for line in said.splitlines() if text in line and "still starting (" not in line)
+
+
 def test_a_failed_session_start_says_its_supervisors_lines_once(host):
     """A session start that failed (here: Podman refused the pod) showed every line of its supervisor twice: once as
     the start went on, then again under "Session failed to start (status 1):". The second time only what was not
@@ -63,7 +69,7 @@ def test_a_failed_session_start_says_its_supervisors_lines_once(host):
     host.add_image("localhost/claude-sandbox:latest")
     first = host.run("claude", "--session", "twice")
     assert first.returncode != 0
-    assert first.stderr.count("starting the sandbox: its firewall") == 1, first.stderr
+    assert own_lines(first.stderr, "starting the sandbox: its firewall") == 1, first.stderr
     assert "Session failed to start: Podman did not create the pod" in first.stderr
     assert "fake podman: the start stops here" in first.stderr, "Podman's own words are said"
     # The next start with the same name: its log is appended to the same supervisor.log; none of the first one's
@@ -71,7 +77,7 @@ def test_a_failed_session_start_says_its_supervisors_lines_once(host):
     host.stop_path.unlink()
     again = host.run("claude", "--session", "twice")
     assert again.returncode != 0
-    assert again.stderr.count("starting the sandbox: its firewall") == 1, again.stderr
+    assert own_lines(again.stderr, "starting the sandbox: its firewall") == 1, again.stderr
     assert again.stderr.count("fake podman: the start stops here") == 1, again.stderr
 
 

@@ -336,11 +336,26 @@ def full_said(command, call):
     """CALL() (a command's run), a full file system (an OSError ENOSPC or EDQUOT naming its file, which the command
     did not catch itself) said in one line - what could not be written, which file system, the fix
     (agent_sandbox.full_text) - instead of a Python traceback: `defaults set`, `notify add`, `identities add` ...
-    caught their own errors only."""
+    caught their own errors only. A name too long for the file system (ENAMETOOLONG) likewise, the name cut."""
     import errno
     try:
         return call()
+    except EOFError:
+        # A question nobody can answer (input() or getpass at the end of standard input: a script, the app, `hosts
+        # run` without a terminal) and no check of the command before it: one line, never a traceback (audit r3, C1).
+        print(f"sandbox-ai {command}: it asks a question, and there is no terminal to answer on (standard input "
+              f"ended): run it in a terminal, or give the option that answers it (sandbox-ai {command} --help)",
+              file=sys.stderr)
+        return 2
     except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            # (pathlib's is_dir/is_file raise it up to Python 3.13: logs, privacy-check, supply-chain check ... with
+            # a name of thousands of characters ended in a traceback - weekly review 2026-12-27, R2-B)
+            name = "".join(char for char in str(exc.filename or "") if char.isprintable())
+            shown = name if len(name) <= 80 else f"{name[:60]}...{name[-16:]}"
+            print(f"sandbox-ai {command}: {shown or 'a name'}: the name is too long for the file system "
+                  f"({len(name)} characters)", file=sys.stderr)
+            return 2
         if exc.errno not in (errno.ENOSPC, errno.EDQUOT) or not exc.filename:
             raise
         try:
@@ -368,23 +383,40 @@ def launch_log():
 LOOKING_COMMANDS = {"why", "list", "ps", "logs", "activity", "usage", "top", "stats", "safeguards", "doctor", "completion", "__complete", "models", "policy",
                     "version", "--version", "-V"}
 LOOKING_WORDS = {"list", "ls", "show", "status", "--status", "catalog", "dirs", "history", "blocked", "decided",
-                 "remembered", "kinds", "traffic", "explain", "help"}
+                 "remembered", "kinds", "traffic", "explain", "help", "watch"}
 SAID_LINES = 2  # lines of what a failing command said last (its error), kept in its end line
 
 
+# What acts although its first word looks: typing into an SSH session (ssh-keys watch --type) - said at INFO.
+ACTING_FLAGS = {"watch": ("--type",)}
+
+
 def only_looks(command, rest):
+    if rest[:1] and any(flag in rest for flag in ACTING_FLAGS.get(rest[0], ())) and \
+            not any(word in ("-h", "--help") for word in rest):
+        return False
     return command in LOOKING_COMMANDS or bool(rest[:1]) and rest[0] in LOOKING_WORDS or \
         any(word in ("-h", "--help") for word in rest)
+
+
+# One of sandbox-ai's own messages with its label: "sandbox-ai update: error: ...", "agent-sandbox: warning: ...".
+SAID_LABEL = r"^(?:sandbox-ai(?: [a-z][\w./-]*)*|agent-sandbox(?: [a-z][\w-]*)?): (warning|error): "
+SAID_MOST = 40  # labelled lines of one command written to launcher.log; then how many more there were
 
 
 class LastLines:
     """Standard error while a command runs: everything written goes on to STREAM - on a terminal with sandbox-ai's own
     messages marked (textout.message: an error red, a warning yellow), else unchanged; the last few whole lines are
-    kept, without colour (what a command that fails said last: its error, for launcher.log)."""
+    kept, without colour (what a command that fails said last: its error, for launcher.log). SAID(level, line): each
+    of sandbox-ai's own warnings and errors (SAID_LABEL) as it is said - a command that ends well (exit status 0)
+    left no trace of them in launcher.log -, held back while it is among the last HELD lines: a command that fails
+    has those in its end line (no line twice; flush_said)."""
 
-    def __init__(self, stream, keep=8):
+    def __init__(self, stream, keep=8, said=None, held=SAID_LINES):
         self.stream, self.keep, self.lines, self._pending = stream, keep, [], ""
         self._colour = None  # decided at the first write (a command that says nothing loads no textout)
+        self._said, self._held, self._recent, self._count = said, held, [], 0
+        self._label = None
 
     def write(self, text):
         shown = text
@@ -397,8 +429,40 @@ class LastLines:
             *whole, self._pending = (self._pending + text).split("\n")
             self._pending = self._pending[-2000:]
             self.lines = [*self.lines, *(line for line in whole if line.strip())][-self.keep:]
+            if self._said is not None:
+                for line in whole:
+                    if line.strip():
+                        self._recent.append(line)
+                        if len(self._recent) > self._held:
+                            self._say(self._recent.pop(0))
         self.stream.write(shown)
         return len(text) if isinstance(text, str) else None
+
+    def _say(self, line):
+        if self._label is None:
+            import re
+            self._label = re.compile(SAID_LABEL)
+        found = self._label.match(line.strip())
+        if found is None or "\033" in line:
+            return
+        self._count += 1
+        if self._count <= SAID_MOST:
+            try:
+                self._said(found.group(1).upper(), line.strip())
+            except Exception:  # noqa: BLE001 - a log line never changes a command's outcome
+                pass
+
+    def flush_said(self, end_line=""):
+        """The labelled lines still held, said now - but those END_LINE (the command's end line) quotes already."""
+        held, self._recent = self._recent, []
+        for line in held:
+            if line.strip() not in end_line:
+                self._say(line)
+        if self._said is not None and self._count > SAID_MOST:
+            try:
+                self._said("WARNING", f"(and {self._count - SAID_MOST} more of its warnings and errors: not written)")
+            except Exception:  # noqa: BLE001 - a log line never changes a command's outcome
+                pass
 
     def last(self, count, own=False):
         """The last COUNT lines said (OWN: only sandbox-ai's own messages, not a tool's output)."""
@@ -418,6 +482,7 @@ def logged_command(command, rest, call):
     only looks at DEBUG (a failure once, as INFO). Its result or exception unchanged."""
     import time
     log = launch_log()
+    log.catch_threads(command)  # (a thread of the command that dies says so in launcher.log)
     looks = only_looks(command, rest)
     shown = log.command_line([command, *rest])
     shown = shown if len(shown) <= 300 else shown[:300] + "..."
@@ -425,7 +490,7 @@ def logged_command(command, rest, call):
         log.info("command", f"asked: sandbox-ai {shown}")
     begun, status, said = time.monotonic(), 1, None
     saved = sys.stderr
-    tee = sys.stderr = LastLines(saved)
+    tee = sys.stderr = LastLines(saved, said=None if looks else lambda level, line: log.log(level, "command", line))
     try:
         status = call()
         return status
@@ -447,6 +512,7 @@ def logged_command(command, rest, call):
         status = 0 if status is None else status
         failed = status != 0
         said = said or tee.last(SAID_LINES if failed else 1, own=not failed)
+        tee.flush_said(said or "")
         text = (f"sandbox-ai {shown}: " + (f"interrupted after {seconds:.1f} s" if status == "interrupted" else
                                            f"exit status {status} after {seconds:.1f} s" if failed else
                                            f"done after {seconds:.1f} s") + (f": {said}" if said else ""))
@@ -557,6 +623,7 @@ HOMES = ("/home/", "/root/", "/Users/", "/var/home/")
 
 
 UPDATE_HELP = """Usage:  sandbox-ai update [OPTIONS] [install.sh's other options]
+        sandbox-ai update --all [--yes] [--dry-run] [--json] [--newest] [--no-restart] [--hosts [HOST,...|all]]
         sandbox-ai update mode [off|notify|download|auto] [--at HH:MM[-HH:MM]] [--source URL] [--json]
 
 Update this installation to the newest signed release (install.sh, as the same kind of installation: a
@@ -564,6 +631,16 @@ system one under its prefix, a user's own for that user). The .pyz, the AppImage
 pip installation replace themselves with their file of the release (checked the same way).
 
 Options:
+  --all              Everything in one go: sandbox-ai itself (signed; the new version does the rest),
+                     the MCP servers and toolchains installed (the catalogs read now, signatures
+                     checked), the images the starts here use (never all of them), then the running
+                     sessions on an older image restarted. The plan first, asked once
+  --yes              With --all: without the questions (the plan, the restart)
+  --dry-run          With --all: only the plan
+  --json             With --all: the plan and the result as JSON (with --yes or --dry-run)
+  --newest           With --all: Claude Code, Codex, OpenCode and team at the newest npm release
+  --no-restart       With --all: leave the running sessions on their older image
+  --hosts [LIST]     With --all: also on these hosts (HOST,HOST or all), each by its own update
   --check            Show the installed and the newest version and its signature; change nothing
                      (every copy, a git checkout too)
   --apply            Install the release update mode download fetched (checked again first)
@@ -601,6 +678,7 @@ sets a host's own update mode.
 Examples:
   sandbox-ai update --check  the installed and the newest version; nothing changes
   sandbox-ai update          the newest signed release
+  sandbox-ai update --all    sandbox-ai, MCP servers, toolchains, the images in use, the restart
   sandbox-ai update mode auto  install new signed releases at night, while nothing runs"""
 VERSION_HELP = """Usage:  sandbox-ai version [OPTIONS]
 
@@ -636,6 +714,74 @@ def installation_mode(rest, here=None, euid=None, writable=None):
     return ["--user", *rest] if euid == 0 else list(rest)
 
 
+# The folders tools are usually in (Homebrew on Apple silicon and Intel, the user's own): added behind the PATH
+# sandbox-ai was started with, each only when it exists and is missing. A command over SSH, a desktop's launcher and
+# launchd read no login file: on macOS that PATH is /usr/bin:/bin:/usr/sbin:/sbin, and the doctor said "Podman: not
+# found" beside a running podman machine (live audit 2026-12-25, R2). The same folders as hosts.PATH_HEAD.
+USUAL_FOLDERS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin", "~/.local/bin")
+
+
+def usual_path(environ=None, folders=USUAL_FOLDERS):
+    """ENVIRON's PATH with every folder of FOLDERS that exists and is not in it added behind what is there."""
+    environ = os.environ if environ is None else environ
+    home = environ.get("HOME") or os.path.expanduser("~")
+    parts = [part for part in environ.get("PATH", os.defpath).split(os.pathsep) if part]
+    for folder in folders:
+        folder = os.path.join(home, folder[2:]) if folder.startswith("~/") else folder
+        if folder not in parts and os.path.isdir(folder):
+            parts.append(folder)
+    environ["PATH"] = os.pathsep.join(parts)
+
+
+def checkout_updated(root, rest, read=None, terminal=None, run=None):
+    """`update` of a git checkout at ROOT done right here: `git pull --ff-only`, then `./install.sh --from ROOT` -
+    asked once on a terminal, unasked with --yes (in REST). The exit status; None when nobody was asked (no terminal)
+    or it was declined: the refusal with its two lines stands (dead-end audit r2, C15)."""
+    import subprocess
+    fixes = module("fixes")
+    if "--yes" not in rest:
+        if not (fixes.on_terminal() if terminal is None else terminal):
+            say("sandbox-ai update: or run it with --yes: it does both")
+            return None
+        if fixes.answer("update it now (git pull --ff-only, then ./install.sh --from .)? [Y/n]", read) \
+                not in fixes.YES[:5]:
+            return None
+    run = run or (lambda command: subprocess.run(command, check=False).returncode)
+    for command in (["git", "-C", str(root), "pull", "--ff-only"],
+                    ["bash", os.path.join(str(root), "install.sh"), "--from", str(root)]):
+        status = run(command)
+        if status != 0:
+            say(f"sandbox-ai update: {' '.join(command)}: exit status {status}")
+            return status or 1
+    return 0
+
+
+def sudo_update(rest, read=None, terminal=None, run=None):
+    """`update` of a system installation by someone who cannot write it: on a terminal asked once, then `sudo
+    sandbox-ai update REST` run right here - sudo asks for the password itself, sandbox-ai never reads or keeps one.
+    Its exit status; None without a terminal or declined (the line stands). Never by --yes alone."""
+    import shutil
+    import subprocess
+    fixes = module("fixes")
+    if not (fixes.on_terminal() if terminal is None else terminal):
+        return None
+    command = ["sudo", shutil.which("sandbox-ai") or "sandbox-ai", "update", *rest]
+    # (an explicit yes: a bare Enter runs nothing as root - audit r3, C15)
+    if fixes.answer(f"run it as root now ({' '.join(command)}; sudo asks for the password itself)? [y/N]", read) \
+            not in fixes.YES[1:5]:
+        return None
+    return (run or (lambda words: subprocess.run(words, check=False).returncode))(command)
+
+
+def close_command(command):
+    """" (did you mean X?)" for a COMMAND nobody knows when one known is close (a typo), else ""."""
+    import difflib
+    known = [name for name in (*PYTHON_COMMANDS, *(name for _, rows in HELP for name, _ in rows if " " not in name))
+             if not name.startswith("__")]
+    near = difflib.get_close_matches(str(command), sorted(set(known)), n=2, cutoff=0.7)
+    return f" (did you mean {' or '.join(near)}?)" if near else ""
+
+
 BASH_CANDIDATES = ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")  # Homebrew on Apple silicon, on Intel
 
 
@@ -650,9 +796,10 @@ def bash_version(executable):
         return None
 
 
-def find_bash(which=None, version=bash_version):
+def find_bash(which=None, version=bash_version, offer=None):
     """A bash of version 4 or later (the scripts use associative arrays): the one on PATH, else Homebrew's (macOS
-    ships bash 3.2 as /bin/bash). sys.exit with what to install when there is none."""
+    ships bash 3.2 as /bin/bash). sys.exit with what to install when there is none - where Homebrew is there, a
+    terminal is asked once first and `brew install bash` run right here (OFFER: fixes.next_offered; tests)."""
     if which is None:
         import shutil
         which = shutil.which
@@ -661,12 +808,19 @@ def find_bash(which=None, version=bash_version):
             return executable
     if which("bash") is None:
         sys.exit("sandbox-ai: bash is required")
+    if which("brew") and offer is not False:
+        say("sandbox-ai: bash 4 or later is required (macOS ships 3.2)")
+        if (offer or module("fixes").next_offered)("install it", ["brew", "install", "bash"]) == 0:
+            return find_bash(which, version, offer=False)
     sys.exit("sandbox-ai: bash 4 or later is required (macOS ships 3.2): brew install bash")
 
 
 BUILD_VALUE_OPTIONS = {"-pu": "--podman-url", "--podman-url": "--podman-url", "-p": "--pin", "--pin": "--pin",
                        "-u": "--uv", "--uv": "--uv", "-n": "--node", "--node": "--node"}
-BUILD_FLAGS = {"-e": "--extension-only", "--extension-only": "--extension-only"}
+BUILD_FLAGS = {"-e": "--extension-only", "--extension-only": "--extension-only", "--newest": "--newest"}
+# The targets --newest applies to (the newest npm release instead of the reviewed one); the other agents are built at
+# their reviewed release only.
+BUILD_NEWEST_TARGETS = ("claude", "codex", "opencode", "team")
 AGENT_IMAGES = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
                 "letta", "pi", "omp", "vibe", "zcode")
 
@@ -750,13 +904,19 @@ def build_all(args, run=None, out=None):
         out(f"sandbox-ai build: the variants could not be read ({exc}); building the others")
     executable = find_bash()
     built, failed = [], []
+    # A build of claude, codex or opencode builds the team image there again too (build_image.sh): once - by the team's
+    # own build when it is among these, else by the last of them.
+    members = [entry[0] for entry in plan if entry[0] in ("claude", "codex", "opencode")]
+    builds_team = None if any(entry[0] == "team" for entry in plan) else (members[-1] if members else None)
     for number, (label, target, kind) in enumerate(plan, 1):
-        given = [part for option, value in options if option in allowed[kind]
+        given = [part for option, value in options
+                 if option in allowed[kind] or option == "--newest" and label in BUILD_NEWEST_TARGETS
                  for part in ([option] if value is None else [option, value])]
         out(f"sandbox-ai build: {word} ({number}/{len(plan)}): {label}")
         # A note every build would say alike (no systemd user session: cgroupfs) is said by the first one only.
         status = run([executable, os.path.join(HERE, "build_image.sh"), *given, *target, *extra], check=False,
-                     env={**os.environ, **({"SANDBOX_AI_BUILD_CGROUP_SAID": "1"} if number > 1 else {})}).returncode
+                     env={**os.environ, **({"SANDBOX_AI_BUILD_CGROUP_SAID": "1"} if number > 1 else {}),
+                          **({"SANDBOX_AI_BUILD_NO_TEAM": "1"} if label != builds_team else {})}).returncode
         (built if status == 0 else failed).append(label)
     out(f"sandbox-ai build: {word}: {len(built)} of {len(plan)} built" +
         (f"; failed: {', '.join(failed)} (each said why above; build one again with sandbox-ai build NAME)"
@@ -800,7 +960,63 @@ def needs_folder(command, rest):
     return command not in NO_FOLDER_COMMANDS and not any(word in ("-h", "--help") for word in rest)
 
 
+# The commands for a running sandbox, an image or a host that ask one question on a terminal before they go on
+# (resume it, start it again, build what it lacks): `--fix` is that answer given ahead, for scripts and for `hosts run
+# HOST -- ...` without a terminal (fixes.assumed; dead-end audit r4, Q11). Never a command with a --fix of its own
+# (an agent's start, doctor, hosts, session, team) or one that passes its words on to a start.
+FIX_ANSWERS = frozenset(("resume", "mode", "limits", "devices", "attach", "shell", "net", "workspace", "kits", "agents",
+                         "browser", "service", "toolchain", "secrets", "git-logins", "publish-logins", "mcp",
+                         "rules", "usage", "tor", "bridge", "images", "keep", "presets", "llm", "login",
+                         "approvals", "dns-lists", "packages"))  # (round 9: their next steps, --fix for scripts)
+
+
+# The host tools a command of sandbox-ai's own cannot work without, checked before it runs: a missing one is asked
+# about and installed as a start's missing Podman is (fixes.need_tools: the package line, sudo asking for its
+# password itself; never by a flag alone), then the command goes on - instead of "git is not installed" from its
+# depths (dead-end audit r5, T7). {command: (its first word or None, tools, what is said)}.
+NEEDS_TOOLS = {"privacy-check": (None, ("git",), "git is not installed on this host; the privacy check reads the "
+                                                   "repository with it"),
+               "folder": ("own", ("podman",), "Podman is not installed on this host; taking ownership needs "
+                                              "rootless Podman (podman unshare)")}
+
+
+def tools_first(command, rest, platform=None):
+    """None when COMMAND has every host tool it needs (NEEDS_TOOLS; installed after a yes on a terminal), else the
+    refusal with the package line, said - 1, its exit status."""
+    first, tools, said = NEEDS_TOOLS.get(command, (None, (), ""))
+    if not tools or (first is not None and rest[:1] != [first]) or any(word in ("-h", "--help") for word in rest) \
+            or (command == "folder" and (platform or sys.platform) == "darwin"):  # (macOS: owned without Podman)
+        return None
+    import shutil
+    if all(shutil.which(tool) for tool in tools):
+        return None
+    try:
+        module("fixes").need_tools(tools, f"sandbox-ai {command}: {said}", about=f"sandbox-ai {command}")
+    except ValueError as exc:
+        say(str(exc))
+        return 1
+    return None
+
+
+def fix_answer(command, rest, environ=None):
+    """REST without `--fix` (before a "--") for a command of FIX_ANSWERS, the answer kept for the command
+    (fixes.FIX_ENV); any other command's words as they are."""
+    head = rest[:rest.index("--")] if "--" in rest else rest
+    if command not in FIX_ANSWERS or "--fix" not in head:
+        return rest
+    (os.environ if environ is None else environ)["SANDBOX_AI_FIX"] = "1"
+    return [word for word in head if word != "--fix"] + rest[len(head):]
+
+
 def main(argv):
+    usual_path()
+    # (run for another machine's `hosts run`: the commands this prints are written as that machine types them -
+    # loaded only then: via_host.py compiles patterns, and --version, --help and a Tab press import no `re`)
+    if os.environ.get("SANDBOX_AI_VIA_HOST"):
+        try:
+            module("via_host").install(argv)
+        except Exception:  # noqa: BLE001 - only the wording of hints
+            pass
     argv, choice = colour_options(argv)
     apply_colour(choice)
     if argv[:1] == ["help"] and argv[1:2] and argv[1] != "help":
@@ -823,6 +1039,7 @@ def main(argv):
             return 2
         print(f"sandbox-ai {version()}")
         return 0
+    rest = fix_answer(command, rest)
     if cwd_gone():
         if needs_folder(command, rest):
             say("sandbox-ai: the current folder of your shell is gone (deleted or moved since you went there): cd to "
@@ -836,6 +1053,10 @@ def main(argv):
             pass
     if command in LISTED_ALONE and not rest:
         rest = ["list"]  # (alone it lists, as images, kits, plugins and defaults alone do)
+    if command in NEEDS_TOOLS:
+        lacking = tools_first(command, rest)
+        if lacking is not None:
+            return lacking
     update_hint(command, rest)
     if command in OTHER_USER_COMMANDS and any(word == "--user" or word.startswith("--user=") or ":" in word
                                               for word in rest):
@@ -850,6 +1071,18 @@ def main(argv):
             rest = redirected[1]
         elif redirected is not None:
             return redirected
+    if command in ("build", "outdated", "update", "mcp", "images", "toolchain") and os.geteuid() == 0 and \
+            os.environ.get("SUDO_USER"):
+        # Under sudo a user's images are built in that user's own Podman store, never silently in root's - which no
+        # sandbox looks in (allusers.for_sudo_user: run as SUDO_USER; else nothing built, asked to run it as them);
+        # so are the images and toolchains mcp, images and toolchain pull, build or unpack (allusers.STORE_SUBCOMMANDS).
+        try:
+            done = module("allusers").for_sudo_user(command, rest, say)
+        except ValueError as exc:
+            say(f"sandbox-ai {command}: error: {exc}")
+            return 1
+        if done is not None:
+            return done
     if command in PYTHON_COMMANDS:
         script, *prefix = PYTHON_COMMANDS[command]
         if script in EXECUTED:  # (the launcher logs its start itself)
@@ -869,13 +1102,25 @@ def main(argv):
         os.environ["SANDBOX_AI_PYTHON"] = sys.executable  # the extension layers are built by images.py
         if any(word in ("-h", "--help") for word in rest[:rest.index("--") if "--" in rest else len(rest)]):
             rest = ["--help"]  # (build NAME --help is build's own help: after the target the words go to podman build)
-        if os.geteuid() == 0 and not rest[:1] in (["-h"], ["--help"]):
+        # (its help or its version: nothing is built - no note, no Podman, no parts fetched for it)
+        only_says = rest[:1] in (["-h"], ["--help"], ["-V"], ["--version"])
+        if os.geteuid() == 0 and not only_says:
             # Rootless Podman keeps one image store per user: root's build is not seen by a user's start.
             who = os.environ.get("SUDO_USER")
             say("sandbox-ai build: note: built as root, the image goes into root's Podman store "
                 "(/var/lib/containers/storage); starts by another user do not see it - run sandbox-ai build as "
                 f"the user who starts the sandboxes{' (' + who + ')' if who and who != 'root' else ''}")
-        if rest[:1] not in (["-h"], ["--help"]):  # the proxy's HTTP/3 gateway's parts (sandbox/quic.lock), if missing
+        if not only_says:
+            import shutil
+            if not shutil.which("podman"):  # (said with its package line, not left to the shell's "command not found")
+                try:
+                    module("fixes").need_tools(["podman"], "sandbox-ai build: Podman is not installed on this host; "
+                                               "an image is built with it", about="sandbox-ai build",
+                                               again="build again")
+                except ValueError as exc:
+                    say(str(exc))
+                    return 1
+        if not only_says:  # the proxy's HTTP/3 gateway's parts (sandbox/quic.lock), if missing
             try:
                 module("quic_extras").fetch_for_command(lambda text: say(f"sandbox-ai build: {text}"))
             except Exception as exc:  # noqa: BLE001 - never a reason for a build to fail
@@ -885,6 +1130,9 @@ def main(argv):
         bash(os.path.join(HERE, "build_image.sh"), rest)  # (it logs what it was asked and how it ended itself)
     if command == "update":
         package = packaging()
+        if "--all" in rest and not any(word in ("-h", "--help") for word in rest):
+            # everything in one go (update_all.py): sandbox-ai, the catalogs' updates, the images in use, the restart
+            return logged_command(command, rest, lambda: full_said(command, lambda: module("update_all").main(rest)))
         if rest[:1] == ["mode"] or any(word in UPDATE_MODE_WORDS for word in rest) and \
                 not any(word in ("-h", "--help") for word in rest):
             return logged_command(command, rest, lambda: full_said(command, lambda: update_then_packages(
@@ -909,7 +1157,8 @@ def main(argv):
         if checkout and not package:
             say("sandbox-ai update: this copy was not installed by install.sh: it is a git checkout; update it with "
                 "git (git pull), then install it: ./install.sh --from .")
-            return 1
+            status = checkout_updated(here().parent, rest)  # (asked on a terminal, or --yes: done right here)
+            return 1 if status is None else status
         if package or not installer.is_file():
             # A package or a pip installation replaces itself with its file of the signed release.
             return logged_command(command, rest, lambda: update_then_packages(module("updates").package_main, rest))
@@ -917,7 +1166,8 @@ def main(argv):
             rest = installation_mode(rest)
         except ValueError as exc:
             say(f"sandbox-ai update: {exc}")
-            return 1
+            status = sudo_update(rest) if "sudo sandbox-ai update" in str(exc) else None
+            return 1 if status is None else status
         source = None
         with contextlib.suppress(Exception):
             source = module("updates").settings()["source"]
@@ -941,7 +1191,7 @@ def main(argv):
         say("sandbox-ai: no agent or command given (the first word is empty): name the agent to start (sandbox-ai "
             "AGENT, e.g. sandbox-ai claude) or a command; see sandbox-ai --help")
         return 2
-    say(f"sandbox-ai: unknown command {command!r}; see sandbox-ai --help")
+    say(f"sandbox-ai: unknown command {command!r}{close_command(command)}; see sandbox-ai --help")
     return 2
 
 
@@ -954,7 +1204,8 @@ def update_then_packages(update, rest):
     status = update(rest)
     # The timer's run (--scheduled) refreshes the copy whatever came of the update itself (a download that failed, an
     # install that waits: the daily refresh is not the update's); the others only when the update went through.
-    if (status == 0 or "--scheduled" in rest) and rest[:1] != ["mode"] and not {"--check", "--rollback"} & set(rest):
+    if (status == 0 or "--scheduled" in rest) and rest[:1] != ["mode"] and \
+            not {"--check", "--rollback", "--refresh-image"} & set(rest):
         with contextlib.suppress(Exception):
             module("updates").sync_packages_along(rest, source_option(rest), say)
         with contextlib.suppress(Exception):
@@ -968,7 +1219,7 @@ def source_option(rest):
         next((word.split("=", 1)[1] for word in rest if word.startswith("--source=")), None)
 
 
-UPDATE_MODE_WORDS = ("--apply", "--install", "--rollback", "--scheduled")
+UPDATE_MODE_WORDS = ("--apply", "--install", "--rollback", "--scheduled", "--refresh-image")
 
 
 def update_hint(command, rest):

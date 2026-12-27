@@ -261,10 +261,14 @@ def exception_text(exc):
         return f"{type(exc).__name__}" + (f": {status}" if status else "") + (f"; error output: {output}" if output
                                                                               else "")
     # A text of many lines (a session's start error quotes the end of its supervisor.log): its first line and its
-    # last EXCEPTION_LINES.
+    # last EXCEPTION_LINES. The first line's own hint ("  -> the network needs pasta: ...", right after it) is the
+    # cause, kept with it: the lines of what fixes it, which follow since 0.2.87, would push it out.
     lines = [line.rstrip() for line in str(exc).splitlines() if line.strip()]
-    if len(lines) > EXCEPTION_LINES + 1:
-        lines = [lines[0], "...", *lines[-EXCEPTION_LINES:]]
+    head = 1
+    while head < len(lines) and lines[head].lstrip().startswith("-> "):
+        head += 1
+    if len(lines) > head + EXCEPTION_LINES:
+        lines = [*lines[:head], "...", *lines[-EXCEPTION_LINES:]]
     return f"{type(exc).__name__}: " + " | ".join(lines)
 
 
@@ -316,6 +320,40 @@ def warning(area, message, exc=None):
 
 def error(area, message, exc=None):
     log("ERROR", area, message, exc)
+
+
+def catch_threads(area="thread"):
+    """A thread of this process that ends by an exception nobody caught - a watch, a poller, a relay of the launcher
+    or of the web service - leaves an ERROR line (its name, the exception, the place it was raised) besides the
+    traceback on standard error, which nobody may read (a session's supervisor, a service in the background): it
+    ended silently before. Once per process; the hook before it still runs."""
+    with _lock:
+        if getattr(threading.excepthook, "_sandbox_ai", False):
+            return
+        before = threading.excepthook
+
+        def hook(args):
+            if args.exc_type is not SystemExit:
+                try:
+                    frames = traceback_frames(args.exc_traceback)
+                    where = f" at {frames}" if frames else ""
+                    name = args.thread.name if args.thread is not None else "?"
+                    log("ERROR", area, f"the thread {name} ended by an error{where}", args.exc_value)
+                except Exception:  # noqa: BLE001 - never fail what is logged
+                    pass
+            before(args)
+        hook._sandbox_ai = True
+        threading.excepthook = hook
+
+
+def traceback_frames(tb):
+    """"FILE:LINE in FUNCTION" of the innermost frame of TB, "" without one."""
+    import traceback
+    frames = traceback.extract_tb(tb) if tb is not None else []
+    if not frames:
+        return ""
+    last = frames[-1]
+    return f"{os.path.basename(last.filename)}:{last.lineno} in {last.name}"
 
 
 def forget_states():

@@ -75,7 +75,8 @@ def test_docking_puts_the_same_widget_into_a_tab_below_the_panes_and_undocking_b
     window.toggle_dock()
     assert window.docked and dock.count() == 1 and dock.widget(0) is window and not window.isWindow()
     assert window.parentWidget() is not None and dock.isAncestorOf(window) and not dock.isHidden()
-    assert page.dock_split.indexOf(dock) == 1 and page.dock_split.indexOf(page.split) == 0, "below the panes"
+    assert page.dock_split.indexOf(dock) == 1 and page.dock_split.indexOf(page.pane_tabs) == 0, "below the panes"
+    assert page.pane_tabs.isAncestorOf(page.split), "(the panes: in the page's tabs of panes - files_page_06_panes)"
     assert window.header.button.text() == "Undock" and dock.tabText(0).startswith("* ")
     assert window.text.toPlainText() == "typed more" and window.dirty, "the same text, the changes stay"
     window.text.undo()

@@ -76,7 +76,7 @@ def mcp_live(fact):
         return (f"{fact['title']} may take up a server added while it runs: look for it in `/mcp`; if it is not "
                 f"listed, the human starts you again in place ({mcp_restart(fact)}).")
     return (f"You read your MCP servers only when you start: a server attached while you run is yours once the "
-            f"human starts you again in place ({mcp_restart(fact)}); until then you do not see it.")
+            f"human starts you again in place ({mcp_restart(fact)}).")
 
 
 def mcp_live_short(fact):
@@ -90,16 +90,16 @@ def bridge_live(fact):
     if fact["mcp_live"] == "maybe":
         return ("Each side gets an MCP server `bridge-PEER`, attached while it runs: Claude Code takes it up (look "
                 "for it in `/mcp`).")
-    return (f"Each side gets an MCP server `bridge-PEER`, attached while it runs - but {fact['title']} reads its MCP "
-            "servers only when it starts, and a restart ends a bridge, so `bridge-PEER` does not reach you (bridges "
-            "are made for Claude Code). The peer may still read your files or watch you where the human granted "
-            "it; if the human expects you to use a bridge, tell them so.")
+    return ("Each side gets an MCP server `bridge-PEER` while it runs - but you read your MCP servers only when you "
+            "start, and a restart ends a bridge: `bridge-PEER` does not reach you (bridges are made for Claude Code). "
+            "The peer may still read your files or watch you where granted; if the human expects you to use a "
+            "bridge, tell them so.")
 
 
 def bridge_short(fact):
     if fact["mcp_live"] == "maybe":
         return "`bridge-PEER` appears among your tools"
-    return f"its `bridge-PEER` does not reach {fact['title']}, which reads its MCP servers only when it starts"
+    return "its `bridge-PEER` does not reach you (your MCP servers: read at your start only)"
 
 
 def kit_reload(fact):

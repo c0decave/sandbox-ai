@@ -392,6 +392,42 @@ def test_a_session_without_its_kind_or_with_another_shape_never_breaks_the_list(
     assert any("s0003" in line for line in out) and raw("\n".join(out)) == []
 
 
+def test_sessions_without_a_run_lists_every_running_sandbox_with_its_run_and_name(tmp_path):
+    """Without RUN the sessions of every running sandbox with a proxy are listed, each with its run and name: what the app
+    reads for a host (`hosts run HOST -- ssh-keys sessions --json`) and addresses Watch, Type and End by."""
+    runs = {}
+    for run, name, command in (("run-1", "web-run", "uptime"), ("run-2", "other-run", "ls -l")):
+        folder = tmp_path / f"ssh-{run}"
+        folder.mkdir()
+        (folder / "events.jsonl").write_text(json.dumps({"ts": 1.0, "type": "session-start", "session": "s0001", "kind": "exec",
+                                                         "command": command, "target": "h:22", "user": "u"}) + "\n")
+        runs[run] = {"name": name, "ssh_proxy": {"keys": [], "ctl": str(tmp_path / "no-socket"), "recordings": str(folder)}}
+    out = Said()
+    assert P.sessions_command(SimpleNamespace(run=None, json=True, live_only=False), out, runs=runs, directories=[]) == 0
+    assert [(r["run"], r["name"], r["command"]) for r in json.loads(out[0])] == [("run-1", "web-run", "uptime"),
+                                                                                 ("run-2", "other-run", "ls -l")]
+    one = Said()
+    P.sessions_command(SimpleNamespace(run=None, json=True, live_only=False), one, runs={"run-2": runs["run-2"]}, directories=[])
+    assert [(r["run"], r["name"]) for r in json.loads(one[0])] == [("run-2", "other-run")]
+    text = Said()
+    P.sessions_command(SimpleNamespace(run=None, json=False, live_only=False), text, runs=runs, directories=[])
+    assert len(text) == 2 and text[1].startswith("other-run: ") and "ls -l" in text[1]
+    named = Said()   # a named run: as before, without the keys
+    P.sessions_command(SimpleNamespace(run="web-run", json=True, live_only=False), named, runs=runs, directories=[])
+    assert [r["command"] for r in json.loads(named[0])] == ["uptime"]
+
+
+def test_no_sandbox_and_no_recordings_is_an_empty_list_for_programs():
+    """Live on the Mac (0.2.87): `ssh-keys sessions --json` on a host without any SSH proxy ended with status 1 - the
+    app asked every host each look and logged that each time. For programs it is an empty list; said on a terminal."""
+    out = []
+    assert P.sessions_command(SimpleNamespace(run=None, json=True, live_only=False), out.append, runs={}, directories=[]) == 0
+    assert json.loads(out[0]) == []
+    with pytest.raises(ValueError, match="no SSH recordings"):
+        P.sessions_command(SimpleNamespace(run=None, json=False, live_only=False), out.append, runs={}, directories=[])
+
+
+
 def test_watch_and_kill_say_what_the_proxy_answers_without_letting_it_act_on_the_terminal(monkeypatch):
     class Link:
         def __init__(self, answers):

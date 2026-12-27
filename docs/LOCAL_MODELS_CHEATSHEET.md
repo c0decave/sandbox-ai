@@ -124,7 +124,7 @@ sandbox-ai AGENT --llm studio:MODEL --llm-param loop_guard.steps=150 [--mcp file
 | Claude Code compacts at ~50k of 131k | LM Studio counts cached tokens twice for it | 0.1.98: proxy sets the usage right (compaction at ~95k) |
 | Claude Code repeats a request after 5 min of silence | no wait setting | 0.1.98: the proxy's keep-alive every 20 s |
 | DSH: "stream idle timeout after 300000" | fixed 300 s limit | prefill under 5 min: faster model, smaller `num_ctx` |
-| Qwen Code: "Loop detection halted the run (repetitive_thoughts)" | its detector on a thinking model's reasoning | 0.1.98: `model.skipLoopDetection: true` for `--llm` |
+| Qwen Code: "Loop detection halted the run (repetitive_thoughts)" | its detector on a thinking model's reasoning | 0.1.98: `model.skipLoopDetection: true` for `--llm`; gone with Qwen Code 0.29 (0.2.87), which removed its loop detection |
 | Qwen Code: `tool_call` of `read_mcp_resource` with guessed URIs | its deferred resource tool, offered whatever a server advertises | 0.1.98: `tools.exclude` for `--llm` |
 
 ## 6. Numbers to remember

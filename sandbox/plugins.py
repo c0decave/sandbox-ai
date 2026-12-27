@@ -212,6 +212,10 @@ def sync(options=(), update=False, out=None, runner=None, builtin=(), marketplac
         for info in k.stage_store_plugins(one, [p for p in listed if p in installed], installed):
             for line in store_plugin_report(one, info):
                 out(f"sandbox-ai plugins: {line}")
+            if not info["errors"] and not info["trusted"] and (one == "opencode2" or info["declared"]):
+                # (trust-hooks shows what would run and asks itself: offered here, never approved unseen - r9)
+                module("fixes").next_offered(f"look at what {info['plugin']} runs and approve it",
+                                             ["sandbox-ai", "plugins", one, "trust-hooks", info["plugin"]])
     who = "Claude, Codex and OpenCode 2" if agent == "all" else AGENT_TITLES[agent]
     out(f"sandbox-ai plugins: {len(installed)} plugin(s) in {k.plugin_store('claude')}; every {who} sandbox "
         + ("enables those its kits list" if agent == "claude" else "gets those its kits list, read-only"))
@@ -262,6 +266,17 @@ def store_plugin_report(agent, info):
 
 
 def status(out=print):
+    """`plugins --status`: what the kits declare and what is installed; what is missing is offered right there
+    (asked once on a terminal, installed here - dead-end r9) after its line."""
+    todo = []
+    try:
+        return listed_status(out, todo)
+    finally:
+        for what, command in dict.fromkeys(todo):
+            module("fixes").next_offered(what, list(command))
+
+
+def listed_status(out, todo):
     k = kits()
     known, installed = k.installed()
     out(f"claude    plugin store {k.plugin_store('claude')}")
@@ -282,6 +297,7 @@ def status(out=print):
     missing = [p for p in plugins if p not in installed]
     if missing:
         out("          -> sandbox-ai plugins claude")
+        todo.append(("install the kits' plugins for Claude", ("sandbox-ai", "plugins", "claude")))
     for name in k.builtin_kits("claude"):
         path = k.BUILTIN_KITS / name / "claude" / k.PLUGINS_FILE
         if path.is_file():
@@ -289,6 +305,9 @@ def status(out=print):
             state = ", ".join(f"{p}{'' if p in installed else ' (not installed)'}" for p in own) or "no plugins"
             hint = "" if all(p in installed for p in own) else f" -> sandbox-ai plugins claude --kit {name}"
             out(f"          built-in kit {name} (--kit {name}): {state}{hint}")
+            if hint:
+                todo.append((f"install the plugins of the built-in kit {name}",
+                             ("sandbox-ai", "plugins", "claude", "--kit", name)))
     for agent in ("codex", "opencode2"):
         try:
             _, listed, _ = k.declarations(agent, k.all_plugin_files(agent), with_disabled=True)
@@ -299,6 +318,8 @@ def status(out=print):
         out(f"{agent:9} plugins from the kits (the same store): "
             + (", ".join(p + ("" if p in installed else " (not installed)") for p in listed) or "none")
             + (f" -> sandbox-ai plugins {agent}" if missing else ""))
+        if missing:
+            todo.append((f"install the kits' plugins for {AGENT_TITLES[agent]}", ("sandbox-ai", "plugins", agent)))
     try:
         _, listed, notes = k.declarations("opencode", k.all_plugin_files("opencode"))
     except ValueError as exc:
@@ -1117,6 +1138,10 @@ def marketplaces_cli(argv, out=print):
         out(json.dumps(data, indent=2))
         return 0
     render_marketplaces(data, out, detail=a.name is not None)
+    if any(m["agent"] == "claude" and not m["store"]["fetched"] and m["kits"] for m in data["marketplaces"]) and \
+            module("fixes").next_offered("fetch the kits' marketplaces (no plugin is installed)",
+                                         ["sandbox-ai", "plugins", "claude", "--marketplaces-only"]) == 0:
+        render_marketplaces(marketplaces(a.agent, a.name), out, detail=a.name is not None)  # (as they are now)
     return 0 if data["marketplaces"] or a.name is None else 1
 
 

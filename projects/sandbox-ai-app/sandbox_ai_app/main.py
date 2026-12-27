@@ -5,7 +5,9 @@ import sys
 
 # Never import from the current directory: the app is often started from a workspace, which the agent
 # writes (a planted PySide6.py or sandbox_ai_app/ there would run with your rights).
-sys.path[:] = [entry for entry in sys.path if entry not in ("", ".") and os.path.abspath(entry) != os.getcwd()]
+from .startdir import prepare as _prepare  # noqa: E402
+
+_prepare()  # (startdir.prepare: never the current folder on the import path; a gone one is no error)
 
 from . import backend
 
@@ -140,22 +142,30 @@ def version_text(directory=None):
 
 def tell_about_the_running_app(app, instance):
     """A start that ends because another app runs: what runs (an older one that stays, too old to be asked, a newer
-    one) on stderr, and in a message box when the app runs on a display and the older one stays."""
+    one) on stderr, and in a message box when the app runs on a display and the older one stays. True when the human
+    had the app too old to make way quit from that box and this start is the app now (it goes on)."""
     from .files import printable_text
     text = instance.notice_text()  # (English: the language is chosen once sandbox-ai is loaded)
     if text is None:
         print("sandbox-ai-app: already running - its window is brought to the front", file=sys.stderr)
-        return
+        return False
     print(f"sandbox-ai-app: {printable_text(text)}", file=sys.stderr)
     if not instance.alert or app.platformName() in ("offscreen", "minimal"):
-        return
+        return False
     from . import i18n, widgets
     try:
         i18n.set_language(backend.setting("language") or "system")
     except Exception:  # noqa: BLE001 - the system's language then
         i18n.set_language("system")
+    if instance.can_end():  # (too old to make way: ended from here, no "in a terminal: kill PID")
+        if not widgets.confirm(None, i18n.tr("sandbox-ai-app is still running"),
+                               printable_text(instance.question_text()), i18n.tr("Quit it and start this one")):
+            return False
+        if instance.end_running():
+            return True
     # (before the app's window: it waits for OK, else the app would end with the message unread)
     widgets.warn(None, i18n.tr("sandbox-ai-app is still running"), printable_text(instance.notice_text()), wait=True)
+    return False
 
 
 def main(argv=None):
@@ -218,8 +228,8 @@ def main(argv=None):
         instance = Instance()
         instance.operator = operator
         if not instance.claim(hidden="--hidden" in arguments[1:]):
-            tell_about_the_running_app(app, instance)
-            return 0
+            if not tell_about_the_running_app(app, instance):
+                return 0
     from . import crashguard, logview
     logview.hub()  # every entry from now on reaches the log window, also those before the window is made
     # The record of this run (app-run.json): the last run's, left by a process that is gone, is an unexpected end
@@ -239,9 +249,16 @@ def main(argv=None):
         if self_test:
             print(f"sandbox-ai-app self-test: {title}: {exc}", file=sys.stderr)
             return 1
-        from . import widgets
-        widgets.warn(None, title, str(exc), wait=True)  # (no window yet: it waits for OK)
-        return 1
+        # (no dead end: the Settings' folder taken back, another chosen, or sandbox-ai installed - then the start
+        # goes on; first_start)
+        from . import first_start
+        try:
+            i18n.set_language(backend.setting("language") or "system")
+        except Exception:  # noqa: BLE001 - the system's language then
+            i18n.set_language("system")
+        sai = first_start.recover(exc, override)
+        if sai is None:
+            return 1
     try:
         applog.set_sandbox_ai(sai.version(), sai.directory)
         if instance is not None:

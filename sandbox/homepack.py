@@ -187,6 +187,23 @@ def zstd():
     return shutil.which("zstd")
 
 
+def zstd_offered(path):
+    """zstd, which the archive PATH needs and this host lacks: asked about on a terminal and installed as any host
+    tool a command lacks (fixes.need_tools: the package line, sudo asks for its password itself), then found again
+    - the unpack goes on. None: nobody to ask, declined, or still missing (the caller's refusal stands; r5, T7)."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_homepack",
+                                                      Path(__file__).with_name("fixes.py"))
+        fixes = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixes)
+        fixes.need_tools(["zstd"], f"{path} is a zstd archive and zstd is not installed on this host",
+                         about="this archive", again="go on")
+    except Exception:  # noqa: BLE001 - declined, no terminal, no package manager known: the refusal says the rest
+        return None
+    return zstd()
+
+
 def entry_key(info):
     """What the digest takes of one tar entry: its name, type, size and link."""
     return f"{info.name}\0{info.type.decode('ascii', 'replace')}\0{info.size if info.isreg() else 0}\0" \
@@ -235,7 +252,7 @@ def writer(path, use_zstd):
 def reader(path, kind=None):
     """The tar stream of the archive PATH: KIND "zstd" or "xz" (None: by its name)."""
     if (kind or ("zstd" if str(path).endswith(".zst") else "xz")) == "zstd":
-        found = zstd()
+        found = zstd() or zstd_offered(path)
         if not found:
             raise PackError(f"{path} is a zstd archive and zstd is not installed: install zstd, then try again")
         process = subprocess.Popen([found, "-q", "-d", "-c", str(path)], stdout=subprocess.PIPE,

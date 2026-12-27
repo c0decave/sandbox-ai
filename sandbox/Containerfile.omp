@@ -5,16 +5,16 @@
 # Bun's binary is the one in its platform package of the same lock, installed read-only. oh-my-pi cannot update itself:
 # its install is read-only in the sandbox (a new release is reviewed, then built here).
 # uv ships as a static binary in its official image; COPY --from takes only it (MCP servers and kits use uvx).
-ARG UV_VERSION=0.13.5
-# Floating tag: the current Active LTS line with its newest patch release (it runs the MCP servers and kits' tools; oh-my-pi
+ARG UV_VERSION=0.13.13
+# Pinned by digest: Node.js 26.14.0, the Active LTS line, a release at least 14 days old (it runs the MCP servers and kits' tools; oh-my-pi
 # itself runs on Bun, below). Pin with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim.
-ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim
+ARG NODE_IMAGE=docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 FROM ${NODE_IMAGE}
 
 # The reviewed release; another one does not match the lock (npm ci refuses it).
-ARG OMP_VERSION=19.2.1
+ARG OMP_VERSION=19.4.7
 # The Bun release oh-my-pi runs on (the lock has it too: the npm package "bun" and its platform package).
 ARG BUN_VERSION=1.4.5
 # ripgrep and fd-find: for the agent's own shell commands (oh-my-pi searches with its native code).
@@ -65,7 +65,7 @@ RUN printf '{"name":"sandbox-ai-omp","private":true,"dependencies":{"@oh-my-pi/p
 # sandbox-ai's settings layer (sandbox/omp.py: SETTINGS, LAYER): a config overlay (PI_CONFIG_FILES) that no project or user
 # file can undo. The image holds the baseline (what the telemetry guard's variable names must always find); the launcher
 # mounts the start's own read-only over it, with its plugin and extension.
-RUN mkdir -p -m 755 /etc/omp && printf '%s\n' '{"dev": {"autoqa": false, "autoqaConsent": "denied"}, "startup": {"checkUpdate": false}, "update": {"auto": false}, "marketplace": {"autoUpdate": "off"}, "telemetry": {"otlpExportEnabled": false}, "spotlight": {"experiment": {"enabled": false}}, "providers": {"webKeyless": false, "openai-codex": {"daybreak": false}}, "eval": {"autoProvision": false}, "collab": {"autoStart": "off"}, "tui": {"renderEmbeds": false}}' > /etc/omp/sandbox-ai.yml
+RUN mkdir -p -m 755 /etc/omp && printf '%s\n' '{"dev": {"autoqa": false, "autoqaConsent": "denied"}, "startup": {"checkUpdate": false}, "update": {"auto": false}, "marketplace": {"autoUpdate": "off"}, "telemetry": {"otlpExportEnabled": false}, "spotlight": {"experiment": {"enabled": false}}, "providers": {"webKeyless": false, "openai-codex": {"daybreak": false}}, "eval": {"autoProvision": false}, "collab": {"autoStart": "off"}, "tui": {"renderEmbeds": false}, "tools": {"commands": false}}' > /etc/omp/sandbox-ai.yml
 # The image's omp command: oh-my-pi's bundle on Bun, with sandbox-ai's extension (/etc/omp/sandbox-ai.js) and plugin
 # (/etc/omp/plugin: the --mcp servers), mounted read-only per start by the launcher (sandbox/omp.py), whenever they are
 # there - not for omp's own subcommands, which load neither.

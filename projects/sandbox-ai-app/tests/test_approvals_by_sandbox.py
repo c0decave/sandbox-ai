@@ -547,7 +547,7 @@ def test_a_host_with_an_older_sandbox_ai_is_told_to_update(env, qapp, page, wait
     monkeypatch.setattr(page.sai, "host_questions", lambda *a, **k: [])
     page.bulk_actions[("deny", "run")].trigger()
     assert wait(lambda: not page.bulk_busy)
-    assert "too old" in page.message.text() and "Update the host" in page.message.text()
+    assert "too old" in page.message.text() and backend.too_old_said(page.message.text()) is not None
 
 
 # -- the right-click menu and the keys --

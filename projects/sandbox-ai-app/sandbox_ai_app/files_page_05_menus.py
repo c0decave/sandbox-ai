@@ -101,7 +101,7 @@ class FilesPageMenusMixin:
             tr("Relative to the sandbox's folder (its workspace: the agent's /work, or its HOME)"))
         paths = [pane.path_of_entry(entry) for entry in entries] or ([pane.path_text()] if has_root else [])
         # (never for a remote system's file: its path may be that of a sandbox's folder here, and is none of it)
-        inside = bool(paths) and not pane.remote() and all(self.sandbox_base(path) is not None for path in paths)
+        inside = bool(paths) and all(self.sandbox_base(path, pane) is not None for path in paths)
         add(tr("Copy path in the sandbox"), lambda: self.copy_path(pane, entries, "sandbox"), None, inside,
             tr("The path as the agent sees it (/work/…, its HOME /root/…)") if inside else
             tr("Only for a folder of a running sandbox or session"))
@@ -126,6 +126,12 @@ class FilesPageMenusMixin:
             None if entries else tr("Of the folder shown"))
         add(tr("Search this folder and its subfolders…"), lambda: self.search_dialog(pane), "Ctrl+Shift+F", has_root)
         self.places_menu(menu, pane)
+        # The pane's own commands (its grip's): split, close, move, a tab or window of its own, back (pane_entries).
+        menu.addSeparator()
+        panes = QMenu(tr("Pane"), menu)
+        panes.setAccessibleName(tr("Pane"))
+        widgets.context_menu(self, self.pane_entries(pane), into=panes)
+        menu.addMenu(panes)
         return menu
 
     # -- Open in the session's browser, Open in the system browser --
@@ -136,10 +142,20 @@ class FilesPageMenusMixin:
         (the menu's tooltip). Not for a remote system's file, a folder or a link."""
         if entry is None or entry.kind != "file":
             return [], tr("Choose one file (a folder or a link is not opened in the browser)")
-        if pane.remote():
-            return [], tr("Only for a file of this computer: a remote system's file is in no session's workspace here")
         path = pane.path_of_entry(entry)
         found = []
+        if pane.remote():  # a host of sandbox-ai hosts: its running starts whose workspace holds the file
+            host = self.own_host(pane)
+            known = self.sai.host_sandbox_paths(host) if host and hasattr(self.sai, "host_sandbox_paths") else {}
+            for folder, (there, start) in known.items():
+                if start and below(path, folder):
+                    found.append({"start": start, "host": host, "workspaces": [(folder, there)], "can_start": True,
+                                  "browser": {"files": True},  # (not known here: `browser open` there says it)
+                                  "sandbox_path": posixpath.join(there, relative_to(path, folder))})
+            if not found:
+                return [], tr("Only for a folder of a running sandbox or session") if host else \
+                    tr("Only for a file of this computer: a remote system's file is in no session's workspace here")
+            return found, None
         for target in self.browser_targets:
             inside = [(host, there) for host, there in target.get("workspaces", []) if below(path, host, folded=True)]
             if inside:
@@ -175,9 +191,10 @@ class FilesPageMenusMixin:
         start = option["start"]
         if option.get("browser") is None:
             if not option.get("can_start") or started:
-                inform(self, tr("Browser"), tr("{start} has no browser, and this run cannot take one while it runs: "
-                                               "restart the session with its browser (Sessions page, Browser).",
-                                               start=printable(start)))
+                # (the one restart question with --browser, right here: never "Sessions page, Browser")
+                from . import restart_question
+                restart_question.restart_option(self, self.sai, option.get("host", "local"), start, "--browser", None,
+                                                tr("Browser"))
                 return None
             if choose(self, tr("Browser"), tr("{start} has no browser yet. Start its browser now - one that only you "
                                               "drive, beside the agent on its network - and open the file in it?",
@@ -189,23 +206,41 @@ class FilesPageMenusMixin:
                     name=printable(start)), tr("Start its browser now"),
                     detail={"control": "human", "asked": True}):
                 return None
-            self.message.setText(tr("Starting its browser… (a minute at most)"))
-            return background(self.sai.browser_start, "local", start, None, None, owner=self, work=True,
-                              what=f"browser start {start}",
-                              done=lambda result, error: self.browser_started(option, path, result, error))
+            return self.start_browser_for(option, path)
         self.message.setText(tr("Opening {name} in the browser of {start}…", name=printable(os.path.basename(path)),
                                 start=printable(start)))
-        return background(self.sai.browser_open, "local", start, path, owner=self, work=True,
+        return background(self.sai.browser_open, option.get("host", "local"), start, path, owner=self, work=True,
                           what=f"browser open {start}",
                           done=lambda result, error: self.browser_opened(option, path, result, error))
 
-    def browser_started(self, option, path, result, error):
+    def start_browser_for(self, option, path, kind=None, control=None):
+        """The browser of the session OPTION started (asked before), then PATH opens in it (browser_started)."""
+        start = option["start"]
+        self.message.setText(tr("Starting its browser… (a minute at most)"))
+        return background(self.sai.browser_start, option.get("host", "local"), start, kind, control, owner=self,
+                          work=True, what=f"browser start {start}",
+                          done=lambda result, error: self.browser_started(option, path, result, error, kind, control))
+
+    def browser_refused(self, option, error, again, lead=None):
+        """What sandbox-ai said (ERROR) to a browser command for the session OPTION: in the line and as a warning,
+        whole, each with its fix on the start's host - the canary's own question for a start a canary paused, the
+        primary password's for a locked store, the update, "Run in a terminal…" for the lines to copy
+        (widgets.inform's funnel) - and then AGAIN(), what was refused (audit r6 F11: an information box with OK,
+        the raw refusal in the line)."""
+        from . import ran
+        host, said = option.get("host", "local") or "local", files.printable_text(str(error))[:1500]
+        with ran.handling([(time.monotonic(), host, ran.lines_of((1, "", str(error))))]):
+            self.message.setText(said)
+        self.message.fix_runs(again)
+        warn(self, tr("Browser"), lead.format(why=said) if lead else said, unlock=again, unlock_host=host)
+        return None
+
+    def browser_started(self, option, path, result, error, kind=None, control=None):
         if error is not None:
             applog.log("WARNING", "files", f"the browser of {printable(option['start'])} did not start: "
                                            f"{applog.redact(str(error))[:600]}")
-            self.message.setText(printable(str(error))[:600])
-            inform(self, tr("Browser"), tr("Its browser did not start: {why}", why=printable(str(error))[:1500]))
-            return None
+            return self.browser_refused(option, error, lambda: self.start_browser_for(option, path, kind, control),
+                                        tr("Its browser did not start: {why}"))
         self.read_browser_targets()
         return self.open_in_browser_of({**option, "browser": {"kind": result.get("kind"), "control": result.get(
             "control"), "files": True}}, path, started=True)
@@ -221,22 +256,21 @@ class FilesPageMenusMixin:
         if code == "no-browser":  # (it ended since the list was read)
             self.read_browser_targets()
             return self.open_in_browser_of({**option, "browser": None, "can_start": True}, path)
-        self.message.setText(printable(str(error))[:600])
         if code == "restart-browser":
+            self.message.setText(files.printable_text(str(error))[:600])
             if choose(self, tr("Browser"), tr("{why}\n\nStop its browser and start it again now? Its open pages go, and "
                                               "with a fresh profile its cookies and history.",
                                               why=printable(str(error))[:1200]),
                       [("restart", tr("Stop it, start it again and open the file"))]) == "restart":
                 return self.restart_browser_for(option, path)
             return None
-        inform(self, tr("Browser"), printable(str(error))[:1500])
-        return None
+        return self.browser_refused(option, error, lambda: self.open_in_browser_of(option, path))
 
-    def restart_browser_for(self, option, path):
+    def restart_browser_for(self, option, path, asked=False):
         """A browser of an older sandbox-ai has no workspace mounted: stopped (asked first) and started as it was, then PATH
         opens in it."""
         start, have = option["start"], option.get("browser") or {}
-        if not ask_first(self, "browser-stop", tr("Browser"), tr(
+        if not asked and not ask_first(self, "browser-stop", tr("Browser"), tr(
                 "Stop the browser of {name}? Its open pages go, and with a fresh profile its cookies and history.",
                 name=printable(start)), tr("Stop its browser"), detail={"asked": True}):
             return None
@@ -244,14 +278,10 @@ class FilesPageMenusMixin:
 
         def stopped(result, error):
             if error is not None:
-                self.message.setText(printable(str(error))[:600])
-                inform(self, tr("Browser"), tr("Its browser did not stop: {why}", why=printable(str(error))[:1500]))
-                return None
-            self.message.setText(tr("Starting its browser… (a minute at most)"))
-            return background(self.sai.browser_start, "local", start, have.get("kind"), have.get("control"), owner=self,
-                              work=True, what=f"browser start {start}",
-                              done=lambda result, error: self.browser_started(option, path, result, error))
-        return background(self.sai.browser_stop, "local", start, owner=self, work=True, what=f"browser stop {start}",
+                return self.browser_refused(option, error, lambda: self.restart_browser_for(option, path, True),
+                                            tr("Its browser did not stop: {why}"))
+            return self.start_browser_for(option, path, have.get("kind"), have.get("control"))
+        return background(self.sai.browser_stop, option.get("host", "local"), start, owner=self, work=True, what=f"browser stop {start}",
                           done=stopped)
 
     def system_browser_why(self, pane, entry):
@@ -264,10 +294,7 @@ class FilesPageMenusMixin:
                       "install anything else")
         if entry.mode & (0o111 | files.SPECIAL_BITS):
             return tr("An executable file (or one with a set-ID bit) is not handed to the system")
-        if pane.remote() and isinstance(entry.size, int) and entry.size > EXPORT_LIMIT:
-            return tr("A remote file is copied first, and this one is larger than {limit} MiB",
-                      limit=EXPORT_LIMIT >> 20)
-        return None
+        return None  # (a remote file over EXPORT_LIMIT is copied after a question: open_in_system_browser)
 
     def open_in_system_browser(self, pane, entry):
         """The file ENTRY of PANE in the system's own browser (QDesktopServices: the program the system has for the file;
@@ -281,9 +308,18 @@ class FilesPageMenusMixin:
         name = entry.name
         if pane.remote():
             root, path = pane.root, pane.path_of(entry)
+            limit, timeout = EXPORT_LIMIT, 120
+            if isinstance(entry.size, int) and entry.size > EXPORT_LIMIT:
+                # (weekly review R3-B, B11: was not offered at all - the human decides, asked once)
+                if not confirm(self, tr("Copy a large file first?"), tr(
+                        "{name} is {size}: a remote file is copied to a private folder of this machine first, which "
+                        "may take a while. Copy it and open it?", name=printable(name),
+                        size=files.size_text(entry.size)), tr("Copy and open")):
+                    return None
+                limit, timeout = entry.size + (1 << 20), max(120, entry.size >> 20)  # (a second per MiB at least)
             self.message.setText(tr("Copying {name} to a private folder first…", name=printable(name)))
-            return background(lambda: self.copy_for_system_browser(root, path, name), owner=self, work=True,
-                              timeout=120, what=f"copy {name} for the system browser",
+            return background(lambda: self.copy_for_system_browser(root, path, name, limit), owner=self, work=True,
+                              timeout=timeout, what=f"copy {name} for the system browser",
                               done=lambda found, error: self.system_browser_opens(found, name, True, error))
         ready, later = self.export_work(pane, [entry])
         if later is None:
@@ -297,15 +333,15 @@ class FilesPageMenusMixin:
                           done=lambda found, error: self.system_browser_opens(found, name, True, error))
 
     @staticmethod
-    def copy_for_system_browser(root, path, name):
+    def copy_for_system_browser(root, path, name, limit=None):
         """A copy of the file PATH of the remote ROOT in a folder of the app's own: its path - or None when it was not
-        a plain file or too large (files.copy_entry: nothing executable, links never followed). A copy that did not
-        complete is removed with its folder."""
+        a plain file or larger than LIMIT (default EXPORT_LIMIT; files.copy_entry: nothing executable, links never
+        followed). A copy that did not complete is removed with its folder."""
         import shutil
         aside = handed_out_folder()
         try:
             done = files.copy_entry(root, path, files.Root(aside, sandbox=False), "", untrusted=True,
-                                    limit=EXPORT_LIMIT, entries=1)
+                                    limit=EXPORT_LIMIT if limit is None else limit, entries=1)
             if done.changed or done.files != 1 or done.directories:
                 shutil.rmtree(aside, ignore_errors=True)
                 return None
@@ -970,16 +1006,22 @@ class FilesPageMenusMixin:
             return False
         return self.delete_items(chosen)
 
-    def delete_items(self, chosen):
-        """Delete the items of CHOSEN (whatever the pane shows by now), in a thread."""
+    def delete_items(self, chosen, unlimited=False):
+        """Delete the items of CHOSEN (whatever the pane shows by now), in a thread. UNLIMITED: without the budget of
+        entries (the human chose it after a refusal of it: offer_unlimited_delete)."""
         root, items = chosen.root, chosen.items
         progress = files.Progress()
+        entries = files.UNLIMITED if unlimited else files.WALK_ENTRIES  # (read now, not as delete_entry's default)
+        over = []  # the names the budget refused (counted first: nothing of them was deleted)
 
         def work(cancelled):
             removed, problems = 0, []
             for name, path in items:
                 try:
-                    removed += root.delete_entry(path, cancelled=cancelled, progress=progress).removed
+                    removed += root.delete_entry(path, entries=entries, cancelled=cancelled, progress=progress).removed
+                except files.OverBudget as exc:
+                    over.append(name)
+                    problems.append(f"{printable(name)}: {printable(exc)}")
                 except files.Cancelled as exc:
                     removed += getattr(getattr(exc, "partial", None), "removed", 0)
                     problems.append(str(exc))
@@ -989,8 +1031,30 @@ class FilesPageMenusMixin:
                     problems.append(f"{printable(name)}: {printable(exc)}")
             return removed, problems
         text = tr("Deleting {count} item(s)…", count=len(items))
-        started = self.run_job([root], work, self.deleted, text)
+        self.acting(chosen, lambda: self.delete_items(chosen, unlimited))
+
+        def done(result, error):
+            self.deleted(result, error)
+            if over:
+                self.offer_unlimited_delete(chosen, over)
+        started = self.run_job([root], work, done, text)
         return self.follow(started, progress, text)
+
+    def offer_unlimited_delete(self, chosen, over):
+        """The items OVER of CHOSEN hold more than a delete walks (files.OverBudget; nothing of them was deleted): the
+        human decides - asked once, they are deleted without a limit."""
+        items = [item for item in chosen.items if item[0] in over]
+        if not items or not confirm(
+                self, tr("Delete without the limit?"),
+                tr("{list}: more than {count} files and folders - nothing of it was deleted. Delete it anyway, "
+                   "without the limit? It may take long; Cancel stops it (what is deleted by then stays deleted).",
+                   list=", ".join(printable(item[0]) for item in items[:10]), count=files.WALK_ENTRIES),
+                tr("Delete without the limit"), destructive=True):
+            return False
+        import copy
+        again = copy.copy(chosen)
+        again.items = items
+        return self.delete_items(again, unlimited=True)
 
     def deleted(self, result, error):
         removed, problems = result if error is None else (0, [str(error)])
@@ -1027,6 +1091,7 @@ class FilesPageMenusMixin:
             self.refresh_panes(pane if chosen.shown_in(pane) else None, [new_name])
             self.message.setText(tr("{name} renamed to {new}.", name=printable(entry.name), new=printable(new_name)))
             return True
+        self.acting(chosen, lambda: self.rename(pane, entry, new_name, chosen))
         return self.root_job(chosen.root, lambda _cancelled: chosen.root.rename_entry(chosen.items[0][1], new_name),
                              renamed, tr("Renaming {name}…", name=printable(entry.name)))
 
@@ -1051,6 +1116,7 @@ class FilesPageMenusMixin:
             self.refresh_panes(pane if where.shown_in(pane) else None, [name])
             self.message.setText(tr("Folder {name} created.", name=printable(name)))
             return True
+        self.acting(where, lambda: self.make_folder(pane, name, where))
         return self.root_job(where.root, lambda _cancelled: where.root.make_folder(where.relative, name), made,
                              tr("Creating the folder {name}…", name=printable(name)))
 
@@ -1114,6 +1180,7 @@ class FilesPageMenusMixin:
                 relative = f"{where.relative}/{name}" if where.relative else name
                 self.open_editor(where.root, relative, os.path.join(where.folder_text, name), "text")
             return True
+        self.acting(where, lambda: self.make_file(pane, name, where, edit))
         return self.root_job(where.root, lambda _cancelled: where.root.make_file(where.relative, name,
                                                                                 untrusted=where.untrusted),
                              made, tr("Creating the file {name}…", name=printable(name)))
@@ -1178,7 +1245,9 @@ class FilesPageMenusMixin:
                 self.last_report.append(tr("The folders got the execute (search) bit wherever they may be read "
                                            "({mode}): a mode for files and folders at once.", mode=f"{searchable:o}"))
             self.message.setText("\n".join(self.last_report))
+            self.fixed(count == len(chosen.items))  # (a fix of a refusal: what was refused runs again)
             return count == len(chosen.items)
+        self.fixing(chosen)
         return self.root_job(chosen.root, work, changed, tr("Changing the permissions of {count} item(s)…",
                                                             count=len(chosen.items)))
 
@@ -1190,18 +1259,28 @@ class FilesPageMenusMixin:
         if not entries or pane.root is None:
             pane.waiting() or self.message.setText(tr("Select files or folders first."))
             return False
-        if pane.remote():  # (said at once: the dialog offers this machine's user and groups, and was refused after OK)
-            self.message.setText(tr("Owners are not changed on a remote system from here."))
-            return False
-        return self.ask_owner(Chosen.of(pane, entries))
+        return self.owner_of(Chosen.of(pane, entries))
 
-    def ask_owner(self, chosen):
-        """The owner and group for the items of CHOSEN (taken before the dialog opened), then chown_items."""
-        dialog = OwnerDialog(self, len(chosen.items), chosen.folders)
+    def owner_of(self, chosen):
+        """Owner… for CHOSEN: this machine's at once; a remote system's once its login's IDs are read (in a thread:
+        the dialog offers that system's, never this machine's user and groups)."""
+        if not getattr(chosen.root, "remote", False):
+            return self.ask_owner(chosen)
+        return bool(background(chosen.root.login_ids, owner=self, timeout=30, done=lambda found, error: self.ask_owner(
+            chosen, remote=tuple(found) if error is None and found else ())))
+
+    def ask_owner(self, chosen, remote=None):
+        """The owner and group for the items of CHOSEN (taken before the dialog opened), then chown_items. REMOTE: a
+        remote system's ((uid, gid) of its login, or ())."""
+        dialog = OwnerDialog(self, len(chosen.items), chosen.folders, **({} if remote is None else {"remote": remote}))
         # (freed once answered: each Owner… left its dialog behind, a child of the page as long as the window lived)
         if exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return False
         uid, gid, recursive = dialog.values()
+        if uid is None or gid is None:
+            self.message.setText(tr("Not a user or group ID: {value}", value=printable(
+                (dialog.owner if uid is None else dialog.group).currentText())))
+            return False
         if uid == -1 and gid == -1:
             return False
         return self.chown_items(chosen, uid, gid, recursive)
@@ -1229,11 +1308,12 @@ class FilesPageMenusMixin:
                     problems.append(f"{printable(name)}: {printable(exc)}")
             return done, problems
         text = tr("Changing the owner of {count} item(s)…", count=len(items))
+        self.fixing(chosen)
         started = self.run_job([root], work, lambda result, error: self.owned(result, error, sandbox), text)
         return self.follow(started, progress, text)
 
-    def owned(self, result, error, sandbox):
-        done, problems = result if error is None else ([], [str(error)])
+    def owned(self, result, error, sandbox, host=None):
+        done, problems = result if error is None else ([], [])
         self.refresh_panes()
         lines = [tr("{count} file(s) and folder(s) changed.", count=sum(r.files for r in done))]
         skipped = [p for r in done for p in r.skipped]
@@ -1244,13 +1324,96 @@ class FilesPageMenusMixin:
                 lines.append(tr("What a rootless Podman sandbox wrote as another user can be taken back with "
                                 "“Take ownership”."))
         lines += [printable(problem) for problem in problems]
+        if error is not None:  # (the command's own refusal: its lines as they are, the ones that fix it offered)
+            lines.append(files.printable_text(str(error)))
+            problems = [str(error)]
         self.last_report = lines
-        self.message.setText("\n".join(lines))
+        from . import ran
+        # (what HOST's sandbox-ai said is that host's: its fix runs there - ran.py)
+        with ran.handling([(time.monotonic(), host, ran.lines_of((1, "", str(error))))] if error is not None and host
+                          else ran.HANDLED[-1] if ran.HANDLED else []):
+            self.message.setText("\n".join(lines))
+        self.fixed(not problems and not skipped and any(r.files for r in done))  # (files_denied: then it again)
 
-    def own_selected(self, pane=None):
+    def podman_first(self, then):
+        """True when Podman is missing on this computer and its install was offered instead (THEN once it ended
+        well); False: Podman is there, or no fix is known (the action says what is missing, as before)."""
+        import shutil
+        from . import root_fix
+        if shutil.which("podman"):
+            return False
+        try:
+            fix = self.sai.module("fixes").tool_fix(["podman"])
+        except Exception as exc:  # noqa: BLE001 - an older sandbox-ai: said by the action itself
+            applog.swallowed("files_page", "podman_first: no tool fix known", exc)
+            return False
+        if not root_fix.runnable(fix):
+            return False
+        return bool(root_fix.run(self, self.sai, "local", fix["commands"], tr("Take ownership"),
+                                 ended=lambda status: status == 0 and then(),
+                                 what=tr("Podman was not found: taking ownership needs rootless Podman (podman "
+                                         "unshare).")))
+
+    def own_host(self, pane):
+        """The host of `sandbox-ai hosts` whose files PANE shows (Take ownership… runs there: `sandbox-ai folder
+        own`), else None."""
+        if pane is None or pane.root is None or not pane.remote():
+            return None
+        return self.sandbox_host_name(pane.root)
+
+    def own_on_host(self, pane, host):
+        """Take ownership of what is selected in a sandbox folder of HOST: `sandbox-ai folder own --root FOLDER NAME...`
+        there (it checks the folder is a sandbox's and runs podman unshare chown), in a thread."""
+        entries = pane.chosen()
+        if not entries:
+            pane.waiting() or self.message.setText(tr("Select files or folders first."))
+            return False
+        return self.own_items(Chosen.of(pane, entries), host)
+
+    def own_items(self, chosen, host=None, asked=False):
+        """Take ownership of the items of CHOSEN: on HOST of sandbox-ai's (`folder own` there), else on this machine
+        (podman unshare chown; without Podman its install first, then this - ASKED: no second question)."""
+        if host is None:
+            return self.own_here(chosen, asked)
+        folder, names = chosen.folder_text, [name for name, _ in chosen.items]
+        if not confirm(self, tr("Take ownership"), on_host(host, tr(
+                "Make you the owner of {count} item(s) in {folder} and of everything in them? What the "
+                "sandbox wrote as another user (one of your subordinate UIDs) becomes yours again "
+                "(podman unshare chown); links are changed themselves, never followed.",
+                count=len(names), folder=printable(folder))),
+                tr("Take ownership"), details="\n".join(printable(name) for name in names)):
+            return False
+        sai = self.sai
+
+        def work(_cancelled):
+            status, out, err = sai.host_run(host, "folder", "own", "--root", folder, "--json", "--", *names, timeout=900)
+            try:
+                answer = json.loads(out)
+            except (ValueError, RecursionError):
+                answer = None
+            if not isinstance(answer, dict):
+                old = getattr(sai, "too_old_error", lambda *a: None)(host, (status, out, err), ("folder", "own"))
+                # (what it said whole, with the lines that fix it: the line offers them - r6 F12)
+                raise old if old is not None else ValueError(
+                    files.printable_text((err or out).strip()[-1500:]) or f"exit status {status}")
+            done = files.Result(files=int(answer.get("changed") or 0))
+            done.skipped = [(str(item[0]), str(item[1])) for item in answer.get("skipped") or []
+                            if isinstance(item, list) and len(item) == 2]
+            return [done], [str(problem) for problem in answer.get("problems") or []]
+        text = tr("Taking ownership of {count} item(s)…", count=len(names))
+        self.fixing(chosen)
+        started = self.run_job([chosen.root], work, lambda result, error: self.owned(result, error, False, host), text)
+        return self.follow(started, None, text)
+
+    def own_selected(self, pane=None, asked=False):
         """Make you the owner of what is selected in the sandbox pane, also of what the sandbox wrote as one of
-        your subordinate UIDs (files.take_ownership: podman unshare chown), in a thread."""
+        your subordinate UIDs (files.take_ownership: podman unshare chown), in a thread. Without Podman here: its
+        install is offered (the doctor's fix, in a terminal tab), then this goes on (ASKED: no second question) -
+        no "Podman was not found" per item (dead-end audit r2, A24)."""
         pane = pane or self.active
+        host = self.own_host(pane)
+        if host is not None:
+            return self.own_on_host(pane, host)
         if pane.mode() != "sandbox" or pane.root is None:
             self.message.setText(tr("Taking ownership works only below a sandbox's folder."))
             return False
@@ -1258,8 +1421,13 @@ class FilesPageMenusMixin:
         if not entries:
             pane.waiting() or self.message.setText(tr("Select files or folders first."))
             return False
-        chosen = Chosen.of(pane, entries)
-        if not confirm(self, tr("Take ownership"),
+        return self.own_here(Chosen.of(pane, entries), asked, lambda: self.own_selected(pane, asked=True))
+
+    def own_here(self, chosen, asked=False, later=None):
+        """own_items on this machine. LATER(): how it goes on once Podman is installed (None: this, for CHOSEN)."""
+        if not asked and self.podman_first(later or (lambda: self.own_here(chosen, asked=True))):
+            return False
+        if not asked and not confirm(self, tr("Take ownership"),
                        tr("Make you the owner of {count} item(s) in {folder} and of everything in them? What the "
                           "sandbox wrote as another user (one of your subordinate UIDs) becomes yours again "
                           "(podman unshare chown); links are changed themselves, never followed.",
@@ -1280,5 +1448,6 @@ class FilesPageMenusMixin:
                     problems.append(f"{printable(name)}: {printable(exc)}")
             return done, problems
         text = tr("Taking ownership of {count} item(s)…", count=len(items))
+        self.fixing(chosen)
         started = self.run_job([root], work, lambda result, error: self.owned(result, error, False), text)
         return self.follow(started, None, text)

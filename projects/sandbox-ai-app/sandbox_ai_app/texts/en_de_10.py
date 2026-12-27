@@ -355,13 +355,6 @@ TEXTS = {
     'This sandbox-ai has no phone notifications yet; update it.': {
         'en': 'This sandbox-ai has no phone notifications yet; update it.',
         'de': 'Dieses sandbox-ai hat noch keine Benachrichtigungen aufs Telefon; aktualisieren Sie es.'},
-    'The sandbox-ai of {host} has no phone notifications yet; update it (Hosts page).': {
-        'en': 'The sandbox-ai of {host} has no phone notifications yet; update it (Hosts page).',
-        'de': 'Das sandbox-ai von {host} hat noch keine Benachrichtigungen aufs Telefon; aktualisieren Sie es '
-              '(Seite Hosts).'},
-    'The sandbox-ai of {host} has no schedules yet; update it (Hosts page).': {
-        'en': 'The sandbox-ai of {host} has no schedules yet; update it (Hosts page).',
-        'de': 'Das sandbox-ai von {host} hat noch keine Zeitpläne; aktualisieren Sie es (Seite Hosts).'},
     'Cannot list the phone channels: {error}': {
         'en': 'Cannot list the phone channels: {error}',
         'de': 'Die Telefon-Kanäle lassen sich nicht auflisten: {error}'},
@@ -624,9 +617,6 @@ TEXTS = {
     '{name}: {cost} so far - {count} model requests': {
         'en': '{name}: {cost} so far - {count} model requests',
         'de': '{name}: bisher {cost} - {count} Modellanfragen'},
-    'No budget: --budget USD at the start, or sandbox-ai spend limit set.': {
-        'en': 'No budget: --budget USD at the start, or sandbox-ai spend limit set.',
-        'de': 'Kein Budget: --budget USD beim Start, oder sandbox-ai spend limit set.'},
     'A budget is used up: its model requests are refused until it is raised.': {
         'en': 'A budget is used up: its model requests are refused until it is raised.',
         'de': 'Ein Budget ist aufgebraucht: seine Modellanfragen werden abgelehnt, bis es erhöht wird.'},
@@ -741,9 +731,6 @@ TEXTS = {
     "The agent chosen is not the one measured: the use case's settings apply where its table has this model in this agent.": {
         'en': "The agent chosen is not the one measured: the use case's settings apply where its table has this model in this agent.",
         'de': 'Der gewählte Agent ist nicht der gemessene: die Einstellungen des Einsatzzwecks gelten, wo seine Tabelle dieses Modell in diesem Agenten hat.'},
-    'A use case chooses among the models of a server of yours: choose an LLM server first (LLM server), or add one on the LLM servers page.': {
-        'en': 'A use case chooses among the models of a server of yours: choose an LLM server first (LLM server), or add one on the LLM servers page.',
-        'de': 'Ein Einsatzzweck wählt unter den Modellen eines Ihrer Server: Wählen Sie zuerst einen LLM-Server (LLM-Server) oder fügen Sie einen auf der Seite LLM-Server hinzu.'},
     '{name} with use case {use_case}': {
         'en': '{name} with use case {use_case}',
         'de': '{name} mit Einsatzzweck {use_case}'},
@@ -873,9 +860,6 @@ TEXTS = {
     'Nothing to restore: the folders are as they were.': {
         'en': 'Nothing to restore: the folders are as they were.',
         'de': 'Nichts wiederherzustellen: die Ordner sind, wie sie waren.'},
-    '{name} runs: its agent may write while the restore runs - pause it first.': {
-        'en': '{name} runs: its agent may write while the restore runs - pause it first.',
-        'de': '{name} läuft: sein Agent kann während der Wiederherstellung schreiben - pausieren Sie ihn zuerst.'},
     'Restore {id}': {
         'en': 'Restore {id}',
         'de': '{id} wiederherstellen'},
@@ -915,9 +899,6 @@ TEXTS = {
     '* where this agent keeps its sessions is not verified against its source: its files are listed as they look': {
         'en': '* where this agent keeps its sessions is not verified against its source: its files are listed as they look',
         'de': '* wo dieser Agent seine Sitzungen ablegt, ist nicht an seinem Quellcode geprüft: seine Dateien werden gelistet, wie sie aussehen'},
-    'A start of {host}: its archive is written there ({command} on that host, or the web interface).': {
-        'en': 'A start of {host}: its archive is written there ({command} on that host, or the web interface).',
-        'de': 'Ein Start von {host}: sein Archiv wird dort geschrieben ({command} auf diesem Host, oder die Weboberfläche).'},
     'Archives (*.tar.gz)': {
         'en': 'Archives (*.tar.gz)',
         'de': 'Archive (*.tar.gz)'},
@@ -1213,9 +1194,9 @@ TEXTS = {
     'Login from a session': {
         'en': 'Login from a session',
         'de': 'Anmeldung aus einer Sitzung'},
-    'No central {agent} login is stored on this host: sandbox-ai login {agent} (Credentials page, Agent logins) keeps one': {
-        'en': 'No central {agent} login is stored on this host: sandbox-ai login {agent} (Credentials page, Agent logins) keeps one',
-        'de': 'Auf diesem Host ist keine zentrale {agent}-Anmeldung gespeichert: sandbox-ai login {agent} (Seite Zugangsdaten, Agenten-Anmeldungen) speichert eine'},
+    'No central {agent} login is stored on this host yet: choosing it offers Log in…': {
+        'en': 'No central {agent} login is stored on this host yet: choosing it offers Log in…',
+        'de': 'Auf diesem Host ist noch keine zentrale {agent}-Anmeldung gespeichert: Wer sie wählt, bekommt Anmelden… angeboten'},
     'Login file': {
         'en': 'Login file',
         'de': 'Anmeldedatei'},
@@ -1399,9 +1380,6 @@ TEXTS = {
     'Folder {name} created in {path} on {host}.': {
         'en': 'Folder {name} created in {path} on {host}.',
         'de': 'Ordner {name} in {path} auf {host} angelegt.'},
-    'Not connected to {host}: list one of its folders first, then make the new folder.': {
-        'en': 'Not connected to {host}: list one of its folders first, then make the new folder.',
-        'de': 'Nicht mit {host} verbunden: Lassen Sie zuerst einen seiner Ordner auflisten, dann legen Sie den neuen Ordner an.'},
     'up to date ({installed})': {
         'en': 'up to date ({installed})',
         'de': 'aktuell ({installed})'},
@@ -1519,9 +1497,6 @@ TEXTS = {
     'This copy does not replace itself: {command}': {
         'en': 'This copy does not replace itself: {command}',
         'de': 'Diese Kopie ersetzt sich nicht selbst: {command}'},
-    'This copy does not replace itself: {why}': {
-        'en': 'This copy does not replace itself: {why}',
-        'de': 'Diese Kopie ersetzt sich nicht selbst: {why}'},
     'Downloading, checking and installing…': {
         'en': 'Downloading, checking and installing…',
         'de': 'Wird heruntergeladen, geprüft und installiert…'},
@@ -1564,9 +1539,6 @@ TEXTS = {
     "Set the update mode to {mode}? What the sandbox-ai there does by itself follows it (a timer as that host's user).": {
         'en': "Set the update mode to {mode}? What the sandbox-ai there does by itself follows it (a timer as that host's user).",
         'de': 'Den Update-Modus auf {mode} setzen? Was das sandbox-ai dort von selbst tut, folgt ihm (ein Timer als Benutzer dieses Hosts).'},
-    'Update checks are off (Settings › Updates).': {
-        'en': 'Update checks are off (Settings › Updates).',
-        'de': 'Update-Prüfungen sind aus (Einstellungen › Updates).'},
     'No update information: {why}': {
         'en': 'No update information: {why}',
         'de': 'Keine Update-Information: {why}'},
@@ -1596,9 +1568,6 @@ TEXTS = {
     'installed: {installed}; {way}': {
         'en': 'installed: {installed}; {way}',
         'de': 'installiert: {installed}; {way}'},
-    'see Settings › Updates': {
-        'en': 'see Settings › Updates',
-        'de': 'siehe Einstellungen › Updates'},
     '{available} is there, but its signature is BAD: not offered': {
         'en': '{available} is there, but its signature is BAD: not offered',
         'de': '{available} ist da, aber seine Signatur ist UNGÜLTIG: nicht angeboten'},
@@ -1611,9 +1580,6 @@ TEXTS = {
     '{installed} is newer than the newest release {available}: nothing to update': {
         'en': '{installed} is newer than the newest release {available}: nothing to update',
         'de': '{installed} ist neuer als das neueste Release {available}: nichts zu aktualisieren'},
-    'Back to {version} only as root: sudo sandbox-ai update --rollback': {
-        'en': 'Back to {version} only as root: sudo sandbox-ai update --rollback',
-        'de': 'Zurück zu {version} nur als root: sudo sandbox-ai update --rollback'},
     'up to date ({installed}; the newest release is {available})': {
         'en': 'up to date ({installed}; the newest release is {available})',
         'de': 'aktuell ({installed}; das neueste Release ist {available})'},
@@ -1650,9 +1616,9 @@ TEXTS = {
     "Add one of sandbox-ai's own rulesets (--rules builtin:NAME): each of its rules asks, with its reason": {
         'en': "Add one of sandbox-ai's own rulesets (--rules builtin:NAME): each of its rules asks, with its reason",
         'de': 'Eines der Regelwerke von sandbox-ai hinzufügen (--rules builtin:NAME): jede seiner Regeln fragt, mit ihrem Grund'},
-    'Added {value}: every rule of it asks, with its reason (sandbox-ai rules builtin {name} shows it).': {
-        'en': 'Added {value}: every rule of it asks, with its reason (sandbox-ai rules builtin {name} shows it).',
-        'de': '{value} hinzugefügt: jede seiner Regeln fragt, mit ihrem Grund (sandbox-ai rules builtin {name} zeigt es).'},
+    'Added {value}: every rule of it asks, with its reason (All rules… shows them).': {
+        'en': 'Added {value}: every rule of it asks, with its reason (All rules… shows them).',
+        'de': '{value} hinzugefügt: jede seiner Regeln fragt, mit ihrem Grund (Alle Regeln… zeigt sie).'},
     '.env, *.pem — one glob per line: an empty read-only file is mounted over each workspace file it matches': {
         'en': '.env, *.pem — one glob per line: an empty read-only file is mounted over each workspace file it matches',
         'de': '.env, *.pem — ein Muster pro Zeile: über jede Datei eines Arbeitsordners, die es trifft, wird eine leere schreibgeschützte Datei eingebunden'},
@@ -1861,9 +1827,6 @@ TEXTS = {
     '{time}: {count} differ': {
         'en': '{time}: {count} differ',
         'de': '{time}: {count} abweichend'},
-    'Pinned before 0.1.133, without its project: use sandbox-ai mcp tools NAME --project DIR': {
-        'en': 'Pinned before 0.1.133, without its project: use sandbox-ai mcp tools NAME --project DIR',
-        'de': 'Vor 0.1.133 festgehalten, ohne sein Projekt: Verwenden Sie sandbox-ai mcp tools NAME --project DIR'},
     "Restore: not possible here - {why}; the start's checkpoint may have it (Sessions › Checkpoints…)": {
         'en': "Restore: not possible here - {why}; the start's checkpoint may have it (Sessions › Checkpoints…)",
         'de': 'Wiederherstellen: hier nicht möglich - {why}; der Sicherungspunkt des Starts hat sie vielleicht (Sitzungen › Sicherungspunkte…)'},
@@ -2059,9 +2022,9 @@ TEXTS = {
     'Given to sandboxes': {
         'en': 'Given to sandboxes',
         'de': 'An Sandboxen übergeben'},
-    '{run} has the Git login for {url} (user {user}) now: its connection proxy logs in with it until the run ends; the token is not in the sandbox. To check: sandbox-ai net show {id}': {
-        'en': '{run} has the Git login for {url} (user {user}) now: its connection proxy logs in with it until the run ends; the token is not in the sandbox. To check: sandbox-ai net show {id}',
-        'de': '{run} hat jetzt den Git-Login für {url} (Benutzer {user}): Sein Verbindungs-Proxy meldet sich damit an, bis der Lauf endet; das Token ist nicht in der Sandbox. Zum Prüfen: sandbox-ai net show {id}'},
+    '{run} has the Git login for {url} (user {user}) now: its connection proxy logs in with it until the run ends; the token is not in the sandbox.': {
+        'en': '{run} has the Git login for {url} (user {user}) now: its connection proxy logs in with it until the run ends; the token is not in the sandbox.',
+        'de': '{run} hat jetzt den Git-Login für {url} (Benutzer {user}): Sein Verbindungs-Proxy meldet sich damit an, bis der Lauf endet; das Token ist nicht in der Sandbox.'},
     'Change the login for {name}?': {
         'en': 'Change the login for {name}?',
         'de': 'Den Login für {name} ändern?'},
@@ -2095,18 +2058,15 @@ TEXTS = {
     "For a sandbox on another host of sandbox-ai hosts: the secret is sent there first (asked first; its value goes over SSH on standard input into that host's secret store, never in a command line or a file - sandbox-ai secrets send NAME HOST), then given there": {
         'en': "For a sandbox on another host of sandbox-ai hosts: the secret is sent there first (asked first; its value goes over SSH on standard input into that host's secret store, never in a command line or a file - sandbox-ai secrets send NAME HOST), then given there",
         'de': 'Für eine Sandbox auf einem anderen Host von sandbox-ai hosts: Das Geheimnis wird zuerst dorthin gesendet (mit Rückfrage; sein Wert geht über SSH auf der Standardeingabe in den Geheimnisspeicher jenes Hosts, nie in einer Befehlszeile oder Datei - sandbox-ai secrets send NAME HOST), dann dort übergeben'},
-    "This is for this machine's credentials (choose This machine above). What is kept on {host} is given to a sandbox there with Give to a running sandbox….": {
-        'en': "This is for this machine's credentials (choose This machine above). What is kept on {host} is given to a sandbox there with Give to a running sandbox….",
-        'de': 'Das ist für die Zugangsdaten dieses Rechners (wählen Sie oben Dieser Rechner). Was auf {host} gespeichert ist, übergeben Sie einer Sandbox dort mit An laufende Sandbox übergeben….'},
     'Sending the secret to {host}…': {
         'en': 'Sending the secret to {host}…',
         'de': 'Das Geheimnis wird an {host} gesendet…'},
     'The secret {name} is kept on {host} now.': {
         'en': 'The secret {name} is kept on {host} now.',
         'de': 'Das Geheimnis {name} ist jetzt auf {host} gespeichert.'},
-    '{run} has the Git login for {url} (user {user}) now, in the sandbox: its git logs in with it until the run ends, and the agent can read the token. To check: sandbox-ai net show {id}': {
-        'en': '{run} has the Git login for {url} (user {user}) now, in the sandbox: its git logs in with it until the run ends, and the agent can read the token. To check: sandbox-ai net show {id}',
-        'de': '{run} hat jetzt den Git-Login für {url} (Benutzer {user}), in der Sandbox: Ihr Git meldet sich damit an, bis der Lauf endet, und der Agent kann das Token lesen. Zum Prüfen: sandbox-ai net show {id}'},
+    '{run} has the Git login for {url} (user {user}) now, in the sandbox: its git logs in with it until the run ends, and the agent can read the token.': {
+        'en': '{run} has the Git login for {url} (user {user}) now, in the sandbox: its git logs in with it until the run ends, and the agent can read the token.',
+        'de': '{run} hat jetzt den Git-Login für {url} (Benutzer {user}), in der Sandbox: Ihr Git meldet sich damit an, bis der Lauf endet, und der Agent kann das Token lesen.'},
     'Give to a sandbox on another host': {
         'en': 'Give to a sandbox on another host',
         'de': 'An eine Sandbox auf einem anderen Host übergeben'},
@@ -2227,9 +2187,6 @@ TEXTS = {
     'Taken back from {count} of {total} sandboxes.': {
         'en': 'Taken back from {count} of {total} sandboxes.',
         'de': 'Von {count} von {total} Sandboxen zurückgenommen.'},
-    'No other host is known: add one on the Hosts page (sandbox-ai hosts add NAME USER@HOST).': {
-        'en': 'No other host is known: add one on the Hosts page (sandbox-ai hosts add NAME USER@HOST).',
-        'de': 'Kein anderer Host ist bekannt: Fügen Sie einen auf der Seite Hosts hinzu (sandbox-ai hosts add NAME USER@HOST).'},
     'Not sent: the secret {name} on {host} stays as it is.': {
         'en': 'Not sent: the secret {name} on {host} stays as it is.',
         'de': 'Nicht gesendet: Das Geheimnis {name} auf {host} bleibt, wie es ist.'},
@@ -2372,9 +2329,6 @@ TEXTS = {
     'Open the MCP servers page': {
         'en': 'Open the MCP servers page',
         'de': 'Seite MCP-Server öffnen'},
-    'MCP server {name}: no catalog of {host} has it (sandbox-ai mcp catalog there), so it is not added and the start does not go on - define it on the MCP servers page, or take it off the start.': {
-        'en': 'MCP server {name}: no catalog of {host} has it (sandbox-ai mcp catalog there), so it is not added and the start does not go on - define it on the MCP servers page, or take it off the start.',
-        'de': 'MCP-Server {name}: kein Katalog von {host} hat ihn (sandbox-ai mcp catalog dort), daher wird er nicht hinzugefügt und der Start geht nicht weiter - legen Sie ihn auf der Seite MCP-Server an oder nehmen Sie ihn aus dem Start.'},
     'MCP server {name}: not added - it is in several catalogs and none was chosen (the MCP servers page adds the one you want).': {
         'en': 'MCP server {name}: not added - it is in several catalogs and none was chosen (the MCP servers page adds the one you want).',
         'de': 'MCP-Server {name}: nicht hinzugefügt - er steht in mehreren Katalogen und keiner wurde gewählt (die Seite MCP-Server fügt den gewünschten hinzu).'},

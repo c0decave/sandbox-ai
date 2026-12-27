@@ -258,7 +258,7 @@ def openhands_features_open_only_their_hosts(om):
 def openhands_refuses_what_it_cannot_do_here(om):
     """Rules for its own tools (the mode paranoid), --openhands-enable for another agent, the Canvas' public mode or
     another address, another automation source; a real start needs no opt-in."""
-    om.refused("--mode", "paranoid", match="cannot be enforced for OpenHands: its agent server 1.58.1 takes hooks only with each conversation")
+    om.refused("--mode", "paranoid", match="cannot be enforced for OpenHands: its agent server 1.69.0 takes hooks only with each conversation")
     for args, why in ((["--public"], "no public mode"), (["--host", "0.0.0.0"], "loopback only"),
                       (["--automation-ref", "main"], "reviewed release only")):
         with pytest.raises(ValueError, match=why):

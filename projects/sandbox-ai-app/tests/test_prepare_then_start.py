@@ -20,6 +20,7 @@ the tab's real command in a real terminal tab of the app (QtWebEngine, the fake 
 sandbox-ai."""
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -405,11 +406,11 @@ def test_a_page_that_shows_another_host_now_says_it(qapp, tmp_path, monkeypatch)
     page.deleteLater()
 
 
-# -- a preset's preparation, a Start pressed meanwhile: its tab said "a Start pressed meanwhile goes on now" --
+# -- a preset's preparation: one click prepares AND starts (user 2026-12-21: "nichts startet von selbst" after 49 s) --
 
 def preset_preparing(board, lab, host, monkeypatch, wait):
-    """A preset with binwalk loaded on lab's folder: its MCP server added in the tab Preparing the start, no start
-    waiting yet (the tab's line says nothing starts by itself)."""
+    """A preset with binwalk loaded on lab's folder: its MCP server added in the tab Preparing the start, whose last
+    line says the start goes on (in a tab of its own) - by itself, once it is made."""
     from test_remote_mcp_folder import binwalk_preset
     shown_project(lab, monkeypatch, error="no such file")
     driven(monkeypatch, wait, lambda dialog: select(dialog, "proj/") and dialog.chosen())
@@ -422,7 +423,8 @@ def preset_preparing(board, lab, host, monkeypatch, wait):
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     board.new_from_preset(binwalk_preset(lab))
     (argv, title, ended), = board.tabs
-    assert "Start starts it" in next(word for word in argv if word.startswith("--end="))
+    end = next(word for word in argv if word.startswith("--end="))
+    assert "Start starts it" not in end and "the start goes on in a tab of its own" in end, end
     lab.lab_servers.append("binwalk")  # (what the tab adds is there at its end)
 
     def accepted():
@@ -442,6 +444,62 @@ def test_a_preset_prepared_and_start_pressed_meanwhile_goes_on_once(board, lab, 
     ended(0)
     assert len(board.started) == 1, widgets.SHOWN
     assert view.bar.text().startswith("The start went on in a tab of its own: "), view.bar.text()
+
+
+def test_a_preset_prepared_starts_by_itself_one_click_prepares_and_starts(board, lab, host, monkeypatch, wait):
+    """The user's case: the "every MCP server" preset, its servers added in the tab - and then nothing. Now its start
+    goes on by itself once the tab ended well (the page's Start as it is set), once, and the tab's line says where."""
+    ended = preset_preparing(board, lab, host, monkeypatch, wait)
+    view = Tab()
+    ended.view = view
+    ended(0)
+    # (the page's Start as set: as a session - whether one of that name runs there is looked up first)
+    assert wait(lambda: len(board.started) == 1, 20), widgets.SHOWN
+    assert view.bar.text().startswith("The start went on in a tab of its own: "), view.bar.text()
+    assert len(board.started) == 1
+
+
+def test_a_preset_whose_preparation_failed_does_not_start_and_offers_try_again(board, lab, host, monkeypatch,
+                                                                                wait):
+    """A step that failed (the tab closed early, a pull that broke off): nothing starts; what failed is said, with
+    Try again on the page's panel - which makes it again and then starts."""
+    ended = preset_preparing(board, lab, host, monkeypatch, wait)
+    lab.lab_servers.remove("binwalk")  # (not made)
+    view = Tab()
+    ended.view = view
+    ended(1)
+    assert board.started == []
+    panel = board.preparing_panel
+    assert not panel.isHidden() and [button.text() for button in panel.buttons] == ["Try again"]
+    assert any("binwalk" in label.text() for label in panel.labels)
+    board.tabs.clear()
+    panel.buttons[0].click()
+    assert wait(lambda: len(board.tabs) == 1, 20), "made again in a tab of its own"
+    lab.lab_servers.append("binwalk")
+    board.tabs[0][2](0)
+    assert wait(lambda: len(board.started) == 1, 20), widgets.SHOWN
+
+
+def test_try_again_after_the_board_was_changed_runs_the_current_boards_start(board, lab, host, monkeypatch, wait):
+    """Try again on the panel of a failed preparation, the board changed meanwhile (an option added): it prepares and
+    starts the board as it is NOW - not the stale continuation of the board that failed, which said "its options
+    were changed meanwhile" and started nothing (review of fix/086-start)."""
+    ended = preset_preparing(board, lab, host, monkeypatch, wait)
+    lab.lab_servers.remove("binwalk")  # (not made)
+    view = Tab()
+    ended.view = view
+    ended(1)
+    assert board.started == []
+    panel = board.preparing_panel
+    board.take_start("claude", [*board.prerequisite_argv(), "--cpus", "2"])
+    board.tabs.clear()
+    panel.buttons[0].click()
+    assert wait(lambda: len(board.tabs) == 1, 20), "made again in a tab of its own, for the board as it is now"
+    lab.lab_servers.append("binwalk")
+    board.tabs[0][2](0)
+    assert wait(lambda: len(board.started) == 1, 20), widgets.SHOWN
+    line = " ".join(str(token) for token in board.started[0][0])  # (lab's: one ssh line)
+    assert re.search(r"--cpus[ =]'?2\b", line), line
 
 
 def test_a_preset_prepared_start_pressed_then_its_options_changed_is_said(board, lab, host, monkeypatch, wait):
@@ -488,3 +546,109 @@ def test_a_read_answered_for_another_boards_context_makes_nothing(on_lab, planne
     assert shown.check_prerequisites(then=lambda: started.append(1)) is True
     made = [args for args in planned.ran if args[1:2] in (("toolchain",), ("build",), ("mcp",), ("identities",))]
     assert started == [] and planned.asked == [] and made == []
+
+
+# -- Create on a preset starts whether or not something had to be prepared (review 2026-12-21, R2-3) --
+
+def preset_on_lab(board, lab, host, monkeypatch, wait):
+    """The Board on lab's folder, ready for New from preset…: its starts recorded (board.started, the tabs Preparing
+    the start in board.tabs), the launcher's check accepting every board."""
+    shown_project(lab, monkeypatch, error="no such file")
+    driven(monkeypatch, wait, lambda dialog: select(dialog, "proj/") and dialog.chosen())
+    open_button(board).click()
+    assert wait(lambda: board.remote_project == ("lab", str(host / "proj")), 20)
+    board.tabs, board.started = [], []
+    board.prerequisite_terminal = lambda: (lambda argv, title, ended: board.tabs.append((argv, title, ended)) or True)
+    board.terminal = lambda argv, title, **kw: board.started.append((argv, title))
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", "workspace")
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+
+    def accepted():
+        board.checking_state = board.board.state()
+        board.check_token += 1
+        board.checked(board.check_token, ({"agent": "claude"}, ""), None, "lab")
+    board.check = accepted
+    return board
+
+
+def test_a_preset_whose_needs_are_all_there_starts_at_once(board, lab, host, monkeypatch, wait):
+    """binwalk is on lab already: nothing is prepared - and Create starts it all the same (it started only when
+    something had to be made first)."""
+    from test_remote_mcp_folder import binwalk_preset
+    preset_on_lab(board, lab, host, monkeypatch, wait)
+    lab.lab_servers.append("binwalk")
+    board.new_from_preset(binwalk_preset(lab))
+    assert board.tabs == [], "nothing to prepare"
+    assert wait(lambda: len(board.started) == 1, 20), widgets.SHOWN
+    assert len(board.started) == 1
+
+
+def test_a_preset_that_needs_nothing_starts_at_once(board, lab, host, monkeypatch, wait):
+    from sandbox_ai_app import presets
+    preset_on_lab(board, lab, host, monkeypatch, wait)
+    plain = presets.from_document(lab, {"format": presets.FORMAT, "version": 1, "id": "plain", "title": "Plain",
+                                        "agent": "claude", "options": []})
+    board.new_from_preset(plain)
+    assert wait(lambda: len(board.started) == 1, 20), widgets.SHOWN
+
+
+def test_a_preset_with_a_declined_part_says_it_is_not_started_with_start_anyway(board, lab, host, monkeypatch,
+                                                                                  wait):
+    """Its MCP server declined in the question: nothing starts by itself (it would lack it), and the panel says so -
+    what is not made with its button, and Start anyway, which goes on into the page's Start (asked again there)."""
+    from test_remote_mcp_folder import binwalk_preset
+    preset_on_lab(board, lab, host, monkeypatch, wait)
+    asked = []
+    monkeypatch.setattr(board, "ask_fix_plan", lambda host_, rows, questions: asked.append(rows) or set())
+    board.new_from_preset(binwalk_preset(lab))
+    assert len(asked) == 1 and board.started == [] and board.tabs == []
+    panel = board.preparing_panel
+    assert not panel.isHidden()
+    assert panel.line.text().startswith("Not started"), panel.line.text()
+    assert any("binwalk" in label.text() for label in panel.labels)
+    names = [button.text() for button in panel.buttons]
+    assert "Add MCP server" in names and "Start anyway" in names, names
+    next(button for button in panel.buttons if button.text() == "Start anyway").click()
+    assert len(asked) == 2, "Start anyway goes on into the Start, which asks about what is missing"
+
+
+def test_a_preset_picked_in_the_start_pages_chooser_prepares_but_starts_nothing(board, lab, host, monkeypatch,
+                                                                                wait):
+    """A preset picked in the Start page's chooser fills in the start (start=False): what it needs is made, its start
+    is the page's Start - the tab's last line says so."""
+    from test_remote_mcp_folder import binwalk_preset
+    preset_on_lab(board, lab, host, monkeypatch, wait)
+    board.new_from_preset(binwalk_preset(lab), start=False)
+    (argv, title, ended), = board.tabs
+    end = next(word for word in argv if word.startswith("--end="))
+    assert "Start starts it" in end, end
+    lab.lab_servers.append("binwalk")
+    ended(0)
+    assert board.started == []
+
+
+# -- a quick step that fails stops nothing else (review 2026-12-21, R2-4) --
+
+def test_a_failed_quick_step_still_runs_the_tab_and_nothing_stays_waiting(board, lab, host, monkeypatch, wait):
+    """The preset needs the identity x (made at once, in the background) and binwalk (added in the tab). `identities
+    add x` fails on lab: binwalk is added all the same - the tab opens -, the start does not go on (x is missing),
+    and at the end every item is done, failed or not tried: none stays "waiting"."""
+    from sandbox_ai_app import presets
+    preset_on_lab(board, lab, host, monkeypatch, wait)
+    monkeypatch.setattr(lab, "host_identities", lambda name: [], raising=False)
+    both = presets.from_document(lab, {"format": presets.FORMAT, "version": 1, "id": "both", "title": "Both",
+                                       "agent": "claude", "options": ["--identity", "x", "--mcp", "binwalk"]})
+    board.new_from_preset(both)
+    assert any(args[1:3] == ("identities", "add") for args in lab.ran), lab.ran
+    assert len(board.tabs) == 1, "the MCP server is added although the identity failed"
+    argv, title, ended = board.tabs[0]
+    end = next(word for word in argv if word.startswith("--end="))
+    assert "the start goes on" not in end, end
+    lab.lab_servers.append("binwalk")
+    ended(0)
+    assert board.started == []
+    states = [item.state for item in board.last_preparation.items]
+    assert "waiting" not in states and "failed" in states and "done" in states, states
+    panel = board.preparing_panel
+    assert not panel.isHidden() and any("identity x" in label.text() for label in panel.labels)
+    assert not any(label.text().endswith(": waiting") for label in panel.labels)

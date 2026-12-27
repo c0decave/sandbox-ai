@@ -226,3 +226,25 @@ Letta Cloud is an explicit opt-in (`--letta-enable cloud`) that opens only its t
   the 14-day rule pins a release about 20 behind); the agents rewrite their own memory, skills and mods (all inside
   the sandbox's HOME, shown by `--review-home`); MCP servers are per agent, laid in by sandbox-ai's start script;
   not live-tested in a sandbox when reviewed; it has been since (see above). The review is repeated for every release taken in.
+
+## Update to 0.34.93 (2026-12-21)
+
+| | |
+|---|---|
+| Version | `0.34.93`: npm `@letta-ai/letta-code@0.34.93`, published 2026-12-06 09:12 UTC, the newest release at least 14 days old (0.34.94 and later are younger) |
+| Commit | `b644248009b968dc7460c0c1065465f5c132bfe8` (`git ls-remote`: `refs/tags/v0.34.93`; the package's `gitHead`) |
+| Package | integrity `sha512-7qlJPrnohW8tYRHAKUQb7FFH391Mvz/VFT2vWH35VgjFJCsQc4DTAv4kUOaME6Bl5Mf/TaY5wgVZa6UksjS6TA==` |
+| Lock | `scripts/agent_npm_lock.py letta` with `--before=2026-12-07` (384 packages); `@janhapke/sharp-electron` is no longer a dependency (the image's `rm -rf @janhapke` is a no-op), `@modelcontextprotocol/client`, `ajv`, `minimatch` and `zod` are new |
+
+What changed for sandbox-ai (the release notes of 0.34.37 to 0.34.93, the bundle's hosts and variables compared with
+0.34.36's, src/telemetry and src/hooks at both tags):
+- Adapted: the package's command moved from `letta.js` to `dist/letta.js`, a small ES-module launcher that answers
+  brokered MCP calls itself and otherwise imports the bundle `letta.js` in its own process. The image links `letta`
+  to it, so the telemetry guard is imported first as before.
+- Telemetry: still `src/telemetry/index.ts`, off with `LETTA_CODE_TELEM=0` or `DO_NOT_TRACK=1` (checked in
+  `isTelemetryEnabled` as before); its events grew (worker failures, error codes, disk-full tool runs) but go through
+  the same switch and to the same Letta server path, refused by the proxy. No new telemetry host in the bundle.
+- `LETTA_DISABLE_LSP_DOWNLOAD` is no longer read and no language-server download is left in the bundle; sandbox-ai
+  still sets it (harmless). `LETTA_ENABLE_LSP` stays off.
+- Hooks: the same events and settings format; a matcher now also matches a subagent tool's aliases.
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (letta)` runs it.

@@ -133,9 +133,15 @@ def context_menu(parent, entries, owner=None, into=None):
     subject_of = getattr(parent, "menu_subject", None)
     subject = subject_of() if callable(subject_of) else None
 
+    def acted(callback):
+        """CALLBACK as a human's action (again.run: what a fix met while it runs does again)."""
+        from . import again
+        return lambda *_: again.run(callback)
+
     def guarded(callback):
         if not callable(subject_of):
-            return callback
+            return acted(callback)
+        callback = acted(callback)
 
         def run(*_):
             if subject_of() != subject:
@@ -151,7 +157,10 @@ def context_menu(parent, entries, owner=None, into=None):
         sub.setToolTipsVisible(True)
         sub.setEnabled(enabled)
         for action in actions:
-            if callable(subject_of) and not action.isSeparator() and action.menu() is None:
+            fixed = fixed_action(parent, action, sub) if not action.isSeparator() and action.menu() is None else None
+            if fixed is not None:
+                sub.addAction(fixed)
+            elif callable(subject_of) and not action.isSeparator() and action.menu() is None:
                 # (its own action in place of the button's: the subject is checked before the button's runs)
                 proxy = QAction(action.text(), sub)
                 proxy.setEnabled(action.isEnabled())
@@ -206,12 +215,22 @@ def context_menu(parent, entries, owner=None, into=None):
             # deleted under it ("Internal C++ object (QAction) already deleted": hotfix round 1).
             submenu(entry.title(), entry.isEnabled(), entry.actions())
         elif isinstance(entry, QAction):
-            menu.addAction(entry)
+            menu.addAction(fixed_action(parent, entry, menu) or entry)
         elif isinstance(entry, tuple):
-            text, enabled, why, callback, tip, icon = (tuple(entry) + (None, None, None, None, None))[:6]
+            text, enabled, why, callback, tip, icon, fix = (tuple(entry) + (None,) * 6)[:7]
+            if not enabled and why and callback is not None and fix is None:
+                fix = entry_fix(parent, str(text), why, callback)
+            if fix is not None and not enabled and why:  # (its fix from here: enabled, and it says so)
+                own_action(str(text), True, fix_tip(why), lambda _=False, f=fix: f(), icon=icon)
+                continue
             own_action(str(text), bool(enabled), safe_tooltip(why) if why and not enabled else
                        safe_tooltip(tip) if tip and enabled else "",
                        None if callback is None else (lambda _=False, f=callback: f()), icon=icon)
+        elif isinstance(entry, QAbstractButton) and fix_of(entry) is not None:
+            # (a button that offers its fix on a click: the same from its menu entry, also where it has a menu of
+            # its own - audit r3 A2: the entry ran the action that cannot work)
+            own_action(button_text(entry), True, entry.toolTip(), lambda _=False, b=entry: run_fix_of(b),
+                       icon=None if entry.icon().isNull() else entry.icon())
         elif isinstance(entry, QAbstractButton) and entry.menu() is not None and not entry.menu().isEmpty():
             submenu(button_text(entry), entry.isEnabled(), entry.menu().actions())
         elif isinstance(entry, QAbstractButton):
@@ -219,6 +238,87 @@ def context_menu(parent, entries, owner=None, into=None):
             own_action(button_text(entry), entry.isEnabled(), entry.toolTip(), lambda _=False, b=entry: b.click(),
                        icon=None if entry.icon().isNull() else entry.icon())
     return menu
+
+
+def press(button):
+    """BUTTON pressed for the human by the app (a menu entry, another window's button for the same action): the fix
+    it offers now instead of its action (set_enabled's FIX) as a click of the mouse runs it, else its click - a
+    plain click() would pass the gate and run what cannot work."""
+    run_fix_of(button)
+
+
+def run_fix_of(button):
+    """BUTTON's fix (set_enabled) as its click runs it, or its click when it has none by now."""
+    gate = getattr(button, "_click_fix", None)
+    if gate is not None and gate.fix is not None:
+        gate.run()
+    else:
+        button.click()
+
+
+def entry_fix(parent, text, why, callback):
+    """The fix of a menu entry TEXT that cannot run CALLBACK for WHY, known from WHY alone - one it carries
+    (live_fixes.reason: a paused start's resume, a restart; then CALLBACK), a too-old sandbox-ai
+    (update_offer.click_fix: asked, updated, then CALLBACK), a host's SSH failure with a fix from here
+    (ssh_offer.click_fix) - or None (it is greyed with WHY)."""
+    from . import live_fixes, ssh_offer, update_offer
+    return live_fixes.fix_for(parent, why, callback) or update_offer.click_fix(parent, why, again=callback, title=text) or \
+        ssh_offer.click_fix(parent, why, again=callback)
+
+
+def fixed_action(parent, action, menu):
+    """An entry in ACTION's place for MENU when ACTION is greyed with a reason that has a fix from here (its
+    tooltip: a too-old sandbox-ai, a host's SSH failure - entry_fix): enabled, it says that a click offers the fix,
+    runs it and then triggers ACTION when it can by then. None: ACTION as it is."""
+    if action.isEnabled() or action.isSeparator() or not action.toolTip():
+        return None
+    why = plain_tip(action.toolTip())
+    fix = entry_fix(parent, action.text().replace("&", ""), why,
+                    lambda: action.trigger() if _action_alive(action) and action.isEnabled() else None)
+    if fix is None:
+        return None
+    proxy = QAction(action.text(), menu)
+    proxy.setToolTip(fix_tip(why))
+    proxy.triggered.connect(lambda _=False: fix())
+    return proxy
+
+
+def _action_alive(action):
+    from shiboken6 import isValid
+    return isValid(action)
+
+
+def plain_tip(tip):
+    """A tooltip's words without safe_tooltip's wrapping (<p style=…>…</p>, escaped)."""
+    text = str(tip or "")
+    if text.startswith("<p") and text.endswith("</p>"):
+        text = html.unescape(re.sub(r"^<p[^>]*>|</p>$", "", text))
+    return text
+
+
+def cell_fix_entry(view, point):
+    """The menu entry (context_menu's tuple) that fixes what the cell of VIEW under POINT says - its text or its
+    tooltip names a too-old sandbox-ai or a host's SSH failure with a fix from here - then reads the page again;
+    None when it says nothing of the kind. A cell holds no button: its right click offers the fix (list_menu)."""
+    from . import backend, ssh_offer, unlock_offer, update_offer
+    index = view.indexAt(point)
+    if not index.isValid():
+        return None
+    said = "\n".join(plain_tip(str(index.data(role) or "")) for role in (Qt.ItemDataRole.DisplayRole,
+                                                                         Qt.ItemDataRole.ToolTipRole))
+    if not said.strip():
+        return None
+    read = lambda: (page_read(view) or (lambda: None))()  # noqa: E731
+    sai = unlock_offer.sai_of(view)
+    old = backend.too_old_said(said)
+    if old is not None and sai is not None:
+        host = update_offer.host_for(old, view, said)
+        return update_offer.label(host), True, None, lambda: update_offer.run(view, sai, host, read, old[1])
+    found = ssh_offer.problem_of(said, ran_on=unlock_offer.host_of(view)) if sai is not None else None
+    if found is not None:
+        fix = ssh_offer.host_fix(view, found[0], found[1], read)
+        return (ssh_offer.fix_label(*found), True, None, fix) if fix is not None else None
+    return None
 
 
 def refill(parent, menu, entries):
@@ -272,7 +372,8 @@ def list_menu(view, entries, copy=True):
 
     def show(point):
         select_under(view, point)
-        menu = context_menu(view, entries())
+        fix = cell_fix_entry(view, point)  # (what the cell says can be fixed from here: that first)
+        menu = context_menu(view, [*([fix, None] if fix is not None else []), *(entries() or [])])
         if copy:
             copying.copy_entries(menu, view, point)
         if menu.isEmpty():
@@ -322,16 +423,33 @@ def delete_key(view, slot, text=None):
     return action
 
 
-def one_only(view, buttons):
-    """BUTTONS act on one row of VIEW: greyed out (saying why) while several are selected."""
+def one_only(view, buttons, none=None):
+    """BUTTONS act on one row of VIEW: greyed out (saying why) while several are selected - and, with NONE (the
+    reason: "Select a server first."), while none is: never a box after the click (audit r4 P16)."""
     def update():
         count = len(selected_rows(view))
         for button in buttons:
             if button is not None and not held(button):
-                set_enabled(button, count <= 1, tr("Acts on one row: {count} are selected.", count=count)
-                            if count > 1 else None)
+                set_enabled(button, count == 1 if none else count <= 1,
+                            tr("Acts on one row: {count} are selected.", count=count) if count > 1 else
+                            none if count == 0 else None)
     view.itemSelectionChanged.connect(update) if hasattr(view, "itemSelectionChanged") else \
         view.selectionModel().selectionChanged.connect(lambda *_: update())
+    if none:
+        update()
+    return update
+
+
+def some_only(view, buttons, none):
+    """BUTTONS act on the rows of VIEW that are selected (one or several): greyed out, saying NONE, while none is."""
+    def update():
+        count = len(selected_rows(view))
+        for button in buttons:
+            if button is not None and not held(button):
+                set_enabled(button, count >= 1, none if count == 0 else None)
+    view.itemSelectionChanged.connect(update) if hasattr(view, "itemSelectionChanged") else \
+        view.selectionModel().selectionChanged.connect(lambda *_: update())
+    update()
     return update
 
 
@@ -340,6 +458,16 @@ def run_each(function, items, *, done, owner=None, source=None, timeout=None, wo
     sandbox-ai, the same files); DONE([(item, result, error), ...]) on the GUI thread, in the order of ITEMS - an
     exception of one is its error, the others go on. TIMEOUT is for all of them together."""
     items = list(items)
+    from . import again
+
+    def handled(outcomes):
+        # (a fix met while DONE runs does only the items that failed again, not the ones that are done)
+        bad = [item for item, result, error in outcomes if error is not None and not isinstance(error, TimeoutError)
+               or isinstance(result, tuple) and len(result) == 3 and result[0] != 0]
+        retry = (lambda: run_each(function, bad, done=done, owner=owner, source=source, timeout=timeout,
+                                  work=work)) if bad else again.current()
+        with again.acting(retry):
+            done(outcomes)
 
     def each():
         outcomes = []
@@ -352,7 +480,8 @@ def run_each(function, items, *, done, owner=None, source=None, timeout=None, wo
     return background(each, owner=owner, source=source, work=work, timeout=timeout,
                       what=f"{describe(function)} for each of {len(items)}: " + applog.argv_text(
                           [str(i) for i in items[:6]], 200) + (" …" if len(items) > 6 else ""),
-                      done=lambda result, error: done(result if error is None else [(i, None, error) for i in items]))
+                      done=lambda result, error: handled(
+                          result if error is None else [(i, None, error) for i in items]))
 
 
 def failed(outcomes):
@@ -560,6 +689,8 @@ class Task(QWidget):
         self.work = work
         self.command = AsyncCommand(timeout, self)
         self.done = done
+        # (a fix met while its result is handled - the unlock, the update - runs the job once more: audit r8 A8-6)
+        self.command.again = lambda: self.run(argv, done, text, source, timeout, input, work)
         self.command.finished.connect(self._command_done)
         self._begin(text, source, True)
         self.command.start(argv, input=input)
@@ -580,6 +711,8 @@ class Task(QWidget):
         self.cancel_event = threading.Event()
         self.call = ThreadCall(function, self.cancel_event.is_set, work=work)
         self.done = done
+        # (a fix met while its result is handled runs the job once more - audit r8 A8-6)
+        self.again = lambda: self.thread(function, done, text, source, cancellable, work)
         self.call.finished.connect(self._thread_done)
         self._begin(text, source, cancellable)
         self.call.start()
@@ -612,7 +745,11 @@ class Task(QWidget):
                     result[2] if status not in (None, 0) and len(result) > 2 else "")
         self._end()
         if done:
-            done(result, error)
+            from . import again
+            rerun = getattr(self, "again", None)
+            failed = rerun is not None and not self.cancelled and again.failed(result, error)
+            with again.acting(rerun if failed else again.current(self)), again.handling(rerun if failed else None):
+                done(result, error)
 
     def cancel(self):
         if self.running:

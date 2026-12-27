@@ -224,12 +224,15 @@ def test_capabilities_parse_and_refuse_what_reaches_out(tmp_path):
     assert grant["files"] == [{"path": "src", "mode": "ro"}, {"path": "docs/out", "mode": "rw"}]
     assert b.parse_caps(f"files:ro:{tmp_path}/src", str(tmp_path))["files"] == [{"path": "src", "mode": "ro"}]
     assert b.parse_caps("files:ro:.")["files"] == [{"path": ".", "mode": "ro"}]
+    # (a workspace that is no folder below /work: there a path is the agent's form, taken - a basetemp below /work
+    # made "the workspace's name with x" one)
+    workspace = "/srv/peer"
     for bad, why in (("files:ro:../x", "'..'"), ("files:ro:a/../../b", "'..'"), ("files:rw:.git/hooks", ".git"),
-                     ("files:ro:/etc", "relative"), ("files:ro:" + str(tmp_path) + "x/y", "relative"),
+                     ("files:ro:/etc", "relative"), ("files:ro:" + workspace + "x/y", "relative"),
                      ("shell", "no capability"), ("files:xx:a", "no capability"), ("", "no capability"),
                      ("files:ro:a\0b", "NUL")):
         with pytest.raises(ValueError, match=why):
-            b.parse_caps(bad, str(tmp_path))
+            b.parse_caps(bad, workspace)
     assert b.grant_text(grant) == "message,ask,watch,files:ro:src,files:rw:docs/out"
     with pytest.raises(ValueError, match="go with watch"):
         b.parse_actions("hint", watch=False)

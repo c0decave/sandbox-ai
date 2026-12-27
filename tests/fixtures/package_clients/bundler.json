@@ -1,0 +1,82 @@
+{
+ "client": "bundler",
+ "version": "1.17.2",
+ "recorded": "2026-12-25, scripts/record_package_clients.py serve + shapes: the real client behind sandbox-ai's connection proxy with the package guard, the real registry behind that",
+ "where": "macOS 26 (arm64), the system's Ruby 2.6.10, through an SSH tunnel to the recorder",
+ "commands": "bundle install (Gemfile: rake 13.0.6, rack 2.2.8); bundle install of a listed gem",
+ "note": "decision deny: refused by the guard under test (a listed package: nothing was fetched). A status 403 with decision passed came from the recording machine's own sandbox (sandbox-ai 0.2.86), not from the registry.",
+ "requests": [
+  {
+   "method": "GET",
+   "host": "index.rubygems.org",
+   "path": "/versions",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "rubygems",
+   "kind": null,
+   "name": null,
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.rubygems.org",
+   "path": "/info/rake",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "rubygems",
+   "kind": "metadata",
+   "name": "rake",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.rubygems.org",
+   "path": "/info/rack",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "rubygems",
+   "kind": "metadata",
+   "name": "rack",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.rubygems.org",
+   "path": "/info/json",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "rubygems",
+   "kind": "metadata",
+   "name": "json",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/gems/rake-13.0.6.gem",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": "download",
+   "name": "rake",
+   "version": "13.0.6",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "rubygems.org",
+   "path": "/gems/rack-2.2.8.gem",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "rubygems",
+   "kind": "download",
+   "name": "rack",
+   "version": "2.2.8",
+   "decision": "passed"
+  }
+ ]
+}

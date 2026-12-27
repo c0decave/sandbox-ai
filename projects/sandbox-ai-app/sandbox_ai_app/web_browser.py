@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n
+from .files import error_words
 from .widgets import safe_tooltip
 from . import chromium, login_browser as L, terminal_text as T
 from .i18n import N_, tr
@@ -592,7 +593,7 @@ if not L.MISSING:
                     os.chmod(target, mode & ~0o111)  # never run (nor opened) by the app
                 except OSError as exc:
                     log("WARNING", f"download {entry['name']!r} not saved: {exc}")
-                    self.bar.say(tr("Not saved: {why}", why=exc), seconds=0, level="error")
+                    self.bar.say(tr("Not saved: {why}", why=error_words(exc)), seconds=0, level="error")
                     return
                 log("INFO", f"download saved: {target}")
                 entry["saved"] = target
@@ -695,7 +696,8 @@ def open_browser(url=None, parent=None, check=None, done=None):
         log("WARNING", f"no browser window: {why}")
         if done is not None:
             done(None, why)
-        else:
+        elif not offer_webengine(parent, tr("The app's browser needs QtWebEngine, which is not installed.") + (
+                " " + tr("The page opened in the system browser.") if url else "")):
             from .widgets import inform
             inform(parent, tr("Browser"), tr("The app's browser needs QtWebEngine, which is not installed "
                                              "({error}). {opened}", error=L.MISSING,
@@ -774,3 +776,9 @@ def open_browser(url=None, parent=None, check=None, done=None):
     from .widgets import background
     background(chromium.check, done=ready, timeout=CHECK_TIMEOUT)
     return None
+
+
+def offer_webengine(parent, what):
+    """terminal_tools.offer_webengine (the Terminals page's Install QtWebEngine)."""
+    from . import terminal_tools
+    return terminal_tools.offer_webengine(parent, what)

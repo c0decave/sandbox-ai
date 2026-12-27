@@ -215,7 +215,7 @@ def test_allow_always_of_a_name_on_an_opened_address_says_the_name_was_not_prove
     assert human.wait(1)
     assert [(q["kind"], q.get("name")) for q in run.questions()] == [("name", NAME)]
     assert run.names.released(NAME, 443) == "pinned"
-    assert any("is released for this run too" in line and "only the agent's word" in line for line in human.said), \
+    assert any("released for this run" in line and "only the agent's word" in line for line in human.said), \
         human.said
 
 
@@ -224,5 +224,5 @@ def test_allow_always_of_a_connection_proven_by_its_certificate_has_no_claim_not
     human = aa.Human(run, aa.only_first_always)
     assert run.connect(FIRST)
     assert human.wait(1)
-    assert any("is released for this run too" in line for line in human.said), human.said
+    assert any("released for this run" in line for line in human.said), human.said
     assert not any("only the agent's word" in line for line in human.said), human.said

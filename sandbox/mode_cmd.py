@@ -101,14 +101,35 @@ def stamp():
 
 # --- the run and its start -----------------------------------------------------------------------------------------
 
-def running(name):
-    """The record (run.json with "directory") of the running sandbox NAME (None: the only one, or this folder's)."""
+def running(name, command="mode"):
+    """The record (run.json with "directory") of the running sandbox NAME (None: the only one, or this folder's).
+    COMMAND: "mode" (a change: a stopped start is started again for it after a yes on a terminal - net.RESUME_FOR),
+    "mode show" (looking starts nothing)."""
     net = module("net")
-    record = net.choose(net.running(), name, command="mode")
+    record = net.choose(net.running(), name, command=command)
     if record.get("kind") == "mcp":
         raise ValueError(f"{printable(record.get('name') or record.get('run'))} is an MCP server's own sandbox: its "
                          "mode is the one its definition starts it with (sandbox-ai mcp show)")
     return record
+
+
+def awake(record, read=None, terminal=None, run_command=None):
+    """A change needs the sandbox's answer: one that is paused gives none (its supervisor is frozen with it; through
+    podman machine: "cannot create exec session"). On a terminal asked once - resumed here, and the change goes on;
+    else a ValueError with code "paused" and the start to resume (launcher.live_refusal: the app and the web resume
+    it after asking, then change the mode). TERMINAL, READ, RUN_COMMAND: for tests."""
+    try:
+        entry = module("starts").find(record.get("run"))
+    except ValueError:
+        return None
+    if entry.get("state") != "paused":
+        return None
+    name, fixes = entry.get("name") or entry.get("id"), launcher().FIXES
+    shown = printable(name)
+    if fixes.resume_offered(str(name), "paused", "change its mode", read=read, terminal=terminal,
+                            run_command=run_command, directory=entry.get("directory")):
+        return None
+    raise fixes.paused_refusal(entry.get("directory"), shown, resume=str(name))  # (a canary's pause: its own code)
 
 
 def shown_name(record):
@@ -542,16 +563,37 @@ def write_json(path, value):
         raise
 
 
+def launch_log():
+    """launchlog.py, the one copy of this process (launcher.log)."""
+    loaded = sys.modules.get("sandbox_ai_launchlog")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_launchlog", HERE / "launchlog.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_launchlog", made)
+    return loaded
+
+
 def forget_given(record):
     """After a change to high or paranoid took back what was allowed during the run: the host's records of it - the
-    names pinned in the sandbox's hosts file, what `net show --keep` would keep, the wildcards added. Never raises."""
+    names pinned in the sandbox's hosts file, what `net show --keep` would keep, the wildcards added. Never raises:
+    what could not be taken back is said in launcher.log and returned in words (None when all of it was)."""
     net = module("net")
-    with contextlib.suppress(Exception):
+    failed = None
+    try:
         names = list(net.remembered(record))
         if names:
             net.update_hosts(record, {}, remove=names)
-    with contextlib.suppress(OSError):
-        net.given_file(record).unlink()
+    except Exception as exc:  # noqa: BLE001 - the mode's change holds; what is left of the run's records is said
+        failed = f"the names allowed during the run could not be taken out of its hosts file ({type(exc).__name__}: " \
+                 f"{exc})"
+    try:
+        net.given_file(record).unlink(missing_ok=True)
+    except OSError as exc:
+        failed = failed or f"what was allowed during the run could not be forgotten ({exc.strerror or exc})"
+    if failed:
+        launch_log().warning("mode", f"{record.get('name') or record.get('run')}: {failed}")
+    return failed
     with contextlib.suppress(Exception):
         added = [w for w in net.run_wildcards(record) if w not in (record.get("allow_wildcards") or [])]
         if added:
@@ -621,7 +663,9 @@ def apply_live(record, change, out):
     before = [str(token) for token in read_live(record).get("opened") or []]
     wanted = list(change["_allow"])
     if change["reset"]:
-        forget_given(record)
+        failed = forget_given(record)
+        if failed:
+            change["notes"].append(failed)
         before = []
     stale = revoke_tokens(before, wanted)
     if stale:
@@ -667,14 +711,16 @@ def revoke_tokens(before, wanted):
     return [token for pair in pairs(list(before)) if pair not in keep for token in pair]
 
 
-def restart(record, change, drops, out, again=None):
+def restart(record, change, drops, out, again=None, take_kept=None):
     """The start again with the mode kept in its options (sandbox-ai resume NAME --restart --mode MODE). AGAIN: what
-    the restart does with what the run released for the run (keep.again_at_resume; None: your again_at_resume)."""
+    the restart does with what the run released for the run (keep.again_at_resume; None: your again_at_resume);
+    TAKE_KEPT: whether it takes in what you kept 'always' that it does not read (None: asked on a terminal)."""
     starts = module("starts")
     name = module("net").label(record.get("run"), record)
     try:
         result = starts.act("resume", name, out=out, restart=True, options=["--mode", change["mode"]],
-                            dropped=list(drops), again=again)
+                            dropped=list(drops), again=again,
+                            **({"take_kept": take_kept} if take_kept is not None else {}))
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         # Said with what was done at once (a stricter mode holds already), never instead of it.
         change["restart_error"] = str(getattr(exc, "strerror", None) or exc)
@@ -738,11 +784,15 @@ def confirmed(change, read=None):
     return str(answer).strip().lower() in ("y", "yes", "j", "ja")
 
 
-def switch(name, target, do_restart=False, yes=False, dry=False, drops=(), out=print, read=None, again=None):
+def switch(name, target, do_restart=False, yes=False, dry=False, drops=(), out=print, read=None, again=None,
+           take_kept=None):
     """Change the running sandbox NAME to the mode TARGET (the module's docstring); the change as --json prints it.
-    AGAIN: the answer of a restart's question about what the run released for the run (restart)."""
+    AGAIN, TAKE_KEPT: the answers of a restart's questions about what the run released for the run and what you kept
+    'always' that its start does not read (restart)."""
     record = running(name)
-    change = prepare(record, target)
+    if not dry:
+        awake(record, read)
+    change, asked = prepare(record, target), False
     if change["refused"] or dry:
         return change
     if change["was"] == target and not do_restart:
@@ -759,7 +809,7 @@ def switch(name, target, do_restart=False, yes=False, dry=False, drops=(), out=p
             change["refused"] = (f"{change['live_why']}: only a restart changes its mode - sandbox-ai mode "
                                  f"{change['name']} {target} --restart (nothing was changed)")
             return change
-        do_restart = True
+        do_restart = asked = True
     if change["confirm"] and not yes and not confirmed(change, read):
         change["refused"] = (f"{target} is laxer than {change['was']}"
                              + (" and opens: " + "; ".join(item["text"] for item in change["opens"])
@@ -772,18 +822,29 @@ def switch(name, target, do_restart=False, yes=False, dry=False, drops=(), out=p
     stricter = change["direction"] == "stricter"
     if change["can_live"] and change["was"] != target and (stricter or not do_restart):
         apply_live(record, change, out)  # stricter: at once, also before a restart that may be refused
+    if not do_restart and change["restart"] and change["can_restart"] and not change["refused"] and \
+            ask_restart(change, read, rest=True):
+        do_restart = asked = True  # (what holds only with a restart: asked once on a terminal, then done right here)
     if do_restart:
         if change["was"] != target and not change["applied"]["live"]:
             note_history(record, change, "with a restart")
-        restart(record, change, list(drops) or [], out, again)
+        # (an asked restart leaves out what the new mode refuses, as the line it replaces named: --drop-option)
+        restart(record, change, list(drops) or (list(change["drop"]) if asked else []), out, again, take_kept)
     return change
 
 
-def ask_restart(change, read=None):
+def ask_restart(change, read=None, rest=False):
+    """The human's yes to the restart a change of the mode needs (READ: the answer, for tests); False without a
+    terminal. REST: the part that could change while it runs has changed; the rest holds only after a restart."""
     if read is None and not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
-    question = (f"{change['name']} cannot change its mode while it runs ({change['live_why']}). Restart it with "
-                f"--mode {change['mode']} now (the agent continues its conversation)? [y/N] ")
+    if rest:
+        question = (f"{change['name']}: the rest of {change['mode']} holds only after a restart ("
+                    + "; ".join(item["text"] for item in change["restart"])[:300]
+                    + "). Restart it now (the agent continues its conversation)? [y/N] ")
+    else:
+        question = (f"{change['name']} cannot change its mode while it runs ({change['live_why']}). Restart it with "
+                    f"--mode {change['mode']} now (the agent continues its conversation)? [y/N] ")
     try:
         answer = input(question) if read is None else read(question)
     except (EOFError, KeyboardInterrupt):
@@ -794,7 +855,7 @@ def ask_restart(change, read=None):
 def show(name):
     """What `sandbox-ai mode [RUN]` says: the mode now and what it can change to (the module's docstring)."""
     m = modes()
-    record = running(name)
+    record = running(name, command="mode show")
     now = state(record)
     key, data = start_of(record)
     was = now["mode"] or m.DEFAULT
@@ -853,6 +914,7 @@ def parser():
                    help="with --restart: leave this saved option out (one the new mode refuses at a start); "
                         "repeatable")
     module("starts").module("sessions").add_again_options(p)  # (with --restart: as resume --restart has them)
+    module("starts").module("sessions").add_kept_options(p)  # (so too: what you kept 'always', R2-7)
     p.add_argument("-n", "--dry-run", action="store_true", help="only say what would change at once and what needs "
                                                                 "a restart")
     p.add_argument("-y", "--yes", action="store_true", help="a laxer mode without the question")
@@ -884,13 +946,15 @@ def main(argv, out=print, read=None):
             raise ValueError(f"the security mode is one of {', '.join(names)}, not {printable(target)}")
         if args.drop_option and not args.restart:
             raise ValueError("--drop-option goes with --restart (it changes the start's saved options)")
-        if (args.again or args.again_only or args.no_again) and not args.restart:
-            raise ValueError("--again, --again-only and --no-again answer the question of a restart: they go with "
-                             "--restart")
+        if (args.again or args.again_only or args.no_again or args.take_kept or args.no_take_kept) and \
+                not args.restart:
+            raise ValueError("--again, --again-only, --no-again, --take-kept and --no-take-kept answer the questions "
+                             "of a restart: they go with --restart")
         said = []
+        sessions = module("starts").module("sessions")
         change = switch(run, target, args.restart, args.yes, args.dry_run, args.drop_option,
-                        out=said.append if args.json else out, read=read,
-                        again=module("starts").module("sessions").again_choice(args))
+                        out=said.append if args.json else out, read=read, again=sessions.again_choice(args),
+                        take_kept=sessions.kept_choice(args))
         if args.json:
             out(json.dumps(public(change), indent=2))
         else:
@@ -900,7 +964,13 @@ def main(argv, out=print, read=None):
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         text = getattr(exc, "strerror", None) or exc
         if args.json:
-            out(json.dumps({"error": str(text)}, indent=2))
+            # (with what a program needs to offer the way on: "code", "restart"/"resume" words, "fixes" - as every
+            # live action's refusal, launcher.live_refusal; audit r2, C17)
+            try:
+                refusal = {**launcher().live_refusal(exc), "error": str(text)}
+            except Exception:  # noqa: BLE001 - the refusal's words are what matters
+                refusal = {"error": str(text)}
+            out(json.dumps(refusal, indent=2))
         print(f"sandbox-ai mode: {text}", file=sys.stderr)
         return 1
 

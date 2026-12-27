@@ -267,62 +267,10 @@ def test_an_mcp_server_is_never_a_run_of_its_own_and_carries_whom_it_was_started
 # -- the Terminals page's Sessions --
 
 
-def test_the_terminals_sessions_list_shows_what_belongs_to_a_start_below_it(window):
-    from sandbox_ai_app import terminal
-    page = window.terminals
-    listing = [{"name": "mcp-demo", "id": "mcp-demo", "kind": "mcp", "state": "running", "started_for": None,
-                "owner_recorded": True, "serves": []},
-               {"name": "mcp-fetch", "id": "mcp-fetch", "kind": "mcp", "state": "running", "started_for": "work",
-                "owner_recorded": True, "serves": ["work"]},
-               {"name": "work", "id": "work-1", "kind": "session", "state": "running", "attachable": True,
-                "mcp_running": ["fetch"], "agent": "claude"},
-               {"name": "old", "kind": "run", "state": "stopped"}]
-    grouped = terminal.grouped("local", [e for e in listing if e["state"] == "running"])
-    assert [(e["name"], e.get(terminal.OWNER)) for e in grouped] == [
-        ("work", None), ("mcp-fetch", "work"), ("mcp-demo", "")]
-    assert terminal.OWNER not in listing[1], "copies"
-    page.starts_read("local", listing, None)
-    assert [page.list.item(r, 0).text() for r in range(page.list.rowCount())] == [
-        "work", "    ↳ mcp-fetch", "mcp-demo"]
-    assert widgets.row_key(page.list, 1) == "mcp-fetch"
-    assert "Belongs to work" in page.list.item(1, 0).toolTip()
-    assert "belongs to no start" in page.list.item(2, 4).text()
-    assert "belongs to no start" in page.list.item(2, 0).toolTip()
-
-
-def test_the_terminals_list_has_a_row_and_a_tab_for_each_agent_beside_the_start(window, monkeypatch):
-    """The user 2026-11-29: "mehrere unterschiedliche agents z.b. codex, claude + qwen 27b in einer session/projekt
-    ... alle seperat in terminal bedienen": below a running start each agent with a terminal of its own (list --json
-    "agent_tabs"), whose button opens its tab ("work: Codex", `attach --agent codex -- work`) - one per agent, shown
-    again when it is open; its start's own tab stays its own."""
-    from sandbox_ai_app import terminal
-    page = window.terminals
-    listing = [{"name": "work", "id": "work-1", "kind": "session", "state": "running", "attachable": True,
-                "agent": "claude", "companions": ["codex", "qwen"], "agent_tabs": ["codex", "qwen", "evil", "claude"]}]
-    page.starts_read("local", listing, None)
-    assert [page.list.item(r, 0).text() for r in range(page.list.rowCount())] == [
-        "work", "    ↳ work", "    ↳ work"]
-    assert [page.list.item(r, 1).text() for r in range(3)] == ["claude", "codex", "qwen"]
-    assert page.list.item(1, 2).text() == "its own terminal"
-    assert widgets.row_key(page.list, 1) == "work\ncodex"
-    assert "sandbox-ai attach work --agent codex" in page.list.item(1, 0).toolTip()
-    assert "1 running on local" in page.summary.text()
-    opened = []
-    monkeypatch.setattr(page, "in_terminal", lambda argv, title, **kw: opened.append((argv, title)))
-    page.attach_row(1)
-    argv, title = opened[0]
-    assert argv[-5:] == ["attach", "--agent", "codex", "--", "work"] and title == "work: Codex"
-    assert terminal.agent_tab_key(argv) == ("here", "work", "codex") and terminal.attach_key(argv) is None
-    assert terminal.detaches(argv), "closing its tab only detaches it"
-    assert page.start_of(argv) == ("local", "work")
-    assert terminal.agent_tab_key(page.attach_argv("local", "work")) is None, "the start's own is attach_key's"
-    assert terminal.attached_agent(["sandbox-ai", "attach", "--agent", "rm", "--", "x"]) is None
-
-
 def test_the_new_texts_are_translated():
-    from sandbox_ai_app import terminal, ui
-    for text in [*ui.BELONGS_HELP.values(), ui.ORPHANS_HELP, terminal.ORPHAN_TIP, "Belongs to no start",
-                 "MCP servers: {count}", "belongs to no start", "Belongs to {name}",
+    from sandbox_ai_app import ui
+    for text in [*ui.BELONGS_HELP.values(), ui.ORPHANS_HELP, "Belongs to no start",
+                 "MCP servers: {count}",
                  "MCP servers that belong to no start: select one of them below to act on it."]:
         assert i18n.TEXTS[text]["de"] and i18n.TEXTS[text]["de"] != text, text
 

@@ -49,6 +49,23 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 
+
+def launch_log():
+    """launchlog.py, the one copy of this process (launcher.log): what a canary met and what was done about it."""
+    loaded = sys.modules.get("sandbox_ai_launchlog")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_launchlog", HERE / "launchlog.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_launchlog", made)
+    return loaded
+
+
+# What of a canary's record launcher.log gets, at which level (the canary log has every record): what was done about
+# a met canary at WARNING, the watch's own failures at ERROR, the human's answer and the pause's end at INFO.
+LOGGED_ACTIONS = ("ask", "pause", "stop", "block", "report")
+LOGGED_EVENTS = {"error": "ERROR", "paused": "WARNING", "stopped": "WARNING", "resumed": "INFO", "answer": "INFO"}
+
 CATEGORIES = ("credentials", "home", "workspace")
 DEFAULT_CATEGORIES = ("credentials", "home")
 ON_READ = ("report", "ask", "pause", "stop")         # in rising strictness, as in the rulesets (runtime.py)
@@ -1046,10 +1063,19 @@ class Plan:
     def record(self, record):
         record = {"time": record.get("time") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "run": self.run,
                   **{k: v for k, v in record.items() if k != "time"}}
-        if self.log_dir is not None:
-            append_line(self.log_dir / LOG_NAME, record)
+        written = [append_line(self.log_dir / LOG_NAME, record)] if self.log_dir is not None else []
         with contextlib.suppress(ValueError):
-            append_line(run_state(self.run).with_suffix(".events.jsonl"), record)
+            written.append(append_line(run_state(self.run).with_suffix(".events.jsonl"), record))
+        level = LOGGED_EVENTS.get(record.get("event")) or ("WARNING" if record.get("action") in LOGGED_ACTIONS
+                                                           else "DEBUG")
+        said = record.get("error") or record.get("summary") or record.get("event")
+        launch_log().log(level, "canary", f"{self.run}: " + (f"canary {record['canary']}: " if record.get("canary")
+                                                              else "") + str(said) +
+                         (f" ({record['action']})" if record.get("action") not in (None, "log") else ""))
+        if not all(written):  # (said once per run: past EVENTS_LIMIT every record after it is left out)
+            launch_log().changed(("canary log lost", self.run), True, "canary", f"{self.run}: a canary record could "
+                                 f"not be written (a full disk, or its log past {EVENTS_LIMIT >> 20} MiB): {said}",
+                                 "ERROR")
 
     def act(self, action, record):
         if self.stopped:
@@ -1058,7 +1084,7 @@ class Plan:
             self.ask(record)
             return
         if action == "pause":
-            paused = self.pause()
+            paused = self.pause(record)
             self.notice(record, " The sandbox is paused" + (f": sandbox-ai canaries resume {self.run}" if paused
                                                             else " (it could not be paused)"), action)
             return
@@ -1118,7 +1144,7 @@ class Plan:
     def ask(self, record):
         if self.question is not None:
             return
-        paused = self.pause()
+        paused = self.pause(record)
         state = "The sandbox is paused until you answer" if paused else "The sandbox could not be paused"
         text = record["summary"][0].upper() + record["summary"][1:] + f". {state}: continue, or stop it?"
         question = {k: record.get(k) for k in ("canary", "path", "event", "source", "where", "url", "host",
@@ -1130,7 +1156,11 @@ class Plan:
             approvals = self.approvals()
             if approvals.notify_actions():
                 def asker(title, body, ident):
-                    approvals.desktop_question(title, body, ident, actions=CANARY_ACTIONS, seconds=ASK_SECONDS)
+                    try:  # (closed once answered elsewhere: never left with dead buttons)
+                        approvals.desktop_question(title, body, ident, actions=CANARY_ACTIONS, seconds=ASK_SECONDS,
+                                                   folder=self.control_dir / "approvals")
+                    except TypeError:  # an approvals module before that
+                        approvals.desktop_question(title, body, ident, actions=CANARY_ACTIONS, seconds=ASK_SECONDS)
             else:
                 def asker(title, body, ident):
                     try:
@@ -1199,7 +1229,10 @@ class Plan:
             return True
         return False
 
-    def pause(self):
+    def pause(self, record=None):
+        """Freeze the sandbox and say so where every command sees it: "canary" in the start's paused file, with what
+        was met (RECORD's summary) on its second line - resuming it is then the human's answer alone
+        (fixes.canary_gate)."""
         if self.paused:
             return True
         try:
@@ -1211,13 +1244,21 @@ class Plan:
         self.paused = True
         marker = self.marker()
         if marker is not None:
-            with contextlib.suppress(OSError):
-                marker.touch()
+            try:
+                said = " ".join(str((record or {}).get("summary") or "").split())[:300]
+                marker.write_text(f"canary\n{said}\n")  # (never thawed unasked: fixes.canary_gate)
+                # (the mark that outlives the paused file - a stop, an end, a reboot: fixes.CANARY_MARK)
+                (marker.parent / "canary-mark").write_text(f"canary\n{said}\n")
+            except OSError as exc:
+                launch_log().error("canary", f"{self.run}: paused, but the canary's mark could not be written "
+                                             f"({marker.parent}): a resume would not ask about the canary", exc)
         self.record({"event": "paused", "canary": None, "action": "pause",
                      "summary": f"paused; continue with sandbox-ai canaries resume {self.run}"})
         return True
 
-    def resume(self):
+    def resume(self, ending=False):
+        """Thaw it after the human's answer; ENDING: only to end it (stop) - no answer that lets it run on: the
+        mark of the pause stays on the kept start (fixes.CANARY_MARK)."""
         if not self.paused:
             return False
         marker = self.marker()
@@ -1232,9 +1273,15 @@ class Plan:
         self.paused = False
         if marker is not None:
             marker.unlink(missing_ok=True)
+            if not ending:
+                (marker.parent / "canary-mark").unlink(missing_ok=True)  # (after the human's answer only)
         if getattr(self, "control_dir", None):  # the kill switch asked for while it was paused (sandbox-ai net cut)
-            with contextlib.suppress(Exception):
+            try:
                 self.launcher.load_starts_module().module("net").apply_pending_cut(self.control_dir)
+            except Exception as exc:  # noqa: BLE001 - the resume is done: the cut that was asked for is said lost
+                self.record({"event": "error", "action": "log", "error": "resumed, but the kill switch asked for "
+                             f"while it was paused was not applied ({type(exc).__name__}: {exc}): sandbox-ai net cut "
+                             f"{self.run}"})
         self.record({"event": "resumed", "canary": None, "action": "resume", "summary": "resumed"})
         return True
 
@@ -1244,7 +1291,7 @@ class Plan:
             return
         self.stopped = True
         if self.paused:
-            self.resume()
+            self.resume(ending=True)
         self.record({"event": "stopped", "canary": None, "action": "stop", "summary": "the sandbox was stopped"})
         self.kill(os.getpid(), signal.SIGTERM)
 
@@ -1891,10 +1938,20 @@ def resume(run, out=print):
     spec = importlib.util.spec_from_file_location("sandbox_net_for_canaries", HERE / "net.py")
     net = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(net)
+    if net.starts_module().canary_ended(run):  # (it ended under the canary's pause: nothing runs to continue)
+        out(f"{shown(run)} has ended; the canary's pause is taken off it: sandbox-ai resume {shown(run)} starts it "
+            "again")
+        # (the start again offered right here, asked once on a terminal - dead-end round 9, slice 2)
+        started = module("fixes").next_offered(f"start {shown(run)} again", ["sandbox-ai", "resume", str(run)])
+        return 0 if started is None else started
     record = net.choose(net.running(), run, command="canaries resume")  # its run id, or its name (sandbox-ai list)
     run = record.get("run", run)
+    # The human's explicit answer: a pause a canary made is taken away right now (starts.canary_resume, through
+    # fixes.canary_gate with the answer given) - a command that follows finds it running; then its supervisor is
+    # told, which closes the canary's question and follows.
+    thawed = net.starts_module().canary_resume(record)
     (Path(record["directory"]) / RESUME_NAME).write_text("1\n")
-    out(f"asked {shown(run)} to continue")
+    out(f"{shown(run)} continues (a canary had paused it)" if thawed else f"asked {shown(run)} to continue")
     return 0
 
 
@@ -1915,7 +1972,7 @@ def main(argv, out=print):
                                      epilog="\n\n".join(__doc__.split("\n\n")[1:4]))
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="runs with canaries, or one run's canaries and events")
-    listing.add_argument("run", nargs="?")
+    listing.add_argument("run", nargs="?", help="a run id or the name of a start (default: every run)")
     listing.add_argument("--tokens", action="store_true", help="show the tokens in full")
     listing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     logging = commands.add_parser("log", help="every canary event with what happened around it",
@@ -1932,7 +1989,7 @@ def main(argv, out=print):
         if args.command == "log":
             return show_log(args.run, out, args.json)
         if args.run:
-            return show_run(args.run, out, args.tokens, args.json)
+            return show_run(resolve_run(args.run), out, args.tokens, args.json)  # (a start's name too, as log)
         return list_runs(out, args.json)
     except (OSError, ValueError) as exc:
         print(f"sandbox-ai canaries: {exc}", file=sys.stderr)

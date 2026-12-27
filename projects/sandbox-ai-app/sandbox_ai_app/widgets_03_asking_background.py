@@ -5,6 +5,23 @@ from __future__ import annotations
 AUTO_SECRET = NotImplemented  # tests: the value ask_secret_value() answers (None: declined; NotImplemented: ask)
 
 
+class ErrorFirst(str):
+    """A question's text with why the last try failed in front (error_first): the whole text for what reads or logs
+    it as one string - ERROR, an empty line, REST - and the two parts for a dialog that shows the error as a line of
+    its own, highlighted (SecretValueDialog)."""
+    error = ""
+    rest = ""
+
+
+def error_first(error, text):
+    """TEXT with ERROR (why the last try failed: a wrong password) first, as an ErrorFirst; without ERROR just TEXT."""
+    if not error:
+        return str(text)
+    whole = ErrorFirst(f"{error}\n\n{text}")
+    whole.error, whole.rest = str(error), str(text)
+    return whole
+
+
 class SecretValueDialog(QDialog):
     """A question for one secret's value: a password field (what is typed is never shown), Keep and Cancel. value() is
     the text typed, or None while nothing is typed. Nothing of it is ever logged."""
@@ -14,6 +31,11 @@ class SecretValueDialog(QDialog):
         self.setWindowTitle(str(title_text))
         self.setObjectName("secret_value_dialog")
         layout = QVBoxLayout(self)
+        if getattr(text, "error", ""):  # (error_first: the error first, a line of its own, as the app's other errors)
+            error = plain_label(text.error, role="notice-error", selectable=True)
+            error.setObjectName("secret_value_error")
+            layout.addWidget(error)
+            text = text.rest
         label = wrapping_text(text)
         label.setObjectName("secret_value_text")
         fit_text(label, text, parent or self, room_beside=80)  # (user 2026-12-14: the primary password's was too small)
@@ -113,6 +135,8 @@ def accept_terms(parent, what, terms, building=""):
 def choose(parent, title_text, text, choices, cancel=None, destructive=()):
     """One of several answers: the key of CHOICES ([(key, text)], in their order) the human chose, or None for CANCEL
     (default "Cancel", also Esc and the default button). Keys in DESTRUCTIVE are marked as such."""
+    from . import again
+    again.said()
     if AUTO_ANSWER is not None:
         SHOWN.append((title_text, text, None))
         answer = None if not AUTO_ANSWER else AUTO_CHOICE if AUTO_CHOICE in [key for key, _ in choices] else \
@@ -322,30 +346,24 @@ def show_text(parent, title_text, text, modal=True, error=None, warnings=()):
     reason, one line: the theme's error colour, bold) is above it, WARNINGS (lines) in the warning colour above it too
     - the structure of a message box (MessageDialog), for a text that is long."""
     warnings = [str(line) for line in warnings or () if line]
+    # (the launcher's "What fixes it (copy these lines)": never the lines - the button below the text, said_fix.py)
+    from . import said_fix
+    said = "\n".join(str(line) for line in (error, text, *warnings) if line)
+    block = said_fix.found(said) if said_fix.carries(said) else None
+    whole = (text, error, list(warnings))  # (as said: the window's fix row reads it - TextWindow)
+    if said_fix.carries(said):
+        error, text = (said_fix.shown(error) or None) if error else error, said_fix.shown(text)
+        warnings = [line for line in (said_fix.shown(line) for line in warnings) if line]
+        said_fix.SEEN.append((str(title_text), block))
+        del said_fix.SEEN[:-64]
     if AUTO_ANSWER is not None:
         SHOWN.append((title_text, "\n".join([line for line in (error, text, *warnings) if line]) if error or warnings
                       else text, None))
         return
-    dialog = QDialog(parent)
-    dialog.setWindowTitle(str(title_text))
-    dialog.setObjectName("text_window")
+    from . import again
+    dialog = TextWindow(parent, title_text, whole[0], error=whole[1], warnings=whole[2],
+                        then=again.current(parent), mono=True)
     dialog.resize(760, 520)
-    layout = QVBoxLayout(dialog)
-    dialog.error_label = dialog.warning_label = None
-    if error:
-        dialog.error_label = notice_label(str(error), "notice-error", bold=True)
-        layout.addWidget(dialog.error_label)
-    if warnings:
-        dialog.warning_label = notice_label("\n".join(warnings), "notice-warn")
-        layout.addWidget(dialog.warning_label)
-    view = dialog.view = QPlainTextEdit(str(text))
-    view.setReadOnly(True)
-    view.setFont(MONO)
-    layout.addWidget(view)
-    buttons = QDialogButtonBox()
-    buttons.addButton(tr("Close"), QDialogButtonBox.ButtonRole.RejectRole)
-    buttons.rejected.connect(dialog.reject)
-    layout.addWidget(buttons)
     (show_veiled if modal else show_modeless)(dialog)
 
 
@@ -427,6 +445,9 @@ class AsyncCommand(QObject):
     def __init__(self, timeout=120, parent=None):
         super().__init__(parent)
         self.timeout, self.process, self.cancelled = timeout, None, False
+        # (again.py: what a fix met while its result is handled runs once more - None: this command again, with the
+        # same input; Task.run sets its own; origin: the human's action that started it)
+        self.again, self.origin, self.input_run = None, None, None
         self.stopping = set()  # stopped commands that have not ended yet (kept until they have)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -454,6 +475,9 @@ class AsyncCommand(QObject):
         self.timer.start(int(self.timeout * 1000))
         self.started_at = time.monotonic()
         self.argv_shown = applog.argv_text(argv)
+        self.argv_run, self.input_run = list(argv), input
+        from . import again
+        self.origin = again.current(self.parent() if isinstance(self.parent(), QWidget) else None)
         applog.log("DEBUG", "command", f"started: {self.argv_shown} (timeout {self.timeout:g} s)")
         process.start()
         if input is not None:
@@ -489,7 +513,48 @@ class AsyncCommand(QObject):
         else:  # stopped: deleted once it has ended (deleting a running QProcess waits for it)
             self.stopping.add(process)
             AsyncCommand.stopped[process] = process.processId()
-        self.finished.emit(status, out, err)
+        from . import image_changes  # (a build, a pull, a removal: the pages that show images read again)
+        image_changes.ended(getattr(self, "argv_run", ()), status)
+        self.report(status, out, err)
+
+    def sandbox_args(self):
+        """The words after `sandbox-ai` of the command that ran (SandboxAI.command's argv: Python, -I, main.py, …),
+        or None for another program."""
+        argv = [str(word) for word in getattr(self, "argv_run", ()) or ()]
+        if len(argv) > 2 and argv[1] == "-I" and argv[2].endswith("main.py"):
+            return argv[3:]
+        return None
+
+    def report(self, status, out, err):
+        """finished(STATUS, OUT, ERR) as SandboxAI.call hands a result on (audit r8 A8-6: the Images page, a board's
+        service image, the package search bypassed it): a too-old sandbox-ai's usage said as what it means (with its
+        Update), a host's SSH failure cleaned, the words noted with the host they came from (ran.py) and with the fix
+        they name (said_fix), and while the handlers run, what failed is the command again (again.py: a fix met
+        there - the unlock, the update - runs it once more, with the same handlers)."""
+        from . import again, ran, unlock_offer
+        args = self.sandbox_args()
+        host = ran.host_of_args(args) if args else None
+        if args and status not in (0, -2):
+            sai = unlock_offer.sai_of(self.parent() if isinstance(self.parent(), QWidget) else None)
+            try:
+                if host == ran.LOCAL and sai is not None:
+                    status, out, err = sai.usage_here(args, (status, out, err))
+                elif sai is not None:
+                    words = args[4:] if len(args) > 4 and args[3] == "--" else args[3:]
+                    status, out, err = sai.usage_clean(host, sai.ssh_clean(host, (status, out, err)), words)
+            except Exception as _exc:  # noqa: BLE001 - said as it came
+                applog.swallowed("widgets", "AsyncCommand.report: said as it came", _exc)
+            from . import said_fix
+            said_fix.note((status, out, err), host)
+        ran.begin()
+        result = ran.note(host, (status, out, err)) if args else (status, out, err)
+        noted = ran.taken()
+        argv, given = list(getattr(self, "argv_run", ()) or ()), self.input_run
+        rerun = self.again or (lambda: self.start(argv, input=given))
+        failed = args is not None and status not in (0, -2) and not self.cancelled
+        with ran.handling(noted), again.acting(rerun if failed else self.origin), \
+                again.handling(rerun if failed else None):
+            self.finished.emit(*result)
 
     def stop(self):
         """End the command and every process it started (its process group): SIGTERM now, SIGKILL after
@@ -689,6 +754,7 @@ class ThreadCall(QObject):
         super().__init__(_keeper())
         self.function, self.args, self.abandoned, self.thread, self.work = function, args, False, None, work
         self.reported, self.state = False, None  # state: what background() keeps for the call (see _dispose)
+        self.noted = ()  # (ran.py: the failed commands of the call, each with the host it ran on)
         with ThreadCall._lock:
             ThreadCall._alive.add(self)
         self._result.connect(self._deliver)
@@ -710,11 +776,14 @@ class ThreadCall(QObject):
     def _call(self):
         _worker.call = self
         applog.set_work(self.work)
+        from . import ran
+        ran.begin()  # (what its commands say is noted with their host, and handed on with its result: ran.py)
         try:
             result, error = self.function(*self.args), None
         except BaseException as exc:  # noqa: BLE001 - reported to the page; SystemExit too (argparse, sys.exit)
             result, error = None, exc
         finally:
+            self.noted = ran.taken(error)
             _worker.call = None
             applog.set_work(None)
             if _worker_processes:
@@ -739,7 +808,9 @@ class ThreadCall(QObject):
             abandoned = self.abandoned
         if not abandoned:
             self.reported = True
-            self.finished.emit(result, error)
+            from . import ran
+            with ran.handling(self.noted):  # (the words its commands said are their host's while it is handled)
+                self.finished.emit(result, error)
         self._dispose()
 
     @Slot()
@@ -916,8 +987,12 @@ class _Call:
     """What one background() call keeps: never the ThreadCall itself, so nothing connected to the call refers
     back to it (see ThreadCall._dispose)."""
 
-    def __init__(self, done, sources, owner, counted, work, name, timeout, what=None):
+    def __init__(self, done, sources, owner, counted, work, name, timeout, what=None, rerun=None, origin=None):
         self.done, self.sources, self.owner, self.counted, self.work = done, sources, owner, counted, work
+        # (again.py: RERUN starts this call once more with the same DONE; ORIGIN is the human's action it is part of)
+        self.rerun, self.origin = rerun, origin
+        from . import again
+        self.after = again.continued()  # (the start that was resumed for the action this call is part of, or None)
         self.name, self.began, self.answered, self.timer, self.timeout = name, time.monotonic(), False, None, timeout
         self.what = what or name  # what the call does, in words (background's WHAT, or describe()'s)
 
@@ -962,8 +1037,25 @@ class _Call:
             return
         self.answered = True
         done, self.done = self.done, None
+        rerun, self.rerun = self.rerun, None
+        origin, self.origin = self.origin, None
+        from . import again
         try:
-            done(result, error)
+            # (a fix met while the result is handled runs the call again when the call itself failed, else the
+            # action it is part of: again.current)
+            failed = rerun is not None and again.failed(result, error)
+            after, shown = self.after, again.SAID[0]
+            with again.acting(rerun if failed else origin), again.handling(rerun if failed else None):
+                if after is None:
+                    done(result, error)
+                else:  # (what it starts in turn goes on after that resume too)
+                    with again.continuing(*after):
+                        done(result, error)
+            if after is not None and failed and again.SAID[0] == shown:
+                # What went on after a resume failed and its handler showed no box: said, with Try again - never
+                # dropped (live audit r6 G9).
+                from . import live_fixes
+                live_fixes.continued_failed(self.owner if self.owner_alive() else None, after, result, error, rerun)
         except Exception as exc:  # noqa: BLE001 - written as the exception hook writes it, the app goes on as before
             # Raised by what handles the call's result: the entry names the call whose result it was - the hook named
             # only the widget that had the focus then.
@@ -1150,7 +1242,15 @@ def background(function, *args, done, source=None, owner=None, timeout=None, wor
         given = f" with {arguments_text(function, args)}" if args and not runner else ""
         applog.log("INFO" if work else "DEBUG", "background",
                    f"started: {words}{given}{on}" + (f" (timeout {timeout:g} s)" if timeout else ""))
-    state = _Call(done, sources, owner, counted, work, name, timeout, words)
+    from . import again
+
+    def rerun():
+        if owner is not None and not again.alive(owner):
+            return None
+        return background(function, *args, done=done, source=[w for w in sources if again.alive(w)], owner=owner,
+                          timeout=timeout, work=work, what=what)
+    state = _Call(done, sources, owner, counted, work, name, timeout, words, rerun=rerun,
+                  origin=again.current(owner if owner is not None else sources[0] if sources else None))
     call = ThreadCall(function, *args, work=work)
     # PySide holds a connected method of a plain Python object only weakly: the call keeps STATE (STATE never
     # refers to the call, so nothing is held in a circle; both go once the call has reported).

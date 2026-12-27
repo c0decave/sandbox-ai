@@ -128,7 +128,9 @@ def test_the_hosts_page_shows_the_last_result_and_takes_the_setting(checked):
     assert "Storage check: no answer" in page.storage_note.text() and "No route to host" in page.storage_note.text()
     assert not window.storage_hosts_due(), "a host that did not answer: asked again later, not at once"
     page.table.selectRow(page.row_of("local"))
-    assert not page.storage_box.isEnabled() and page.storage_note.text() == ""
+    # (round 3, A9: this machine's check is set in the Settings - the box is marked and a click opens them there)
+    assert page.storage_box.property("fix") == "true" and "Settings" in page.storage_box.toolTip()
+    assert page.storage_note.text() == ""
 
 
 def test_a_host_switched_off_is_not_checked(checked):

@@ -529,7 +529,7 @@ def parse_statuses(out):
 def status_unknown(status, out, err):
     """Why `llm status` gave no list: that host's sandbox-ai does not know it yet (an update), or what it said."""
     if status == 2 and "invalid choice" in (err or ""):
-        return tr("The sandbox-ai there does not know llm status yet: update the host (Hosts › Update sandbox-ai).")
+        return tr("The sandbox-ai there does not know llm status yet: update the host.")
     return message(status, out, err)
 
 
@@ -853,10 +853,11 @@ def no_models_hint(endpoint):
     none at its last check, and it did not answer now), and how to change that."""
     name = printable(str(endpoint.get("name") or ""))[:64]
     if endpoint.get("answered") is False:
-        return tr("No models known: the server did not answer - start it, or: sandbox-ai llm check {name}",
+        return tr("No models known: the server did not answer - start it, then Check on the LLM servers page reads "
+                  "its models",
                   name=name)
-    return tr("No models known yet: start the server and read its models (sandbox-ai llm check {name}), or give it "
-              "a default model (sandbox-ai llm add {name} ... --model MODEL)", name=name)
+    return tr("No models known yet: start the server, then Check on the LLM servers page reads its models; or give "
+              "it a default model there (Edit…)", name=name)
 
 
 def model_choices(endpoints, agent, sai=None):

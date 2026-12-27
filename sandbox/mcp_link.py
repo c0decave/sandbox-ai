@@ -39,6 +39,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 HERE = Path(__file__).resolve().parent
 RUN_LABEL = "sandbox-ai.run"  # (agent_sandbox.RUN_LABEL: every container of a run)
@@ -350,7 +351,13 @@ def serve(listener, port, service_gone, lifeline, check, log, limit=MAX_CONNECTI
                 continue
             with lock:
                 active[0] += 1
-            threading.Thread(target=pair, args=(client, port, log, finished), daemon=True).start()
+            try:
+                threading.Thread(target=pair, args=(client, port, log, finished), daemon=True).start()
+            except RuntimeError:  # no thread to be had (the pids limit): this connection only, its count given back
+                log("connection refused: no thread could be started")
+                client.close()
+                finished()
+                time.sleep(0.1)
     finally:
         listener.close()
 
@@ -362,6 +369,8 @@ def forward(config, out=None, libc=None, proc=Path("/proc")):
     log = lambda text: print(f"sandbox-ai mcp: link: {text}", file=sys.stderr, flush=True)  # noqa: E731
     libc = libc or ctypes.CDLL(None, use_errno=True)
     pid, port = config["pid"], config["port"]
+    if not hasattr(os, "pidfd_open"):  # (macOS: the service runs in podman machine's VM, never linked from here)
+        raise ValueError("a link into a service's network namespace needs Linux (pidfd, setns)")
     gone = os.pidfd_open(pid)
     problem = service_identity_problem(pid, config["id"], proc)
     if problem:

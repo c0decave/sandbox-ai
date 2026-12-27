@@ -1388,3 +1388,15 @@ def test_oh_my_pi_s_own_read_of_the_aws_file_is_logged_and_asks_nothing(tmp_path
     records = [json.loads(line) for line in (logs / c.LOG_NAME).read_text().splitlines()]
     assert [(r["canary"], r["action"]) for r in records][:2] == [("aws", "log"), ("ssh", "ask")]
     plan.finish()
+
+
+def test_canaries_list_takes_a_starts_name_as_resume_and_log_do(tmp_path, monkeypatch, capsys):
+    """Live audit r6, low 8: `canaries list NAME` said "no canaries recorded for run NAME" - it wanted the run id,
+    while `canaries resume NAME` and `canaries log NAME` take the name."""
+    a, home, work = namespace(tmp_path)
+    c.plant(a, home)
+    real = c.module("activity")
+    monkeypatch.setattr(real, "run_id", lambda name: a.run_id if name == "web" else None)
+    assert c.main(["list", "web", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["run"] == a.run_id
+    assert c.main(["list", "nothing"]) == 1 and "no canaries recorded for run nothing" in capsys.readouterr().err

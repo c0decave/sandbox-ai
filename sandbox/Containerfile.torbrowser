@@ -32,5 +32,5 @@ RUN x11vnc -version && command -v Xvfb && command -v setpriv && python3 --versio
 RUN mkdir -p /sandbox-browser
 LABEL sandbox-ai.role=torbrowser
 LABEL sandbox-ai.base=${DEBIAN_IMAGE}
-LABEL sandbox-ai.torbrowser-version=16.0.1
+LABEL sandbox-ai.torbrowser-version=16.0.3
 ENTRYPOINT ["/usr/bin/python3", "-I", "/sandbox-browser/browser_runtime.py"]

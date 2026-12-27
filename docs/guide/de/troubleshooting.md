@@ -13,6 +13,8 @@ Wie Sie eine Installation testen, was Sie tun, wenn etwas fehlschlägt, und was 
 **Auf einen Blick**
 
 - **Etwas schlägt fehl:** zuerst `sandbox-ai doctor` ausführen; es nennt, was fehlt, und den Befehl, der es behebt ([Fehlersuche](#fehlersuche)).
+- **Ein neueres Release auf einem Git-Checkout:** Die Updates-Prüfung des Doctors trägt `sandbox-ai update` als Behebung (es fragt, dann pull und Installation).
+- **Der Doctor behebt auch:** Im Terminal fragt `sandbox-ai doctor` einmal, erledigt, wofür er einen Befehl gefunden hat, und prüft erneut; `--fix` ungefragt; `--json` trägt eine Behebung für jeden Hinweis, der einen Befehl nennt. Ein Befehl ohne Podman nennt die Paketzeile; ein unbekannter Befehl den ähnlichsten.
 - **Eine Installation testen:** die Testsuiten und die Live-Prüfungen, von Unit-Tests bis zu echten Sandboxen ([Tests](#tests)).
 - **Was noch nicht geht:** bekannte Grenzen, auch unter macOS ([Grenzen und offene Arbeiten](#grenzen-und-offene-arbeiten)).
 
@@ -143,7 +145,8 @@ Starts auf verschiedenen Hosts, die innerhalb einer Minute endeten, deuten auf
 etwas zwischen ihnen - das Netzwerk oder den Anbieter. Die App schickt eine
 Benachrichtigung für mehrere Enden (Warum… öffnet den Text); ihre Seite Sitzungen
 (Rechtsklick › Einsehen › Warum…), das Operator-Fenster und die letzte Zeile
-eines Terminal-Tabs nennen die Ursache; die Zeile der Weboberfläche auch (Warum…).
+eines Terminal-Tabs nennen die Ursache (das Rechtsklick-Menü des Tabs hat auch
+Warum…); die Zeile der Weboberfläche auch (Warum…).
 
 Ein Programm in der Sandbox, das mit „Operation not permitted“ bei `io_uring`,
 `unshare` oder `bwrap`, mit „Address family not supported“ bei einem Socket oder
@@ -206,7 +209,7 @@ hinzu.
 | Ein Start, den Sie noch benutzen, steht als `stopped` oder `orphaned` da, oder `workspace add`/`net allow` melden `no running sandbox`, während `podman ps` seinen Container `agent-RUN-agent` als laufend zeigt | Sein Supervisor (der Starter auf dem Host) endete unerwartet (beendet, Speicher voll), während Podman die Sandbox weiterlaufen ließ; ihr Steuer-Socket ging mit ihm, daher erreichen Rückfragen, `net allow` und `workspace add` sie nicht mehr, und das lässt sich nicht wiederherstellen. Seit 0.1.78 zeigt `sandbox-ai list` sie als `orphaned` (mit ihrem Lauf) und behält ihr Laufverzeichnis. Seit 0.1.98 ist ihr Netz dann gekappt, und `sandbox-ai list` und `sandbox-ai doctor` sagen, wann und warum ihr Supervisor endete; `net cut` erreicht sie weiterhin (sonst wird ihr Pod gestoppt), `net show`, `approvals list` und `usage` lesen sie, und was ihren Zugang erweitern würde, wird mit diesem Rat abgelehnt. Sichern Sie Ihre Arbeit darin (das Terminal einer Sitzung: `sandbox-ai attach NAME`), dann `sandbox-ai stop NAME` (stoppt ihren Pod, hält das Ende fest) und `sandbox-ai resume NAME` (HOME und Unterhaltung gehen weiter; `resume` allein erledigt beides). Mit einer Version vor 0.1.78: `podman pod stop -t 30 agent-RUN && podman pod rm agent-RUN`, dann `sandbox-ai resume NAME` (RUN: der Containername ohne `agent-` und `-agent`; `sandbox-ai list --json` zeigt den Namen der Sitzung). |
 | `podman ps -a` zeigt viele `…-infra`-Container `Exited (0) 292 years ago` | Pods von Sandboxen, deren Starter beendet wurde oder die bei einem Neustart liefen. `sandbox-ai gc --dry-run` nennt sie, `sandbox-ai gc` entfernt sie (nur sandbox-ais eigene `agent-…`-Pods, in denen nichts mehr läuft). |
 | Image fehlt | Ein Start baut die eigenen Images von sandbox-ai selbst (nicht bei einem Probelauf oder mit `--podman-url`); sonst `./sandbox-ai build AGENT` (oder `build all`) oder `--image`. |
-| `The image of AGENT ... is not built on this host (Podman's image store: PFAD, user NAME)`, obwohl Sie es gebaut haben | Rootless Podman hat einen Image-Speicher je Benutzer: Ein als root (`sudo sandbox-ai build ...`) oder von einem anderen Benutzer gebautes Image wird nicht gesehen. `sandbox-ai build AGENT` als der Benutzer ausführen, der die Sandboxen startet. |
+| `The image of AGENT ... is not built on this host (Podman's image store: PFAD, user NAME)`, obwohl Sie es gebaut haben | Rootless Podman hat einen Image-Speicher je Benutzer: Ein als root oder von einem anderen Benutzer gebautes Image wird nicht gesehen. `sandbox-ai build AGENT` als der Benutzer ausführen, der die Sandboxen startet (unter sudo laufen `build`, `outdated`, `update --all` und die `mcp`-, `images`- und `toolchain`-Befehle, die ziehen oder bauen, von selbst als dieser Benutzer). |
 | Eine Sitzung zeigt lange `running (starting)` oder `running (no terminal: see its log)` | Ihr Start läuft noch (ein Start über Tor oder mit mehreren MCP-Servern kann Minuten dauern; `attach` wartet darauf) oder scheiterte ohne ihr Terminal: `sandbox-ai list --json` hat das Ende ihres `supervisor.log` (`terminal_log`); `sandbox-ai stop NAME`, dann `sandbox-ai resume NAME`. |
 | Start in der App gedrückt, und scheinbar passiert nichts | Das Feld des Boards über seinem Urteil sagt, was der Start vorbereitet und wie weit (ein Klick öffnet seinen Terminal-Tab); das Protokollfenster (und `app.log`) sagt, was der Start gefragt wurde, worauf er wartet und warum er abgelehnt wurde. Für einen Bericht: *Für einen Fehlerbericht kopieren* im Protokollfenster. |
 | Kopierziel existiert | Wiederholte Kopieroptionen bei wiederverwendetem `--state-dir` weglassen. |

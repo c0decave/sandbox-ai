@@ -25,7 +25,7 @@ class ProxyServerExchange:
         if failure == "certificate":
             return (f"the server's certificate is not trusted; the human can lift it: --upstream-ca {target}=FILE (verified "
                     f"against that CA), --no-inspect {target} (passes this connection through unopened)"
-                    + ("" if strict else f", or untrusted-certs@{target}=allow"))
+                    + (self.untrusted_lift_hint(target.lower()) if strict else f", or untrusted-certs@{target}=allow"))
         if failure == "tls":
             return (f"the server's TLS could not be negotiated (protocol or cipher: {why})"
                     + ("; the model provider, an --llm endpoint and a host the proxy holds a key for get modern TLS only"
@@ -33,6 +33,37 @@ class ProxyServerExchange:
                        "cipher, short keys)" if tried else "")
                     + f"; {unopened}")
         return "the server ended the TLS handshake or did not answer (the host's network, not a rule of the sandbox)"
+
+    def model_upstream(self, host):
+        """HOST (lower case) is the run's model provider or an --llm server: its untrusted certificate passes only where a
+        decision names that very host (untrusted_named), never by the run's value."""
+        return host_matches(host, self.config.get("providers", [])) or \
+            any(isinstance(entry, dict) and str(entry.get("host") or "").lower() == host
+                for entry in self.config.get("llm") or [])
+
+    def untrusted_lifted(self, host):
+        """The run lets the untrusted certificate of HOST (lower case), a strict_upstream host, pass now: the model provider
+        or an --llm server by untrusted-certs@HOST=allow or allow-logins (that very host named), a host the proxy holds a
+        key or a login for by allow-logins (its credentials go along: the human chose it)."""
+        key, value = self.guard_value("untrusted-certs", host)
+        if value not in UNTRUSTED_ALLOWS:
+            return False
+        if self.model_upstream(host):
+            return untrusted_named(key, host)
+        return value == UNTRUSTED_LOGINS
+
+    def untrusted_logins(self, host):
+        """The proxy adds its logins and keys for HOST (lower case) on a connection whose server nobody verified: the run
+        holds untrusted-certs=allow-logins for it now (for the model provider or an --llm server: naming that very host)."""
+        key, value = self.guard_value("untrusted-certs", host)
+        return value == UNTRUSTED_LOGINS and (not self.model_upstream(host) or untrusted_named(key, host))
+
+    def untrusted_lift_hint(self, host):
+        """The way a refusal names to let the untrusted certificate of HOST, a strict_upstream host, pass anyway."""
+        if self.model_upstream(host):
+            return (f", or untrusted-certs@{host}=allow (this host named: its traffic goes to a server nobody verified; "
+                    "allow-logins sends its key too)")
+        return f", or untrusted-certs@{host}=allow-logins (its logins and keys go along to a server nobody verified)"
 
     def intercept(self, client, upstream, name, address, record, started, port=443):
         import ssl
@@ -387,23 +418,119 @@ class ProxyServerExchange:
         details["call_digest"] = hashlib.blake2b(exact_text, key=salt, digest_size=16).hexdigest()
         return self.asker("http", details)
 
-    def package_found(self, origin, headers, method, target):
+    def package_lookup(self, repository, reference, origin, headers, record):
+        """(status, body) of GitHub's answer to the one question the package guard asks itself: which package the
+        composer.json of REPOSITORY (owner/repo) at REFERENCE names - GET
+        api.github.com/repos/REPOSITORY/contents/composer.json?ref=REFERENCE - for an archive no answer of Packagist
+        named (PackageGuard.resolved: `composer install` from a lock file). It names what the agent's own request
+        names and goes where that goes: to the same address, with the request's own Authorization (a private
+        repository), when the archive is api.github.com's (ORIGIN, the verified name); for codeload.github.com's and
+        github.com's to api.github.com where the run may reach that (url_allowed) and the network is not cut. Logged
+        as "package-lookup". OSError (or what TLS and HTTP raise) when there is no answer within
+        PACKAGE_LOOKUP_SECONDS: the archive is then not judged, which is said and asked about."""
+        import http.client
+        host, token = "api.github.com", None
+        if not is_address_origin(origin) and Ruleset.name(origin) == host and (record or {}).get("destination"):
+            address, _, port = str(record["destination"]).rpartition(":")
+            address, port, token = address.strip("[]"), int(port), header(headers, "authorization")
+        elif self.url_allowed(host) and not self.allow().get("cut"):
+            address, port = host, 443
+        else:
+            raise OSError(f"{host} is not open to this run")
+        path = f"/repos/{urllib.parse.quote(repository)}/contents/composer.json" + \
+            (f"?ref={urllib.parse.quote(reference, safe='')}" if reference else "")
+        started, status, error = time.monotonic(), None, None
+        raw = (getattr(self, "connect", None) or socket.create_connection)((address, port), timeout=PACKAGE_LOOKUP_SECONDS)
+
+        def cut():  # (the deadline of all of it: a server that sends a byte at a time never meets a read's own)
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                raw.shutdown(socket.SHUT_RDWR)
+        late = threading.Timer(PACKAGE_LOOKUP_SECONDS, cut)
+        late.daemon = True
+        late.start()
+        try:
+            with self.upstream_context(host, 443).wrap_socket(raw, server_hostname=host) as tls:
+                connection = http.client.HTTPConnection(host, 443, timeout=PACKAGE_LOOKUP_SECONDS)
+                connection.sock = tls
+                connection.request("GET", path, headers={
+                    "Host": host, "User-Agent": "sandbox-ai", "Accept": "application/vnd.github.raw+json",
+                    "Connection": "close", **({"Authorization": token} if token else {})})
+                response = connection.getresponse()
+                status = response.status
+                data = response.read(PACKAGE_COMPOSER_LIMIT + 1) if status == 200 else b""
+                if len(data) > PACKAGE_COMPOSER_LIMIT:
+                    raise ValueError("a composer.json larger than the guard reads")
+                return status, data
+        except Exception as exc:
+            error = printable_text(f"{type(exc).__name__}: {exc}", 160)
+            raise
+        finally:
+            late.cancel()
+            with contextlib.suppress(OSError):
+                raw.close()
+            self.log({"event": "package-lookup", **({"connection": record["connection"]} if (record or {}).get("connection")
+                                                     else {}),
+                      "host": host, "method": "GET", "url": redact_text(f"https://{host}{path}"),
+                      **({"status": status} if status is not None else {}), **({"error": error} if error else {}),
+                      "ms": int((time.monotonic() - started) * 1000)})
+
+    def package_found(self, origin, headers, method, target, record=None):
         """What the request METHOD TARGET asks a package registry for (package_request), None for any other request.
         The registry is told by every name the request could reach: the server's verified name (ORIGIN) and the Host
         header (a front end routes by it: an allowed host on the same one is no way to a registry past the guard).
         A path that servers read differently (a dot segment) names no package the guard could tell: {"kind":
-        "ambiguous"}, refused."""
-        if method.upper() != "GET":
-            return None
+        "ambiguous"}, refused. The registry may be a part of its host (PackageGuard.registry: a mirror's prefix, a
+        registry of yours); an archive Composer takes from GitHub is the package Packagist's answer named for it
+        (PackageGuard.resolved) - or, for one no answer named, the one its own composer.json names, which the guard
+        asks GitHub for (package_lookup; RECORD: the connection's); and a repository that holds a listed Go module
+        is that module, fetched without the module proxy (PackageGuard.vcs)."""
+        method = method.upper()
+        if method != "GET":
+            # (Git's fetch itself, POST .../git-upload-pack: judged as its info/refs is - PackageGuard.vcs)
+            if method != "POST" or not normal_path(target).endswith("/git-upload-pack"):
+                return None
         claimed = host_name(header(headers, "host"))
         names = ([] if is_address_origin(origin) else [Ruleset.name(origin)]) + \
             ([Ruleset.name(claimed)] if claimed else [])
-        ecosystem = self.packages.ecosystem(names)
-        if ecosystem is None:
-            return None
+        whole = normal_path(target)
+        registry = self.packages.registry(names, whole) if method == "GET" else None
+        lookup = getattr(self, "package_lookup", None)
+
+        def resolved(found):
+            # (GitHub's archives: the question of which package one is goes to GitHub, never to a mirror)
+            github = any(name in PACKAGE_GITHUB for name in names)
+            return self.packages.resolved(found, github=github, fetch=None if not github or lookup is None else (
+                lambda repository, reference: lookup(repository, reference, origin, headers, record)))
+        if registry is None:
+            archive = self.packages.archived(names, whole) if method == "GET" else None
+            if archive is not None:  # (github.com/OWNER/REPO/archive/...: read as codeload's, where it sends on to)
+                return {"ecosystem": "packagist", "kind": "ambiguous", "name": None, "version": None} \
+                    if ambiguous_path(target) else resolved(archive)
+            # (a download address a registry you named said for a package, on whatever host; then Git's requests)
+            return (self.packages.attributed(names, whole) if method == "GET" else None) or \
+                self.packages.vcs(names, target, method)
+        ecosystem, path, loose = registry
         if ambiguous_path(target):
             return {"ecosystem": ecosystem, "kind": "ambiguous", "name": None, "version": None}
-        return package_request(ecosystem, normal_path(target))
+        found = resolved(package_request(ecosystem, path, loose))
+        if not loose:
+            return found
+        # A mirror, or a registry you named: its package lists are read for the download addresses they name
+        # ("named"), such an address is that package and version - beside what the path reads as by itself -, and
+        # a download nothing attributes is said (review L2), never passed silently.
+        said = self.packages.attributed(names, whole)
+        if found is not None and found["kind"] == "download":
+            if said and (said["name"], said["version"]) != (found["name"], found["version"]):
+                found.setdefault("also", []).append((said["name"], said["version"]))
+            return found
+        if said:
+            return said
+        unjudged = self.packages.unjudged(names, whole, ecosystem)
+        if unjudged:
+            return unjudged
+        if found is not None and found["kind"] == "metadata":
+            found["named"] = True
+        return found
 
     def package_gate(self, found, method, url, host, path, entry, asked_by=None, exact=None):
         """Why the package guard refuses the request FOUND (package_found), or None: it passes. A download is judged
@@ -414,12 +541,77 @@ class ProxyServerExchange:
                          ruleset=PACKAGE_RULESET)
             return ("package guard: a path on a package registry that servers read differently (a dot segment); "
                     "which package it names cannot be told, so it stays refused")
+        if found["kind"] == "unreadable":
+            entry.update(package={"ecosystem": found["ecosystem"]}, decision="deny", rule="unreadable-name",
+                         ruleset=PACKAGE_RULESET)
+            return ("package guard: a package name longer than any registry takes; which package it names cannot be "
+                    "looked up, so it stays refused")
+        if found["kind"] == "unjudged":
+            # Said, never silent: once per run and registry as a safeguard record ("unjudged_first"), and in the
+            # record of every such download.
+            where = found["registry"]
+            package = entry["package"] = {"ecosystem": found["ecosystem"], "unjudged": True, "registry": where}
+            if found.get("ask") and where not in self.packages.unjudged_allowed:
+                # An archive of GitHub that could be a listed Composer package, and GitHub did not say which package
+                # it is (PackageGuard.resolved): the human decides - for this one, or for the run's further ones.
+                package.update(repository=found["repository"], why=found["why"])
+                reason = (f"package guard: the archive of github.com/{printable_text(found['repository'], 200)} is not "
+                          f"judged - GitHub did not say which Composer package it is ({found['why']}), so it is not "
+                          "looked up in the known malicious packages")
+                entry.update(decision="ask", rule="not-judged", ruleset=PACKAGE_RULESET)
+                answer = self.http_ask({"rule": "not-judged", "ruleset": PACKAGE_RULESET, "reason": reason}, method,
+                                       url, host, path, None, asked_by, exact)
+                entry["approval"] = approval_record(answer)
+                if answer.get("decision") != "allow":
+                    return (f"{not_approved(answer, reason)}; your answer to its question lets it pass not judged (an "
+                            "answer for the run: every such archive of the run), and with api.github.com open to the "
+                            "run (sandbox-ai net allow) the guard asks GitHub which package an archive is")
+                if answer.get("scope") in ("run", "always"):
+                    self.packages.unjudged_allowed.add(where)
+            elif found.get("ask"):
+                package.update(repository=found["repository"], why=found["why"])
+            if self.packages.first(("unjudged", where)):
+                package["unjudged_first"] = True
+            return None
         if found["kind"] != "download":
             return None
+        held = found.get("held")
+        if held:
+            # Its archive was refused in this run (PackageGuard.hold): the repository would deliver the same
+            # package by Git - the same answer, recorded, no second question.
+            spec = f"packagist:{held['name']}" + (f"@{held['version']}" if held.get("version") else "")
+            vcs = found.get("form") == "vcs"
+            entry.update(package={"ecosystem": "packagist", "name": held["name"], "version": held.get("version"),
+                                  "form": "vcs" if vcs else "dist", "held": held["check"]},
+                         decision="deny", rule=held["check"], ruleset=PACKAGE_RULESET)
+            would = "Git would deliver the same package" if vcs else \
+                "an archive by a branch or another tag could deliver the same package"
+            return (f"{held['reason']}; its repository is refused in this run as its archive was ({would}): allow "
+                    f"the archive - its question, or sandbox-ai packages allow {spec} - and fetch again")
         self.decisions()  # (the run's decisions per kind, read anew when the supervisor changed them)
-        verdict = self.packages.verdict(found)
+        try:
+            verdict = self.packages.verdict(found)
+        except Exception as exc:  # noqa: BLE001 - a lookup that fails refuses, and says so (never a silent close)
+            entry.update(package={"ecosystem": found["ecosystem"], "name": found.get("name"),
+                                  "version": found.get("version"), "malicious_checked": False,
+                                  "unchecked": "the lookup failed"},
+                         decision="deny", rule="lookup-failed", ruleset=PACKAGE_RULESET)
+            return (f"package guard: the lookup of {found['ecosystem']} {printable_text(str(found.get('name')), 214)} in "
+                    f"the known malicious packages failed ({printable_text(type(exc).__name__, 60)}: "
+                    f"{printable_text(str(exc), 200)}), so the download stays refused; sandbox-ai packages status "
+                    "shows the copy")
         package, decision, check = dict(verdict["package"]), verdict["decision"], verdict["check"]
         entry["package"] = package
+        if found.get("form") == "vcs":
+            package["form"] = "vcs"  # (the module's repository, not the module proxy: no version is told)
+        if found.get("young") and verdict["reason"]:
+            # (H5) Git names no version: the repository's youngest release is what is judged, and said so.
+            package["note"] = "Git fetches the repository with every version, this one too"
+            verdict = {**verdict, "reason": f"{verdict['reason']} - {package['note']}"}
+        if package.get("unchecked") and self.packages.first(("unchecked", package["ecosystem"])):
+            # Said once per run and ecosystem (the record of every download carries "malicious_checked": false):
+            # the safeguards show it, with what fetches the copy.
+            package["unchecked_first"] = True
         if verdict["audit"]:
             entry["audit"] = [*entry.get("audit", []), *verdict["audit"]]
         decided = [(item["category"], item["setting"]) for item in verdict.get("decided") or []]
@@ -427,9 +619,11 @@ class ProxyServerExchange:
             if decided:  # passed without a question because the run says so: recorded, with the setting named
                 package["decided"] = ", ".join(f"{category}={setting}" for category, setting in decided)
                 entry["approval"] = decide_answer(decided)
+            self.packages.release(found)
             return None
         if decision == "report":
             package["reported"] = check
+            self.packages.release(found)
             return None
         spec = f"{package['ecosystem']}:{package['name']}" + (f"@{package['version']}" if package["version"] else "")
         malicious = check == "malicious"
@@ -440,9 +634,11 @@ class ProxyServerExchange:
         if decided and decision == "deny":  # refused without a question because the run says so
             package["decided"] = ", ".join(f"{category}={setting}" for category, setting in decided)
             entry["approval"] = decide_answer(decided)
+            self.packages.hold(found, check, verdict["reason"])
             return (f"{verdict['reason']}; refused without a question by the run's setting "
                     f"{', '.join(decide_text(c, v) for c, v in decided)} (sandbox-ai approvals can change it); {how}")
         if decision == "block" or (decision == "deny" and not malicious):
+            self.packages.hold(found, check, verdict["reason"])
             return f"{verdict['reason']}; {how}" if decision == "deny" else verdict["reason"]
         shown = {key: printable_text(str(value), 300) if isinstance(value, str) else value
                  for key, value in package.items()}
@@ -453,7 +649,10 @@ class ProxyServerExchange:
                                         else {"category": DECIDE_OF_CHECK[check]})})
         entry["approval"] = approval_record(answer)
         if answer.get("decision") == "allow":
+            self.packages.release(found)
             return None
+        # (the human's no, or no answer yet: the repository that would deliver the same package is refused too)
+        self.packages.hold(found, check, verdict["reason"])
         return f"{not_approved(answer, verdict['reason'])}; {how}"
 
     def limits_note(self, entry, origin, headers, reply_headers, status, billing, llm_target):
@@ -473,14 +672,15 @@ class ProxyServerExchange:
             if llm_target is not None:
                 record["kind"] = "key"  # (an --llm server's key: the account its active poll keeps too)
             record["alias"] = limits_alias(llm_target, headers, record["kind"],
-                                           via=limits_bare(origin) if llm_target is None and not limits_host(origin) else None)
+                                           via=limits_bare(origin) if llm_target is None and not limits_host(origin) else None,
+                                           account=limits_account(headers, reply_headers))
             entry["limits"] = record
             recorder = self.__dict__.get("limits_recorder")
             if recorder is None:
                 recorder = self.limits_recorder = LimitsRecorder(self.spend.write)
             recorder.note(record)
             return record
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the limits' record is an extra: the request goes on without it
             return None
 
     def package_learned(self, found, status, pieces, size, reply_headers, entry):
@@ -689,7 +889,8 @@ class ProxyServerExchange:
                                 method=printable_text(method, 20),
                                 request={"headers": record_headers(headers)})
                     return
-                if self.dns_lists or self.exfil_list:  # the Host header names a host on a list (also behind TLS)
+                if self.dns_lists or self.exfil_list or self.connectors is not None:  # the Host header names a
+                    # host on a list (also behind TLS), or claude.ai's MCP proxy while the connectors are off
                     given = host_authority(header(headers, "host") or "")
                     listed = self.dns_listed(host=given[0] if given and not maybe_address(given[0]) else None,
                                              way="host") or (self.dns_listed(host=origin.rsplit(":", 1)[0].lower(),
@@ -884,7 +1085,8 @@ class ProxyServerExchange:
                         self.log({**entry, "event": "denied", "reason": refusal, "request": request})
                         current.pop("entry", None)
                         return
-                found = self.package_found(origin, headers, method, target) if self.packages is not None else None
+                found = self.package_found(origin, headers, method, target, record) \
+                    if self.packages is not None else None
                 if found is not None:
                     # The package guard: a download is judged before anything goes to the registry.
                     refusal = self.package_gate(found, method, redact_text(url), authority, path or "/", entry,
@@ -1156,15 +1358,19 @@ class ProxyServerExchange:
                     entry["api_keys"] = keys  # the keys went in on the wire; the log keeps the placeholders
                 refusal = self.credential_host_refusal(scheme, origin, port, headers, bool(token),
                                                        llm if llm_added else None, keys)
-                if not refusal and getattr(upstream, "unverified", False) and (token or llm_added or keys):
+                unverified = getattr(upstream, "server_hostname", None) or origin_host(origin)
+                if not refusal and getattr(upstream, "unverified", False) and (token or llm_added or keys) and \
+                        not self.untrusted_logins(str(unverified).lower().rstrip(".")):
                     # A server nobody verified (the mirror, or untrusted-certs=allow) gets no key and no login, whenever
                     # the credential was given (a key given during the run reaches a connection already open): at the
-                    # point where it is added, not only where the connection was decided (strict_upstream).
+                    # point where it is added, not only where the connection was decided (strict_upstream) - unless the
+                    # run holds untrusted-certs=allow-logins for it now (the human's explicit choice).
                     refusal = ("the server's certificate was not verified on this connection, so no key or login is "
                                "added to what it receives (" + ", ".join(
                                    (["a Git login"] if token else []) + ([f"--llm {llm}"] if llm_added else [])
                                    + [f"--api-key {name}" for name in keys]) + "); open a new connection after the "
-                               "server's certificate verifies (--upstream-ca HOST=FILE)")
+                               "server's certificate verifies (--upstream-ca HOST=FILE), or send them anyway: "
+                               f"untrusted-certs@{printable_text(str(unverified).lower(), 253)}=allow-logins")
                 if refusal:
                     message = f"sandbox-ai: {refusal}\n".encode()
                     send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from .files import printable, printable_text
 from .host_choice import on_host
 from .i18n import tr
+from . import backend
 from . import llm_loaded as LL
 from . import model_profile as MP
 from . import model_profile_view as MPV
@@ -248,8 +249,8 @@ class LoadedDialog(QDialog):
             return  # asked again meanwhile: only the newest answer counts
         status, out, err = outcome(result, error)
         if status != 0:
-            self.status.setText(tr("The sandbox-ai of {host} has no llm loaded yet: update it there (Hosts › Update "
-                                   "sandbox-ai).", host=self.host_label) if LL.too_old(status, err) else
+            self.status.setText(backend.too_old(tr("The sandbox-ai of {host} has no llm loaded yet.",
+                                                   host=self.host_label), self.host) if LL.too_old(status, err) else
                                 tr("Could not read what {name} has loaded: {error}", name=self.name,
                                    error=failure(status, out, err)))
             return

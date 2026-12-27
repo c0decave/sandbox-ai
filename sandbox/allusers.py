@@ -27,6 +27,7 @@ the system's user database), SANDBOX_AI_USER_RUNTIME (instead of /run/user), SAN
 
 Standard library only.
 """
+import contextlib
 import importlib.util
 import json
 import os
@@ -645,7 +646,22 @@ def list_command(args, out=print, colour=False, own=None):
     """sandbox-ai list --all-users | --user USER [-s] [-m] [-a] [--json] [--no-trunc] (root only; --user with one's own
     name: anybody). OWN: root's own entries (starts.entries)."""
     if args.all_users or args.user != myself() or effective_uid() != os.geteuid():
-        require_root("list --all-users" if args.all_users else "list --user")
+        try:
+            require_root("list --all-users" if args.all_users else "list --user")
+        except ValueError:
+            # (run again with sudo, which asks for the password itself, when asked on a terminal - dead-end r9 s5a:
+            # it named `sudo sandbox-ai list --all-users` to type)
+            fixes = module("fixes")
+            words = ["list", *(["--all-users"] if args.all_users else ["--user", args.user]),
+                     *[flag for flag, on in (("--stopped", getattr(args, "stopped", False)),
+                                             ("--mcp", getattr(args, "mcp", False)), ("--all", args.all),
+                                             ("--json", args.json), ("--no-trunc", args.no_trunc)) if on]]
+            command = ["sudo", *fixes.runnable(["sandbox-ai", *words])]
+            if args.json or not fixes.on_terminal() or fixes.answer(
+                    f"another user's starts are root's to see: run it with sudo ({shlex.join(['sudo', 'sandbox-ai', *words])}; "
+                    "it asks for your password)? [Y/n]") not in fixes.YES[:5]:
+                raise
+            return subprocess.call(command)
     if args.user is not None and not USER_NAME.fullmatch(args.user):
         raise ValueError(f"--user: not a user name: {printable(args.user)!r}")
     if args.user is not None and args.user != myself() and user_named(args.user) is None:
@@ -743,6 +759,8 @@ def target(command, rest):
 
 
 IN_HOME = 'cd "$HOME" 2>/dev/null || cd /; exec "$@"'  # (run as the user: root never hands it a directory)
+# (mcp, images, toolchain: in the folder sudo was run in, where the user may go - its files named as there - else HOME)
+IN_FOLDER = 'cd "$1" 2>/dev/null || cd "$HOME" 2>/dev/null || cd /; shift; exec "$@"'
 
 
 def relay(process, stdout, stderr):
@@ -782,11 +800,12 @@ def relay(process, stdout, stderr):
         chooser.close()
 
 
-def run_as(name, command, rest, stdout=None, stderr=None):
+def run_as(name, command, rest, stdout=None, stderr=None, folder=None, stdin=None):
     """sandbox-ai COMMAND REST as the user NAME: root's own copy (own_copy) with root's Python, dropped to the user
     (drop_command), a clean environment (clean_env), in their HOME (changed into after the drop); in a session of
     its own without stdin (no terminal of root's), its output relayed (relay). Its exit status. A question it would
-    ask needs --yes (as without a terminal)."""
+    ask needs --yes (as without a terminal). FOLDER: changed into instead of HOME where the user may; STDIN: what it
+    reads (a pipe or file of root's, never a terminal)."""
     require_root(f"{command} USER:NAME")
     user = user_named(name)
     if user is None:
@@ -796,10 +815,11 @@ def run_as(name, command, rest, stdout=None, stderr=None):
     if home is None:
         raise ValueError(f"{printable(name)}: their HOME ({printable(user['home'])}) is not theirs or not there")
     os.close(home)
-    argv = [*clean_env(user, runtime_dir(user)), "NO_COLOR=1", "/bin/sh", "-c", IN_HOME, "sh", python, "-I", script,
+    into = [IN_HOME, "sh"] if folder is None else [IN_FOLDER, "sh", str(folder)]
+    argv = [*clean_env(user, runtime_dir(user)), "NO_COLOR=1", "/bin/sh", "-c", *into, python, "-I", script,
             command, *rest]
-    process = subprocess.Popen(drop_command(user, argv), cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, start_new_session=True)
+    process = subprocess.Popen(drop_command(user, argv), cwd="/", stdin=subprocess.DEVNULL if stdin is None else stdin,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     return relay(process, stdout or sys.stdout, stderr or sys.stderr)
 
 
@@ -813,3 +833,166 @@ def redirect(command, rest):
     if user == myself() and effective_uid() == os.geteuid():
         return ("here", words)
     return run_as(user, command, words)
+
+
+# --- sudo: a user's images built in that user's own Podman store -----------------------------------------------------
+# Rootless Podman keeps one image store per user: an image built by root (sudo sandbox-ai build, outdated --update,
+# update --all) goes into root's store, which no sandbox of the user's - nor root's, a start refuses root - ever looks
+# in (user report 2026-12-26: `sudo sandbox-ai outdated --update` rebuilt nothing the user's sessions saw). Under sudo
+# these commands run as SUDO_USER (run_as: root's own copy, dropped to the user, a clean environment with their
+# runtime directory); where that cannot be, nothing is built and the human is asked once to run it as that user.
+
+IMAGE_COMMANDS = ("build", "outdated", "update", "mcp", "images", "toolchain")
+# The subcommands that pull, build, load or unpack into this user's own Podman store or toolchain store: under sudo
+# they are the user's too, not root's (weekly review 2026-12-27, B1).
+STORE_SUBCOMMANDS = {"mcp": ("add", "update", "pull", "import", "image-load"),
+                     "images": ("recipe", "new", "extend", "pull", "build-image", "derive"),
+                     "toolchain": ("add", "update")}
+SUDO_SELF_DONE = "SANDBOX_AI_SUDO_SELF_DONE"   # update --all under sudo: root updated sandbox-ai itself already
+
+
+def sudo_user(environ=None):
+    """The user sudo was run by ({name, uid, gid, home}) when this process is root through sudo for an ordinary
+    user (SUDO_USER, a user of the user database, not root), else None."""
+    environ = os.environ if environ is None else environ
+    if effective_uid() != 0:
+        return None
+    name = environ.get("SUDO_USER") or ""
+    if not USER_NAME.fullmatch(name) or name == "root":
+        return None
+    user = user_named(name)
+    return user if user is not None and user["uid"] != 0 else None
+
+
+def builds_images(command, rest):
+    """Whether `sandbox-ai COMMAND REST` builds images of this host's own Podman (or lists those it would build): a
+    build, outdated (the images it lists and --update builds), update --all - not their help, not with --podman-url
+    (another engine), not outdated --no-images."""
+    words = list(rest[:rest.index("--")] if "--" in rest else rest)
+    if any(word in ("-h", "--help") for word in words) or \
+            any(word == "--podman-url" or word.startswith("--podman-url=") for word in words):
+        return False
+    if command == "build":
+        return words[:1] not in (["-V"], ["--version"])
+    if command == "outdated":
+        return "--no-images" not in words
+    if command in STORE_SUBCOMMANDS:
+        return words[:1] != [] and words[0] in STORE_SUBCOMMANDS[command]
+    return command == "update" and "--all" in words
+
+
+def user_copy_argv(user, command, rest):
+    """The user's own sandbox-ai (on their PATH, ~/.local/bin first) run as USER in their HOME: what is offered when
+    root's own copy cannot be handed to them. Only the user's rights: nothing of theirs runs as root."""
+    script = 'cd "$HOME" 2>/dev/null || cd /; PATH="$HOME/.local/bin:$PATH"; exec sandbox-ai "$@"'
+    return drop_command(user, [*clean_env(user, runtime_dir(user)), "NO_COLOR=1", "/bin/sh", "-c", script, "sh",
+                               command, *rest])
+
+
+def sudo_self_update(rest, say, environ=None):
+    """update --all under sudo: a system installation's own update is root's - done here first (updates.install_now,
+    signed and checked); once installed, the new version runs the command again (it drops to the user then). None
+    when nothing was installed (or there is nothing of root's to install)."""
+    environ = os.environ if environ is None else environ
+    if environ.get(SUDO_SELF_DONE) == "1" or "--dry-run" in rest:
+        return None
+    updates = module("updates")
+    info = updates.installation()
+    if info.get("kind") != "system":
+        return None  # (a user's own copy: their update --all updates it)
+    try:
+        done = updates.install_now(while_running=True, out=say)
+    except (ValueError, OSError) as exc:
+        say(f"sandbox-ai update: error: sandbox-ai itself was not updated: {printable(exc)}")
+        return None
+    if done is None:
+        return None
+    say(f"sandbox-ai update: installed {done[1]} (was {done[0]}); it goes on as {environ.get('SUDO_USER')}")
+    command = shutil.which("sandbox-ai") or "sandbox-ai"
+    os.execve(command, [command, "update", *rest], {**environ, SUDO_SELF_DONE: "1"})
+    return 0  # (not reached)
+
+
+def for_sudo_user(command, rest, say, terminal=None, read=None, runner=None, copy_runner=None):
+    """main.py's hook for the commands that build images (builds_images) when run as root through sudo: None when
+    it does not apply; else they ran as SUDO_USER - its exit status. On a terminal what they would do is shown first
+    (outdated: its list; update --all: its plan) and asked once, then done with --yes (what runs as the user gets no
+    terminal of root's). Where root's own copy cannot be run as the user, nothing is built: one line, and on a
+    terminal the question whether to run the user's own sandbox-ai as them right away."""
+    user = sudo_user()
+    if user is None or command not in IMAGE_COMMANDS or not builds_images(command, rest):
+        return None
+    fixes = module("fixes")
+    terminal = fixes.on_terminal() if terminal is None else terminal
+    runner = runner or run_as
+    words = list(rest)
+    name = user["name"]
+    if command == "update":
+        sudo_self_update(words, say)
+    try:
+        own_copy()
+        home = open_home(user)
+        if home is None:
+            raise ValueError(f"their HOME ({printable(user['home'])}) is not theirs or not there")
+        os.close(home)
+    except ValueError as exc:
+        why = str(exc).split("cannot be run as another user: ", 1)[-1].split(". Install", 1)[0]
+        say(f"sandbox-ai {command}: error: nothing built: the images are {name}'s (their own Podman store), and this "
+            f"copy cannot run as {name}: {printable(why)[:200]}")
+        if not terminal or fixes.answer(f"run it as {name} with their own sandbox-ai now? [Y/n]", read) \
+                not in fixes.YES[:5]:
+            return 1
+        argv = user_copy_argv(user, command, words if command in ("build", *STORE_SUBCOMMANDS) or "--yes" in words or
+                              "--dry-run" in words else [*words, "--yes"])
+        process = subprocess.Popen(argv, cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+        return (copy_runner or relay)(process, sys.stdout, sys.stderr)
+    if command in STORE_SUBCOMMANDS:  # (as build: done as the user; a question of theirs needs --yes)
+        say(f"sandbox-ai {command}: as {name} (sudo): their images and toolchains are in their own stores, not root's")
+        piped, folder = None, None
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            piped = None if os.isatty(sys.stdin.fileno()) else sys.stdin.fileno()
+        with contextlib.suppress(OSError):
+            folder = os.getcwd()
+        return runner(name, command, words, folder=folder, stdin=piped)
+    asks = command != "build" and not {"--yes", "-y", "--dry-run"} & set(words) and \
+        (command == "update" or "--update" in words or (terminal and "--json" not in words and "--check" not in words))
+    say(f"sandbox-ai {command}: as {name} (sudo): their images are in their own Podman store, not root's")
+    if asks and terminal:
+        if command == "outdated":  # (its list, read as the user, shown here: then the one question)
+            import io
+            sink = io.BytesIO()
+            status = runner(name, command, [*[w for w in words if w not in ("--update", "--restart", "--json")],
+                                            "--json"], stdout=sink)
+            try:
+                found = json.loads(sink.getvalue().decode("utf-8", "replace"))
+                lines = module("outdated").text_lines(found)
+            except (ValueError, KeyError, TypeError, RecursionError):
+                return status or 1
+            for line in lines:
+                print(printable(line))
+            if not found.get("items"):
+                return status
+        else:
+            status = runner(name, command, [*words, "--dry-run"])
+            if status != 0:
+                return status
+        question = "Do all of this now" if command == "update" else "Take them now (the images are built again)"
+        if fixes.answer(f"{question}, as {name}? [y/N]", read) not in fixes.YES[1:5]:
+            say(f"sandbox-ai {command}: nothing changed")
+            return 0
+        words = [*words, *([] if command == "update" or "--update" in words else ["--update"]), "--yes"]
+    return runner(name, command, words)
+
+
+def sudo_podman(argv):
+    """ARGV (a podman command) as SUDO_USER's when this process is root through sudo (their own store: what the
+    doctor says of an image is what their sandboxes see), else ARGV."""
+    user = sudo_user()
+    if user is None or argv[:1] != ["podman"] or "--remote" in argv:
+        return list(argv)
+    try:
+        return drop_command(user, [*clean_env(user, runtime_dir(user)), shutil.which("podman") or "podman",
+                                   *argv[1:]])
+    except ValueError:
+        return list(argv)

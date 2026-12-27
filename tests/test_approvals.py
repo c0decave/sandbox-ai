@@ -742,9 +742,10 @@ def test_no_desktop_notification_of_the_launcher_while_the_app_watches(monkeypat
     assert len(calls) == 1, "the app watches: it shows them, not the launcher too"
     ap.desktop_notification("canary", "went off", alarm=True)
     assert len(calls) == 2 and calls[-1][-2] == "canary", "a canary's alarm is shown all the same"
-    stale = json.loads((ap.watchers_dir() / f"{os.getpid()}.json").read_text())
-    stale["time"] -= ap.WATCHER_STALE + 1
-    (ap.watchers_dir() / f"{os.getpid()}.json").write_text(json.dumps(stale))
+    for directory in ap.watchers_dirs():  # (each place a heartbeat is written)
+        stale = json.loads((directory / f"{os.getpid()}.json").read_text())
+        stale["time"] -= ap.WATCHER_STALE + 1
+        (directory / f"{os.getpid()}.json").write_text(json.dumps(stale))
     ap.desktop_notification("safeguard", "refused")
     assert len(calls) == 3, "a stale heartbeat counts no more"
     ap.end_heartbeat()

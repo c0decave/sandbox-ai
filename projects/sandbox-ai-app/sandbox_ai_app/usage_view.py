@@ -530,6 +530,16 @@ class AccountBox(QWidget):
 
 # -- the section -----------------------------------------------------------------------------------------------------
 
+def nothing_allowed():
+    """Why Poll now asks nobody; a click on it opens Settings > Usage limits (UsageSection.settings_fix)."""
+    return tr("Nothing is allowed to be asked yet: allow LLM servers, a plan login or an admin key in "
+              "Settings > Usage limits first.")
+
+
+def nothing_asked():
+    return tr("Nothing was asked: nothing is allowed to be polled (Settings > Usage limits).")
+
+
 def empty_text():
     return tr("No usage limits seen yet. Use an agent or an API once - the connection proxy reads the limits out of "
               "the answers - or allow polling in Settings > Usage limits.")
@@ -578,6 +588,7 @@ class UsageSection(QGroupBox):
         self.refresh_button.clicked.connect(lambda _=False: self.feed.refresh(user=True))
         self.poll_button = QPushButton(tr("Poll now"))
         self.poll_button.setEnabled(False)
+        self.poll_button.setToolTip(tr("Reading the usage limits…"))  # (greyed with its reason from the first moment)
         self.poll_button.clicked.connect(lambda _=False: self.poll_now())
         self.copy_button = QPushButton(tr("Copy as text"))
         self.copy_button.setToolTip(tr("Copy the bars as text (what sandbox-ai llm limits prints)"))
@@ -753,6 +764,9 @@ class UsageSection(QGroupBox):
         if self.waiting.text() != text:
             self.waiting.setText(text)
         self.waiting.setVisible(bool(servers))
+        self.offer_setting(self.waiting, any(limits_text.pollable(entry) and entry.get("name") not in set(
+            (feed.data or {}).get("poll") or []) for entry in (feed.data or {}).get("servers") or []
+            if isinstance(entry, dict) and limits_text.limit_capable(entry)) and bool(servers))
         self.make_room()
 
     def poll_tip(self):
@@ -768,9 +782,8 @@ class UsageSection(QGroupBox):
         if feed.data.get("old"):
             return False, tr("This host's sandbox-ai is too old to poll (needs {version}).", version=POLL_NEEDS)
         allowed = feed.data.get("allowed") or []
-        if not allowed:
-            return False, tr("Nothing is allowed to be asked yet: allow LLM servers, a plan login or an admin key in "
-                             "Settings > Usage limits first.")
+        if not allowed:  # (show_buttons: a click opens that setting - NOTHING_ALLOWED)
+            return False, nothing_allowed()
         return True, tr("Ask the providers you allowed now (sandbox-ai llm limits --poll): {names}",
                         names=", ".join(allowed[:12]) + (" ..." if len(allowed) > 12 else ""))
 
@@ -785,10 +798,48 @@ class UsageSection(QGroupBox):
     def show_buttons(self):
         """The buttons' state and tooltip, set only when they differ (no repaint for a reading that says the same)."""
         for button, (enabled, tip) in ((self.refresh_button, self.refresh_tip()), (self.poll_button, self.poll_tip())):
+            # (audit r4 P10: "allow … in Settings > Usage limits first" is a click that opens that setting, then
+            # the limits are read again - never a greyed button with a pointer)
+            fix = self.settings_fix() if not enabled and tip == nothing_allowed() else None
+            state = (enabled, tip, fix is not None)
+            if getattr(button, "shown_state", None) == state:
+                continue
+            button.shown_state = state
+            if fix is not None or widgets.fix_of(button) is not None:
+                widgets.set_enabled(button, enabled, tip, fix=fix if fix is not None else False)
+                if enabled:
+                    button.setToolTip(safe_tooltip(tip))
+                continue
             if button.isEnabled() != enabled:
                 button.setEnabled(enabled)
             if button.toolTip() != safe_tooltip(tip):
                 button.setToolTip(safe_tooltip(tip))
+
+    def settings_fix(self):
+        """A click that opens Settings > Usage limits of the host shown, then reads the limits again; None without
+        the app's window."""
+        if not callable(getattr(self.window(), "open_settings", None)) and "open_usage_settings" not in self.__dict__:
+            return None  # (the section alone, without the app's window: nothing to open)
+
+        def run():
+            self.open_usage_settings(self.feed.host() or "local")
+            self.feed.refresh(user=True)
+        return run
+
+    def open_usage_settings(self, host):
+        """The Settings at Usage limits - this machine's, or HOST's defaults (the host the section shows)."""
+        opener = getattr(self.window(), "open_settings", None)
+        if callable(opener):
+            opener(tab=tr("Usage limits"), **({} if host == "local" else {"host": host}))
+
+    def offer_setting(self, label, named):
+        """The Usage limits… button beside LABEL while its line names that setting as what helps (NAMED)."""
+        fix = self.settings_fix() if named and not label.isHidden() and label.text() else None
+        if fix is not None and getattr(label, "setting_for", None) != label.text():
+            label.offer(tr("Usage limits…"), fix)
+            label.setting_for = label.text()
+        elif fix is None:
+            label.setting_for = None
 
     show_poll_button = show_buttons
 
@@ -818,7 +869,7 @@ class UsageSection(QGroupBox):
         if state["error"]:
             return tr("Could not poll the usage limits: {error}", error=state["error"])
         if not state["report"]:
-            return tr("Nothing was asked: nothing is allowed to be polled (Settings > Usage limits).")
+            return nothing_asked()
         return tr("Asked now: {report}", report="; ".join(state["report"]))
 
     def servers_without_data(self, models):
@@ -842,6 +893,7 @@ class UsageSection(QGroupBox):
         if self.status.text() != text:
             self.status.setText(text)
         self.status.setVisible(bool(text))
+        self.offer_setting(self.status, text in (empty_text(), nothing_asked()))
         if shown != (self.status.text(), self.status.isHidden()):
             self.later_room()  # (the status line is part of the chrome: its height is the room's)
 

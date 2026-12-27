@@ -178,8 +178,10 @@ def test_writing_renaming_making_and_deleting(tree, tmp_path):
         assert stat.S_IMODE((tree / "run.sh").stat().st_mode) == 0o700
         with pytest.raises(files.Refused, match="no permissions of its own"):
             root.chmod_entry("escape", 0o777)
-        with pytest.raises(files.Refused):
-            root.chown_entry("run.sh", 0, 0)
+        # (0.2.87, 103dc5745 P5: the owner is changed over SFTP now - test_files_remote_owner.py; what is no ID is
+        # still refused before anything is sent)
+        with pytest.raises(files.Refused, match="Not a user or group ID"):
+            root.chown_entry("run.sh", "root", 0)
         assert root.delete_entry("escape").removed == 1 and not os.path.lexists(tree / "escape")
         assert (tmp_path / "outside" / "secret.txt").exists(), "the link removed, never what it points to"
         assert root.delete_entry("docs").removed == 4 and not (tree / "docs").exists()

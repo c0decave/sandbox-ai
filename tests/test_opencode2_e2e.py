@@ -43,7 +43,7 @@ def test_the_dry_run_of_opencode2_and_opencode_1_beside_it(host):
     assert found["agent"] == "opencode2" and found["image"] == "localhost/opencode2-sandbox:latest"
     assert found["https_hosts"] == ["opencode.ai"]
     section = found["opencode2"]
-    assert section["version"] == "2.2.5" and "experimental" not in section and section["telemetry"]["switchable"] is False
+    assert section["version"] == "2.5.1" and "experimental" not in section and section["telemetry"]["switchable"] is False
     assert section["background_service"] is False and section["never"] == ["opentunnel.xyz"]
     one = plan(host, "opencode")
     assert one["image"] == "localhost/opencode-sandbox:latest" and one.get("opencode2") is None
@@ -104,9 +104,9 @@ def test_build_opencode2_takes_the_reviewed_release(host):
     done = host.run("build", "opencode2", timeout=240)
     assert done.returncode == 0, done.stderr[-2000:]
     build = host.builds()[-1]
-    assert "OPENCODE2_VERSION=2.2.5" in build and any(arg.endswith("Containerfile.opencode2") for arg in build)
+    assert "OPENCODE2_VERSION=2.5.1" in build and any(arg.endswith("Containerfile.opencode2") for arg in build)
     refused_build = host.run("build", "--pin", "2.3.0", "opencode2", timeout=120)
-    assert refused_build.returncode == 2 and "reviewed, 2.2.5" in refused_build.stderr
+    assert refused_build.returncode == 2 and "reviewed, 2.5.1" in refused_build.stderr
 
 
 def test_the_presets_and_the_help(host):

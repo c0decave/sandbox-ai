@@ -24,7 +24,7 @@ def test_an_older_sandbox_ai_is_said_to_need_an_update(logged_in):
     logged_in.runner.answers[("session", "parts")] = (2, "", "sandbox-ai session: error: argument command: invalid "
                                                            "choice: 'parts'")
     status, out = logged_in("GET", "/api/hosts/ct1/starts/web/parts")
-    assert status in (409, 502) and "update" in json.dumps(out).lower(), out
+    assert status in (409, 502) and out.get("code") == "host-too-old", out  # (the page offers its update)
 
 
 def test_the_release_it_needs_is_one_constant():

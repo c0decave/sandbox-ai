@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import threading
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -60,21 +61,57 @@ def size_text(size):
         size /= 1024
 
 
+class FromHost:
+    """The backend as the dialog of a session of the host SOURCE asks it: the session's plan is read there, and its
+    copy or move is `session copy|move SOURCE:NAME TARGET` (relayed by this machine). Everything else is the backend's."""
+
+    def __init__(self, sai, source):
+        self._sai, self._source = sai, source
+
+    def __getattr__(self, name):
+        return getattr(self._sai, name)
+
+    def session_transfer_plan(self, name):
+        return self._sai.session_transfer_plan(name, host=self._source)
+
+    def transfer_fix_plan(self, name, host, maps=()):
+        return self._sai.transfer_fix_plan(name, host, maps, source=self._source)
+
+    def session_folder_plan(self, name, host, **words):
+        return self._sai.session_folder_plan(name, host, **{**words, "source": self._source})
+
+    def session_copy(self, *args, **state):
+        return self._sai.session_copy(*args, **{**state, "state": True, "source": self._source})
+
+    def session_move(self, *args, **state):
+        return self._sai.session_move(*args, **{**state, "state": True, "source": self._source})
+
+
 class SessionTransferDialog(QDialog):
     """Session NAME of this machine to a host: copied (MOVE False) or moved. OWNER (the page) counts the command as
-    its work; SUCCEEDED(host) runs after a copy or move that succeeded (the page reads its lists again)."""
+    its work; SUCCEEDED(host) runs after a copy or move that succeeded (the page reads its lists again). IDENT: the
+    session's id (its notes go along: notes_store.carry_notes). SOURCE: the session is that host's - it goes to
+    another host or to this machine, through this machine (FromHost), always with its state."""
     _fed = Signal(str)  # what the command says, from the worker thread: queued to the GUI thread
 
-    def __init__(self, parent, sai, name, move=False, owner=None, succeeded=None):
+    def __init__(self, parent, sai, name, move=False, owner=None, succeeded=None, ident=None, source=None):
         super().__init__(parent)
+        self.ident = ident or name
+        self.source = source if source not in (None, "", "local") else None
+        if self.source:
+            sai = FromHost(sai, self.source)
         # (moving and done_on: never move or done, which would hide QWidget.move and QDialog.done - reject() calls
         # done() through Python, and Close did nothing: "'bool' object is not callable")
         self.sai, self.name, self.moving = sai, name, move
         self.owner, self.succeeded = owner, succeeded
         self.paths, self.edits, self.problems, self.running, self.done_on = [], {}, [], False, None
+        self.proposed, self.typed, self.plan_asked = {}, set(), 0  # (the places the host proposed; fields typed in)
         self.cancel_event, self.cancelling, self.close_when_done, self.said = threading.Event(), False, False, ""
         self._fed.connect(self.fed)
-        self.setWindowTitle(tr("Move session {name} to a host", name=printable(name)) if move else
+        self.setWindowTitle((tr("Move session {name} of {host}", name=printable(name), host=printable(self.source))
+                             if move else tr("Copy session {name} of {host}", name=printable(name),
+                                             host=printable(self.source))) if self.source else
+                            tr("Move session {name} to a host", name=printable(name)) if move else
                             tr("Copy session {name} to a host", name=printable(name)))
         layout = QVBoxLayout(self)
         self.state_supported = _state_supported(sai)
@@ -82,13 +119,23 @@ class SessionTransferDialog(QDialog):
         layout.addWidget(self.intro)
         self.logins_note = plain_label("", role="secondary")
         layout.addWidget(self.logins_note)
-        self.host = HostChooser(sai, tr("The host it starts on (sandbox-ai hosts; this machine is not offered)"),
-                                local=False)
-        self.host.changed.connect(lambda _host: self.update_buttons())
+        self.host = HostChooser(sai, tr("Where it starts: this machine or another host (sandbox-ai hosts)")
+                                if self.source else
+                                tr("The host it starts on (sandbox-ai hosts; this machine is not offered)"),
+                                local=bool(self.source))
+        self.host.changed.connect(lambda _host: (self.update_buttons(), self.propose()))
         layout.addWidget(self.host)
-        self.no_host = plain_label(tr("No host yet: add one on the Hosts page (sandbox-ai hosts add)."),
-                                   role="secondary")
-        layout.addWidget(self.no_host)
+        # No host yet: Add a host… here (the Hosts page's own dialog and command), and the one added is chosen -
+        # not "add one on the Hosts page (sandbox-ai hosts add)" with nothing to press (dead-end audit r5 S15).
+        self.no_host = plain_label(tr("No host yet."), role="secondary")
+        self.add_host_button = QPushButton(tr("Add a host…"))
+        self.add_host_button.setObjectName("add_host_button")
+        self.add_host_button.clicked.connect(lambda _=False: self.add_host())
+        none = QHBoxLayout()
+        none.addWidget(self.no_host)
+        none.addWidget(self.add_host_button)
+        none.addStretch(1)
+        layout.addLayout(none)
         form = QFormLayout()
         self.new_name = QLineEdit(name)
         self.new_name.setAccessibleName(tr("Name there"))
@@ -102,6 +149,8 @@ class SessionTransferDialog(QDialog):
             "is refused when there is one: started again, it would keep its own options, not these.")))
         layout.addWidget(self.replace)
         self.replace.setVisible(_replace_supported(sai))  # (in the dialog first: no window of its own for a moment)
+        self.replace.toggled.connect(lambda _on: self.propose())
+        self.new_name.editingFinished.connect(lambda: self.propose())
         # What goes along: its state (on by default), or only its configuration.
         self.state = QCheckBox(tr("With its state: HOME, the agent's conversation, memory, checkpoints"))
         self.state.setToolTip(safe_tooltip(tr(
@@ -123,8 +172,20 @@ class SessionTransferDialog(QDialog):
             "--grant-approvals); without, it asks again when it needs them")))
         for box in (self.state, self.with_workspace, self.with_secrets, self.grant):
             layout.addWidget(box)
-            box.setVisible(self.state_supported)
+            # (a host's session goes with its state always: no choice of "only its configuration")
+            box.setVisible(self.state_supported and not (self.source and box is self.state))
+        # A move leaves the session behind, stopped, its HOME kept: deleted right away on request, once it runs there
+        # (--delete-source: the command line and the web interface have it; off by default).
+        self.delete_here = QCheckBox(tr("Delete it on {host} afterwards, its HOME too", host=printable(source))
+                                     if source else tr("Delete it here afterwards, its HOME too"))
+        self.delete_here.setToolTip(safe_tooltip(tr(
+            "Once it runs on the host (every file of its state was checked there), the session it leaves behind is "
+            "deleted with its HOME - logins and caches that were not copied go with it (--delete-source). Without, "
+            "it stays stopped until you delete it.")))
+        layout.addWidget(self.delete_here)
+        self.delete_here.setVisible(bool(move) and self.state_supported and _delete_source_supported(sai))
         self.state.toggled.connect(lambda _on: self.update_texts())
+        self.with_workspace.toggled.connect(lambda _on: self.propose())  # (its files along: its folder must be free)
         self.update_texts()
         layout.addWidget(plain_label(tr("Folders and files of the session: where each one lies on the host. One that "
                                         "lies elsewhere there is changed here (--map); the others stay the same.")))
@@ -142,12 +203,41 @@ class SessionTransferDialog(QDialog):
         layout.addWidget(scroll)
         self.status = plain_label(tr("Reading the session's folders…"), role="secondary", selectable=True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # (the dialog has its own "Update sandbox-ai on HOST" below the line: the line adds no second one - live
+        # audit r6, low 14: two Update buttons)
+        self.status.too_old_fix = False
         layout.addWidget(self.status)
         # The command read a secret (the session's, or what it takes along) and they are locked: Unlock… right here,
         # then the same check, copy or move runs once more (this machine's secrets: where the command reads them).
         self.unlock_button = unlock_offer.UnlockButton(self, lambda: self.run(check=self.last_check), host="local")
         self.last_check = False
         layout.addWidget(self.unlock_button, 0, Qt.AlignmentFlag.AlignLeft)
+        # (shown when the host could not hold the state: its storage clean-up, then the copy again)
+        # "Update sandbox-ai on HOST": the host whose sandbox-ai is too old for the copy or move (the target's, or the
+        # one the session is on) - updated right here, then the same copy or move once more (review 3, 2026-12-25).
+        from . import update_offer
+        self.update_button = update_offer.UpdateButton(self, then=self.again_after_fix)
+        layout.addWidget(self.update_button, 0, Qt.AlignmentFlag.AlignLeft)
+        # "Replace it on HOST": a session of that name is there already - one click, the one question of a
+        # replacement, and the same copy or move (the name's field above takes another name instead).
+        self.replace_button = QPushButton(tr("Replace it there"))
+        self.replace_button.setObjectName("replace_button")
+        self.replace_button.hide()
+        self.replace_button.clicked.connect(lambda *_: self.replace_there())
+        layout.addWidget(self.replace_button, 0, Qt.AlignmentFlag.AlignLeft)
+        # "Answer the canary…": the copy or move was refused for a canary's mark on the session, and the canary's
+        # question (asked at once) was answered with No - the same question once more, then the copy or move.
+        self.canary_button = QPushButton(tr("Answer the canary…"))
+        self.canary_button.setObjectName("canary_button")
+        self.canary_button.hide()
+        self.canary_button.clicked.connect(lambda *_: self.canary_ask is not None and self.canary_ask())
+        self.canary_ask = None
+        layout.addWidget(self.canary_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.room_button = QPushButton(tr("Optimize…"))
+        self.room_button.setObjectName("room_button")
+        self.room_button.hide()
+        self.room_button.clicked.connect(lambda *_: self.free_room())
+        layout.addWidget(self.room_button, 0, Qt.AlignmentFlag.AlignLeft)
         # How far it is: the phase it is in and a bar (busy while its size is not known); only while it runs.
         self.progress_box = QWidget()
         row = QHBoxLayout(self.progress_box)
@@ -210,6 +300,20 @@ class SessionTransferDialog(QDialog):
         state = self.with_state()
         for box in (self.with_workspace, self.with_secrets, self.grant):
             box.setEnabled(state)
+        delete_here = getattr(self, "delete_here", None)
+        if delete_here is not None:  # (only its configuration: its HOME is nowhere else - never deleted)
+            delete_here.setEnabled(state)
+            if not state:
+                delete_here.setChecked(False)
+        if self.source:
+            self.intro.setText(tr("It goes there with its state and continues there, checked there first; then it is "
+                                  "stopped on {host} (its HOME stays there until it is deleted).",
+                                  host=printable(self.source)) if self.moving else
+                               tr("It goes there with its state and continues there as a session of its own, checked "
+                                  "there first; this one stays as it is."))
+            self.logins_note.setText(tr("Logins and keys go along only when ticked (asked first); otherwise the host "
+                                        "uses its own."))
+            return
         self.intro.setText(
             (tr("It goes there with its state and continues there, checked there first; then it is stopped here (its "
                 "HOME stays until it is deleted).") if self.moving else
@@ -253,10 +357,62 @@ class SessionTransferDialog(QDialog):
             line.addWidget(browse)
             self.folders_form.addRow(printable(path), row)
             self.edits[path] = edit
+            edit.textEdited.connect(lambda _text, p=path: self.typed.add(p))  # (typed: never replaced by a proposal)
         lines = [tr("No folder or file of this machine is named.") if not self.paths else
                  tr("Folders and files: {count}", count=len(self.paths))]
         lines += [tr("Cannot be taken along: {problem}", problem=printable_text(problem)[:400]) for problem in self.problems]
         self.status.setText("\n".join(lines))
+        self.propose()
+
+    def propose(self):
+        """Where each folder goes on the host chosen, asked of that host (session_folder_plan: nothing is sent) and
+        put into its field - a folder that cannot be made at its path there (no such disk, not writable) gets the
+        place sandbox-ai proposes, below the home there; a field the user typed in or chose stays as it is."""
+        host = self.host.host()
+        places = getattr(self.sai, "session_places_supported", None)
+        if host is None or not self.paths or self.running or not (callable(places) and places()) or \
+                (self.source and host == self.source):
+            return
+        self.plan_asked += 1
+        asked = self.plan_asked
+        # (the host is asked with what was typed: its answer then names these places, not others)
+        maps = [(path, self.edits[path].text().strip()) for path in self.typed if self.edits[path].text().strip()]
+        workspace = self.with_state() and self.with_workspace.isChecked()
+        # (planned as it will run: its name there and whether a session of that name is replaced - the host then
+        # answers with the place an earlier run of this copy made, not a second folder beside it)
+        again = {}
+        new_name = self.new_name.text().strip()
+        if new_name and new_name != self.name:
+            again["new_name"] = new_name
+        if not self.replace.isHidden() and self.replace.isChecked():
+            again["replace"] = True
+        background(lambda: self.sai.session_folder_plan(self.name, host, maps=maps, with_workspace=workspace, **again),
+                   timeout=100, what=f"asking {host} where the folders of session {self.name} go "
+                                     "(sandbox-ai session copy --plan-folders)",
+                   done=lambda result, error: alive(self) and asked == self.plan_asked and
+                   self.host.host() == host and self.proposals(host, result, error))
+
+    def proposals(self, host, plan, error):
+        if error is not None or self.running:
+            applog.log("INFO", "session transfer", f"the folders of {printable(self.name)} on {printable(host)} were "
+                       f"not planned: {applog.error_text(error) if error is not None else 'a command runs'}")
+            return
+        lines = []
+        for folder in plan["folders"]:
+            path, there = folder["path"], folder["there"]
+            edit = self.edits.get(path)
+            if edit is None or path in self.typed or not there:
+                continue
+            if edit.text().strip() in (path, self.proposed.get(path, path)) and edit.text().strip() != there:
+                edit.setText(there)
+            self.proposed[path] = there
+            if there.rstrip("/") != path.rstrip("/"):
+                why = printable_text(str(folder.get("why") or ""))[:200]
+                lines.append(tr("{path} goes to {there} on {host}", path=printable(path), there=printable(there),
+                                host=printable(host)) + (f" ({why})" if why else ""))
+        if lines:
+            self.status.setText("\n".join([tr("Proposed places (change a field or choose with … before Copy or Move):")]
+                                          + lines))
 
     def browse(self, local, edit):
         """Where LOCAL (a folder or file of this machine) lies on the host chosen: chosen from that host's folders."""
@@ -270,6 +426,7 @@ class SessionTransferDialog(QDialog):
                          sai=self.sai)
         if path:
             edit.setText(path)
+            self.typed.add(local)
 
     def maps(self):
         """[(local, remote)] of the folders whose place on the host was changed."""
@@ -280,6 +437,19 @@ class SessionTransferDialog(QDialog):
                 found.append((local, remote))
         return found
 
+    def add_host(self):
+        """Add a host… from the dialog (hosts_page.add_host_from); the host added is the one it goes to."""
+        from . import hosts_page
+
+        def added(name, _said):
+            if not alive(self):
+                return
+            self.host.load()
+            self.host.set_host(name)
+            self.update_buttons()
+            self.propose()
+        hosts_page.add_host_from(self, self.sai, then=added, source=self.add_host_button)
+
     # -- the command --
 
     def update_buttons(self):
@@ -287,11 +457,16 @@ class SessionTransferDialog(QDialog):
             return
         host = self.host.host()
         self.no_host.setVisible(host is None)
+        self.add_host_button.setVisible(host is None)
         why = (tr("A command runs.") if self.running else
-               tr("Choose a host first.") if host is None else None)
+               tr("Choose a host first.") if host is None else
+               tr("The session is on {host}: choose where it goes.", host=printable(host))
+               if self.source and host == self.source else None)
         set_enabled(self.check_button, why is None, why)
         # Done there (or moved: it no longer runs here): not a second time; a copy may go to another host still.
-        go_why = why or (tr("Done: it runs on {host}.", host=printable(self.done_on))
+        go_why = why or ((tr("Done: it is on {host}, not started (a canary had paused it).",
+                             host=printable(self.done_on)) if getattr(self, "kept_marked", False) else
+                          tr("Done: it runs on {host}.", host=printable(self.done_on)))
                          if self.done_on and (self.moving or self.done_on == host) else None)
         set_enabled(self.go_button, go_why is None, go_why)
         self.cancel_button.setVisible(self.running)
@@ -308,7 +483,8 @@ class SessionTransferDialog(QDialog):
         replace = not self.replace.isHidden() and self.replace.isChecked()
         progress = _progress_supported(self.sai)
         try:
-            backend.session_transfer_args(command, self.name, host, new_name, maps, check, replace, progress=progress)
+            backend.session_transfer_args(command, self.name, host, new_name, maps, check, replace, progress=progress,
+                                          **({"source": self.source} if self.source else {}))
         except ValueError as exc:
             applog.log("INFO", "session transfer", f"{command} of session {printable(self.name)} to "
                                                    f"{printable(host)} refused: {applog.error_text(exc)}")
@@ -317,8 +493,20 @@ class SessionTransferDialog(QDialog):
         state = self.with_state()
         secrets = state and self.with_secrets.isChecked() and not check
         grant = state and self.grant.isChecked() and not check
+        delete_here = bool(self.moving and state and not check and not self.delete_here.isHidden()
+                           and self.delete_here.isChecked())
         if self.moving and not check and not ask_first(
                 self, "session-move", tr("Move to host"),
+                (tr("Take session {name} of {source} with its state to {host} as {new} and start it there? Once it "
+                    "runs there it is deleted on {source}, its HOME too (logins and caches that were not copied go "
+                    "with it).", name=printable(self.name), source=printable(self.source), host=printable(host),
+                    new=printable(new_name)) if self.source else
+                 tr("Take session {name} with its state to {host} as {new} and start it there? Once it runs there "
+                    "it is deleted here, its HOME too (logins and caches that were not copied go with it).",
+                    name=printable(self.name), host=printable(host), new=printable(new_name))) if delete_here else
+                tr("Take session {name} of {source} with its state to {host} as {new}, start it there, then stop it "
+                   "on {source}? Its HOME stays there until it is deleted.", name=printable(self.name),
+                   source=printable(self.source), host=printable(host), new=printable(new_name)) if self.source else
                 (tr("Take session {name} with its state to {host} as {new}, start it there, then stop it here? Its "
                     "HOME stays here until it is deleted.", name=printable(self.name), host=printable(host),
                     new=printable(new_name)) if state else
@@ -339,36 +527,66 @@ class SessionTransferDialog(QDialog):
                 tr("Delete the session {new} on {host} first, its HOME there too, if there is one?",
                    new=printable(new_name), host=printable(host)), tr("Replace"), detail={"replace": replace}):
             return
-        function = self.sai.session_move if self.moving else self.sai.session_copy
-        if self.state_supported:  # (an older sandbox-ai is called as before: it knows none of these)
-            function = functools.partial(function, state=state, with_workspace=state and self.with_workspace.isChecked(),
-                                         include_secrets=secrets, grant=grant, progress=progress)
-        elif progress:
-            function = functools.partial(function, progress=progress)
-        applog.log("INFO", "session transfer", f"{'check of the ' if check else ''}{command} of session "
-                   f"{printable(self.name)} to {printable(host)} as {printable(new_name)}"
-                   + (f", folders mapped: {len(maps)}" if maps else "") + (", replacing it there" if replace else "")
-                   + (", with its state" if state else ", only its configuration" if self.state_supported else ""))
-        self.running = True
-        self.unlock_button.hide()
-        self.cancel_event.clear()
-        self.cancelling, self.said = False, ""
-        self.status.setText(tr("Checking on {host}…", host=printable(host)) if check else
-                            tr("Checking and starting on {host}… (this can take minutes)", host=printable(host)))
-        self.begin_progress()
-        self.update_buttons()
-        # --replace only when chosen: a sandbox-ai without it is called as before
-        args = (self.name, host, new_name, maps, check) + ((True,) if replace else ())
+        def go():
+            self.go_again = go  # (after a fix of what it met: this copy or move once more, nothing asked twice)
+            function = self.sai.session_move if self.moving else self.sai.session_copy
+            if self.state_supported:  # (an older sandbox-ai is called as before: it knows none of these)
+                function = functools.partial(function, state=state,
+                                             with_workspace=state and self.with_workspace.isChecked(),
+                                             include_secrets=secrets, grant=grant, progress=progress,
+                                             **({"delete_source": True} if delete_here else {}))
+            elif progress:
+                function = functools.partial(function, progress=progress)
+            applog.log("INFO", "session transfer", f"{'check of the ' if check else ''}{command} of session "
+                       f"{printable(self.name)} to {printable(host)} as {printable(new_name)}"
+                       + (f", folders mapped: {len(maps)}" if maps else "")
+                       + (", replacing it there" if replace else "")
+                       + (", with its state" if state else ", only its configuration" if self.state_supported else ""))
+            self.running = True
+            self.unlock_button.hide()
+            self.room_button.hide()
+            self.replace_button.hide()
+            self.canary_button.hide()
+            self.update_button.show_for(None)
+            self.cancel_event.clear()
+            self.cancelling, self.said = False, ""
+            self.status.setText(tr("Checking on {host}…", host=printable(host)) if check else
+                                tr("Checking and starting on {host}… (this can take minutes)", host=printable(host)))
+            self.begin_progress()
+            self.update_buttons()
+            # --replace only when chosen: a sandbox-ai without it is called as before
+            args = (self.name, host, new_name, maps, check) + ((True,) if replace else ())
 
-        def watched():
-            # what the command says comes into the dialog as it comes; Cancel ends it with everything it started
-            with self.sai.watching(output=self.feed, cancelled=self.cancel_event.is_set):
-                return function(*args)
-        background(watched, owner=self.owner, work=True,
-                   what=f"sandbox-ai session {command} {self.name} {host}" + (" (check only)" if check else ""),
-                   source=[self.check_button, self.go_button],
-                   timeout=backend.TRANSFER_SECONDS + 60 + (backend.STATE_SECONDS if state else 0),
-                   done=lambda result, error: self.ran(host, check, result, error))
+            def watched():
+                # what the command says comes into the dialog as it comes; Cancel ends it with everything it started
+                with self.sai.watching(output=self.feed, cancelled=self.cancel_event.is_set):
+                    return function(*args)
+            background(watched, owner=self.owner, work=True,
+                       what=f"sandbox-ai session {command} {self.name} {host}" + (" (check only)" if check else ""),
+                       source=[self.check_button, self.go_button],
+                       timeout=backend.TRANSFER_SECONDS + 60 + (backend.STATE_SECONDS if state else 0),
+                       done=lambda result, error: self.ran(host, check, result, error, new_name))
+        # The secrets its options name that the host keeps none of (an --llm server's key, --secret-env, ...): asked
+        # about and copied first, as every other start on a host does (secret_copy; review 2026-12-21 R1-2). Not for
+        # Check only, which changes nothing.
+        from . import fix_step, secret_copy
+
+        def planned():
+            # What it lacks on the TARGET host (its image, an MCP server, a toolchain, a VPN profile...), read there
+            # as a start of what the copy starts (transfer_fix_plan), asked once and made there - then the check or
+            # the copy (before: the 12 lines of the host's refusal, "see what sandbox-ai said below").
+            fix_step.before(self, self.sai, [(host, lambda: self.sai.transfer_fix_plan(self.name, host, maps))],
+                            lambda: alive(self) and not self.running and go(),
+                            tr("the move of {name} to {host}", name=printable(self.name), host=printable(host))
+                            if self.moving else
+                            tr("the copy of {name} to {host}", name=printable(self.name), host=printable(host)),
+                            runner=lambda *args, **kwargs: plan_runner(*args, **kwargs))
+        # (a host's session: its secrets are that host's, not this machine's to copy - the import there says what lacks)
+        if not check and not self.source and secret_copy.gate(self, host, [], planned, still=lambda: alive(self) and not self.running and
+                                          self.host.host() == host, saved=self.name, saved_on="local",
+                                          runner=lambda *args, **kwargs: secret_runner(*args, **kwargs)):
+            return
+        planned()
 
     # -- how far it is --
 
@@ -443,6 +661,16 @@ class SessionTransferDialog(QDialog):
         applog.log("INFO", "session transfer", f"cancel asked: {'move' if self.moving else 'copy'} of session "
                                                f"{printable(self.name)}")
 
+    def carry_notes(self, host, target):
+        """The session's notes (kept on this machine by its id) go with it to TARGET on HOST: copied, or moved (class
+        review round 2, R2A-4: the moved session had none)."""
+        from . import notes_store
+        try:
+            notes_store.carry_notes(self.source or notes_store.LOCAL, self.ident, host, target, move=self.moving)
+        except OSError as exc:
+            applog.log("WARNING", "session transfer", f"the notes of session {printable(self.name)} did not go "
+                                                      f"along: {applog.error_text(exc)}")
+
     def reject(self):
         """Close: while a command runs, asked - it is ended (never left running in the background, never silently
         kept: a copy that went on unseen made the next one fail) - or the dialog stays and shows it."""
@@ -461,7 +689,7 @@ class SessionTransferDialog(QDialog):
             return
         super().reject()
 
-    def ran(self, host, check, result, error):
+    def ran(self, host, check, result, error, new_name=None):
         status, out, err = outcome(result, error)
         cancelled = status == backend.CANCELLED
         applog.log("INFO" if status == 0 else "WARNING", "session transfer",
@@ -469,6 +697,8 @@ class SessionTransferDialog(QDialog):
                    f"{printable(self.name)} to {printable(host)}: "
                    + ("cancelled" if cancelled else f"exit status {status}")
                    + (f"\n{applog.tail(err or out)}" if status != 0 or "warning:" in (out + err) else ""))
+        if status == 0 and not check:
+            self.carry_notes(host, new_name or self.name)
         if status == 0 and not check and self.succeeded is not None:
             self.succeeded(host)  # the lists follow, also when the dialog was closed meanwhile
         if not alive(self):
@@ -480,27 +710,154 @@ class SessionTransferDialog(QDialog):
         if status == 0 and not check:
             self.done_on = host
         said = "\n".join(line for line in (out + err).strip().splitlines() if self.sai.progress_event(line) is None)
+        from . import canary_pause
+        # (a session with a canary's mark arrives marked and is never started by the copy: transfer_canary)
+        self.kept_marked = status == 0 and not check and canary_pause.kept_marked(said)
+        fix = self.fix_of(host, status, said) if status != 0 and not cancelled else None
+        if fix is not None and fix[0] == "ssh":
+            said = ""  # (ssh's raw words - its banner, "ssh-keygen -R ...": the fix's question stands for them)
+        if self.kept_marked or (fix is not None and fix[0] == "canary"):
+            said = canary_pause.shown(said)  # (never the commands to type: the question, or the row's Resume)
         self.show_output(said or (tr("Done.") if status == 0 else tr("Cancelled.") if cancelled else
-                                  tr("It failed (exit {status}).", status=status)))
+                                  fix[1] if fix is not None else tr("It failed (exit {status}).", status=status)))
         warned = "warning:" in said
         self.status.setText(
             tr("Cancelled: what it made was removed and the session is as it was. Nothing runs in the background.")
-            if cancelled else
+            if cancelled else fix[1] if fix is not None else
             (tr("It can start on {host}, with warnings: see below.", host=printable(host)) if warned else
              tr("It can start on {host}.", host=printable(host))) if status == 0 and check else
+            tr("Done: it is on {host}, stopped, not started: a canary had paused it. Its Resume there asks about "
+               "the canary first.", host=printable(host)) if self.kept_marked else
             (tr("Done: it runs on {host}, with warnings: see below.", host=printable(host)) if warned else
              tr("Done: it runs on {host}.", host=printable(host))) if status == 0 else
             tr("It failed (exit {status}): see what sandbox-ai said below.", status=status))
         self.last_check = check
         self.unlock_button.show_for(said if status != 0 else "")
+        self.room_button.setVisible(fix is not None and fix[0] == "room")
+        self.update_button.show_for(fix[2] if fix is not None and fix[0] == "older" else None, True)
+        self.replace_button.setVisible(fix is not None and fix[0] == "taken")
+        self.canary_ask = fix[2] if fix is not None and fix[0] == "canary" else None
+        self.canary_button.setVisible(self.canary_ask is not None)
+        if fix is not None and fix[0] == "taken":
+            self.replace_button.setText(tr("Replace it on {host}", host=printable(host)))
+        if fix is not None and fix[0] == "room":
+            self.room_host = host
+            self.room_button.setText(tr("Optimize on {host}…", host=printable(host)))
         self.update_buttons()
         if self.close_when_done:
             self.close_when_done = False
             super().reject()
+            return
+        if fix is not None and fix[0] == "ssh":
+            from . import ssh_offer
+            ssh_offer.offer(self, self.sai, fix[2][0], fix[2][1], self.again_after_fix)
+        if self.canary_ask is not None and not canary_pause.answered(self.canary_ask.host, self.canary_ask.name):
+            # the canary's own question in the refusal's place (No first): on yes the mark is answered on the host
+            # that holds the session, then the same copy or move runs - nothing else is asked twice
+            from PySide6.QtCore import QTimer
+            ask = self.canary_ask
+            QTimer.singleShot(0, lambda: alive(self) and not self.running and ask())
+
+    def again_after_fix(self):
+        """The copy or move that met something with a fix, once more (the fix is done)."""
+        again = getattr(self, "go_again", None)
+        if alive(self) and not self.running and callable(again):
+            again()
+
+    def fix_of(self, host, status, said):
+        """What a failed copy or move met that has a fix from here: ("ssh", words, (host, problem)) - the host's SSH
+        failure (a changed host key, a refused key, no sandbox-ai there: asked at once, ssh_offer) - or ("room",
+        words) - the host cannot hold the state (its clean-up behind a button) -, else None (live audit 2026-12-25,
+        R6 and R20: "It failed (exit 1): see what sandbox-ai said below.")."""
+        from . import canary_pause, ssh_offer
+        # (a canary's mark on the session - paused, or stopped with the canary unanswered: `canary-paused`. Whose
+        # answer it is: the host a relayed refusal names, else where the session is.)
+        ask = canary_pause.question(self, said, self.canary_answered, self.source or "local", self.sai)
+        if ask is not None:
+            return "canary", (tr("Not moved: a canary had paused {name}.", name=printable(self.name)) if self.moving
+                              else tr("Not copied: a canary had paused {name}.", name=printable(self.name))), ask
+        found = ssh_offer.problem_of(said)
+        reached = NOT_REACHED.search(said)
+        if found is None and reached:
+            found = ssh_offer.tab_problem(self.sai, reached[1], int(reached[2]), said)
+        if found is not None and found[0] == host and not ssh_offer.fixed_recently(*found) and \
+                callable(getattr(self.sai, "host_key_review", None)):
+            what = tr("Not moved") if self.moving else tr("Not copied")
+            return "ssh", what + ": " + ssh_offer.title(*found), found
+        old = OLDER_ON.search(said)
+        if old and old[1] in (host, self.source) and old[1] != "local":
+            return "older", (tr("Not moved: the sandbox-ai on {host} is too old for it.", host=printable(old[1]))
+                             if self.moving else
+                             tr("Not copied: the sandbox-ai on {host} is too old for it.", host=printable(old[1]))), \
+                old[1]
+        taken = TAKEN_ON.search(said)
+        if taken and not self.replace.isHidden():
+            return "taken", tr("{host} has a session {name} already: replace it, or give this one another name "
+                               "there.", host=printable(host), name=printable(taken[1] or taken[2]))
+        if NO_ROOM.search(said):
+            return "room", (tr("Not moved: {host} has too little room for its state.", host=printable(host))
+                            if self.moving else
+                            tr("Not copied: {host} has too little room for its state.", host=printable(host)))
+        return None
+
+    def canary_answered(self):
+        """The canary was answered with yes (the mark is off on the session's host): the copy or move itself."""
+        if alive(self):
+            self.canary_button.hide()
+            self.again_after_fix()
+
+    def replace_there(self):
+        """Replace it on HOST: the box is ticked and the same copy or move runs, asking the one question of a
+        replacement."""
+        if self.running:
+            return
+        self.replace.setChecked(True)
+        self.replace_button.hide()
+        self.run(check=bool(getattr(self, "last_check", False)))
+
+    def free_room(self):
+        """Optimize on HOST…: the storage clean-up of the host that could not hold the state; closed, the copy or
+        move runs again."""
+        from . import storage_view
+        host = getattr(self, "room_host", None)
+        if not host:
+            return
+        shown = storage_view.open_dialog(self, self.sai, host)
+        self.room_button.hide()
+        finished = getattr(shown, "finished", None)
+        if finished is not None:
+            finished.connect(lambda *_: self.again_after_fix())
 
     def show_output(self, text):
         self.output.show()
         self.output.setPlainText(output_text(text))
+
+
+# The CLI's words for a host it did not reach (sessions_03: "HOST was not reached over SSH (exit status N): ...") and
+# for a host that cannot hold the state (session_state: "... it cannot hold the state that is coming - free space").
+NOT_REACHED = re.compile(r"([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) was not reached over SSH \(exit status (\d{1,3})\)")
+NO_ROOM = re.compile(r"cannot hold the state that is coming")
+# (session_state: "the sandbox-ai on HOST is older and cannot send|take a session's state" - the web interface's words too)
+# (transfer_folders.settle_name, session_state.import_archive: a session of that name is there)
+TAKEN_ON = re.compile(r"has a session ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) already|there is a session "
+                      r"([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) here already")
+# (and session_state: "a canary had paused NAME, and the sandbox-ai on HOST is too old to keep that mark: nothing was
+# sent" - a marked session is never kept unmarked by an older sandbox-ai: its update, then the copy again)
+OLDER_ON = re.compile(r"the sandbox-ai on ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) is (?:older and cannot (?:send|take) a "
+                      r"session's state|too old to keep that mark)")
+
+
+def secret_runner(*args, **kwargs):
+    """widgets.background for the secret question's read and copy before a copy or move (a test runs them at once)."""
+    from . import widgets
+    return widgets.background(*args, **kwargs)
+
+
+def plan_runner(*args, **kwargs):
+    """widgets.background for what the target host lacks, read and made before a copy or move (fix_step; a test runs
+    them at once)."""
+    from . import widgets
+    return widgets.background(*args, **kwargs)
 
 
 def _progress_supported(sai):
@@ -518,6 +875,15 @@ def _state_supported(sai):
         return bool(sai.session_state_supported())
     except Exception as _exc:  # noqa: BLE001 - not known: only its configuration, as before
         applog.swallowed("session_transfer", "_state_supported: not known: only the configuration", _exc)
+        return False
+
+
+def _delete_source_supported(sai):
+    """Whether this sandbox-ai's session move deletes the session it leaves behind on request (--delete-source)."""
+    try:
+        return bool(sai.session_delete_source_supported())
+    except Exception as _exc:  # noqa: BLE001 - not known: not offered
+        applog.swallowed("session_transfer", "_delete_source_supported: not known: not offered", _exc)
         return False
 
 

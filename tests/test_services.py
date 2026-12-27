@@ -479,7 +479,12 @@ def test_the_builtin_containerfiles_are_pinned_and_run_as_a_service_can(config):
         assert not [line for line in lines if line.split()[0] in ("CMD", "VOLUME", "ADD")], name
         # An ENTRYPOINT only as an init of its own before the service's program (tini: hostinit.image_init).
         entry = [line for line in lines if line.split()[0] == "ENTRYPOINT"]
-        assert all(line.startswith('ENTRYPOINT ["/usr/bin/tini", "-s", "--", ') for line in entry), name
+        # Or the service's own script that execs its one program, PID 1 then (pcap: tcpdump; Debian 12 has no tini).
+        script = folder / f"{name}-service"
+        own = f'ENTRYPOINT ["/bin/sh", "/usr/local/bin/{name}-service"]'
+        assert all(line.startswith('ENTRYPOINT ["/usr/bin/tini", "-s", "--", ') or
+                   (line == own and script.is_file() and sv.re.search(r"^\s*exec ", script.read_text(), sv.re.M))
+                   for line in entry), name
         users = [line.split()[1] for line in lines if line.split()[0] == "USER"]
         assert users and sv.re.fullmatch(r"[0-9]+:[0-9]+", users[-1]), name
         assert int(users[-1].split(":")[0]) not in (1, 2), "none of the firewall's own users"
@@ -1278,7 +1283,7 @@ def test_starts_lists_services():
                            {"name": "BAD"}, "junk"]}
     found = st.record_services(record)
     assert found == [{"name": "db", "image": "postgres", "reference": None, "ports": [5432], "container": "c",
-                      "unchecked": True}]
+                      "unchecked": True, "caps": [], "files": None}]
     assert st.services_text({"services": found}) == "services: db:5432 (unchecked images)"
     assert st.services_text({}) == "" and st.record_services({"services": 5}) == []
 
@@ -1324,7 +1329,7 @@ def test_sandbox_ai_build_of_a_variant_on_your_image(config, tmp_path):
     builds = [call for call in calls if call[0] == "build"]
     prep, agent_layers, extension = builds
     assert "--pull=never" in prep and prep[prep.index("--tag") + 1] == "localhost/claude-sandbox-py:prep"
-    assert ["pull", "ghcr.io/astral-sh/uv:latest"] in calls
+    assert ["pull", "ghcr.io/astral-sh/uv:0.13.13"] in calls, "the uv the agent's Containerfile pins (its build: --pull=never)"
     assert not any(call[0] == "pull" and "python" in " ".join(call) for call in calls)  # your image: never pulled
     assert "--pull=never" in agent_layers and "NODE_IMAGE=localhost/claude-sandbox-py:prep" in agent_layers
     assert agent_layers[agent_layers.index("--tag") + 1] == "localhost/claude-sandbox-py:base"
@@ -1640,3 +1645,27 @@ def test_a_damaged_record_hides_none_of_your_other_images(config, capfd):
         sv.check(start("--service", "x:image=broken"), s)
     with pytest.raises(ValueError, match="claude"):  # (a change never rewrites it while it is damaged)
         sv.record_entry("other", dict(document["images"]["redis"]), False)
+
+
+def cli(tmp_path, *args):
+    """sandbox-ai ARGS through main.py, with folders of its own below TMP_PATH."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("SANDBOX_AI_", "XDG_"))}
+    for name, folder in (("HOME", "h"), ("XDG_CONFIG_HOME", "c"), ("XDG_STATE_HOME", "s"), ("XDG_DATA_HOME", "d"),
+                         ("XDG_CACHE_HOME", "k"), ("XDG_RUNTIME_DIR", "r")):
+        (tmp_path / folder).mkdir(mode=0o700, exist_ok=True)
+        env[name] = str(tmp_path / folder)
+    return subprocess.run([sys.executable, str(ROOT / "sandbox/main.py"), *args], capture_output=True, text=True,
+                          env=env, cwd=tmp_path, stdin=subprocess.DEVNULL, timeout=120)
+
+
+def test_class_review_r2c7_a_registry_reference_for_image_says_how_to_take_it(tmp_path):
+    """Class review R2C-7: --service web:image=docker.io/library/nginx:1.28.0-alpine was refused with "image='…' is
+    the name of one of your images" - the opposite of the problem, and without the step that helps."""
+    reference = "docker.io/library/nginx:1.28.0-alpine"
+    done = cli(tmp_path, "claude", "-n", "--service", f"web:image={reference},port=80")
+    said = done.stderr
+    assert "is the name of one of your images" not in said, said[-1500:]
+    assert f"sandbox-ai images pull {reference} --as nginx, then image=nginx" in said, said[-1500:]
+    assert "not a registry reference" in said
+    with pytest.raises(ValueError, match=r"image='Bad Name' is not the name of one of your images"):
+        sv.parse_spec("web:image=Bad Name")

@@ -1328,7 +1328,8 @@ def main(argv, stdin=sys.stdin, out=sys.stdout, runner=None, clock=time.monotoni
     if argv[:1] == ["egress"]:
         return egress_command(out, argv[1] if len(argv) > 1 and argv[1] in EGRESS_KINDS else None)
     if argv[:1] == ["egress-watch"]:
-        return egress_watch_command(stdin, out, dns="--dns-gate" in argv[1:], tls="--tls-check" in argv[1:])
+        return egress_watch_command(stdin, out, dns="--dns-gate" in argv[1:], tls="--tls-check" in argv[1:],
+                                    dns_local="--dns-local" in argv[1:])
     if argv[:1] not in (["serve"], ["check"]):
         print("sandbox-ai vpn runtime: internal entry point; use sandbox-ai vpn", file=sys.stderr)
         return 2

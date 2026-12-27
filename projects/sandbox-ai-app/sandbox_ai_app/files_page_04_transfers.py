@@ -25,13 +25,14 @@ class FilesPageTransfersMixin:
                     source.path_text())
         return self.transfer_items(clip, target, target.relative, move)
 
-    def transfer_items(self, clip, target, target_dir, move=False, began=None, asked=False):
+    def transfer_items(self, clip, target, target_dir, move=False, began=None, asked=False, unlimited=False):
         """Copy (MOVE: move) the items of CLIP into the folder TARGET_DIR of the TARGET pane, in a thread: through
         files.copy_entry and files.move_entry (links not followed, budgets, Cancel; replacing asks first). BEGAN(): once
         the job has begun - after the question about what exists there, which may come after this returns (a remote
         target, a file system slower than a moment). Into one of sandbox-ai's hosts from anywhere else only after a
         question that names what goes there (ASKED: copy_paths asked it already); between two remote systems through
-        this machine (remote.relay)."""
+        this machine (remote.relay). UNLIMITED: without the budget of bytes and entries (the human chose it after a
+        refusal of it: offer_unlimited)."""
         if target.root is None:
             self.message.setText(tr("Choose a folder in both panes first."))
             return False
@@ -96,8 +97,12 @@ class FilesPageTransfersMixin:
                 return False
 
         def then(overwrite):
+            # (a refusal of permissions: the folder it writes to gets its fix, then this again - files_denied)
+            self.acting(Where(dst_root, target_dir, target_text, True, target.mode() == "sandbox"),
+                        lambda: self.transfer_items(clip, target, target_dir, move, asked=True, unlimited=unlimited))
             started = self.start_transfer(src_root, dst_root, items, target_dir, target_text, overwrite, untrusted,
-                                          target_untrusted, refused, out, move, agents)
+                                          target_untrusted, refused, out, move, agents, unlimited=unlimited,
+                                          again=lambda over: self.offer_unlimited(clip, over, target, target_dir, move))
             if started and began is not None:
                 began()
             return started
@@ -105,10 +110,14 @@ class FilesPageTransfersMixin:
                                 target_text, then=then)
 
     def start_transfer(self, src_root, dst_root, items, target_dir, target_text, overwrite, untrusted,
-                       target_untrusted, refused, out, move, agents=frozenset()):
+                       target_untrusted, refused, out, move, agents=frozenset(), unlimited=False, again=None):
         """The copy or move of transfer_items, once it is known whether to replace (OVERWRITE). AGENTS: the sandboxes'
-        folders' identities, or a function that reads them (in the job's thread)."""
+        folders' identities, or a function that reads them (in the job's thread). UNLIMITED: no budget; AGAIN([name]):
+        the items a budget stopped, offered once the report is shown (offer_unlimited)."""
         progress = files.Progress()
+        # (read now, not as the defaults of copy_entry: one budget for the whole job)
+        limit, entries = (files.UNLIMITED, files.UNLIMITED) if unlimited else (files.LIMIT, files.MAX_ENTRIES)
+        over = []  # the names a budget stopped (what was made of them is gone)
 
         def work(cancelled):
             done, problems = [], list(refused)
@@ -118,14 +127,18 @@ class FilesPageTransfersMixin:
                     if move:
                         done.append(files.move_entry(src_root, path, dst_root, target_dir, overwrite=overwrite,
                                                      untrusted=untrusted, target_untrusted=target_untrusted,
-                                                     cancelled=cancelled, progress=progress, agents=found))
+                                                     cancelled=cancelled, progress=progress, agents=found,
+                                                     limit=limit, entries=entries))
                     else:
                         done.append(files.copy_entry(src_root, path, dst_root, target_dir, overwrite=overwrite,
                                                      untrusted=untrusted, name=new, cancelled=cancelled,
-                                                     progress=progress, agents=found))
+                                                     progress=progress, agents=found, limit=limit, entries=entries))
                 except files.Cancelled as exc:
                     problems.append(str(exc))
                     break
+                except files.OverBudget as exc:
+                    over.append(name)
+                    problems.append(f"{printable(name)}: {printable(exc)}")
                 except (OSError, ValueError) as exc:
                     problems.append(f"{printable(name)}: {printable(exc)}")
             return done, problems
@@ -141,9 +154,28 @@ class FilesPageTransfersMixin:
         else:
             text = (tr("Moving {count} item(s) to {target}…", count=len(items), target=printable(target_text)) if move
                     else tr("Copying {count} item(s) to {target}…", count=len(items), target=printable(target_text)))
-        started = self.run_job([src_root, dst_root], work,
-                               lambda result, error: self.transferred(result, error, out, move), text)
+        def done(result, error):
+            self.transferred(result, error, out, move)
+            if over and again is not None:
+                again(list(over))
+        started = self.run_job([src_root, dst_root], work, done, text)
         return self.follow(started, progress, text)
+
+    def offer_unlimited(self, clip, over, target, target_dir, move):
+        """The items OVER of CLIP were stopped by the copy's budget (files.OverBudget: more bytes or entries than it
+        takes; nothing of them is left there): the human decides - asked once, they go again without a limit."""
+        items = [item for item in clip.items if item[0] in over]
+        if not items or target.root is None or not confirm(
+                self, tr("Move without the limit?") if move else tr("Copy without the limit?"),
+                tr("{list}: more than a copy or move takes at once ({size}, {count} files and folders) - it was "
+                   "stopped, nothing of it is there. Go on without the limit? It may take long and fill the disk "
+                   "there; Cancel stops it.", list=", ".join(printable(item[0]) for item in items[:10]),
+                   size=files.size_text(files.LIMIT), count=files.MAX_ENTRIES),
+                tr("Move without the limit") if move else tr("Copy without the limit")):
+            return False
+        again = Clip(clip.root, items, clip.untrusted, clip.folder_text, cut=clip.cut)
+        again.folders, again.files = clip.folders, clip.files
+        return self.transfer_items(again, target, target_dir, move, asked=True, unlimited=True)
 
     def ask_replace(self, names, source_text, target_root, target_dir, target_text, then):
         """THEN(True): replace what exists (asked first), THEN(False): leave it (those copies are refused); nothing
@@ -234,24 +266,39 @@ class FilesPageTransfersMixin:
         return self.ask_replace([name for name, _ in items], self.left.path_text(), host, target, destination,
                                 then=lambda overwrite: self.start_download(root, host, items, target, overwrite))
 
-    def start_download(self, root, host, items, target, overwrite):
+    def start_download(self, root, host, items, target, overwrite, unlimited=False):
+        """The copy of download(); UNLIMITED: without the budget (asked after a refusal of it, as transfer_items)."""
         progress = files.Progress()
+        limit, entries = (files.UNLIMITED, files.UNLIMITED) if unlimited else (files.LIMIT, files.MAX_ENTRIES)
+        over = []
 
         def work(cancelled):
             done, problems = [], []
             for name, path in items:
                 try:
                     done.append(files.copy_entry(root, path, host, target, overwrite=overwrite, untrusted=True,
-                                                 cancelled=cancelled, progress=progress))
+                                                 cancelled=cancelled, progress=progress, limit=limit, entries=entries))
                 except files.Cancelled as exc:
                     problems.append(str(exc))
                     break
+                except files.OverBudget as exc:
+                    over.append(name)
+                    problems.append(f"{printable(name)}: {printable(exc)}")
                 except (OSError, ValueError) as exc:
                     problems.append(f"{printable(name)}: {printable(exc)}")
             return done, problems
+
+        def done(result, error):
+            self.transferred(result, error, True, False)
+            again = [item for item in items if item[0] in over]
+            if again and confirm(self, tr("Copy without the limit?"), tr(
+                    "{list}: more than a copy or move takes at once ({size}, {count} files and folders) - it was "
+                    "stopped, nothing of it is there. Go on without the limit? It may take long and fill the disk "
+                    "there; Cancel stops it.", list=", ".join(printable(item[0]) for item in again[:10]),
+                    size=files.size_text(files.LIMIT), count=files.MAX_ENTRIES), tr("Copy without the limit")):
+                self.start_download(root, host, again, target, overwrite, unlimited=True)
         text = tr("Copying to the host…")
-        started = self.run_job([root, host], work,
-                               lambda result, error: self.transferred(result, error, True, False), text)
+        started = self.run_job([root, host], work, done, text)
         return self.follow(started, progress, text)
 
     def upload(self, paths):
@@ -460,7 +507,7 @@ class FilesPageTransfersMixin:
             return None
         dialog = PropertiesDialog(self, root, items, text, untrusted, changed=self.refresh_panes, infos=found,
                                   agents=frozenset(agents or ()), busy=lambda: self.task.running, job=self.root_job,
-                                  owner=None if getattr(root, "remote", False) else lambda root, shown, folders: self.ask_owner(Chosen(
+                                  owner=lambda root, shown, folders: self.owner_of(Chosen(
                                       root, shown, relative, text, untrusted, sandbox, folders)))
         self.keep(self.dialogs, dialog)
         dialog.show()
@@ -477,9 +524,11 @@ class FilesPageTransfersMixin:
             self.message.setText(tr("Choose a folder first."))
             return None
         self.activate(pane)
-        dialog = self.searches.get(pane.side)
+        # (one a pane: the page's own two by their side, those split from them by themselves)
+        key = pane.side if pane in (self.left, self.right) else pane
+        dialog = self.searches.get(key)
         if dialog is None or not isValid(dialog):
-            dialog = self.searches[pane.side] = SearchDialog(self, pane)
+            dialog = self.searches[key] = SearchDialog(self, pane)
         else:
             dialog.aim(pane)
         dialog.show()
@@ -569,13 +618,17 @@ class FilesPageTransfersMixin:
         that entry of its chooser - a folder of a sandbox there -, else the host's own)."""
         target = dict(self.sandbox_targets()).get(name)
         if target is None:
-            self.message.setText(tr("{name} has no SSH address among sandbox-ai's hosts (sandbox-ai hosts).",
-                                    name=printable(name)))
+            from . import ssh_offer
+            self.message.setText(tr("{name} has no SSH address among sandbox-ai's hosts.", name=printable(name)))
+            # (where it gets one, to press: never the command's name alone - audit r6 F15)
+            self.message.offer(tr("Open the Hosts page"), lambda: ssh_offer.show_host(self, name))
             return False
         found = next((key for key, root in self.remotes.items() if root.alive and root.target == target), None)
         if found is not None:
             self.host_keys[name] = found
-            self.other(pane).show_places()
+            for other in self.all_panes():
+                if other is not pane:
+                    other.show_places()
             pane.refresh_roots(select=select or HOST_PREFIX + name, hosts=False)
             return True
         return self.connect_remote(target, pane, name, select)
@@ -615,6 +668,10 @@ class FilesPageTransfersMixin:
             return False
         ssh, known, config = self.ssh_program, self.known_hosts, self.ssh_config
         hosts = [known_target for _name, known_target in self.sandbox_targets()]
+        if known is None and (name or any(host.text() == target.text() for host in hosts)):
+            # (a host of sandbox-ai's: also its own known_hosts, where a changed key is trusted after a yes)
+            from .remote_chooser import known_files
+            known = known_files(self.sai)
         self.message.setText(tr("Connecting to {host}…", host=printable(target.text())))
 
         def connect():
@@ -637,18 +694,32 @@ class FilesPageTransfersMixin:
             background(self.scan_keys, target, self.known_hosts, self.ssh_config, owner=self, timeout=60, work=False,
                        done=lambda found, problem: self.trust_host(target, found, problem, pane, name, select, want))
             return False
+        problem = "key-refused" if isinstance(error, remote.AuthenticationNeeded) else \
+            "host-key-changed" if isinstance(error, remote.HostKeyChanged) else None
+        if problem and self.offer_ssh_fix(target, name, problem,
+                                          lambda: self.connect_remote(target, pane, name, select, want)):
+            self.message.setText(printable(error))
+            return False
         if isinstance(error, remote.AuthenticationNeeded):
             self.message.setText(printable(error))
+            # (an SSH target that is no host of sandbox-ai's: ssh in a terminal tab of the app asks the passphrase,
+            # and once it ends the connection is made again by itself - audit r3 A8: "… then connect again with
+            # SSH…", a terminal window outside the app)
             if confirm(self, tr("Unlock your key?"), tr(
-                    "{error}\n\nOpen a terminal with ssh to {host}? There you can enter a passphrase (or run "
-                    "ssh-add to keep the key in your agent); then connect again with SSH….",
-                    error=printable(error), host=printable(target.text())), tr("Open a terminal")):
-                self.open_terminal(remote.ssh_command(target, self.known_hosts), target.text())
+                    "{error}\n\nOpen a terminal with ssh to {host} for the key's passphrase? Once it ends, the "
+                    "connection is made again.", error=printable(error), host=printable(target.text())),
+                    tr("Open a terminal")):
+                self.open_terminal(remote.ssh_command(target, self.known_hosts), target.text(),
+                                   ended=lambda _status=0: widgets._alive(self) and self.connect_remote(
+                                       target, pane, name, select, want))
             return False
         if error is not None:
             self.message.setText(printable(error))
             if isinstance(error, remote.HostKeyChanged):
                 warn(self, tr("Host key changed"), printable(error))
+            elif self.message.fix_entry() is None:
+                # (a host that does not answer: the same connection once more from the line - audit r6 F9)
+                self.message.offer(tr("Try again"), lambda: self.connect_remote(target, pane, name, select))
             return False
         old = self.remotes.get(root.key)
         # Whether its files count as an agent's (RemoteRoot.agents): by default for one of sandbox-ai's hosts - its
@@ -672,7 +743,7 @@ class FilesPageTransfersMixin:
             for window in self.searches.values():  # (a search window of that system: its results are acted on through it)
                 if isValid(window) and window.root is old:
                     window.root = root
-            for each in (self.left, self.right):  # (a pane that shows it: the same folder, through the new one)
+            for each in self.all_panes():  # (a pane that shows it: the same folder, through the new one)
                 if each.root is old:
                     each.root = root
         self.remotes[root.key] = root
@@ -680,7 +751,9 @@ class FilesPageTransfersMixin:
             self.host_keys[name] = root.key
         self.message.setText(tr("Connected to {host}.", host=printable(root.label)))
         pane = pane or self.left
-        self.other(pane).show_places()  # (offered there too; what it shows stays)
+        for other in self.all_panes():
+            if other is not pane:
+                other.show_places()  # (offered there too; what it shows stays)
         if want is not None and want != pane.wanted:
             pane.show_places()  # (another place was chosen here meanwhile: the connection is offered, not shown)
             return True
@@ -737,10 +810,42 @@ class FilesPageTransfersMixin:
                 self.trust_host(*later)
         return bool(done)
 
-    def open_terminal(self, argv, title):
-        """ARGV (ssh, interactive) in a terminal window of its own; without a terminal, the command to run."""
+    def close_connections(self):
+        """Every remote system's connection of this page ends (its ssh, in the background: its end is waited for) -
+        the page goes (an operator window's Files pane), nothing of it is used any more."""
+        roots, self.remotes = list(self.remotes.values()), {}
+        for root in roots:
+            background(root.close, timeout=30, done=lambda *_: None,
+                       what=f"closing the connection to {printable(getattr(root, 'key', '?'))}")
+        return len(roots)
+
+    def offer_ssh_fix(self, target, name, problem, again):
+        """For a host of sandbox-ai's (NAME, or TARGET is where one is reached): the fix of its SSH failure PROBLEM
+        asked right here (ssh_offer: the key's passphrase asked hidden or the key set up there; a changed host key
+        with both fingerprints, trusted only on a yes), then AGAIN (the connection). False: no such host, or fixed
+        just now and failing again - said as before."""
+        from . import ssh_offer
+        if not callable(getattr(self.sai, "host_key_review", None)):
+            return False
+        try:
+            name = name or ssh_offer.named(self.sai, target.text())
+        except Exception as _exc:  # noqa: BLE001 - the hosts are not read: said as before
+            applog.swallowed("files", "offer_ssh_fix: the hosts are not read", _exc)
+            return False
+        if not name or name == "local" or ssh_offer.fixed_recently(name, problem):
+            return False
+        applog.log("INFO", "files", f"{printable(name)}: {problem}: its fix is offered")
+        QTimer.singleShot(0, lambda: ssh_offer.offer(self, self.sai, name, problem, again))
+        return True
+
+    def open_terminal(self, argv, title, ended=None):
+        """ARGV (ssh, interactive) in a terminal tab of the app, ENDED(status) once it ends; without the app's window
+        a terminal window of its own; without any terminal, the command to run."""
         import shlex
         from PySide6.QtCore import QProcess
+        in_tab = getattr(self.window(), "in_terminal", None)
+        if callable(in_tab) and in_tab(argv, f"ssh {title}", ended=ended):
+            return True
         command = getattr(self.sai, "in_terminal", lambda *_a, **_k: None)(argv, f"ssh {title}")
         if not command or not QProcess.startDetached(command[0], command[1:]):
             self.message.setText(tr("Run this in a terminal: {command}", command=printable(shlex.join(argv))))
@@ -778,11 +883,17 @@ class FilesPageTransfersMixin:
                 self.browser_targets, self.browser_targets_at = found, time.monotonic()
         background(reader, owner=self, timeout=60, work=False, done=read)
 
-    def sandbox_base(self, path):
+    def sandbox_base(self, path, pane=None):
         """(host folder, its path in the sandbox) of the innermost folder of a running sandbox or session that holds
-        PATH (absolute, without links), or None."""
+        PATH (absolute, without links), or None. PANE: the pane that shows it - one of a host of sandbox-ai hosts: that
+        host's running starts (backend.host_sandbox_paths); another remote system's file is in no sandbox."""
         if path.startswith("ssh://"):
             return None
+        if pane is not None and pane.remote():
+            host = self.own_host(pane)
+            known = self.sai.host_sandbox_paths(host) if host and hasattr(self.sai, "host_sandbox_paths") else {}
+            found = [(folder, inside) for folder, (inside, _start) in known.items() if below(path, folder)]
+            return max(found, key=lambda pair: len(pair[0])) if found else None
         # (folded as the file system compares names: on macOS /users/me/ws is the folder /Users/me/ws)
         found = [(host, inside) for host, inside in self.sandbox_paths.items() if below(path, host, folded=True)]
         return max(found, key=lambda pair: len(pair[0])) if found else None
@@ -791,8 +902,8 @@ class FilesPageTransfersMixin:
         """{"absolute", "relative", "sandbox" (or None)} of PATH (absolute) in PANE: relative to the folder of the
         sandbox or session that holds it (its workspace - the agent's /work - or its HOME), in a sandbox's pane to
         the pane's folder, else to the folder shown; in the sandbox: the path the agent sees."""
-        base = None if pane.remote() else self.sandbox_base(path)
-        if pane.remote():
+        base = self.sandbox_base(path, pane)
+        if pane.remote() and base is None:
             relative = os.path.relpath(path, pane.path_text())
         elif base is not None:
             relative = relative_to(path, base[0])
@@ -831,7 +942,10 @@ class FilesPageTransfersMixin:
             return None
         text = "\n".join(shell_quoted(path) for path in chosen) if quoted else \
             "\n".join(printable(path) for path in chosen)
-        QGuiApplication.clipboard().setText(text)
+        from .widgets import copy_to_clipboard, not_copied
+        if not copy_to_clipboard(text):
+            self.message.setText(not_copied())
+            return None
         self.message.setText(tr("Copied to the clipboard: {paths}", paths=text if len(paths) == 1 else
                                 tr("{count} paths", count=len(paths))))
         return text

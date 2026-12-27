@@ -185,6 +185,11 @@ def test_recommend_on_another_host_runs_there(monkeypatch):
         def run(host, argv, timeout=None):
             asked.append((host, argv))
             return 0, "coding  measured  box:m  Claude Code  fits\n", ""
+        run_reached = run  # (one named host is reached with the connection's fix offered: hosts.run_reached)
+
+        @staticmethod
+        def run_updated(host, argv, again=None, timeout=None):  # (too old there: its update offered - r9 s5a)
+            return Hosts.run(host, argv, timeout)
     monkeypatch.setattr(llm, "load_hosts_module", lambda: Hosts)
     assert "box:m" in run("recommend", "--host", "box", "--use-case", "coding")
     assert asked == [("box", ["llm", "recommend", "--use-case", "coding"])]

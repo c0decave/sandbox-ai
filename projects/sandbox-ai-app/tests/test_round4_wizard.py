@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from backend_source import files_of
+from host_help import same_version_options
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from sandbox_ai_app import backend, board as B, widgets, wizard_llm as WL  # noqa: E402
@@ -203,7 +204,9 @@ def test_the_wizard_says_it_is_for_this_machine_and_leads_to_the_board(env, monk
     wizard.folder_page.board_button.click()
     assert wanted == [True]
     plain = module.SandboxWizard(backend.SandboxAI(), lambda: {})
-    assert "another host" in plain.folder_page.where.text()
+    # (the way to another host is the button, never words - audit r8 A8-22)
+    assert "this machine" in plain.folder_page.where.text()
+    assert plain.folder_page.board_button.text() == "Use the Board for a host"
     page = BoardPage(backend.SandboxAI(), lambda *a, **k: None, lambda: {"board_grid": 20})
     page.board_for_host()
     assert "host" in page.notice.text() and not page.notice.isVisibleTo(page), "in the log window"
@@ -318,7 +321,7 @@ def test_an_untrusted_board_starts_on_a_host_after_a_yes(remote, env, monkeypatc
     assert remote.untrusted
     assert remote.host_choice.choose("ct1")
     remote.host_changed()
-    remote.host_known[("ct1", "claude")] = {o for a in remote.sai.parser_actions() for o in a.option_strings}
+    remote.host_known[("ct1", "claude")] = same_version_options()
     asked, ask_first = recorder(False)
     monkeypatch.setattr(board_view, "ask_first", ask_first)
     assert remote.start(embedded=True) is False and remote.started == []
@@ -327,7 +330,7 @@ def test_an_untrusted_board_starts_on_a_host_after_a_yes(remote, env, monkeypatc
     monkeypatch.setattr(board_view, "ask_first", ask_first)
     assert remote.start(embedded=True)
     assert remote.started[-1][:3] == ["ssh", "-tt", "ct1"] and "--no-config" in remote.started[-1]
-    assert not remote.apply_button.isEnabled()
+    assert remote.apply_button.isEnabled()  # (0.2.87: Apply writes and trusts the file on that host)
 
 
 # -- 5. the Hosts page's defaults: subnet and subnet6 --

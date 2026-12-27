@@ -10,12 +10,6 @@ TEXTS = {
     'Where it runs: this machine, or a host of sandbox-ai hosts (over SSH)': {
         'en': 'Where it runs: this machine, or a host of sandbox-ai hosts (over SSH)',
         'de': 'Wo es läuft: dieser Rechner oder ein Host von sandbox-ai hosts (über SSH)'},
-    'Apply writes the project file on this machine; on {host} the board starts as it is (--no-config)': {
-        'en': 'Apply writes the project file on this machine; on {host} the board starts as it is (--no-config)',
-        'de': 'Übernehmen schreibt die Projektdatei auf diesem Rechner; auf {host} startet das Board so, wie es ist (--no-config)'},
-    "The board uses MCP servers the project defines ({names}): the launcher knows them only from the project's trusted .sandbox-ai.json, which Apply writes on this machine. On {host}, use MCP servers registered there (sandbox-ai mcp list).": {
-        'en': "The board uses MCP servers the project defines ({names}): the launcher knows them only from the project's trusted .sandbox-ai.json, which Apply writes on this machine. On {host}, use MCP servers registered there (sandbox-ai mcp list).",
-        'de': 'Das Board nutzt MCP-Server, die das Projekt definiert ({names}): Der Launcher kennt sie nur aus der vertrauten .sandbox-ai.json des Projekts, die Übernehmen auf diesem Rechner schreibt. Auf {host} die dort eingetragenen MCP-Server nutzen (sandbox-ai mcp list).'},
     'Its options could not be read: {error}': {
         'en': 'Its options could not be read: {error}',
         'de': 'Seine Optionen konnten nicht gelesen werden: {error}'},
@@ -91,9 +85,6 @@ TEXTS = {
     "Keep what you gave {run} (allowed names and addresses, networks, DNS, ports, devices, workspaces) in its project's .sandbox-ai.json? Every later start of that project gets it.": {
         'en': "Keep what you gave {run} (allowed names and addresses, networks, DNS, ports, devices, workspaces) in its project's .sandbox-ai.json? Every later start of that project gets it.",
         'de': 'Behalten, was Sie {run} gegeben haben (erlaubte Namen und Adressen, Netze, DNS, Ports, Geräte, Arbeitsordner), in der .sandbox-ai.json seines Projekts? Jeder spätere Start dieses Projekts bekommt es.'},
-    "It writes the project file on this machine; on {host} a project's file is written there (sandbox-ai wizard).": {
-        'en': "It writes the project file on this machine; on {host} a project's file is written there (sandbox-ai wizard).",
-        'de': 'Das schreibt die Projektdatei auf diesem Rechner; auf {host} wird die Datei eines Projekts dort geschrieben (sandbox-ai wizard).'},
     "Keep it for later starts (into the project's .sandbox-ai.json)": {
         'en': "Keep it for later starts (into the project's .sandbox-ai.json)",
         'de': 'Für spätere Starts behalten (in die .sandbox-ai.json des Projekts)'},
@@ -352,9 +343,9 @@ TEXTS = {
     'the connection to it ended (exit status {status})': {
         'en': 'the connection to it ended (exit status {status})',
         'de': 'die Verbindung zu ihr endete (Exit-Status {status})'},
-    '[sandbox-ai: {how}; {name} runs on: right-click the tab › Attach again]': {
-        'en': '[sandbox-ai: {how}; {name} runs on: right-click the tab › Attach again]',
-        'de': '[sandbox-ai: {how}; {name} läuft weiter: Rechtsklick auf den Tab › Erneut verbinden]'},
+    '[sandbox-ai: {how}; {name} runs on: ↻ on the tab or right-click it › Reconnect]': {
+        'en': '[sandbox-ai: {how}; {name} runs on: ↻ on the tab or right-click it › Reconnect]',
+        'de': '[sandbox-ai: {how}; {name} läuft weiter: ↻ am Tab oder Rechtsklick darauf › Neu verbinden]'},
     'Reading the kits of that host…': {
         'en': 'Reading the kits of that host…',
         'de': 'Die Kits dieses Hosts werden gelesen…'},
@@ -656,9 +647,6 @@ TEXTS = {
     "A host of sandbox-ai's where sandboxes run: its files over SSH and SFTP, from its HOME; they count as an agent's": {
         'en': "A host of sandbox-ai's where sandboxes run: its files over SSH and SFTP, from its HOME; they count as an agent's",
         'de': 'Ein Host von sandbox-ai, auf dem Sandboxen laufen: seine Dateien über SSH und SFTP, ab seinem HOME; sie gelten als Dateien eines Agenten'},
-    "{name} has no SSH address among sandbox-ai's hosts (sandbox-ai hosts).": {
-        'en': "{name} has no SSH address among sandbox-ai's hosts (sandbox-ai hosts).",
-        'de': '{name} hat keine SSH-Adresse unter den Hosts von sandbox-ai (sandbox-ai hosts).'},
     'Free space: not known (the SFTP server does not tell)': {
         'en': 'Free space: not known (the SFTP server does not tell)',
         'de': 'Freier Platz: unbekannt (der SFTP-Server nennt ihn nicht)'},
@@ -1284,9 +1272,6 @@ TEXTS = {
     '{run}: {count} more safeguard events': {
         'en': '{run}: {count} more safeguard events',
         'de': '{run}: {count} weitere Ereignisse der Schutzmaßnahmen'},
-    'Kinds: {kinds}. All of them: Activity › Safeguards': {
-        'en': 'Kinds: {kinds}. All of them: Activity › Safeguards',
-        'de': 'Arten: {kinds}. Alle: Aktivität › Schutzmaßnahmen'},
     '{title} ({count} times in the last minute)': {
         'en': '{title} ({count} times in the last minute)',
         'de': '{title} ({count}-mal in der letzten Minute)'},
@@ -1299,12 +1284,6 @@ TEXTS = {
     'Choose a record to see what was refused or ended, why, and what to do.': {
         'en': 'Choose a record to see what was refused or ended, why, and what to do.',
         'de': 'Wählen Sie einen Eintrag: was abgelehnt oder beendet wurde, warum, und was zu tun ist.'},
-    'Copy the fix': {
-        'en': 'Copy the fix',
-        'de': 'Abhilfe kopieren'},
-    'The command or option that would allow it, for a terminal': {
-        'en': 'The command or option that would allow it, for a terminal',
-        'de': 'Der Befehl oder die Option, die es erlauben würde, für ein Terminal'},
     'Reading the safeguard records…': {
         'en': 'Reading the safeguard records…',
         'de': 'Die Einträge der Schutzmaßnahmen werden gelesen…'},
@@ -1314,21 +1293,12 @@ TEXTS = {
     'No safeguard refused or ended anything.': {
         'en': 'No safeguard refused or ended anything.',
         'de': 'Keine Schutzmaßnahme hat etwas abgelehnt oder beendet.'},
-    'Mute kinds: Settings › Window (they are still listed here).': {
-        'en': 'Mute kinds: Settings › Window (they are still listed here).',
-        'de': 'Arten stummschalten: Einstellungen › Fenster (sie werden hier weiter aufgeführt).'},
-    'This sandbox-ai records no safeguards yet; update it with: sandbox-ai update': {
-        'en': 'This sandbox-ai records no safeguards yet; update it with: sandbox-ai update',
-        'de': 'Dieses sandbox-ai zeichnet noch keine Schutzmaßnahmen auf; aktualisieren Sie es mit: sandbox-ai update'},
     'Cannot read the safeguard records: {error}': {
         'en': 'Cannot read the safeguard records: {error}',
         'de': 'Die Einträge der Schutzmaßnahmen lassen sich nicht lesen: {error}'},
     '{count} error(s)': {
         'en': '{count} error(s)',
         'de': '{count} Fehler'},
-    'This sandbox-ai records no safeguards yet; update it.': {
-        'en': 'This sandbox-ai records no safeguards yet; update it.',
-        'de': 'Dieses sandbox-ai zeichnet noch keine Schutzmaßnahmen auf; aktualisieren Sie es.'},
     'stays refused': {
         'en': 'stays refused',
         'de': 'bleibt abgelehnt'},
@@ -1439,18 +1409,15 @@ TEXTS = {
     "Use web views without Chromium's sandbox (QTWEBENGINE_DISABLE_SANDBOX)": {
         'en': "Use web views without Chromium's sandbox (QTWEBENGINE_DISABLE_SANDBOX)",
         'de': 'Web-Ansichten ohne Chromiums Sandbox nutzen (QTWEBENGINE_DISABLE_SANDBOX)'},
-    "Terminal tabs draw with Chromium, whose own sandbox keeps a bug in its renderer away from your files and your session. It needs free user namespaces, which running sandboxes use up. On: terminal tabs work without that protection when none are free. Off (the default): the app opens a terminal window then. Applies after the app's restart.": {
-        'en': "Terminal tabs draw with Chromium, whose own sandbox keeps a bug in its renderer away from your files and your session. It needs free user namespaces, which running sandboxes use up. On: terminal tabs work without that protection when none are free. Off (the default): the app opens a terminal window then. Applies after the app's restart.",
-        'de': 'Terminal-Tabs zeichnen mit Chromium, dessen eigene Sandbox einen Fehler in seinem Renderer von Ihren Dateien und Ihrer Sitzung fernhält. Sie braucht freie User-Namespaces, die laufende Sandboxen belegen. An: Terminal-Tabs funktionieren ohne diesen Schutz, wenn keine frei sind. Aus (die Voreinstellung): Die App öffnet dann ein Terminalfenster. Gilt nach dem Neustart der App.'},
+    "Chromium's sandbox needs free user namespaces, which running sandboxes use up. On: terminal tabs work without it when none are free. Off (the default): the app opens a terminal window then. Applies after the app's restart.": {
+        'en': "Chromium's sandbox needs free user namespaces, which running sandboxes use up. On: terminal tabs work without it when none are free. Off (the default): the app opens a terminal window then. Applies after the app's restart.",
+        'de': 'Chromiums Sandbox braucht freie User-Namespaces, die laufende Sandboxen belegen. An: Terminal-Tabs funktionieren ohne sie, wenn keine frei sind. Aus (die Voreinstellung): Die App öffnet dann ein Terminalfenster. Gilt nach dem Neustart der App.'},
     "A terminal window instead of a tab: Chromium's sandbox cannot start now (see the Terminals page)": {
         'en': "A terminal window instead of a tab: Chromium's sandbox cannot start now (see the Terminals page)",
         'de': 'Ein Terminalfenster statt eines Tabs: Chromiums Sandbox kann gerade nicht starten (siehe Seite Terminals)'},
     'A terminal window instead of a tab': {
         'en': 'A terminal window instead of a tab',
         'de': 'Ein Terminalfenster statt eines Tabs'},
-    'Terminals inside the app are not available: {why}. Commands open in a terminal window instead. Install QtWebEngine with: sandbox-ai-update --force (or pip install PySide6-Addons).': {
-        'en': 'Terminals inside the app are not available: {why}. Commands open in a terminal window instead. Install QtWebEngine with: sandbox-ai-update --force (or pip install PySide6-Addons).',
-        'de': 'Terminals in der App sind nicht verfügbar: {why}. Befehle öffnen sich stattdessen in einem Terminalfenster. QtWebEngine installieren mit: sandbox-ai-update --force (oder pip install PySide6-Addons).'},
     'Download failed: {error}': {
         'en': 'Download failed: {error}',
         'de': 'Herunterladen fehlgeschlagen: {error}'},
@@ -1508,9 +1475,6 @@ TEXTS = {
     'A known malicious package version is allowed for this one download at most: never for the run or for later sessions.': {
         'en': 'A known malicious package version is allowed for this one download at most: never for the run or for later sessions.',
         'de': 'Eine bekannt bösartige Paketversion wird höchstens für diesen einen Download erlaubt: nie für den Lauf oder für spätere Sitzungen.'},
-    'A download is allowed at most for this run. To allow the package in every run of the project: {command}': {
-        'en': 'A download is allowed at most for this run. To allow the package in every run of the project: {command}',
-        'de': 'Ein Download wird höchstens für diesen Lauf erlaubt. Um das Paket in jedem Lauf des Projekts zu erlauben: {command}'},
     'send {what} to {host}': {
         'en': 'send {what} to {host}',
         'de': '{what} an {host} senden'},
@@ -1535,9 +1499,6 @@ TEXTS = {
     'To allow that kind of value for that host in every run of the project: {command}': {
         'en': 'To allow that kind of value for that host in every run of the project: {command}',
         'de': 'Um diese Art von Wert für diesen Host in jedem Lauf des Projekts zu erlauben: {command}'},
-    'A request with a secret is allowed at most for this run (the same kind of value to the same host is then not asked about again). For every run of the project: {command}': {
-        'en': 'A request with a secret is allowed at most for this run (the same kind of value to the same host is then not asked about again). For every run of the project: {command}',
-        'de': 'Eine Anfrage mit einem Geheimnis wird höchstens für diesen Lauf erlaubt (dieselbe Art von Wert an denselben Host wird dann nicht noch einmal erfragt). Für jeden Lauf des Projekts: {command}'},
     'connect to {destination}': {
         'en': 'connect to {destination}',
         'de': 'Verbindung zu {destination}'},
@@ -2221,39 +2182,15 @@ TEXTS = {
     'An MCP server sandbox: it has no terminal of its own.': {
         'en': 'An MCP server sandbox: it has no terminal of its own.',
         'de': 'Eine Sandbox eines MCP-Servers: Sie hat kein eigenes Terminal.'},
-    'Damaged: see sandbox-ai list.': {
-        'en': 'Damaged: see sandbox-ai list.',
-        'de': 'Beschädigt: siehe sandbox-ai list.'},
-    'Every start that runs on this machine or the host chosen beside it, however it was started; one in tmux opens in a tab with one click': {
-        'en': 'Every start that runs on this machine or the host chosen beside it, however it was started; one in tmux opens in a tab with one click',
-        'de': 'Jeder Start, der auf diesem Rechner oder dem daneben gewählten Host läuft, gleich wie er gestartet wurde; einer in tmux öffnet sich mit einem Klick in einem Tab'},
+    "Damaged: its session's settings cannot be read.": {
+        'en': "Damaged: its session's settings cannot be read.",
+        'de': 'Beschädigt: Die Einstellungen der Sitzung lassen sich nicht lesen.'},
     'This machine, or a host of sandbox-ai hosts (over SSH)': {
         'en': 'This machine, or a host of sandbox-ai hosts (over SSH)',
         'de': 'Dieser Rechner oder ein Host von sandbox-ai hosts (über SSH)'},
-    'Terminal': {
-        'en': 'Terminal',
-        'de': 'Terminal'},
     'not a list': {
         'en': 'not a list',
         'de': 'keine Liste'},
-    '{count} running on {host}': {
-        'en': '{count} running on {host}',
-        'de': '{count} laufen auf {host}'},
-    '{count} running on all hosts': {
-        'en': '{count} running on all hosts',
-        'de': '{count} laufen auf allen Hosts'},
-    'could not be read: {problem}': {
-        'en': 'could not be read: {problem}',
-        'de': 'nicht lesbar: {problem}'},
-    'Show its tab': {
-        'en': 'Show its tab',
-        'de': 'Seinen Tab zeigen'},
-    'Open terminal': {
-        'en': 'Open terminal',
-        'de': 'Terminal öffnen'},
-    'Attach to {name} in a terminal tab (detach with Ctrl-b d: it keeps running)': {
-        'en': 'Attach to {name} in a terminal tab (detach with Ctrl-b d: it keeps running)',
-        'de': 'Mit {name} in einem Terminal-Tab verbinden (trennen mit Strg-b d: er läuft weiter)'},
     'Terminals inside the app are not available: {why}. Commands open in a terminal window instead.': {
         'en': 'Terminals inside the app are not available: {why}. Commands open in a terminal window instead.',
         'de': 'Terminals in der App sind nicht verfügbar: {why}. Befehle öffnen sich stattdessen in einem Terminalfenster.'},
@@ -2425,12 +2362,6 @@ TEXTS = {
     'Revoke for {run}': {
         'en': 'Revoke for {run}',
         'de': 'Zurücknehmen für {run}'},
-    'filter (host, URL, event)': {
-        'en': 'filter (host, URL, event)',
-        'de': 'Filter (Host, URL, Ereignis)'},
-    'only refused and errors': {
-        'en': 'only refused and errors',
-        'de': 'nur Abgelehntes und Fehler'},
     'follow': {
         'en': 'follow',
         'de': 'mitverfolgen'},

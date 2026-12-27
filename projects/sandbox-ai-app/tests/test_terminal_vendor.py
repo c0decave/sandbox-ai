@@ -38,7 +38,25 @@ def test_a_failed_download_says_why_and_can_be_retried(qapp, tmp_path, monkeypat
     assert "name not resolved" in page.hint.text() and page.fetch.isEnabled() and not page.fetch.isHidden()
 
 
-def test_without_qtwebengine_the_hint_names_the_fix(qapp, tmp_path, monkeypatch):
+def test_without_qtwebengine_its_button_installs_it_and_offers_the_restart(qapp, tmp_path, monkeypatch, wait):
+    """(user, 2026-12-23: "immer direkt aus der App eine Lösung") no command to copy: Install QtWebEngine runs pip
+    into the app's Python (PySide6-Addons of this PySide6's version), then Restart the app."""
     monkeypatch.setattr(terminal, "MISSING", "No module named 'PySide6.QtWebEngineWidgets'")
+    monkeypatch.delenv("SANDBOX_AI_APP_NO_WEBENGINE", raising=False)
     page = terminal.TerminalsPage(tmp_path / "web")
-    assert "sandbox-ai-update --force" in page.hint.text() and page.fetch.isHidden()
+    assert "sandbox-ai-update" not in page.hint.text() and page.fetch.isHidden()
+    assert not page.install_engine.isHidden() and page.restart_button.isHidden()
+    import PySide6
+    argv = terminal.webengine_install_argv()
+    assert argv == [sys.executable, "-m", "pip", "install", f"PySide6-Addons=={PySide6.__version__}"]
+    fake = tmp_path / "pip_fake.py"
+    fake.write_text("import sys\nsys.exit(int(sys.argv[1]))\n")
+    monkeypatch.setattr(terminal, "webengine_install_argv", lambda: [sys.executable, "-I", str(fake), "1"])
+    page.install_webengine()
+    assert wait(lambda: page.command is not None and not page.command.running, 30)
+    assert "was not installed" in page.hint.text() and page.install_engine.isEnabled()
+    monkeypatch.setattr(terminal, "webengine_install_argv", lambda: [sys.executable, "-I", str(fake), "0"])
+    page.install_webengine()
+    assert wait(lambda: page.command is not None and not page.command.running, 30)
+    assert page.install_engine.isHidden() and not page.restart_button.isHidden()
+    assert "next start" in page.hint.text()

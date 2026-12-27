@@ -8,6 +8,7 @@ import os
 import pytest
 
 from backend_source import head_of
+from host_help import same_version_options
 from sandbox_ai_app import backend, presets as PR
 
 needs_sai = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
@@ -270,8 +271,7 @@ def test_the_start_page_follows_its_host(qt, monkeypatch):
     monkeypatch.setattr(sai, "hosts_supported", lambda: True)
     monkeypatch.setattr(sai, "host_entries", lambda: [{"name": "local", "kind": "local"},
                                                       {"name": "ct1", "kind": "ssh", "ssh": "a@192.0.2.1"}])
-    monkeypatch.setattr(sai, "host_launch_options", lambda name, agent: {
-        o for action in sai.parser_actions() for o in action.option_strings})
+    monkeypatch.setattr(sai, "host_launch_options", lambda name, agent: same_version_options(agent))
     monkeypatch.setattr(sai, "host_llm_servers", lambda host: [])
     choices = {"ct1": ({"--vpn": ["far"], "--kit": ["egm"], "--identity": ["work"], "--mcp": ["fetch"],
                         "--image-variant": ["tor"]}, {})}

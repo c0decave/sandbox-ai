@@ -84,8 +84,6 @@ ELEMENTS = {
     "sandboxes.allowances": {"icon": "allowances"},
     "sandboxes.move": {"icon": "move"},
     "sandboxes.kill-switch": {"name": "Kill switch", "cls": "QPushButton"},
-    "terminals.sessions": {"name": "Sessions", "cls": "QToolButton"},
-    "terminals.host": {"name": "Host", "cls": "QComboBox"},
     "approvals.questions-tab": {"tab": {"text": "tab|Questions"}},
     "approvals.timeout-tab": {"tab": {"data": "timeout", "bar": "Which questions"}},
     "approvals.refused-tab": {"tab": {"data": "refused", "bar": "Which questions"}},

@@ -443,7 +443,8 @@ def test_the_managed_configurations_pin_telemetry_off(s):
         {"allowManagedHooksOnly": True, "hooks": {"PreToolUse": []}})})
     claude = json.loads(files["claude-code/managed-settings.json"])
     assert claude["allowManagedHooksOnly"] is True and claude["hooks"] == {"PreToolUse": []}  # the hooks stay
-    assert claude["env"] == {**s.TELEMETRY_ENV["claude"]["off"], **s.TELEMETRY_ENV["claude"]["strict"]}
+    assert claude["env"] == {**s.TELEMETRY_ENV["claude"]["off"], **s.TELEMETRY_ENV["claude"]["strict"],
+                             s.CLAUDE_CONNECTORS_ENV: "false"}  # (claude.ai connectors off unless --claude-connectors)
     assert claude["env"]["ENABLE_BETA_TRACING_DETAILED"] == "0" and claude["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "0"
     codex = tomllib.loads(files["codex/managed_config.toml"])
     assert codex == {"check_for_update_on_startup": False, "analytics": {"enabled": False},

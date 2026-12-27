@@ -1,6 +1,7 @@
 # Runs for a pushed tag vX.Y.Z: tests, builds dist/ (bundle, sandbox-ai.pyz, PyPI package, install.sh), the
 # AppImages (x86_64, aarch64) and the macOS disk images (arm64, x86_64), checks each package end to end, then
-# publishes the release with SHA256SUMS over all files and, on github.com, the PyPI package.
+# publishes the release with SHA256SUMS over all files and, on github.com, the PyPI package - the last, once the
+# release check and ci.yml of the same commit are green too (job ci-green).
 # Gitea/Forgejo Actions run it too: there the release is created with scripts/publish_release.py
 # and the secret RELEASE_TOKEN; the PyPI job is skipped (and the macOS jobs need macOS runners).
 # Signed releases: once sandbox/release-signers lists a key, installations refuse releases without a
@@ -329,8 +330,30 @@ jobs:
           python3 scripts/publish_release.py --source "$SOURCE" --token-env RELEASE_TOKEN --partial \
             --notes-file "$RUNNER_TEMP/notes.md" dist/*
 
+  # PyPI is final (a version there can never be replaced): it goes up only once everything else is green - this
+  # run's packages and its release check (job release), and ci.yml of the same commit with every job, the app's
+  # tests among them (release.py pushes the tag's commit as main too). No right beyond the workflow's own token:
+  # a public repository's runs are readable with it.
+  ci-green:
+    if: github.server_url == 'https://github.com' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      actions: read  # wait_ci.py reads the runs and jobs of ci.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, published 2026-07-20
+        with:
+          persist-credentials: false
+      - name: ci.yml of this commit green, the app's tests run and passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: python3 scripts/wait_ci.py --repo "$REPO" --workflow ci.yml --sha "$SHA" --require-job "app (part "
+
   pypi:
-    needs: [build, e2e-pyz, e2e-appimage, e2e-macos]
+    needs: [build, e2e-pyz, e2e-appimage, e2e-macos, release, ci-green]
     if: github.server_url == 'https://github.com' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     # Trusted publishing: PyPI project sandbox-ai-app, publisher GitHub: owner c0decave, repository sandbox-ai,

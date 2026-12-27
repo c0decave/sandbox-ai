@@ -96,23 +96,25 @@ def test_beats_while_the_server_is_silent_and_its_chunks_as_they_come():
 def test_no_beat_inside_an_event_and_none_after_the_end():
     """A server that stops in the middle of an event (its line not ended) gets no line of ours put there; and
     after the body's last chunk nothing follows (the connection may carry the agent's next request)."""
+    # (a beat of 1 s, the bounds below in beats: 0.1 s and "< 0.09 s" failed on a busy runner - weekly review
+    # 2026-12-27, R2-B, B6)
     feed = Feed()
-    pieces = feed.pieces(seconds=0.1)
+    pieces = feed.pieces(seconds=1.0)
     feed.chunk(b'data: {"choices": [{"delta": {"con')
     assert next(pieces)[1] == b'data: {"choices": [{"delta": {"con'
     got = []
     reader = threading.Thread(target=lambda: got.append(next(pieces)), daemon=True)
     reader.start()
-    reader.join(0.5)
+    reader.join(2.5)
     assert got == [], "nothing while the event is open, however long the server waits"
     feed.chunk(b'tent": "Hi"}}]}\n\n')
-    reader.join(2)
+    reader.join(5)
     assert got == [(framed(b'tent": "Hi"}}]}\n\n'), b'tent": "Hi"}}]}\n\n')]
     assert next(pieces) == (framed(COMMENT), None), "between two events again"
     feed.end()
     assert next(pieces) == (b"0\r\n\r\n", b"")
     started = time.monotonic()
-    assert list(pieces) == [] and time.monotonic() - started < 0.09, "the body ended: no waiting, no beat"
+    assert list(pieces) == [] and time.monotonic() - started < 0.9, "the body ended: no waiting, no beat"
 
 
 def test_what_is_buffered_already_comes_before_any_beat():

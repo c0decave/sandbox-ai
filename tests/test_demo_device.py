@@ -144,3 +144,64 @@ def test_start_refuses_a_port_another_service_holds(tmp_path, monkeypatch, capsy
         assert d.running() is None
     finally:
         other.close()
+
+
+def as_on_macos(monkeypatch):
+    """No /proc (macOS): a read of /proc/... fails; procinfo takes its darwin path, here with `ps` for the arguments
+    and a start time per PID that a test can change (a PID given out again)."""
+    import subprocess
+    real = d.Path
+
+    def path(*parts):
+        found = real(*parts)
+        return real("/nonexistent-proc-of-macos", *found.parts[2:]) if found.parts[:2] == ("/", "proc") else found
+    monkeypatch.setattr(d, "Path", path)
+    if not hasattr(d, "procinfo"):
+        return {}
+    info = d.procinfo()
+    starts = {}
+
+    def arguments(pid):
+        # (-ww: without a terminal ps cuts the line at 80 columns - "serve" was lost in a checkout with a long path)
+        done = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True)
+        return [word.encode() for word in done.stdout.decode().split()] + [b""] if done.returncode == 0 else None
+    monkeypatch.setattr(info, "darwin", lambda proc=info.PROC: real(proc) == info.PROC)
+    monkeypatch.setattr(info, "darwin_cmdline", arguments)
+    monkeypatch.setattr(info, "kinfo", lambda pid: pid if arguments(pid) else None)
+    monkeypatch.setattr(info, "darwin_start", lambda pid: starts.setdefault(pid, 1000 + pid))
+    return starts
+
+
+def test_status_and_stop_find_the_device_without_proc(tmp_path, monkeypatch, capsys):
+    """R2B-4: on macOS status said "not running", stop left the process (and its port) behind, and the next start
+    failed "Address already in use": running() read /proc alone."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    starts = as_on_macos(monkeypatch)
+    free = socket.socket()
+    free.bind(("127.0.0.1", 0))
+    port = free.getsockname()[1]
+    free.close()
+    try:
+        assert d.main(["start", "--port", str(port)]) == 0
+        assert d.main(["status"]) == 0 and f"running on 127.0.0.1:{port}" in capsys.readouterr().out
+    finally:
+        assert d.main(["stop"]) == 0
+    assert "was not running" not in capsys.readouterr().out
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            time.sleep(0.05)
+        except OSError:
+            break
+    else:
+        pytest.fail("the device still answers after stop")
+    # A PID given out again to another process: never signalled (its start time is not the recorded one).
+    assert d.main(["start", "--port", str(port)]) == 0
+    try:
+        pid = d.running()["pid"]
+        starts[pid] = -1
+        assert d.running() is None
+    finally:
+        starts.pop(pid, None)
+        assert d.main(["stop"]) == 0

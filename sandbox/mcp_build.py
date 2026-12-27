@@ -30,7 +30,6 @@ import base64
 import binascii
 import contextlib
 import datetime
-import gzip
 import hashlib
 import io
 import json
@@ -43,6 +42,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import zlib
 
 HERE = Path(__file__).resolve().parent
 
@@ -293,9 +293,11 @@ def plan(name, catalogs=None, fetch=None, unsigned=False, commit=None, run=subpr
 def published(entry):
     """Refused: an entry that has an image (its digest) - `mcp add` pulls that one, checked against its signature."""
     if isinstance(entry.get("digest"), str) and entry["digest"]:
-        raise ValueError(f"{entry.get('name')} has a published image in its catalog: sandbox-ai mcp add "
-                         f"{entry.get('name')} adds it (pulled by its digest, its catalog's signature checked) - "
-                         "nothing to build")
+        error = ValueError(f"{entry.get('name')} has a published image in its catalog: sandbox-ai mcp add "
+                           f"{entry.get('name')} adds it (pulled by its digest, its catalog's signature checked) - "
+                           "nothing to build")
+        error.code = "published"  # (mcp add --build offers that add instead - dead-end r9 s5a)
+        raise error
     if entry.get("kind") not in (None, "oci"):
         raise ValueError(f"{entry.get('name')}: a catalog entry of kind {entry.get('kind')}, not a container image: "
                          "nothing to build")
@@ -330,6 +332,7 @@ def archive_of(found, run=subprocess.run, http=None, out=print):
         data = None
         with contextlib.suppress(OSError):
             data = cached.read_bytes()
+            os.utime(cached)  # (used now: gc removes the archives unused for 14 days - statedirs.old_build_archives)
         if not data:
             out(f"sandbox-ai mcp: downloading the source of {found['name']}: {url}")
             try:
@@ -583,6 +586,21 @@ def names_in(value):
     return set(VARIABLE.findall(json.dumps(value)))
 
 
+def gunzip_bounded(raw, limit):
+    """RAW's gzip members inflated, at most LIMIT bytes: a ValueError "too large" once more would come - never inflated
+    beyond it first (a gzip of zeros from a source archive would take gigabytes of memory); EOFError for a cut one."""
+    out = bytearray()
+    while raw:
+        member = zlib.decompressobj(31)
+        out += member.decompress(raw, limit + 1 - len(out))  # (>= 1: 0 would mean no bound)
+        if len(out) > limit:
+            raise ValueError("too large")
+        if not member.eof:
+            raise EOFError("a gzip cut short")
+        raw = member.unused_data
+    return bytes(out)
+
+
 def write_fixtures(path, folder):
     """The binary smoke fixtures of FIXTURES' file PATH written into FOLDER, each checked against its SHA-256 (as the
     catalog's scripts/fixtures.py does; nothing ever runs them: the servers analyse them in their containers)."""
@@ -597,8 +615,12 @@ def write_fixtures(path, folder):
         if not isinstance(name, str) or not FIXTURE_NAME.fullmatch(name):
             raise ValueError(f"{FIXTURES}: {name!r} is not a plain file name")
         try:
-            data = gzip.decompress(base64.b64decode(entry.get("gzip_base64") or "", validate=True))
-        except (binascii.Error, OSError, ValueError, TypeError, EOFError) as exc:
+            data = gunzip_bounded(base64.b64decode(entry.get("gzip_base64") or "", validate=True), FIXTURE_LIMIT)
+        except ValueError as exc:
+            if str(exc) == "too large":
+                raise ValueError(f"{FIXTURES}: {name}: too large (more than {FIXTURE_LIMIT >> 20} MiB)") from None
+            raise ValueError(f"{FIXTURES}: {name}: not base64 of a gzip ({exc})") from None
+        except (binascii.Error, OSError, TypeError, EOFError, zlib.error) as exc:
             raise ValueError(f"{FIXTURES}: {name}: not base64 of a gzip ({exc})") from None
         if len(data) > FIXTURE_LIMIT or hashlib.sha256(data).hexdigest() != entry.get("sha256"):
             raise ValueError(f"{FIXTURES}: {name}: its bytes do not hash to the SHA-256 it pins (or it is too large)")
@@ -937,7 +959,9 @@ def build_and_add(name, add_options, catalogs=None, fetch=None, unsigned=False, 
                             allow_private=add_options.get("allow_private", ()),
                             allow_tcp=add_options.get("allow_tcp", ()), allow_hosts=add_options.get("allow_hosts", ()))
     if not plan_only and not shutil.which("podman"):
-        raise ValueError(f"{found['name']}: Podman is not there to build it (sandbox-ai doctor)")
+        # (named with its package line - fixes.tool_fix - instead of "(sandbox-ai doctor)")
+        m.launcher().FIXES.need_tools(["podman"], f"{found['name']}: Podman is not there to build it",
+                                      about=f"the build of {found['name']}", again="add it again")
     data = archive_of(found, run=run, http=http, out=out)
     if source_sha256 is not None and source_sha256 != found["archive_sha256"]:
         raise ValueError(f"{found['name']}: the source archive's SHA-256 is {found['archive_sha256']}, not "

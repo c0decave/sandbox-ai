@@ -16,10 +16,13 @@ packages you allow.
   sandbox-ai packages list [--project DIR | --all] [--json]     what is allowed
   sandbox-ai packages build --from DIR --out DIR [--sign KEY]   maintainers: make a copy to publish from OSV's dumps
 
-SPEC is ECOSYSTEM:NAME or ECOSYSTEM:NAME@VERSION, the ecosystem one of npm, pypi, crates, go: npm:left-pad,
-npm:@scope/name@1.2.3, pypi:requests@2.32.0, crates:serde, go:github.com/x/y@v1.2.3.
+SPEC is ECOSYSTEM:NAME or ECOSYSTEM:NAME@VERSION, the ecosystem one of npm, pypi, crates, go, rubygems, nuget, maven,
+packagist: npm:left-pad, npm:@scope/name@1.2.3, pypi:requests@2.32.0, crates:serde, go:github.com/x/y@v1.2.3,
+rubygems:rails@7.1.0, nuget:Newtonsoft.Json@13.0.1, maven:org.apache.logging.log4j:log4j-core@2.17.0,
+packagist:monolog/monolog@3.5.0.
 
-The guard itself is the connection proxy's (runtime.PackageGuard): for what npm, pip, cargo and go download, it
+The guard itself is the connection proxy's (runtime.PackageGuard): for what npm, pip, cargo, go, gem, dotnet, mvn,
+gradle and composer download, it
 refuses a version that OSV lists as malicious (the advisory MAL-...), asks before a version younger than 14 days, and
 records a name the registry does not know or that is brand new (asked about in the modes high and paranoid). Release
 dates come from the registry's answers to the agent's own requests. The malicious packages are looked up in the copy
@@ -82,13 +85,27 @@ HERE = Path(__file__).resolve().parent
 LOADING = threading.RLock()
 _modules = {}
 
-FORMAT = 1
+# The copy's format. 1 (until 0.2.86): npm, PyPI, crates.io and Go; a line's versions are "*" or exact versions; every
+# advisory is one of OSV's MAL-... . 2: eight ecosystems; a line's versions may be ranges (">=1.95.6 <1.95.8",
+# compared by the ecosystem's own version order); the advisory may be DATADOG (an entry of Datadog's dataset) or
+# another id of osv.dev (GHSA-...: an advisory of embedded malicious code, CWE-506). A client of format 1 refuses a
+# manifest it does not know (another format, a list of an ecosystem it has not), so both are published side by side
+# under the same release: osv-malicious.json (+ .sig, osv-malicious-ECOSYSTEM.list.gz) stays format 1, exactly as
+# those clients read it, and osv-malicious-2.json (+ .sig, osv-malicious-2-ECOSYSTEM.list.gz) is format 2. This
+# client asks for format 2 first and takes format 1 from a source that has no other (an older mirror). On this
+# machine the copy is one folder either way: osv-malicious.json (its "format" says which), its signature, the lists.
+FORMAT = 2
+FORMATS = (1, 2)
 MANIFEST, SIGNATURE = "osv-malicious.json", "osv-malicious.json.sig"
+PUBLISHED = {1: ("osv-malicious.json", "osv-malicious-{}.gz"), 2: ("osv-malicious-2.json", "osv-malicious-2-{}.gz")}
+LEGACY_ECOSYSTEMS = ("npm", "pypi", "crates", "go")   # the lists of format 1
+LEGACY_NAME = 214                                     # characters of a name in format 1
 STATE = "state.json"                      # beside the copy: when it was synced, from where, who signed it
 RELEASE_TAG = "osv-malicious"             # SOURCE/releases/download/osv-malicious/FILE
 OSV_DUMPS = "https://osv-vulnerabilities.storage.googleapis.com"
 OSV_DUMPS_ENV = "SANDBOX_AI_OSV_DUMPS"    # a mirror of OSV's dumps of your own (https, or http to this machine)
-OSV_NAMES = {"npm": "npm", "pypi": "PyPI", "crates": "crates.io", "go": "Go"}  # ours: OSV's ecosystem (and folder)
+OSV_NAMES = {"npm": "npm", "pypi": "PyPI", "crates": "crates.io", "go": "Go", "rubygems": "RubyGems", "nuget": "NuGet",
+             "maven": "Maven", "packagist": "Packagist"}  # ours: OSV's ecosystem (and folder)
 ECOSYSTEMS = tuple(OSV_NAMES)             # runtime.PACKAGE_ECOSYSTEMS (a test keeps them the same)
 MANIFEST_LIMIT = 1 << 20
 LIST_LIMIT = 512 << 20                    # bytes of one list, unpacked
@@ -96,6 +113,12 @@ DUMP_LIMIT = 4 << 30                      # bytes of one of OSV's dumps
 ENTRY_LIMIT = 8 << 20                     # bytes of one advisory in a dump
 VERSIONS_LIMIT = 500                      # versions listed for one advisory; more: every version
 STALE_DAYS = 14                           # doctor and status warn about a copy older than this
+SIGNED_KEEP_DAYS = STALE_DAYS             # a signed copy younger than this is not replaced by a build of our own
+OLD_DAYS = 30                             # a signed copy older than this is taken only when you say so (--old)
+AHEAD_SECONDS = 86400                     # a copy dated further ahead of this machine's clock than this is never taken
+NEWEST = ".osv-malicious-newest.json"     # beside the copy: the newest signed copy this machine took (a replay's bar)
+SHRINK = 2                                # a build with a list less than 1/SHRINK of the one here is refused
+MALICIOUS_CODE = b"CWE-506"               # an advisory of osv.dev without a MAL- id that names embedded malicious code
 SYNC_EVERY = 86400                        # `sandbox-ai update` syncs at most this often by itself
 RETRY_AFTER = 3600                        # the daily refresh tries again this long after a failure
 SYNC_SETTING = "packages_sync"            # in defaults.json: daily (the default) or off
@@ -103,6 +126,7 @@ SYNC_SETTINGS = ("daily", "off")
 SYNC_RECORD = "osv-malicious-sync.json"   # beside the copy's folder: the last try, the last success, the last error
 MIN_FREE = 2 << 30                        # bytes free the build from OSV's dumps asks for (one dump at a time is kept)
 FETCH_TIMEOUT = 60
+NO_FETCH_ENV = "SANDBOX_AI_NO_PACKAGES_FETCH"  # =1: a start fetches no copy of its own (tests/conftest.py)
 UPDATE_TIMEOUT = 15                       # the sync that goes along with an update never holds it up for long
 
 
@@ -184,12 +208,28 @@ def list_line(name, advisory, versions):
     return f"{name}\t{advisory}\t{'*' if versions is None else ','.join(sorted(versions))}\n".encode("ascii")
 
 
-def check_list(data, name="the list"):
+def version_item(text):
+    """TEXT is what a list's versions hold in format 2: a version, or a range of them (">=A", "<B", "<=B", ">=A <B",
+    ">=A <=B")."""
+    rt = runtime()
+    if rt.PACKAGE_VERSION.fullmatch(text) and text[0] not in "<>":
+        return True
+    bounds = text.split(" ")
+    signs = [bound[:2] if bound[:2] in (">=", "<=") else bound[:1] for bound in bounds]
+    return signs in ([">="], ["<"], ["<="], [">=", "<"], [">=", "<="]) and all(
+        rt.PACKAGE_VERSION.fullmatch(bound[len(sign):]) and bound[len(sign)] not in "<>="
+        for bound, sign in zip(bounds, signs) if len(bound) > len(sign)) and all(
+        len(bound) > len(sign) for bound, sign in zip(bounds, signs))
+
+
+def check_list(data, name="the list", format=FORMAT):
     """The number of entries of the list DATA (bytes); ValueError when it is not one: every line NAME, advisory and
     versions, in ASCII, and the lines sorted - the proxy searches it as a sorted file, and one that is not would
-    hide entries."""
+    hide entries. FORMAT 1: a name of at most 214 characters, versions without ranges (what a client until 0.2.86
+    takes)."""
     rt = runtime()
     count, before = 0, b""
+    legacy = format == 1
     for number, line in enumerate(data.split(b"\n"), 1):
         if not line:
             if number <= data.count(b"\n"):
@@ -201,7 +241,9 @@ def check_list(data, name="the list"):
         except UnicodeDecodeError:
             raise ValueError(f"{name}, line {number}: not ASCII") from None
         if len(text) != 3 or not rt.PACKAGE_NAME.fullmatch(text[0]) or not rt.PACKAGE_ADVISORY.fullmatch(text[1]) or \
-                not (text[2] == "*" or all(rt.PACKAGE_VERSION.fullmatch(v) for v in text[2].split(","))):
+                (legacy and len(text[0]) > LEGACY_NAME) or \
+                not (text[2] == "*" or all(rt.PACKAGE_VERSION.fullmatch(v) if legacy else version_item(v)
+                                           for v in text[2].split(","))):
             raise ValueError(f"{name}, line {number}: not NAME, advisory and versions")
         if line <= before:
             raise ValueError(f"{name}, line {number}: not sorted (or twice)")
@@ -211,34 +253,95 @@ def check_list(data, name="the list"):
     return count
 
 
-def affected_versions(affected, ecosystem):
-    """The versions an OSV "affected" entry names for the lists: None for every version - a range from the first
-    release on with no fix, no version said at all, or more than the lists hold - else the versions it lists. A
-    range with bounds but no list of versions counts as every version: the lists compare no version order, and too
-    much refused (you may still allow the download) is the safe side."""
+def affected_ranges(affected, ecosystem):
+    """The ranges of an OSV "affected" entry as a list's items ([">=1.95.6 <1.95.8", ...]): each pair of events of
+    its SEMVER and ECOSYSTEM ranges (introduced, then fixed, last_affected or limit). None where a range covers
+    every version (introduced 0 and nothing after) or cannot be written - a bound the ecosystem's order does not
+    read, events in no order: every version then, the safe side. Ranges of commits (GIT) say nothing of versions."""
+    rt = runtime()
+    items = []
+    for entry in affected.get("ranges") if isinstance(affected.get("ranges"), list) else []:
+        if not isinstance(entry, dict) or entry.get("type") not in ("SEMVER", "ECOSYSTEM"):
+            continue
+        low, opened = None, False
+        for event in entry.get("events") if isinstance(entry.get("events"), list) else []:
+            if not isinstance(event, dict) or len(event) != 1:
+                return None
+            (kind, value), = event.items()
+            bound = rt.package_version(ecosystem, value) if isinstance(value, str) and value != "0" else None
+            if value != "0" and (bound is None or rt.PackageVersions.key(ecosystem, bound) is None):
+                return None
+            if kind == "introduced":
+                if opened:
+                    return None
+                low, opened = bound, True
+            elif kind in ("fixed", "last_affected", "limit") and opened and bound is not None:
+                upper = ("<=" if kind == "last_affected" else "<") + bound
+                items.append(f">={low} {upper}" if low is not None else upper)
+                low, opened = None, False
+            else:
+                return None
+        if opened:
+            if low is None:
+                return None  # from the first release on, never fixed: every version
+            items.append(f">={low}")
+    return items
+
+
+def affected_versions(affected, ecosystem, legacy=False):
+    """The versions an OSV "affected" entry names for the lists: None for every version, else a set of versions and
+    ranges - the versions it lists and the ranges it gives (affected_ranges), so that a compromised package's clean
+    versions stay clean (npm:@solana/web3.js: 1.95.6 and 1.95.7 of MAL-2024-11183, not 1.98.0). Every version: a
+    range from the first release on with no fix, nothing said at all, a version or a bound that cannot be kept, or
+    more versions than a line holds where no range says the same. LEGACY (format 1, which compares no order): any
+    range that is open, and any range without a list of versions, is every version."""
     rt = runtime()
     ranges = affected.get("ranges") if isinstance(affected.get("ranges"), list) else []
-    for entry in ranges:
-        events = entry.get("events") if isinstance(entry, dict) and isinstance(entry.get("events"), list) else []
-        keys = {key for event in events if isinstance(event, dict) for key in event}
-        if "introduced" in keys and not keys & {"fixed", "last_affected", "limit"}:
-            return None
     listed = affected.get("versions") if isinstance(affected.get("versions"), list) else []
     versions = {rt.package_version(ecosystem, value) for value in listed}
     versions.discard(None)
-    return versions if versions and len(versions) <= VERSIONS_LIMIT and len(versions) == len(set(map(str, listed))) \
-        else None
+    whole = len(versions) == len(set(map(str, listed)))  # (every version it lists could be kept)
+    if legacy:
+        for entry in ranges:
+            events = entry.get("events") if isinstance(entry, dict) and isinstance(entry.get("events"), list) else []
+            keys = {key for event in events if isinstance(event, dict) for key in event}
+            if "introduced" in keys and not keys & {"fixed", "last_affected", "limit"}:
+                return None
+        return versions if versions and len(versions) <= VERSIONS_LIMIT and whole else None
+    items = affected_ranges(affected, ecosystem)
+    if items is None or not whole or (not items and not versions):
+        return None
+    if len(versions) > VERSIONS_LIMIT:
+        if not items:
+            return None
+        versions = set()  # (the ranges say which: OSV lists the versions of a range beside it)
+    # (a version a range holds already is not written twice)
+    within = rt.PackageVersions.within
+    return {version for version in versions if not any(within(ecosystem, version, item) for item in items)} | set(items)
 
 
-def advisory_lines(document):
+def malicious_code(document):
+    """An advisory of osv.dev without a MAL- id says the package holds embedded malicious code (CWE-506 in its
+    database_specific.cwe_ids): event-stream 3.3.6, ua-parser-js 0.7.29 - a compromised release that got a GHSA."""
+    specific = document.get("database_specific") if isinstance(document.get("database_specific"), dict) else {}
+    cwes = specific.get("cwe_ids") if isinstance(specific.get("cwe_ids"), list) else []
+    return MALICIOUS_CODE.decode() in cwes
+
+
+def advisory_lines(document, legacy=False):
     """{ecosystem: [(name, advisory, versions)]} of one OSV advisory DOCUMENT; {} unless it is a malicious-package
-    one (MAL-...) that was not withdrawn."""
+    one (MAL-...) that was not withdrawn - or another advisory of embedded malicious code (malicious_code), which
+    counts for the versions it names and never for a whole package. LEGACY: as format 1 has it - MAL- alone, its
+    four ecosystems, no ranges, names of at most 214 characters."""
     rt = runtime()
     ident = document.get("id") if isinstance(document, dict) else None
-    if not isinstance(ident, str) or not ident.startswith("MAL-") or not rt.PACKAGE_ADVISORY.fullmatch(ident) or \
-            document.get("withdrawn"):
+    if not isinstance(ident, str) or not rt.PACKAGE_ADVISORY.fullmatch(ident) or document.get("withdrawn") or \
+            ident.upper().startswith(rt.PACKAGE_DATADOG):
         return {}
-    ours = {theirs: mine for mine, theirs in OSV_NAMES.items()}
+    listed_only = not ident.startswith("MAL-")
+    if listed_only and (legacy or not malicious_code(document)):
+        return {}
+    ours = {theirs: mine for mine, theirs in OSV_NAMES.items() if not legacy or mine in LEGACY_ECOSYSTEMS}
     found = {}
     for affected in document.get("affected") if isinstance(document.get("affected"), list) else []:
         package = affected.get("package") if isinstance(affected, dict) else None
@@ -246,8 +349,12 @@ def advisory_lines(document):
             continue
         ecosystem = ours.get(str(package.get("ecosystem", "")).split(":")[0])
         name = rt.package_name(ecosystem, package.get("name")) if ecosystem else None
-        if name:
-            found.setdefault(ecosystem, []).append((name, ident, affected_versions(affected, ecosystem)))
+        if not name or (legacy and len(name) > LEGACY_NAME):
+            continue
+        versions = affected_versions(affected, ecosystem, legacy)
+        if listed_only and versions is None:
+            continue
+        found.setdefault(ecosystem, []).append((name, ident, versions))
     return found
 
 
@@ -264,16 +371,21 @@ def merge_lines(entries):
     return b"".join(sorted(list_line(name, advisory, versions) for (name, advisory), versions in merged.items()))
 
 
-def read_dump(path, into):
+def read_dump(path, into, legacy=None):
     """Add the malicious-package advisories of the OSV dump PATH (a .zip of advisories, a folder of .json files, or
-    one .json) to INTO ({ecosystem: [entries]}); returns how many advisories it read."""
+    one .json) to INTO ({ecosystem: [entries]}) - and, LEGACY given (a dict), as format 1 has them to that; returns
+    how many advisories it read."""
     count = 0
 
     def take(data):
         nonlocal count
         with contextlib.suppress(ValueError, RecursionError, UnicodeError):
-            for ecosystem, entries in advisory_lines(json.loads(data)).items():
+            document = json.loads(data)
+            for ecosystem, entries in advisory_lines(document).items():
                 into.setdefault(ecosystem, []).extend(entries)
+            if legacy is not None:
+                for ecosystem, entries in advisory_lines(document, legacy=True).items():
+                    legacy.setdefault(ecosystem, []).extend(entries)
         count += 1
     path = Path(path)
     if path.is_dir():
@@ -281,14 +393,21 @@ def read_dump(path, into):
             if file.is_file() and file.stat().st_size <= ENTRY_LIMIT:
                 take(file.read_bytes())
         for file in sorted(path.rglob("*.zip")):
-            count += read_dump(file, into)
+            count += read_dump(file, into, legacy)
     elif zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
             for info in archive.infolist():
-                # Only the malicious-package advisories are opened (a dump holds every advisory of the ecosystem).
+                # Only the malicious-package advisories are parsed (a dump holds every advisory of the ecosystem):
+                # MAL-..., and of the others those that name embedded malicious code (malicious_code).
                 name = info.filename.rsplit("/", 1)[-1]
-                if name.startswith("MAL-") and name.endswith(".json") and info.file_size <= ENTRY_LIMIT:
+                if not name.endswith(".json") or info.file_size > ENTRY_LIMIT:
+                    continue
+                if name.startswith("MAL-"):
                     take(archive.read(info))
+                else:
+                    data = archive.read(info)
+                    if MALICIOUS_CODE in data:
+                        take(data)
     elif path.is_file() and path.stat().st_size <= ENTRY_LIMIT:
         take(path.read_bytes())
     else:
@@ -296,25 +415,47 @@ def read_dump(path, into):
     return count
 
 
-def make_copy(entries, generated=None, source="OSV (osv.dev)"):
-    """(manifest, {file name: list bytes}) of the ENTRIES ({ecosystem: [(name, advisory, versions)]}, read_dump's)."""
+def make_copy(entries, generated=None, source="OSV (osv.dev)", format=FORMAT, sources=None):
+    """(manifest, {file name: list bytes}) of the ENTRIES ({ecosystem: [(name, advisory, versions)]}, read_dump's) in
+    FORMAT. SOURCES: {name: what it is} of what went into it beside OSV (the manifest's "sources")."""
     rt = runtime()
     files, listed = {}, {}
-    for ecosystem in rt.PACKAGE_ECOSYSTEMS:
+    for ecosystem in LEGACY_ECOSYSTEMS if format == 1 else rt.PACKAGE_ECOSYSTEMS:
         data = merge_lines(entries.get(ecosystem, []))
         files[f"{ecosystem}.list"] = data
-        listed[f"{ecosystem}.list"] = {"sha256": hashlib.sha256(data).hexdigest(), "entries": check_list(data),
-                                       "bytes": len(data)}
-    return {"format": FORMAT, "generated": generated or stamp(), "source": source, "files": listed}, files
+        listed[f"{ecosystem}.list"] = {"sha256": hashlib.sha256(data).hexdigest(),
+                                       "entries": check_list(data, f"{ecosystem}.list", format), "bytes": len(data)}
+    return {"format": format, "generated": generated or stamp(), "source": source, "files": listed,
+            **({"sources": sources} if sources else {})}, files
 
 
-def build(sources, generated=None, source="OSV (osv.dev)"):
-    """(manifest, {file name: list bytes}) of a copy made from the OSV dumps SOURCES (read_dump)."""
-    entries = {}
-    read = sum(read_dump(path, entries) for path in sources)
+def read_dumps(sources):
+    """(entries, entries as format 1 has them) of the OSV dumps SOURCES (read_dump); ValueError when they hold no
+    advisory at all."""
+    entries, legacy = {}, {}
+    read = sum(read_dump(path, entries, legacy) for path in sources)
     if not read:
         raise ValueError("no OSV advisory found in " + ", ".join(str(path) for path in sources))
-    return make_copy(entries, generated, source)
+    return entries, legacy
+
+
+def build(sources, generated=None, source="OSV (osv.dev)", format=FORMAT):
+    """(manifest, {file name: list bytes}) of a copy made from the OSV dumps SOURCES (read_dump) in FORMAT."""
+    entries, legacy = read_dumps(sources)
+    return make_copy(legacy if format == 1 else entries, generated, source, format)
+
+
+def shrunk(manifest, before):
+    """Why the copy MANIFEST describes is no successor of the one with the entry counts BEFORE ({ecosystem: n}, a
+    status's "entries"): a list of it is empty, or holds less than 1/SHRINK of what the list here holds - a dump
+    that did not come whole, a layout that changed. None when it is plausible."""
+    for name, entry in sorted(manifest["files"].items()):
+        count, had = entry.get("entries") or 0, (before or {}).get(name[:-5]) or 0
+        if not count and (had or (name[:-5] in LEGACY_ECOSYSTEMS and name[:-5] in (before or {}))):
+            return f"{name} came out empty"
+        if count * SHRINK < had:
+            return f"{name} came out with {count} entries where the copy here has {had}"
+    return None
 
 
 def manifest_bytes(manifest):
@@ -322,16 +463,18 @@ def manifest_bytes(manifest):
 
 
 def write_published(directory, manifest, files, key=None):
-    """The copy as it is published, in DIRECTORY: osv-malicious.json, its signature by KEY (a private key file or the
-    .pub of one in ssh-agent; None: unsigned - sync refuses that) and osv-malicious-ECOSYSTEM.list.gz each."""
+    """The copy as it is published, in DIRECTORY, under its format's names (PUBLISHED): the manifest
+    (osv-malicious-2.json; format 1: osv-malicious.json), its signature by KEY (a private key file or the .pub of one
+    in ssh-agent; None: unsigned - sync refuses that) and each list packed (osv-malicious-2-ECOSYSTEM.list.gz)."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     data = manifest_bytes(manifest)
-    (directory / MANIFEST).write_bytes(data)
+    manifest_name, list_name = PUBLISHED[manifest["format"]]
+    (directory / manifest_name).write_bytes(data)
     if key:
-        (directory / SIGNATURE).write_bytes(module("release_keys").sign(data, key, osv_ring()))
+        (directory / f"{manifest_name}.sig").write_bytes(module("release_keys").sign(data, key, osv_ring()))
     for name, content in files.items():
-        with open(directory / f"osv-malicious-{name}.gz", "wb") as stream, \
+        with open(directory / list_name.format(name), "wb") as stream, \
                 gzip.GzipFile(fileobj=stream, mode="wb", mtime=0) as packed:
             packed.write(content)
     return directory
@@ -511,23 +654,66 @@ def read_json(path, limit=MANIFEST_LIMIT):
     return data if isinstance(data, dict) else None
 
 
-def checked_manifest(data, where):
-    """The manifest in DATA (bytes) as a dict; ValueError when it is not one of this format."""
+def checked_manifest(data, where, format=None):
+    """The manifest in DATA (bytes) as a dict; ValueError when it is not one of a format this client reads (FORMATS;
+    FORMAT given: of that one) with the lists of that format's ecosystems."""
     try:
         manifest = json.loads(data)
     except (ValueError, RecursionError, UnicodeError):
         manifest = None
     files = manifest.get("files") if isinstance(manifest, dict) else None
-    if not isinstance(manifest, dict) or manifest.get("format") != FORMAT or \
+    found = manifest.get("format") if isinstance(manifest, dict) else None
+    known = LEGACY_ECOSYSTEMS if found == 1 else ECOSYSTEMS
+    if not isinstance(manifest, dict) or found not in FORMATS or isinstance(found, bool) or \
+            (format is not None and found != format) or \
             stamp_seconds(manifest.get("generated")) is None or not isinstance(files, dict) or \
-            set(files) - {f"{ecosystem}.list" for ecosystem in ECOSYSTEMS} or not files or \
+            set(files) - {f"{ecosystem}.list" for ecosystem in known} or not files or \
             any(not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str) or
                 len(entry["sha256"]) != 64 for entry in files.values()):
-        raise ValueError(f"{where}/{MANIFEST}: not a copy of the malicious packages in format {FORMAT}")
+        raise ValueError(f"{where}/{MANIFEST}: not a copy of the malicious packages in format "
+                         f"{format or ' or '.join(map(str, FORMATS))}")
     return manifest
 
 
-def sync_info(directory):
+def trusted_keys():
+    """The release keys of this installation (sandbox/release-signers): who may have signed a copy."""
+    return module("release_keys").load()
+
+
+def copy_damage(directory, manifest, data, state, keys=None):
+    """Why the copy in DIRECTORY (its MANIFEST, read from the bytes DATA; its STATE) is not the one that was synced,
+    or None: a list that is missing or not the bytes the manifest names (a line removed, a list cut or emptied, lines
+    moved), and - where the state says a release key signed it - a signature that is gone or is no longer a release
+    key's over this manifest. The lists are read whole (some MiB: milliseconds)."""
+    directory = Path(directory)
+    for name, entry in sorted(manifest["files"].items()):
+        digest = hashlib.sha256()
+        try:
+            with open(directory / name, "rb") as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b""):
+                    digest.update(chunk)
+        except FileNotFoundError:
+            return f"missing: {name}"
+        except OSError as exc:
+            return f"{name} cannot be read ({exc.strerror or exc})"
+        if digest.hexdigest() != entry["sha256"]:
+            return f"damaged: {name} is not the list that was synced (it does not match its checksum)"
+    if state.get("signed") is True:
+        try:
+            signature = (directory / SIGNATURE).read_bytes()[:MANIFEST_LIMIT]
+        except OSError:
+            return f"damaged: its signature ({SIGNATURE}) is gone"
+        try:
+            verdict, detail = module("release_keys").verify(data, signature, trusted_keys() if keys is None else keys,
+                                                            osv_ring(), what=MANIFEST)
+        except RuntimeError:  # (no ssh-keygen on this machine now: the checksums above are what could be checked)
+            return None
+        if verdict != "good":
+            return f"damaged: {detail}"
+    return None
+
+
+def sync_info(directory, broken=None):
     """The daily refresh in DIRECTORY's status: {"setting" (packages_sync), "last_attempt", "last_ok" (stamps, None:
     never), "error" (of the last try, None when it worked), "via" (signed or osv, the last that worked), "next" (when
     the next try is due, None: as soon as the job runs; not under "off")}."""
@@ -536,36 +722,43 @@ def sync_info(directory):
     ok = max([value for value in (record["ok"], stamp_seconds(state.get("synced"))) if value is not None],
              default=None)
     setting = sync_setting()
-    when = next_try(directory) if setting == "daily" else None
+    when = next_try(directory, broken=broken) if setting == "daily" else None
     failed = record["attempt"] is not None and (ok is None or record["attempt"] > ok)
     return {"setting": setting, "last_attempt": None if record["attempt"] is None else stamp(record["attempt"]),
             "last_ok": None if ok is None else stamp(ok), "error": record["error"] if failed else None,
             "via": record["via"], "next": None if when is None else stamp(when)}
 
 
-def status(directory=None, now=None):
-    """What `packages status` and doctor say of the copy in DIRECTORY (data_dir): {"present", "directory",
+def status(directory=None, now=None, keys=None, verify=True):
+    """What `packages status` and doctor say of the copy in DIRECTORY (data_dir): {"present", "directory", "format",
     "generated", "age_days", "stale", "signed", "signer", "synced", "source", "entries": {ecosystem: n}, "total",
-    "problem", "sync": sync_info()}. Reads the manifest and the state only - never the lists (they may be large)."""
+    "without": [the ecosystems it has no list of], "sources", "problem", "sync": sync_info()}. The copy is checked
+    as it is read (VERIFY; copy_damage): "problem" says a list that is missing or changed after the sync, a signature
+    that is gone or no release key's (KEYS: those that count, default trusted_keys())."""
     directory = Path(directory) if directory is not None else data_dir()
-    result = {"present": False, "directory": str(directory), "generated": None, "age_days": None, "stale": False,
-              "signed": False, "signer": None, "unsigned": None, "synced": None, "source": None, "entries": {},
-              "total": 0,
-              "problem": None, "sync": sync_info(directory)}
+    result = {"present": False, "directory": str(directory), "format": None, "generated": None, "age_days": None,
+              "stale": False, "signed": False, "signer": None, "unsigned": None, "synced": None, "source": None,
+              "entries": {}, "total": 0, "without": list(ECOSYSTEMS), "sources": {},
+              "problem": None, "sync": None}
     manifest_path = directory / MANIFEST
     if not manifest_path.is_file():
-        return result
+        return {**result, "sync": sync_info(directory, False)}
     try:
-        manifest = checked_manifest(manifest_path.read_bytes()[:MANIFEST_LIMIT], str(directory))
+        data = manifest_path.read_bytes()[:MANIFEST_LIMIT]
+        manifest = checked_manifest(data, str(directory))
     except (OSError, ValueError) as exc:
-        return {**result, "problem": printable(exc)}
+        return {**result, "problem": printable(exc), "sync": sync_info(directory, True)}
     state = read_json(directory / STATE) or {}
     made = stamp_seconds(manifest["generated"])
     age = max(0, int(((time.time() if now is None else now) - made) // 86400))
     entries = {name[:-5]: entry.get("entries") if isinstance(entry.get("entries"), int) else 0
                for name, entry in manifest["files"].items()}
     missing = [name for name in manifest["files"] if not (directory / name).is_file()]
-    return {**result, "present": True, "generated": manifest["generated"], "age_days": age,
+    problem = f"missing: {', '.join(missing)}" if missing else \
+        copy_damage(directory, manifest, data, state, keys) if verify else None
+    return {**result, "present": True, "format": manifest["format"], "generated": manifest["generated"], "age_days": age,
+            "without": [ecosystem for ecosystem in ECOSYSTEMS if f"{ecosystem}.list" not in manifest["files"]],
+            "sources": manifest["sources"] if isinstance(manifest.get("sources"), dict) else {},
             "stale": age > STALE_DAYS, "signed": state.get("signed") is True,
             "signer": state.get("signer") if isinstance(state.get("signer"), str) else None,
             # why a copy without a release key's signature was taken: you named its checksum, or it was built here
@@ -574,14 +767,57 @@ def status(directory=None, now=None):
             "built here from OSV's dumps",
             "synced": state.get("synced") if isinstance(state.get("synced"), str) else None,
             "source": printable(state.get("source") or manifest.get("source") or "", 300) or None,
-            "entries": entries, "total": sum(entries.values()),
-            "problem": f"missing: {', '.join(missing)}" if missing else None}
+            "entries": entries, "total": sum(entries.values()), "problem": problem,
+            "sync": sync_info(directory, bool(problem) if verify else None)}
 
 
 def mount_dir(directory=None):
     """The folder a start mounts for its proxy (runtime.PACKAGES_DIR), or None when there is no copy to mount."""
     directory = Path(directory) if directory is not None else data_dir()
     return directory if (directory / MANIFEST).is_file() else None
+
+
+def ensure(directory=None, out=print, ask=None, source=None, base=None, timeout=None):
+    """A start's own repair of the copy in DIRECTORY, done there and then: where there is none, or the one here is
+    damaged (status's "problem"), the signed copy is fetched from the release source now - a few MiB, checked as any
+    sync - and OUT says so in one line. With packages_sync off it is yours to say: ASK(text) -> bool is asked once
+    (None: not fetched). Never raises, never builds from OSV's dumps (hundreds of MiB: the daily update's work, which
+    goes on in the background). Returns the status after it."""
+    directory = Path(directory) if directory is not None else data_dir()
+    info = status(directory)
+    if info["present"] and not info["problem"]:
+        return info
+    why = f"the copy here is damaged ({printable(info['problem'], 160)})" if info["present"] else "none on this machine"
+    if os.environ.get("SANDBOX_AI_NO_PACKAGES") == "1" or os.environ.get(NO_FETCH_ENV) == "1":
+        return info
+    record = read_record(directory)
+    if source is None and record["error"] and record["attempt"] is not None and \
+            0 <= time.time() - record["attempt"] < record["wait"]:
+        # A try that failed a moment ago (this machine is offline, the source is down) is not made again by every
+        # start: the next one is the daily update's, or a start's after the wait.
+        return info
+    if sync_setting() == "off" and not (ask and ask(f"The package guard has no usable copy of the known malicious "
+                                                    f"packages ({why}), and packages_sync is off. Fetch the signed "
+                                                    "copy now?")):
+        return info
+    out(f"sandbox-ai: fetching the signed copy of the known malicious packages ({why})")
+    with refresh_lock(directory) as got:
+        if not got:
+            out("sandbox-ai: the copy is being built by another run already; this start goes on without waiting")
+            return status(directory)
+        try:
+            info = sync(source if source is not None else default_source(base), directory, out=lambda line: None,
+                        timeout=timeout or UPDATE_TIMEOUT)
+        except (ValueError, OSError, RuntimeError) as exc:
+            out(f"sandbox-ai: not fetched ({printable(exc, 300)}): the daily update builds it as soon as it can; "
+                "downloads of this run are not looked up in it")
+            with contextlib.suppress(OSError):
+                write_record(directory, {**{key: value for key, value in record.items() if value is not None},
+                                         "attempt": time.time(), "error": printable(exc, 600), "wait": RETRY_AFTER})
+            return status(directory)
+    out(f"sandbox-ai: the known malicious packages: {info['total']} entries, made {info['generated']}, signed by a "
+        "release key")
+    return info
 
 
 def exchange(first, second):
@@ -639,65 +875,134 @@ def install(directory, manifest, files, state):
         shutil.rmtree(fresh, ignore_errors=True)
 
 
-def sync(source=None, directory=None, keys=None, out=print, timeout=None, checksum=None, newer_only=False, at=None):
+def sync(source=None, directory=None, keys=None, out=print, timeout=None, checksum=None, newer_only=False, at=None,
+         old=False, only=None):
     """Fetch the published copy from SOURCE (a folder or an https:// address; default_source()), check it and put it
     in DIRECTORY: its manifest must be signed by one of KEYS (the release keys) - or, CHECKSUM given (the SHA-256 of
     its osv-malicious.json, which the human names: a copy of their own making), have exactly that checksum - and must
     not be older than the copy here (NEWER_ONLY: not the same age either), every list must match the manifest's SHA-256 and be a sorted list. Returns the
-    new status; ValueError says what was refused - the copy here then stays as it was."""
+    new status; ValueError says what was refused - the copy here then stays as it was. The copy of this client's
+    format is asked for first (osv-malicious-2.json) and, where the source has none, the one of format 1
+    (osv-malicious.json: four ecosystems, no ranges). A signed copy made more than OLD_DAYS ago is refused unless
+    OLD: nothing says that it is the newest one (a source that stopped publishing, an old one served again). ONLY: the
+    one format to ask for (the publisher's check of what an older client would take)."""
     release_keys = module("release_keys")
     directory = Path(directory) if directory is not None else data_dir()
     read, where = source_reader(source if source is not None else default_source(), timeout)
-    try:
-        data = read(MANIFEST, MANIFEST_LIMIT)
-    except NotPublished as exc:
-        raise NotPublished(f"no copy of the known malicious packages is published at {where} ({exc}). "
+    data = None
+    for shape in sorted(FORMATS if only is None else (only,), reverse=True):
+        manifest_name, list_name = PUBLISHED[shape]
+        try:
+            data = read(manifest_name, MANIFEST_LIMIT)
+            break
+        except NotPublished as exc:
+            missing = exc
+    if data is None:
+        raise NotPublished(f"no copy of the known malicious packages is published at {where} ({missing}). "
                            "sandbox-ai packages sync --osv builds one here from OSV's own dumps") from None
     signature, detail = None, None
     if checksum is not None:
         wanted = str(checksum).strip().lower()
         if len(wanted) != 64 or set(wanted) - set("0123456789abcdef"):
-            raise ValueError("--sha256 takes the SHA-256 of the copy's osv-malicious.json (64 hex digits)")
+            raise ValueError("--sha256 takes the SHA-256 of the copy's osv-malicious-2.json (64 hex digits)")
         if hashlib.sha256(data).hexdigest() != wanted:
-            raise ValueError(f"{where}: {MANIFEST} does not have the SHA-256 you named - not taken")
+            raise ValueError(f"{where}: {manifest_name} does not have the SHA-256 you named - not taken")
     else:
         try:
-            signature = read(SIGNATURE, MANIFEST_LIMIT)
+            signature = read(f"{manifest_name}.sig", MANIFEST_LIMIT)
         except ValueError as exc:
             raise ValueError(f"{where}: no signature ({exc}) - an unsigned copy is never taken (a copy of your own "
-                             f"making: name its {MANIFEST}'s SHA-256 with --sha256)") from None
-        keys = release_keys.load() if keys is None else keys
+                             f"making: name its {manifest_name}'s SHA-256 with --sha256)") from None
+        keys = trusted_keys() if keys is None else keys
         if not keys:
             raise ValueError("this installation knows no release key (sandbox/release-signers): nothing could prove a "
                              "copy")
         verdict, detail = release_keys.verify(data, signature, keys, osv_ring(), what=MANIFEST)
         if verdict != "good":
             raise ValueError(f"{where}: {detail} - not taken")
-    manifest = checked_manifest(data, where)
-    have = status(directory)
+    manifest = checked_manifest(data, where, format=shape)
+    now = time.time() if at is None else at
+    made_days = (now - stamp_seconds(manifest["generated"])) / 86400
+    if made_days * 86400 < -AHEAD_SECONDS:
+        # (review 3, B9: taken, it made every later real copy "older - not taken")
+        raise ValueError(f"{where}: its copy says it was made on {manifest['generated']}, which is ahead of this "
+                         "machine's clock - not taken (a copy dated ahead would keep every later one out; set the "
+                         "clock if it is wrong; sandbox-ai packages sync --osv builds a copy here)")
+    if signature is not None and made_days > OLD_DAYS and not old:
+        raise ValueError(f"{where}: its copy was made {int(made_days)} days ago ({manifest['generated']}) - older than "
+                         f"{OLD_DAYS} days, so nothing says it is the newest one: not taken (sandbox-ai packages sync "
+                         "--old takes it; sandbox-ai packages sync --osv builds a new one here)")
+    have = status(directory, keys=keys)
     if have["present"] and not have["problem"]:
         made, ours = stamp_seconds(manifest["generated"]), stamp_seconds(have["generated"])
         if made < ours or (newer_only and made == ours):
             raise Older(f"{where}: its copy is {'older' if made < ours else 'no newer'} ({manifest['generated']}) than "
                         f"the one here ({have['generated']}) - not taken")
+        if shape < (have["format"] or 0) and not old:
+            # (review 3, B9: a source that answers "not there" for format 2 took the lists of four ecosystems and
+            # every range away, with a copy as new as the one here)
+            lost = [ecosystem for ecosystem in ECOSYSTEMS if ecosystem not in LEGACY_ECOSYSTEMS]
+            raise ValueError(f"{where}: its copy is of format {shape} and the one here of format {have['format']} - "
+                             f"taking it would lose the lists of {', '.join(lost)} and every version range: not taken "
+                             "(sandbox-ai packages sync --old takes it; sandbox-ai packages sync --osv builds a new "
+                             "copy here)")
+    elif signature is not None and not old:
+        # (weekly review 2026-12-27, R2-B; OSV review 3, B9: the copy here damaged or removed, nothing was compared -
+        # an older signed copy served again was taken)
+        newest = newest_taken(directory)
+        if newest and stamp_seconds(manifest["generated"]) < stamp_seconds(newest):
+            raise ValueError(f"{where}: its copy ({manifest['generated']}) is older than the newest copy this machine "
+                             f"took ({newest}), as an old one served again would be - not taken (sandbox-ai packages "
+                             "sync --old takes it; sandbox-ai packages sync --osv builds a new one here)")
     files = {}
     for name, entry in sorted(manifest["files"].items()):
-        packed = read(f"osv-malicious-{name}.gz", LIST_LIMIT)
+        packed_name = list_name.format(name)
+        packed = read(packed_name, LIST_LIMIT)
         try:
             with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
                 content = stream.read(LIST_LIMIT + 1)
         except (OSError, EOFError, ValueError):
-            raise ValueError(f"{where}: osv-malicious-{name}.gz is not a gzip file - not taken") from None
+            raise ValueError(f"{where}: {packed_name} is not a gzip file - not taken") from None
         if len(content) > LIST_LIMIT or hashlib.sha256(content).hexdigest() != entry["sha256"]:
-            raise ValueError(f"{where}: osv-malicious-{name}.gz does not match its checksum in the signed "
-                             f"{MANIFEST} - not taken")
-        check_list(content, name)
+            raise ValueError(f"{where}: {packed_name} does not match its checksum in the signed "
+                             f"{manifest_name} - not taken")
+        check_list(content, name, shape)
         files[name] = content
         out(f"{name}: {content.count(bytes([10]))} entries")
     install(directory, manifest, files, {"synced": stamp(at), "source": where, "signed": signature is not None,
                                          "signer": detail, **({"signature": signature} if signature else {}),
                                          **({"checksum": hashlib.sha256(data).hexdigest()} if checksum else {})})
-    return status(directory)
+    if signature is not None:
+        keep_newest(directory, manifest["generated"])
+    return status(directory, keys=keys)
+
+
+def newest_taken(directory):
+    """The "generated" of the newest signed copy ever taken into DIRECTORY (NEWEST beside it), or None."""
+    try:
+        value = json.loads((Path(directory).parent / NEWEST).read_text()[:4096]).get(Path(directory).name)
+        stamp_seconds(value)
+        return value
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def keep_newest(directory, generated):
+    """GENERATED kept as the newest signed copy taken into DIRECTORY, unless a newer one was; never raises (the copy
+    is in place: a mark not written only lets an older one in again, as before)."""
+    path = Path(directory).parent / NEWEST
+    try:
+        kept = json.loads(path.read_text()[:4096]) if path.exists() else {}
+        kept = kept if isinstance(kept, dict) else {}
+        before = newest_taken(directory)
+        if before and stamp_seconds(before) >= stamp_seconds(generated):
+            return
+        kept[Path(directory).name] = generated
+        temporary = path.with_name(f"{path.name}.{os.getpid()}")
+        temporary.write_text(json.dumps(kept) + "\n")
+        os.replace(temporary, path)
+    except (OSError, ValueError, TypeError) as exc:
+        module("launchlog").warning("packages", f"the date of the newest copy taken could not be kept ({path})", exc)
 
 
 def progress_lines(label, out, clock=time.monotonic, every=2.0):
@@ -718,11 +1023,14 @@ def progress_lines(label, out, clock=time.monotonic, every=2.0):
     return progress
 
 
-def sync_osv(sources=None, directory=None, out=print, download=None, progress=False, free=MIN_FREE, at=None):
+def sync_osv(sources=None, directory=None, out=print, download=None, progress=False, free=MIN_FREE, at=None,
+             shrink=False):
     """Build the copy in DIRECTORY from OSV's own dumps: SOURCES (folders, .zip files) or, without, each ecosystem's
     dump downloaded from osv_dumps() - one at a time, read, and deleted before the next (the disk holds the largest
     one, not all), PROGRESS: with its lines through OUT. The old copy stays until the new one is built and checked.
-    Nobody signed those dumps: the state says so."""
+    Nobody signed those dumps: the state says so. A build that is implausibly small beside the copy here (shrunk: a
+    list empty, or less than half of the one here) is refused - a dump that did not come whole would replace a good
+    copy with a worse one - unless SHRINK. OSV's dumps alone go into it: Datadog's dataset is in the signed copy."""
     directory = Path(directory) if directory is not None else data_dir()
     download = download or fetch
     entries, read = {}, 0
@@ -752,6 +1060,12 @@ def sync_osv(sources=None, directory=None, out=print, download=None, progress=Fa
     if not read:
         raise ValueError("no OSV advisory found in the dumps")
     manifest, files = make_copy(entries, stamp(at), "OSV (osv.dev), built on this machine")
+    have = status(directory, verify=False)
+    small = None if shrink else shrunk(manifest, have["entries"] if have["present"] and not have["problem"] else
+                                       {} if sources else dict.fromkeys(LEGACY_ECOSYSTEMS, 0))
+    if small:
+        raise ValueError(f"the build from OSV's dumps is implausibly small ({small}): a dump that did not come whole? "
+                         "The copy here stays as it is (sandbox-ai packages sync --osv --shrink takes the build)")
     for name, entry in manifest["files"].items():
         out(f"{name}: {entry['entries']} entries")
     install(directory, manifest, files, {"synced": stamp(at), "source": where, "signed": False, "signer": None})
@@ -824,17 +1138,19 @@ def write_record(directory, record):
 
 
 def damaged(directory):
-    """Whether the copy in DIRECTORY is there but not whole (an unreadable manifest, a list missing)."""
+    """Whether the copy in DIRECTORY is there but not whole (an unreadable manifest, a list missing or changed after
+    the sync, a signature gone: status's "problem")."""
     try:
-        manifest = checked_manifest((Path(directory) / MANIFEST).read_bytes()[:MANIFEST_LIMIT], str(directory))
+        data = (Path(directory) / MANIFEST).read_bytes()[:MANIFEST_LIMIT]
+        manifest = checked_manifest(data, str(directory))
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
         return True
-    return any(not (Path(directory) / name).is_file() for name in manifest["files"])
+    return copy_damage(directory, manifest, data, read_json(Path(directory) / STATE) or {}) is not None
 
 
-def next_try(directory=None, now=None):
+def next_try(directory=None, now=None, broken=None):
     """When the daily refresh may run again (seconds since the epoch), None: as soon as it is asked. After a failure:
     RETRY_AFTER (or the wait the record names) after it; else a day after the last success - the refresh's own, or
     the copy's (a copy you synced by hand counts); a copy that is damaged is due at once."""
@@ -845,7 +1161,7 @@ def next_try(directory=None, now=None):
     ok = max([value for value in (record["ok"], synced) if value is not None], default=None)
     if record["error"] and record["attempt"] is not None and (ok is None or record["attempt"] > ok):
         return record["attempt"] + record["wait"]
-    if ok is None or damaged(directory):
+    if ok is None or (damaged(directory) if broken is None else broken):
         return None
     return ok + SYNC_EVERY
 
@@ -898,7 +1214,7 @@ def refresh(directory=None, out=print, source=None, base=None, now=None, downloa
             return {"ok": None, "via": None, "error": None, "status": None}
         record = read_record(directory)
         started = clock()
-        via, error, wait, result, note = None, None, RETRY_AFTER, None, None
+        via, error, wait, result, note, kept = None, None, RETRY_AFTER, None, None, False
         try:
             try:
                 result = sync(source if source is not None else default_source(base), directory,
@@ -908,6 +1224,12 @@ def refresh(directory=None, out=print, source=None, base=None, now=None, downloa
                 pass
             except (ValueError, OSError, RuntimeError) as exc:
                 note = printable(exc, 300)  # (a copy that is damaged or not signed: said if OSV's does not work either)
+            have = status(directory, now=clock())
+            if via is None and have["present"] and not have["problem"] and have["signed"] and \
+                    have["age_days"] < SIGNED_KEEP_DAYS:
+                # A signed copy that is not old is not replaced by a build nobody signed (which would also lose what
+                # only the signed copy holds: Datadog's entries): it stays until a newer signed one is published.
+                via, result, kept = "signed", have, True
             if via is None:
                 if signatures_required():
                     error = ("the administrator's policy requires signatures (require_signed_updates): nothing is "
@@ -927,7 +1249,11 @@ def refresh(directory=None, out=print, source=None, base=None, now=None, downloa
             write_record(directory, {"attempt": started, "ok": finished if via else record["ok"],
                                      "via": via or record["via"], "error": None if via else error or "nothing made",
                                      "wait": wait})
-    if via == "signed":
+    if kept:
+        out(f"sandbox-ai: the known malicious packages: the signed copy here (made {result['generated']}) is the "
+            f"newest published; it is kept (a build from OSV's dumps replaces it only once it is {SIGNED_KEEP_DAYS} "
+            "days old)")
+    elif via == "signed":
         out(f"sandbox-ai: the known malicious packages: {result['total']} entries, made {result['generated']}, "
             "signed by a release key")
     elif via == "osv":
@@ -946,11 +1272,13 @@ def lookup(spec, directory=None, whole=False):
     rt = runtime()
     ecosystem, name, version = rt.package_spec(spec)
     directory = Path(directory) if directory is not None else data_dir()
-    found = rt.PackageList.open(directory / f"{ecosystem}.list").find(name)
+    listed = rt.PackageList.open(directory / f"{ecosystem}.list")
+    found = listed.find(name)
     return {"spec": f"{ecosystem}:{name}" + (f"@{version}" if version else ""), "ecosystem": ecosystem, "name": name,
-            "version": version,
+            "version": version, "checked": bool(len(listed)),
             "malicious": [advisory for advisory, versions in found
-                          if versions is None or (version is None and not whole) or (version and version in versions)]}
+                          if versions is None or (version is None and not whole)
+                          or (version and rt.PackageVersions.listed(ecosystem, version, versions))]}
 
 
 # --- the allow-list -------------------------------------------------------------------------------------------------
@@ -1106,6 +1434,13 @@ def proxy_settings(rulesets, mode=None, mode_name=None, allow=(), min_age_days=N
 
 # --- the command ------------------------------------------------------------------------------------------------------
 
+def advisory_text(advisory):
+    """An entry's advisory as a line says it: OSV's with its address, Datadog's by its name."""
+    if runtime().PackageGuard.source(advisory) == "datadog":
+        return "Datadog's malicious-software-packages-dataset"
+    return f"{advisory} (https://osv.dev/vulnerability/{advisory})"
+
+
 def when_text(stamped):
     """A stamp as a line says it (2026-12-10 14:30 UTC), or "soon" for None: the job's next run."""
     return "soon (at the next run of the update timer)" if not stamped else stamped.replace("T", " ")[:16] + " UTC"
@@ -1160,10 +1495,17 @@ def status_lines(info, colour=None):
              + (t.style(age, "warn", colour) if info["stale"] else age) + f", {signed}",
              f"  entries: {info['total']} (" + ", ".join(f"{name} {count}" for name, count in
                                                          sorted(info["entries"].items())) + ")",
+             *([f"  sources: OSV (osv.dev), " + ", ".join(f"{printable(name, 40)} ({printable(what, 120)})"
+                                                         for name, what in sorted(info["sources"].items()))]
+               if info.get("sources") else []),
+             *([t.style(f"  no list of: {', '.join(info['without'])}", "warn", colour) + " (a copy in the older "
+                "format: their downloads are not looked up) - sandbox-ai packages update"]
+               if info.get("without") else []),
              f"  synced:  {info['synced'] or '?'} from {info['source'] or '?'}", f"  folder:  {info['directory']}",
              *sync_lines(info)]
     if info["problem"]:
-        lines.append(t.style(f"  problem: {info['problem']}", "bad", colour) + " - sandbox-ai packages update")
+        lines.append(t.style(f"  problem: {info['problem']}", "bad", colour) + " - sandbox-ai packages update "
+                     "fetches it again (the next start does so by itself)")
     elif info["stale"]:
         lines.append(f"  older than {STALE_DAYS} days: sandbox-ai packages update (new malware is missing; the age "
                      "check covers part of the gap)")
@@ -1172,8 +1514,8 @@ def status_lines(info, colour=None):
 
 def parser():
     p = argparse.ArgumentParser(prog="sandbox-ai packages", description=__doc__.split("\n\n")[0],
-                                epilog="SPEC: ECOSYSTEM:NAME[@VERSION] (npm, pypi, crates, go). Nothing is ever "
-                                       "looked up outside this machine.")
+                                epilog="SPEC: ECOSYSTEM:NAME[@VERSION] (npm, pypi, crates, go, rubygems, nuget, "
+                                       "maven, packagist). Nothing is ever looked up outside this machine.")
     sub = p.add_subparsers(dest="command")
     shown = sub.add_parser("status", help="The offline copy: its age, entries, signature")
     shown.add_argument("--json", action="store_true", help="As JSON")
@@ -1187,6 +1529,11 @@ def parser():
                               "has this SHA-256")
     fetched.add_argument("--osv", action="store_true",
                          help="Build the copy here from OSV's own dumps (whole ecosystems; not signed)")
+    fetched.add_argument("--old", action="store_true",
+                         help=f"Take a signed copy made more than {OLD_DAYS} days ago too, and one of the older "
+                              "format (fewer ecosystems, no version ranges) in place of the copy here")
+    fetched.add_argument("--shrink", action="store_true",
+                         help="With --osv: take a build that is much smaller than the copy here")
     fetched.add_argument("--json", action="store_true", help="The new status as JSON")
     updated = sub.add_parser("update", help="Build or refresh the copy now: the signed copy, else OSV's dumps")
     updated.add_argument("--source", metavar="URL", help="The release source to ask for the signed copy first")
@@ -1251,6 +1598,20 @@ def update_command(a, out=print):
     return 0 if done["ok"] or done["ok"] is None or lenient else 1
 
 
+def needs_update(info):
+    """The copy of status() INFO is what `packages update` mends: not here, damaged, too old, of the older format."""
+    return not info.get("present") or bool(info.get("problem") or info.get("stale") or info.get("without"))
+
+
+def update_offered(out=print):
+    """The update a command names as its next step (`sandbox-ai packages update`: the signed copy if the release source
+    publishes one, else OSV's dumps): asked once on a terminal - with --fix unasked - and done right here; its exit
+    status, None when nobody was asked or it was declined (the line naming it stands then: dead-end round 9, r8 C8-7)."""
+    if not module("fixes").step_asked("build the copy", ["sandbox-ai", "packages", "update"]):
+        return None
+    return update_command(parser().parse_args(["update"]), out)
+
+
 def main(argv=None, out=print):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--json"]:
@@ -1261,6 +1622,9 @@ def main(argv=None, out=print):
             info = status()
             for line in [json.dumps(info, indent=2)] if a.json else status_lines(info):
                 out(line)
+            if not a.json and needs_update(info):  # (what it names: asked once, built right here)
+                built = update_offered(out)
+                return 0 if built is None else built
             return 0
         if a.command == "sync":
             if a.osv and (a.source or a.sha256):
@@ -1272,33 +1636,59 @@ def main(argv=None, out=print):
                                  "signed by a release key is taken, not one built from OSV's dumps (--osv) or taken by "
                                  "its checksum (--sha256)")
             say = (lambda line: None) if a.json else out
-            if a.osv:
+
+            def from_osv():
                 say("Building the copy from OSV's dumps: nobody signed them (TLS to their host is all that vouches "
                     "for them); sandbox-ai packages status and doctor will say so.")
                 with refresh_lock() as got:  # (the daily refresh builds the same copy: not both at once)
                     if not got:
                         raise ValueError("the copy is being built by another run (the daily refresh, the installation): "
                                          "wait for it, sandbox-ai packages status shows the result")
-                    info = sync_osv(a.origin, out=say, progress=not a.origin)
+                    return sync_osv(a.origin, out=say, progress=not a.origin, shrink=a.shrink)
+            if a.osv:
+                info = from_osv()
             else:
-                info = sync(a.origin[0] if a.origin else a.source, out=say, checksum=a.sha256)
+                try:
+                    info = sync(a.origin[0] if a.origin else a.source, out=say, checksum=a.sha256, old=a.old)
+                except NotPublished as exc:
+                    # (the release source has none: the build from OSV's dumps it names, asked once - round 9, r8 L8-9)
+                    if a.json or a.origin or a.sha256 or signatures_required():
+                        raise
+                    print(f"sandbox-ai packages: {printable(exc, 1000)}", file=sys.stderr)
+                    if not module("fixes").step_asked("build one from OSV's dumps",
+                                                      ["sandbox-ai", "packages", "sync", "--osv"]):
+                        return 2
+                    info = from_osv()
             for line in [json.dumps(info, indent=2)] if a.json else status_lines(info):
                 out(line)
             return 0
         if a.command == "update":
             return update_command(a, out)
         if a.command == "check":
-            found = [lookup(spec) for spec in a.spec]
-            if a.json:
-                out(json.dumps(found, indent=2))
-            else:
-                if not status()["present"]:
-                    out("no copy of the known malicious packages on this machine: sandbox-ai packages sync")
+            for attempt in (1, 2):  # (a copy built right here after the question: checked again with it - r8 C8-7)
+                found = [lookup(spec) for spec in a.spec]
+                info = status()
+                # A list that is not there, or not the one that was synced, was not searched: never "not on the list".
+                why = None if info["present"] and not info["problem"] else \
+                    f"the copy here is damaged ({printable(info['problem'], 200)})" if info["present"] else \
+                    "no copy of the known malicious packages on this machine"
                 for entry in found:
-                    out(f"{printable(entry['spec'])}: " + ("KNOWN MALICIOUS: " + ", ".join(
-                        f"{advisory} (https://osv.dev/vulnerability/{advisory})" for advisory in entry["malicious"])
-                        if entry["malicious"] else "not on the list"))
-            return 1 if any(entry["malicious"] for entry in found) else 0
+                    entry["checked"] = entry["checked"] and why is None
+                unchecked = [entry for entry in found if not entry["checked"] and not entry["malicious"]]
+                if a.json:
+                    out(json.dumps(found, indent=2))
+                else:
+                    for entry in found:
+                        out(f"{printable(entry['spec'])}: " + ("KNOWN MALICIOUS: " + ", ".join(
+                            advisory_text(advisory) for advisory in entry["malicious"])
+                            if entry["malicious"] else "not on the list" if entry["checked"] else
+                            f"NOT CHECKED ({why or 'the copy here has no list of ' + entry['ecosystem']})"))
+                if unchecked:
+                    print(f"sandbox-ai packages: not checked: {why or 'the copy here is in the older format'} - "
+                          "sandbox-ai packages update fetches it", file=sys.stderr)
+                if not unchecked or a.json or attempt == 2 or update_offered(out) != 0:
+                    break
+            return 1 if any(entry["malicious"] for entry in found) else 2 if unchecked else 0
         if a.command == "allow":
             project = None if a.everywhere else (a.project or ".")
             added, refused = allow(project, a.spec)
@@ -1339,11 +1729,16 @@ def main(argv=None, out=print):
                                          for spec in specs], out, indent=0)
             return 0
         if a.command == "build":
-            manifest, files = build(a.origin)
-            write_published(a.out, manifest, files, a.sign)
+            entries, legacy = read_dumps(a.origin)
+            generated = stamp()
+            for shape, listed in ((1, legacy), (FORMAT, entries)):  # (format 1 beside it: what older clients read)
+                manifest, files = make_copy(listed, generated, format=shape)
+                write_published(a.out, manifest, files, a.sign)
             for name, entry in manifest["files"].items():
                 out(f"{name}: {entry['entries']} entries")
-            out(f"written to {a.out}: {MANIFEST}" + (f", {SIGNATURE}" if a.sign else " (NOT signed: sync refuses it)")
+            names = ", ".join(PUBLISHED[shape][0] for shape in sorted(FORMATS, reverse=True))
+            out(f"written to {a.out}: {names}" + (", their signatures (.sig)" if a.sign else
+                                                  " (NOT signed: sync refuses them)")
                 + f" and the lists; publish them as the release {RELEASE_TAG}")
             return 0
     except (ValueError, OSError, RuntimeError) as exc:

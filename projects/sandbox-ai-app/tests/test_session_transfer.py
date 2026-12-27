@@ -45,6 +45,8 @@ def sai(tmp_path, monkeypatch):
     monkeypatch.setattr(sai, "hosts_supported", lambda: True)
     monkeypatch.setattr(sai, "host_entries", lambda: [dict(h) for h in HOSTS])
     monkeypatch.setattr(sai, "session_progress_supported", lambda: False)  # (the tests of the progress ask for it)
+    # (where the folders go on the host, asked of it first: test_session_transfer_places asks for it)
+    monkeypatch.setattr(sai, "session_places_supported", lambda: False)
     return sai
 
 
@@ -64,7 +66,20 @@ def ui(qapp, sai, monkeypatch):
         monkeypatch.setattr(target, "ask_first", ask_first)
         monkeypatch.setattr(target, "background", at_once)
     module.asked, module.answer_yes = asked, True
+    no_secret_missing(sai, monkeypatch)
     return module
+
+
+def no_secret_missing(sai, monkeypatch):
+    """A copy or move asks about the secrets its options name that the host lacks first (secret_copy, read in the
+    background; tested below): here the host lacks none, and it is read at once."""
+    from sandbox_ai_app import session_transfer
+    # (what it lacks on the target host, read first: nothing here - test_fix_step_starts has the plan's question)
+    monkeypatch.setattr(sai, "transfer_fix_plan", lambda name, host, maps=(): {"fixes": []})
+    monkeypatch.setattr(session_transfer, "plan_runner", at_once)
+    monkeypatch.setattr(sai, "start_secret_check", lambda host, options, saved=None, saved_on=None: {
+        "host": host, "names": [], "missing": [], "here": [], "elsewhere": {}})
+    monkeypatch.setattr(session_transfer, "secret_runner", at_once)
 
 
 def make_session(tmp_path, name="web", options=None):
@@ -138,9 +153,9 @@ def test_the_folders_of_a_session_read_from_its_plan(sai, monkeypatch):
 # -- the Sessions page's buttons --
 
 
-def test_copy_and_move_only_for_a_session_of_this_machine(ui, sai, monkeypatch):
+def test_copy_and_move_for_a_session_of_this_machine_or_a_host(ui, sai, monkeypatch):
     for instance, why in ((session(), None), (session(state="running"), None),
-                          (session(host="ct1"), "A session of ct1"),
+                          (session(host="ct1"), None),   # (a host's too: relayed through this machine, P2)
                           (backend.Instance("run", "run:x", "x", run="codex-1", state="running"), "Only for sessions"),
                           (None, "Select a row")):
         page = page_on(ui, sai, monkeypatch, instance)
@@ -462,3 +477,197 @@ time.sleep(120)
 def ui_module():
     from sandbox_ai_app import session_transfer
     return session_transfer
+
+
+# -- the secrets the session names that the host lacks (review 2026-12-21 R1-2) --
+
+
+def secrets_asked(sai, monkeypatch, answer="copy"):
+    """The secret question of a copy or move: what was read (host, its options) and copied, what was answered."""
+    from sandbox_ai_app import secret_copy
+    seen = {"read": [], "copied": [], "asked": []}
+
+    def check(host, options, saved=None, saved_on=None):
+        seen["read"].append((host, list(options), saved, saved_on))
+        return {"host": host, "names": [("melious_api_key_x", "--llm melious")],
+                "missing": [("melious_api_key_x", "--llm melious")], "here": ["melious_api_key_x"], "elsewhere": {}}
+    monkeypatch.setattr(sai, "start_secret_check", check, raising=False)
+    monkeypatch.setattr(sai, "copy_secrets", lambda names, host: seen["copied"].append((list(names), host)) or
+                        [(name, "") for name in names], raising=False)
+    monkeypatch.setattr(secret_copy.widgets, "choose", lambda owner, title, text, choices, **kw:
+                        seen["asked"].append(text) or answer)
+    return seen
+
+
+def test_a_move_asks_about_the_secrets_the_host_lacks_copies_them_then_moves(ui, sai, monkeypatch):
+    seen = secrets_asked(sai, monkeypatch)
+    dialog, succeeded = dialog_of(ui, sai, monkeypatch, move=True)
+    dialog.go_button.click()
+    assert seen["read"] == [("ct1", [], "web", "local")], "the session's saved options here, the host's store there"
+    assert len(seen["asked"]) == 1 and "melious_api_key_x" in seen["asked"][0]
+    assert seen["copied"] == [(["melious_api_key_x"], "ct1")]
+    assert sai.calls[-1] == ("session", "move", "web", "ct1") and succeeded == ["ct1"]
+    dialog.close()
+
+
+def test_a_copy_whose_secret_question_is_cancelled_runs_nothing(ui, sai, monkeypatch):
+    seen = secrets_asked(sai, monkeypatch, answer=None)
+    dialog, succeeded = dialog_of(ui, sai, monkeypatch)
+    dialog.go_button.click()
+    assert len(seen["asked"]) == 1 and not seen["copied"]
+    assert not any(call[:2] == ("session", "copy") for call in sai.calls) and not succeeded
+    dialog.close()
+
+
+# -- a Board start's ruleset goes along: no folder row for it (class review round 2, R2A-1) --
+
+
+def test_the_dialog_lists_no_row_for_a_ruleset_that_goes_along(ui, sai, monkeypatch, tmp_path):
+    """A Board start runs with --rules ~/.config/sandbox-ai/app/rules/HASH.json. The dialog read that file from the
+    real `sandbox-ai session plan NAME --json` as a folder or file to place on the host (a --map row); the copy sends
+    the ruleset there itself now (with its state and config-only alike). Only the workspace is listed, nothing mapped,
+    and no "Cannot be taken along"."""
+    rules = tmp_path / "config" / "sandbox-ai" / "app" / "rules" / "ab12.json"
+    rules.parent.mkdir(parents=True)
+    rules.write_text(json.dumps({"version": 1, "http": []}))
+    workspace = tmp_path / "w"
+    workspace.mkdir()
+    make_session(tmp_path, options=["--workspace", str(workspace), "--rules", str(rules), "--no-config"])
+    monkeypatch.setattr(sai, "call", backend.SandboxAI.call.__get__(sai))  # (the real call: a real process)
+    from sandbox_ai_app.session_transfer import SessionTransferDialog
+    dialog = SessionTransferDialog(None, sai, "web", move=False, succeeded=lambda *a: None)
+    assert dialog.paths == [str(workspace)], dialog.paths
+    assert str(rules) not in dialog.edits and "Cannot be taken along" not in dialog.status.text(), dialog.status.text()
+    assert dialog.maps() == []
+    dialog.deleteLater()
+
+
+# -- the session's notes go along (class review round 2, R2A-4) --
+
+
+def test_a_copy_and_a_move_take_the_sessions_notes_along(ui, sai, monkeypatch):
+    """Moved to a host, the session there had no notes: they stayed under this machine's name. After a copy that
+    worked they are the copy's too, after a move only the moved session's; a check or a failure moves nothing."""
+    from sandbox_ai_app import notes
+    from sandbox_ai_app.session_transfer import SessionTransferDialog
+    monkeypatch.setattr(sai, "session_transfer_plan", lambda name: (["/srv/w"], []))
+    here = notes.session_folder("local", "web-1a2b", "web", "2026-12-01T00:00:00Z")
+    notes.write_note(here, "Plan", "mine")
+    for move, host, target in ((False, "ct1", "web-2"), (True, "ct2", "web")):
+        dialog = SessionTransferDialog(None, sai, "web", move=move, succeeded=lambda *a: None, ident="web-1a2b")
+        dialog.host.set_host(host)
+        dialog.new_name.setText(target)
+        dialog.check_button.click()
+        assert notes.note_names(notes.host_folder(host) / notes.BY_ID / target) == [], "a check moves nothing"
+        dialog.go_button.click()
+        there = notes.session_folder(host, target, target, "2026-12-21T00:00:00Z")
+        assert notes.read_note(there, "Plan") == "mine", (move, host)
+        assert notes.note_names(here) == ([] if move else ["Plan"])
+        dialog.close()
+
+
+# -- live audit 2026-12-25, R6 and R20: a host's SSH failure or a full disk there - the fix, then the copy again ------
+
+NOT_REACHED = ("sandbox-ai session copy: ct1 was not reached over SSH (exit status 255): nothing was copied\n"
+               "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n"
+               'remove with: ssh-keygen -f "/home/u/.config/sandbox-ai/known_hosts" -R "[127.0.0.1]:2223"\n'
+               "Host key verification failed.\ncheck the connection: sandbox-ai hosts test ct1\n")
+NO_SANDBOX = ("sandbox-ai session copy: ct1 was not reached over SSH (exit status 127): nothing was copied\n"
+              "/bin/sh: line 0: exec: sandbox-ai: not found\ncheck the connection: sandbox-ai hosts test ct1\n")
+
+
+@pytest.mark.parametrize("said, problem, word", [(NOT_REACHED, "host-key-changed", "Host key of ct1 changed"),
+                                                 (NO_SANDBOX, "not-installed", "Install sandbox-ai on ct1")])
+def test_a_copy_to_a_host_with_an_ssh_problem_offers_its_fix_then_copies(ui, sai, monkeypatch, said, problem, word):
+    from sandbox_ai_app import ssh_offer
+    offered = []
+    monkeypatch.setattr(ssh_offer, "FIXED_AT", {})
+    monkeypatch.setattr(ssh_offer, "offer", lambda parent, sai_, host, found, then=None: offered.append(
+        (host, found, then)))
+    dialog, succeeded = dialog_of(ui, sai, monkeypatch)
+    sai.answer = (1, "", said)
+    dialog.go_button.click()
+    (host, found, then), = offered
+    assert (host, found) == ("ct1", problem)
+    status = dialog.status.text()
+    assert word in status and "see what sandbox-ai said below" not in status, status
+    assert "was not reached over SSH" not in status and "ssh-keygen" not in dialog.output.toPlainText()
+    asked, calls = len(ui.asked), len(sai.calls)
+    sai.answer = (0, "", "")
+    then()  # (the fix is done: the same copy again, nothing asked a second time)
+    assert len(sai.calls) > calls and len(ui.asked) == asked and succeeded == ["ct1"]
+    dialog.close()
+
+
+def test_a_host_without_room_offers_its_clean_up_then_copies(ui, sai, monkeypatch):
+    from sandbox_ai_app import session_transfer, storage_view
+    opened = []
+
+    class Storage:
+        def __init__(self):
+            from PySide6.QtCore import QObject, Signal
+
+            class Ends(QObject):
+                finished = Signal(int)
+            self.ends = Ends()
+            self.finished = self.ends.finished
+    monkeypatch.setattr(storage_view, "open_dialog", lambda parent, sai_, host="local", **kw: opened.append(
+        (host, Storage())) or opened[-1][1])
+    dialog, succeeded = dialog_of(ui, sai, monkeypatch)
+    sai.answer = (1, "", "sandbox-ai session copy: ct1 has 1.2 GiB free in /home/u/.local/state: it cannot hold the "
+                         "state that is coming - free space there, or leave out what is not needed (--no-checkpoints, "
+                         "no --with-workspace)\n")
+    dialog.go_button.click()
+    assert dialog.room_button.isVisibleTo(dialog) and dialog.room_button.text() == "Optimize on ct1…"
+    assert "see what sandbox-ai said below" not in dialog.status.text()
+    dialog.room_button.click()
+    assert [host for host, _ in opened] == ["ct1"]
+    sai.answer = (0, "", "")
+    opened[0][1].finished.emit(0)  # (the clean-up is closed: the copy again)
+    assert succeeded == ["ct1"] and not dialog.room_button.isVisibleTo(dialog)
+    dialog.close()
+    assert session_transfer.NO_ROOM.search("it cannot hold the state that is coming")
+
+
+# -- a host's session: to another host or to this machine, relayed here (remote parity P2) --
+
+def test_the_words_of_a_hosts_session_name_its_host_and_take_this_machine_as_a_target():
+    assert backend.session_transfer_args("copy", "web", "local", source="ct1", state=True) == [
+        "session", "copy", "ct1:web", "local"]
+    assert backend.session_transfer_args("move", "web", "ct2", "web2", source="ct1", state=True, with_workspace=True,
+                                         progress=True) == ["session", "move", "ct1:web", "ct2", "--as", "web2",
+                                                            "--with-workspace", "--progress", "json"]
+    for bad in ({"host": "ct1"}, {"host": "-x"}, {"source": "-oProxy"}, {"state": False}):
+        with pytest.raises(ValueError):
+            backend.session_transfer_args("copy", "web", **{"host": "local", "source": "ct1", "state": True, **bad})
+
+
+def test_copy_and_move_are_offered_for_a_hosts_session_and_run_through_this_machine(ui, sai, monkeypatch):
+    from sandbox_ai_app import session_transfer
+    page = page_on(ui, sai, monkeypatch, session(host="ct1"))
+    page.update_buttons()
+    assert page.transfer_buttons["copy"].isEnabled() and page.transfer_buttons["move"].isEnabled()
+    asked, opened = [], []
+    monkeypatch.setattr(sai, "host_run", lambda name, *args, **kw: asked.append((name, args)) or (
+        0, json.dumps({"paths": ["/srv/w"], "problems": [], "agent": "codex", "options": []}), ""))
+    monkeypatch.setattr(session_transfer.SessionTransferDialog, "exec", lambda self: opened.append(self) or 0)
+    page.transfer(move=True)
+    dialog = opened[0]
+    assert dialog.source == "ct1" and dialog.windowTitle() == "Move session web of ct1"
+    assert ("ct1", ("session", "plan", "web", "--json")) in asked, "its folders are read on its host"
+    hosts = [dialog.host.box.itemData(i) for i in range(dialog.host.box.count())]
+    assert "local" in hosts, "this machine is a target"
+    assert not dialog.state.isVisibleTo(dialog) and "stopped on ct1" in dialog.intro.text()
+    dialog.host.set_host("ct1")
+    dialog.update_buttons()
+    assert not dialog.go_button.isEnabled() and "The session is on ct1" in dialog.go_button.toolTip()
+    dialog.host.set_host("local")
+    dialog.update_buttons()
+    planned = []
+    monkeypatch.setattr(sai, "transfer_fix_plan", lambda name, host, maps=(), source="local": planned.append(
+        (name, host, source)) or {"fixes": []})
+    dialog.go_button.click()
+    assert planned == [("web", "local", "ct1")], "what it lacks at the target, from its plan on its host"
+    assert sai.calls[-1][:4] == ("session", "move", "ct1:web", "local"), sai.calls[-1]
+    assert any(action == "session-move" and "stop it on ct1" in text for action, text, *_ in ui.asked)
+    page.close()

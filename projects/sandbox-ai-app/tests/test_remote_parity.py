@@ -66,7 +66,7 @@ def sai(env, monkeypatch):
     monkeypatch.setattr(sai, "host_entries", lambda: [{"name": "local", "kind": "local"},
                                                       {"name": "ct1", "kind": "ssh", "ssh": "admin@192.0.2.10"}])
 
-    def host_run(name, *args, timeout=120, input=None):
+    def host_run(name, *args, timeout=120, input=None, limit=None):
         sai.asked.append((name, args) if input is None else (name, args, input))
         return sai.answers.get((name, args), (0, "", ""))
     monkeypatch.setattr(sai, "host_run", host_run)
@@ -164,6 +164,16 @@ def test_a_git_login_is_given_to_a_running_start_of_the_host_chosen(qapp, sai, m
     assert page.git.message.text().startswith("On ct1: ")
 
 
+def updates_offered(label):
+    """(host, from_here) of the "Update sandbox-ai on HOST" a label's too-old words have beside them (or a click on
+    them), else None."""
+    offer = label.__dict__.get("update_offer")
+    if offer is not None and not offer.isHidden():
+        assert offer.text() == f"Update sandbox-ai on {offer.target}"
+        return offer.target, offer.from_here
+    return getattr(label, "too_old", None)
+
+
 def test_an_older_host_is_told_to_update(qapp, sai, monkeypatch):
     def as_key(dialog):
         dialog.host.setText("api.example.com")
@@ -174,7 +184,13 @@ def test_an_older_host_is_told_to_update(qapp, sai, monkeypatch):
     page.secrets.selectRow(0)
     page.give_secret()
     text = page.message.text()
-    assert "ct1" in text and "sandbox-ai hosts update ct1 --from-here" in text, text
+    assert "ct1" in text and "hosts update" not in text, text
+    from sandbox_ai_app.credential_tab import CredentialTab
+    tab = page.message
+    while not isinstance(tab, CredentialTab):
+        tab = tab.parentWidget()
+    offer = tab.update_button
+    assert not offer.isHidden() and (offer.target, offer.from_here) == ("ct1", True), "its update beside the words"
 
 
 def test_no_running_start_on_the_host_is_said_with_its_name(qapp, sai, monkeypatch):
@@ -325,7 +341,7 @@ def test_a_report_of_a_start_of_the_host_is_made_there(sandboxes, sai, monkeypat
     page.update_buttons()
     assert page.manage_buttons["report"].isEnabled(), page.manage_buttons["report"].toolTip()
     page.report()
-    assert seen["title"] == "Report of wild-dromouse on ct1" and "pdf" not in seen["formats"]
+    assert seen["title"] == "Report of wild-dromouse on ct1" and seen["formats"] == ["pdf", "html", "md"]  # (a PDF: rendered here from the host's data, 0.2.87)
     assert ("report", "--format", "html", "--", "wild-dromouse") in asked(sai)
     assert target.read_text() == "<html>report of ct1</html>\n" and (target.stat().st_mode & 0o777) == 0o600
 
@@ -364,7 +380,7 @@ def test_the_safeguards_tab_shows_the_records_of_the_host_chosen(qapp, sai, monk
     sai.answers[("ct1", ("safeguards", "--json", "--tail", "1000", "--all"))] = (
         2, "", "sandbox-ai: error: argument command: invalid choice: 'safeguards'")
     view.refresh()
-    assert "sandbox-ai hosts update ct1 --from-here" in view.status.text()
+    assert updates_offered(view.status) == ("ct1", True), view.status.text()
     page.deleteLater()
 
 
@@ -431,7 +447,7 @@ def test_an_older_host_says_to_update_for_the_blocked_list(approvals, sai):
     answer(sai, ["approvals", "blocked", "wild-dromouse", "--json"], "", status=2,
            err="sandbox-ai approvals: error: argument command: invalid choice: 'blocked'")
     blocked.refresh(force=True)
-    assert "sandbox-ai hosts update ct1 --from-here" in blocked.message.text()
+    assert updates_offered(blocked.message) == ("ct1", True), blocked.message.text()
 
 
 def test_the_approvals_page_is_given_the_running_starts_of_the_hosts(sandboxes, qapp, sai):
@@ -531,7 +547,7 @@ def test_the_boards_live_devices_and_limits_go_to_its_start_on_the_host(board, s
     assert found == [("wild-dromouse", "ct1")], "the start of ct1 whose workspace it is, never a run of this machine"
     button = QtWidgets.QPushButton()
     board.live_devices("wild-dromouse", ["/dev/ttyUSB0"], button, "ct1")
-    assert ("devices", "add", "wild-dromouse", "/dev/ttyUSB0") in asked(sai)
+    assert ("devices", "add", "wild-dromouse", "/dev/ttyUSB0", "--json") in asked(sai)
     assert questions[-1][0] == "device-add" and questions[-1][2].startswith("On ct1: ")
     answer(sai, ["limits", "wild-dromouse", "--show", "--json"], {"memory": 1 << 30, "cpus": 1, "pids": 100})
     board.live_limits("wild-dromouse", {"--memory": "8g"}, button, "ct1")
@@ -564,7 +580,14 @@ def test_the_llm_traffic_of_a_session_on_the_host_is_read_there(qapp, sai, monke
     assert titles[0].startswith("Run: quick-run") and any(t.startswith("Session: wild-dromouse") for t in titles)
     assert not any("gone-run" in t for t in titles)
     page.source.setCurrentIndex(next(i for i, t in enumerate(titles) if t.startswith("Session: wild-dromouse")))
-    assert not page.other_button.isEnabled(), "Other folder… is this machine's"
+    # (0.2.87: Other folder… chooses a folder of that host - its --log-dir is read there)
+    from sandbox_ai_app import remote_chooser
+    monkeypatch.setattr(remote_chooser, "choose_folder", lambda parent, host, *a, **k: f"/srv/logs-of-{host}")
+    assert page.other_button.isEnabled()
+    page.browse()
+    assert wait(lambda: page.source.currentData() == {"args": ["--log-dir", "/srv/logs-of-ct1"], "run": None}, 15)
+    page.source.setCurrentIndex(next(i for i in range(page.source.count())
+                                     if page.source.itemText(i).startswith("Session: wild-dromouse")))
     assert wait(lambda: page.model.rowCount() == 1, 15)
     assert commands[-1][0] == "ct1" and commands[-1][1][:4] == ("llm", "traffic", "--session", "wild-dromouse")
     document = {"record": {"n": 1}, "view": {}}

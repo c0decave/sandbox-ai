@@ -117,7 +117,7 @@ def test_the_answer_keys_act_only_while_the_questions_are_shown(env, qapp, page,
     qapp.processEvents()
     page.open.selectRow(0)
     calls = []
-    monkeypatch.setattr(page.sai, "answer", lambda ident, decision, scope="once": calls.append((ident, decision))
+    monkeypatch.setattr(page.sai, "answer", lambda ident, decision, scope="once", open_only=False: calls.append((ident, decision))
                         or (0, "done", ""))
     page.update_key_filter()
     assert page.keys_on

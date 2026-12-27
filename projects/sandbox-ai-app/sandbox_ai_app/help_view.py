@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from . import help_texts as H
 from . import i18n, l10n, theme, tours
 from .i18n import N_, tr
-from .widgets import MONO, FlowLayout, plain_label, safe_tooltip
+from .widgets import MONO, FlowLayout, explanation, plain_label, safe_tooltip
 
 OPENER = None   # the window's show_help(section id): set by the main window
 VIDEO_OPENER = None  # the window's watch_video(page key): set by the main window (else video_player.open_video)
@@ -1115,9 +1115,10 @@ class HelpPage(QWidget):
     def copy_command(self, number):
         from PySide6.QtGui import QGuiApplication
         if 0 <= number < len(self.commands):
-            QGuiApplication.clipboard().setText(self.commands[number])
-            QToolTip.showText(self.text.mapToGlobal(self.text.rect().center()), tr("Copied: {text}",
-                                                                                   text=self.commands[number]))
+            from .widgets import copy_to_clipboard, not_copied
+            taken = copy_to_clipboard(self.commands[number])
+            QToolTip.showText(self.text.mapToGlobal(self.text.rect().center()), tr(
+                "Copied: {text}", text=self.commands[number]) if taken else not_copied())
 
     def show_me(self, target):
         """Show the control TARGET of the section's page in the window, outlined (as its tour does)."""
@@ -1253,8 +1254,8 @@ class TourSearchDialog(QDialog):
         self.setWindowTitle(tr("Tour about…"))
         self.resize(620, 460)
         layout = QVBoxLayout(self)
-        layout.addWidget(plain_label(tr("Which topic? A tour shows it step by step on the pages; a Help section "
-                                        "explains it."), role="secondary"))
+        layout.addWidget(explanation(tr("Which topic? A tour shows it step by step on the pages; a Help section "
+                                        "explains it.")))
         self.query = QLineEdit()
         self.query.setPlaceholderText(tr("A topic, e.g. network, presets, kits, Netzwerk, Vorlagen"))
         self.query.setClearButtonEnabled(True)

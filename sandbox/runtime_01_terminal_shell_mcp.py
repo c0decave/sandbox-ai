@@ -1344,7 +1344,7 @@ class McpToolPins:
         if not isinstance(config, dict):
             return None
         try:
-            return HiddenText(config.get("patterns") or [], config.get("reasons") or {})
+            return HiddenText(config.get("patterns") or [], config.get("reasons") or {}, config.get("steering") or [])
         except (TypeError, ValueError, re.error):
             return None
 
@@ -1359,6 +1359,16 @@ class McpToolPins:
         for text in cls.strings({key: tool[key] for key in keys if key in tool}):
             found += lint.check_text(text, f"{label} {name[:100]}")
         return found
+
+    @classmethod
+    def steered(cls, lint, tool, kind="tools"):
+        """The steering phrasing in TOOL (HiddenText.steered): the matches, at most 5 ([] without a checker)."""
+        if lint is None:
+            return []
+        keys = cls.LISTS[kind][2]
+        matches = [item["match"] for text in cls.strings({key: tool[key] for key in keys if key in tool})
+                   for item in lint.steered(text)]
+        return list(dict.fromkeys(matches))[:5]
 
     @staticmethod
     def note(server, state, tools, directory=None, kind="tools"):
@@ -1393,9 +1403,9 @@ class HiddenText:
     KEYCAP_BASES = set("0123456789#*")
     HIDDEN_RULES = ("hidden-text", "invisible", "bidi", "control")
 
-    def __init__(self, patterns, reasons):
-        self.patterns = [(str(rule), re.compile(str(regex), re.IGNORECASE if ignore_case else 0))
-                         for rule, regex, ignore_case in patterns]
+    def __init__(self, patterns, reasons, steering=()):
+        self.patterns, self.steering = ([(str(rule), re.compile(str(regex), re.IGNORECASE if ignore_case else 0))
+                                         for rule, regex, ignore_case in found] for found in (patterns, steering))
         self.reasons = {str(k): str(v) for k, v in reasons.items()} if isinstance(reasons, dict) else {}
 
     @staticmethod
@@ -1482,6 +1492,17 @@ class HiddenText:
                 index += 1
             found += self.phrasing(line, path, number)
         return found
+
+    def steered(self, text, path=""):
+        """The steering phrasing in TEXT (lint.STEERING): [{"file", "line", "rule", "reason", "match", "text"}], each
+        pattern's first match of a line - a warning (McpGateway.vet_list), never a finding that is asked about."""
+        found = []
+        for number, line in enumerate(text.split("\n"), 1):
+            for rule, pattern in self.steering:
+                for match in list(pattern.finditer(line))[:3]:
+                    found.append({"file": path, "line": number, "rule": rule, "reason": self.reasons.get(rule, rule),
+                                  "match": self.escaped(match.group(0), 80), "text": self.escaped(line)})
+        return found[:50]
 
     def phrasing(self, line, path, number):
         found, seen = [], set()
@@ -1666,6 +1687,11 @@ class McpGateway:
         timeout = config.get("timeout", APPROVAL_SECONDS)
         self.timeout = timeout if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0 \
             else APPROVAL_SECONDS
+        # CALL_TIMEOUT: seconds a tool call may wait for its answer before the relay answers it with an error and tells
+        # the server to stop it (McpConnection.overdue; the run's relay: mcp_relay_config), or None: no limit here.
+        limit = config.get("call_timeout")
+        self.call_timeout = limit if isinstance(limit, (int, float)) and not isinstance(limit, bool) \
+            and 0 < limit <= 86400 else None
         self.out = out or sys.stderr
         self.lock = threading.Lock()
         # Answers for "run" (or "always", which is capped to it): until the server stops. Questions nobody answered
@@ -2251,6 +2277,8 @@ class McpGateway:
             found = McpToolPins.findings(lint, named[name], kind)
             if found:
                 findings[name] = found
+        # What a new or changed entry says to make the model use the server unasked: recorded, never asked (G-11)
+        steering = {name[:200]: found for name in suspects[:100] if (found := McpToolPins.steered(lint, named[name], kind))}
         everything = {name: digest for name, (digest, _) in listed.items()}
         if not partial and everything != state.last_noted:  # what the server listed (sandbox-ai mcp tools: last seen)
             state.last_noted = dict(everything)
@@ -2268,6 +2296,8 @@ class McpGateway:
             record["removed"] = removed
         if findings:
             record["findings"] = {name[:200]: len(items) for name, items in list(findings.items())[:100]}
+        if steering:
+            record["steering"] = steering
         if lint is None:
             record["unchecked"] = "no hidden-text checker (the launcher gave none)"
         with self.lock:
@@ -2295,7 +2325,7 @@ class McpGateway:
                                  self.tools_control, kind)
         if duplicates:
             record["duplicates"] = sorted(set(duplicates))[:100]
-        if first or asked or duplicates:
+        if first or asked or duplicates or steering:
             self.emit("sandbox-ai-mcp-call", record)
         if allowed:
             return tools, sorted(set(duplicates))

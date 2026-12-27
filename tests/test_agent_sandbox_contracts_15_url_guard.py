@@ -1677,3 +1677,47 @@ def test_embed_identifier(scenario):
     else:  # in a path, a header, or base64: judged as before
         assert not rt.embed_identifier(url, url, 0, url, "path", None, "")
         assert not rt.embed_identifier(url, url, 0, url, "query", "license", "base64")
+
+
+# --- untrusted-certs=allow-logins and the model provider named (user 2026-12-25; tests/test_untrusted_logins.py) ----------
+
+def test_untrusted_named(scenario):
+    if scenario == "happy":
+        assert rt.untrusted_named("untrusted-certs@api.example.org", "api.example.org")
+        assert rt.untrusted_named("untrusted-certs@10.0.0.5", "10.0.0.5")
+    elif scenario == "sad":  # the run's value, a domain above it, another kind: not named
+        assert not rt.untrusted_named("untrusted-certs", "api.example.org")
+        assert not rt.untrusted_named("untrusted-certs@example.org", "api.example.org")
+        assert not rt.untrusted_named("relays@api.example.org", "api.example.org")
+    else:  # the host as a server name comes (a dot at the end, upper case); nothing for no host
+        assert rt.untrusted_named("untrusted-certs@api.example.org", "API.example.org.")
+        assert not rt.untrusted_named("untrusted-certs@", "") and not rt.untrusted_named(None, "a.example.org")
+
+
+def test_untrusted_warning(scenario):
+    models = ["api.example.org"]
+    if scenario == "happy":
+        assert "logins and keys" in rt.untrusted_warning("untrusted-certs", "allow-logins", models)
+        assert "model provider api.example.org" in rt.untrusted_warning("untrusted-certs@api.example.org", "allow", models)
+    elif scenario == "sad":  # nothing goes to an unverified server that did not before
+        assert rt.untrusted_warning("untrusted-certs", "allow", models) is None
+        assert rt.untrusted_warning("untrusted-certs@api.example.org", "ask", models) is None
+        assert rt.untrusted_warning("relays", "allow", models) is None
+    else:  # no decision at all; the provider named with its key: one line
+        assert rt.untrusted_warning("bogus@x", "allow-logins", models) is None
+        line = rt.untrusted_warning("untrusted-certs@api.example.org", "allow-logins", models)
+        assert "its key" in line and "\n" not in line
+
+
+def test_model_hosts(scenario):
+    if scenario == "happy":
+        assert s.model_hosts(s.parse_args(["codex"])) == ["api.openai.com", "chatgpt.com", "auth.openai.com"]
+    elif scenario == "sad":  # an --llm that cannot be read adds nothing
+        a = s.parse_args(["claude"])
+        a.llm = "no-such-server-xyz"
+        assert s.model_hosts(a) == s.provider_hosts(s.parse_args(["claude"]))
+    else:  # an --llm server at an address is a model host too (provider_hosts names only a resolved name)
+        a = s.parse_args(["claude"])
+        a.llm = "lab"
+        a._llm = ("lab", ({"parsed": {"host": "10.0.0.5"}, "name": "lab"}, "m"))
+        assert "10.0.0.5" in s.model_hosts(a)

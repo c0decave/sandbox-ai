@@ -232,3 +232,30 @@ def test_the_package_guards_copy_is_an_item_and_comes_first_in_all(found):
     steps, skipped, _ = I.plan(found, [], every=True)
     assert "data:malicious-packages" not in [name for name, _ in steps]
     assert ("data:malicious-packages", "installed already") in skipped
+
+
+def test_an_unverifiable_catalog_and_other_machines_only_are_said_never_silently_empty(monkeypatch):
+    """Audit 5 F2 (live, a host without ssh-keygen): `install --list --json` gave 0 toolchains and problems []. Now
+    the reason is a problem line, and so is what the catalog has only for other machines (F3); the MCP catalogs of
+    sandbox-ai and the hub alike (a catalog of your own is unsigned by its nature: not said)."""
+    monkeypatch.setattr(I.shutil, "which", lambda name: "/usr/bin/podman" if name == "podman" else None)
+    unsigned = {"toolchains": [{**row, "signed": False} for row in TOOLCHAINS["toolchains"]],
+                "signature": {"state": "unsigned", "reason": "signatures need ssh-keygen (OpenSSH 8.1 or newer)"},
+                "signature_problem": "its signature cannot be verified (signatures need ssh-keygen): its toolchains "
+                                     "are not offered", "arch": "aarch64",
+                "elsewhere": [{"name": "pyside6", "arch": ["x86_64"]}]}
+    mcp = {"entries": [{**entry, "signature": "none"} for entry in CATALOG["entries"]], "problems": []}
+
+    def run(argv, **kwargs):
+        words = tuple(argv[3:] if argv[:2] == [sys.executable, "-I"] else argv)
+        if words == ("toolchain", "catalog", "--json"):
+            return SimpleNamespace(returncode=0, stdout=json.dumps(unsigned), stderr="")
+        if words == ("mcp", "catalog", "--json"):
+            return SimpleNamespace(returncode=0, stdout=json.dumps(mcp), stderr="")
+        return fake_run(argv, **kwargs)
+    found = I.listing(kinds=("toolchains", "mcp"), run=run)
+    assert not [row for row in found["items"] if row["kind"] == "toolchain"]
+    problems = "\n".join(found["problems"])
+    assert "toolchain catalog: its signature cannot be verified (signatures need ssh-keygen)" in problems
+    assert "only for other machines than this one (aarch64): pyside6 (x86_64)" in problems
+    assert "MCP catalogs: hub, mcp: not verified as signed" in problems and "own" not in problems

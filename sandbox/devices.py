@@ -1370,8 +1370,9 @@ def start_grants(record, grants):
 # --- devices add / remove / list ----------------------------------------------------------------------------------
 
 
-def checked_device(value, launcher=None):
-    """(entries, notes, device) of VALUE for a running sandbox: --device's checks, the administrator's policy."""
+def checked_device(value, launcher=None, fixes=None):
+    """(entries, notes, device) of VALUE for a running sandbox: --device's checks, the administrator's policy. FIXES
+    (a list): the udev fixes of the nodes your user cannot open are put into it too (devices add --json)."""
     launcher = launcher or module("agent_sandbox")
     policy = launcher.load_policy()
     if any(entry.split("=", 1)[0] == "--device" for entry in policy.get("forbid", [])):
@@ -1388,6 +1389,8 @@ def checked_device(value, launcher=None):
         except (OSError, AttributeError, KeyError):
             item = None
         if item is not None:
+            if fixes is not None:
+                fixes.append(item)
             notes.append(f"{item['title']} (copy these lines; they need root): "
                          + " && ".join(launcher.FIXES.command_text(command) for command in item["commands"]))
     return entries, notes, device
@@ -1398,8 +1401,9 @@ def active(grants):
 
 
 def add(record, value, out=print, runner=run_helper, finder=sandbox_processes, rules=None, wait=APPROVAL_SECONDS,
-        launcher=None, watcher=ensure_watcher):
-    entries, notes, device = checked_device(value, launcher)
+        launcher=None, watcher=ensure_watcher, fixes=None):
+    entries, notes, device = checked_device(value, launcher) if fixes is None else checked_device(value, launcher,
+                                                                                                  fixes)
     paths = [entry["path"] for entry in entries]
 
     def taken(grants):
@@ -1760,6 +1764,10 @@ def main(argv, out=print, prog="devices", launcher=None):
                            ("remove", "take a device away again")):
             command = commands.add_parser(name, help=text)
             command.add_argument("args", nargs="+", metavar="[RUN] DEVICE")
+            if name == "add":
+                command.add_argument("--json", action="store_true",
+                                     help="the result as one JSON object on standard output, with what fixes a node "
+                                          "your user cannot open, or the refusal (for programs)")
     args = parser.parse_args(argv)
     if prog == "limits" and args.show and (args.memory or args.cpus or args.pids):
         parser.error("--show changes nothing: give it without --memory, --cpus and --pids")
@@ -1791,10 +1799,20 @@ def main(argv, out=print, prog="devices", launcher=None):
             raise ValueError("give [RUN] DEVICE")
         run, value = args.args if len(args.args) == 2 else (None, args.args[0])
         record = net.choose(net.running(), run, command=f"devices {args.command}")
+        if args.command == "add" and args.json:
+            # (what it says goes to the error output; the root fixes of a node your user cannot open as the plan's
+            # items, which the app runs in a terminal on that host - audit G1 C3)
+            fixes = []
+            add(record, value, out=lambda text: print(text, file=sys.stderr), launcher=launcher, fixes=fixes)
+            plan = (launcher or module("agent_sandbox")).FIXES.plan_json(fixes, "medium", "all")["fixes"]
+            out(json.dumps({"ok": True, "device": value, "fixes": plan}))
+            return 0
         (add if args.command == "add" else remove)(record, value, out=out)
         return 0
     except (ValueError, OSError) as exc:
         print(f"sandbox-ai {prog}: {exc}", file=sys.stderr)
+        if prog != "limits" and args.command == "add" and args.json:
+            return (launcher or module("agent_sandbox")).live_refused(exc, out=out)
         return 1
 
 

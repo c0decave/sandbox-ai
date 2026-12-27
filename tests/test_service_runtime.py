@@ -48,7 +48,8 @@ def test_the_container_is_the_one_a_start_with_the_option_creates(svc):
     SV.prepare(a, NS, svc.podman)
     expected, _ = SV.create_command(a, "agent-session-web", a.services[0], svc.session, NS, limits=ALL_LIMITS)
     assert created[0] == expected[1:]
-    order = [call[0] for call in svc.podman.calls if call[0] in ("create", "init", "inspect", "start")]
+    order = [call[0] for call in svc.podman.calls if call[0] in ("create", "init", "inspect", "start")
+             and not any("State.Status" in word for word in call)]  # (its state, while it is waited for: R2C-4)
     assert order == ["create", "init", "inspect", "start"]
     hosts = (svc.session / "hosts").read_text()
     assert hosts.splitlines()[0].split()[-1] == "db" and (svc.session / "hosts").stat().st_ino == inode, \
@@ -195,3 +196,86 @@ def test_review24_a_service_named_as_the_sandbox_itself_takes_nothing_of_its_hos
     with pytest.raises(bl.Refused, match="the sandbox's own"):
         add(svc, f"{name}:image=redis,port=6379")
     assert (svc.session / "hosts").read_text() == hosts and not svc.podman.created()
+
+
+def ended_at_once(podman, status="exited 1"):
+    """PODMAN (the fixture's) whose service container has ended as soon as it started: inspect of its state says
+    STATUS, its output is nginx's refusal under --read-only."""
+    def run(argv, **kwargs):
+        args = [str(x) for x in argv[1:]]
+        if args[:1] == ["inspect"] and any("State.Status" in arg for arg in args):
+            podman.calls.append(args)
+            return SimpleNamespace(returncode=0, stdout=status + "\n", stderr="")
+        if args[:1] == ["logs"] and args[-1].endswith("-service-db"):
+            podman.calls.append(args)
+            return SimpleNamespace(returncode=0, stdout="starting\nnginx: [emerg] mkdir() \"/var/cache/nginx/"
+                                   "client_temp\" failed (30: Read-only file system)\n", stderr="")
+        return podman(argv, **kwargs)
+    return run
+
+
+def test_class_review_r2c3_a_failed_service_s_output_is_kept_under_its_own_name(svc, capsys):
+    """Class review R2C-3: the output of a service added while the start runs was kept as service-browser-RUN.log
+    (browser_live's file): the refusal named the browser's file, and the browser's and every service's output
+    overwrote each other. Kept as services.collect_logs names it at the run's end: service-NAME-RUN.log."""
+    svc.make()
+    sleeps = []
+    with pytest.raises(bl.Refused) as caught:
+        sl.add("web", "db:image=redis,port=6379", out=svc.said.append, run=ended_at_once(svc.podman),
+               sleep=sleeps.append)
+    kept = svc.logs / "service-db-session-web.log"
+    assert str(kept) in str(caught.value) and "Read-only file system" in kept.read_text()
+    assert not list(svc.logs.glob("service-browser-*")), "never the browser's file"
+
+
+def test_class_review_r2c3_removing_a_service_keeps_its_output_under_its_name(svc):
+    svc.make()
+    add(svc)
+    assert sl.remove("web", "db", out=svc.said.append, run=svc.podman)["removed"]
+    assert (svc.logs / "service-db-session-web.log").read_text() == "browser said this"
+    assert not (svc.logs / "service-browser-session-web.log").exists()
+
+
+def test_class_review_r2c4_a_service_that_ended_is_said_at_once_with_its_last_words(svc):
+    """Class review R2C-4: `service add` polled only the ready port: a container that had ended at once (nginx under
+    --read-only, exit 1) was waited for the whole ready timeout (60 s), then blamed on the port. Its state is looked
+    at each round: ended, it is said at once with its exit status and the last lines of its output."""
+    svc.make()
+    sleeps = []
+    with pytest.raises(bl.Refused) as caught:
+        sl.add("web", "db:image=redis,port=6379", out=svc.said.append, run=ended_at_once(svc.podman),
+               sleep=sleeps.append)
+    said = str(caught.value)
+    assert "ended (exit 1) before it accepted connections" in said, said
+    assert "Read-only file system" in said and "within" not in said
+    assert len(sleeps) <= 1
+    assert ["rm", "--force", "--time", "5", "agent-session-web-service-db"] in svc.podman.calls
+
+
+def test_class_review_r2c4_a_running_service_is_waited_for_as_before(svc):
+    svc.make()
+    result = sl.add("web", "db:image=redis,port=6379", out=svc.said.append,
+                    run=ended_at_once(svc.podman, "running 0"), sleep=lambda s: svc.ports.add(6379))
+    assert result["ok"]
+
+
+def test_audit_r3_r5_an_unbuilt_service_image_is_a_fix_for_programs_and_asked_on_a_terminal(svc, capsys, monkeypatch,
+                                                                                            tmp_path):
+    """Live audit r3, R5 (macOS host): `service add START redis --json` answered code "refused" with the build as a
+    line to copy. A program gets code "fixes" with the build as a fix item (launcher.live_refusal: the app builds it
+    after asking and adds the service); a terminal is asked, the build done there and the add goes on."""
+    (tmp_path / "cfg" / "sandbox-ai" / "user-images.json").write_text(json.dumps({"version": 1, "images": {}}))
+    svc.make()
+    assert sl.main(["add", "web", "redis", "--json"]) == 1
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["ok"] is False and answer["code"] == "fixes" and answer["refused"] == answer["error"], answer
+    assert [fix["commands"] for fix in answer["fixes"]] == [[
+        ["sandbox-ai", "images", "build-image", "redis", "--builtin", "redis"]]], answer
+    offered = []
+
+    def offer(error, **kwargs):
+        offered.append([fix["commands"] for fix in error.fixes])
+        monkeypatch.setattr(sl, "add", lambda *a, **k: {"ok": True, "message": "added"})
+    monkeypatch.setattr(sl.launcher(), "offer_fixes", offer)
+    assert sl.main(["add", "web", "redis"]) == 0
+    assert offered == [[[["sandbox-ai", "images", "build-image", "redis", "--builtin", "redis"]]]]

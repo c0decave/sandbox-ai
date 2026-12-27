@@ -1,12 +1,16 @@
 """What the Sessions page and the window know about starts: titles, states, intervals, the texts of their storage and disk usage."""
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
+import re
+import shutil
 
 from .i18n import N_, tr
 from . import applog, backend, terminal, why_view, widgets
 from .widgets import local_time
-from .files import printable
+from .files import error_words, printable
 
 from .ui_common import LOCAL
 
@@ -94,7 +98,7 @@ def history_details(entry):
     return printable(str(entry.get("note") or ""))
 
 
-def gc_lines(result):
+def gc_lines(result, damaged=True):
     """What `sandbox-ai gc --json` removes (or would remove), one escaped line each: kept starts with their HOME,
     leftovers, histories; what it leaves alone."""
     result = result if isinstance(result, dict) else {}
@@ -144,9 +148,60 @@ def gc_lines(result):
                   for e in actions if e.get("rule") in RULE_TITLES]
     lines += [tr("left alone: {name}: {reason}", name=printable(str(e.get("name"))), reason=printable(str(e.get("reason"))))
               for e in listed("skipped") if isinstance(e, dict)]
+    # A damaged session folder (no readable session.json: no command of sandbox-ai takes it by name) goes with the
+    # clean-up after its question (audit r4 P11: it was "left alone: … remove it by hand", with only OK) - on this
+    # machine by the app, on a host in a terminal there (remove_damaged, SessionsPage.damaged_removed).
+    folders = damaged_folders(result)
+    if damaged:
+        lines += damaged_lines(folders)
     lines += [tr("left alone: {path} is damaged; remove it by hand", path=printable(str(path)))
-              for path in listed("damaged")]
+              for path in listed("damaged") if path not in folders]
     return lines
+
+
+DAMAGED_FOLDER = re.compile(r"/(?:[^/\0-\x1f\x7f]+/)*sandbox-ai/sessions/[^/\0-\x1f\x7f]+")
+DAMAGED_MOST = 8  # (what one terminal command line on a host takes: host_commands_terminal)
+
+
+def damaged_folders(result):
+    """The damaged session folders `sandbox-ai gc --json` names ("damaged") that can go: absolute, plain paths of a
+    session's folder (…/sandbox-ai/sessions/NAME), at most DAMAGED_MOST - anything else it names is left alone."""
+    result = result if isinstance(result, dict) else {}
+    found = []
+    for path in result.get("damaged") if isinstance(result.get("damaged"), list) else []:
+        if isinstance(path, str) and len(path) <= 1000 and DAMAGED_FOLDER.fullmatch(path) and \
+                os.path.normpath(path) == path and path == printable(path) and path not in found:
+            found.append(path)
+    return found[:DAMAGED_MOST]
+
+
+def damaged_lines(folders):
+    return [tr("the damaged session folder {path} (its session.json cannot be read)", path=printable(str(path)))
+            for path in folders]
+
+
+def remove_damaged(folders):
+    """Remove the damaged session FOLDERS of this machine (in a thread): each only when it is a folder of sandbox-ai's
+    own sessions here whose session.json still cannot be read as a record - never a link, never a session that reads
+    again. ([removed], [(path, why not)])."""
+    sessions = backend.state_dir() / "sessions"
+    removed, failed = [], []
+    for path in folders:
+        folder = Path(path)
+        try:
+            if folder.parent != sessions or folder.is_symlink() or not folder.is_dir():
+                raise ValueError("not a session folder of this machine")
+            try:
+                readable = isinstance(json.loads((folder / "session.json").read_text()), dict)
+            except (OSError, ValueError, RecursionError):
+                readable = False
+            if readable:
+                raise ValueError("its session.json can be read again")
+            shutil.rmtree(folder)
+            removed.append(path)
+        except (OSError, ValueError, RecursionError) as exc:
+            failed.append((path, error_words(exc, named=False)))
+    return removed, failed
 
 
 def gc_pending_lines(result):
@@ -459,8 +514,13 @@ def attach_why_of(instance):
     Sessions page's Attach decides (a session with tmux, running, whose terminal is there)."""
     record = instance.record if isinstance(instance.record, dict) else {}
     if getattr(instance, "host", LOCAL) != LOCAL:
-        return terminal.attach_why({**record, "kind": record.get("kind") or instance.kind,
-                                    "state": record.get("state") or instance.state})
+        entry = {**record, "kind": record.get("kind") or instance.kind, "state": record.get("state") or instance.state}
+        if terminal.attachable(entry):  # (also an older host's running session, which says no "attachable")
+            return ""
+        why = entry.get("attach_why")
+        if why not in terminal.ATTACH_WHY and entry.get("state") == "paused" and entry.get("kind") not in ("mcp", "run"):
+            why = "paused"
+        return attach_fix(instance, why, terminal.attach_why(entry))
     state, found = instance.state, terminal_of(instance)
     if instance.kind == "mcp":
         why = "mcp"
@@ -471,12 +531,43 @@ def attach_why_of(instance):
     elif instance.kind != "session" or getattr(instance, "foreground", False):
         why = "foreground"
     elif found == "starting":
-        return tr("Its terminal is not there yet (it is starting): try again in a moment.")
+        return starting_fix(instance, tr("Its terminal is not there yet (it is starting): try again in a moment."))
     elif found in ("missing", "ended"):
         why = "no-terminal" if found == "missing" else "ended"
     else:
         return ""
-    return terminal.attach_why({"attach_why": why})
+    return attach_fix(instance, why, terminal.attach_why({"attach_why": why}))
+
+
+def attach_fix(instance, why, text):
+    """TEXT (why INSTANCE has no terminal to attach to: WHY, a key of terminal.ATTACH_WHY) with what fixes it from
+    here (live_fixes.reason): a paused start is resumed after one question, one that runs without its terminal or
+    whose agent ended is restarted as it is (the one restart question) - then what was asked for. Audit r3 A4, A5:
+    "Paused: resume it to attach.", "Stop it and start it again." with nothing to press."""
+    from . import live_fixes
+    if not text or why not in ("paused", "no-terminal", "ended") or instance.kind != "session":
+        return text
+    return live_fixes.reason(text, getattr(instance, "host", LOCAL) or LOCAL, instance.name,
+                             restart=why != "paused")
+
+
+def starting_fix(instance, text):
+    """TEXT (INSTANCE's terminal is not there yet) with the wait as its fix: what was asked for is done once the
+    Sessions page lists its terminal (a minute at most) - never "try again in a moment"."""
+    from . import live_fixes
+
+    def maker(widget, again=None):
+        def ready():
+            page = getattr(widget.window(), "sandboxes", None)
+            found = (getattr(page, "instances", None) or {}).get(instance.key)
+            return found is not None and found.state == "running" and terminal_of(found) is None
+
+        def fix():
+            from .ui_hooks import short_notice
+            short_notice(widget, tr("Attach"), tr("Waiting for the terminal of {name}…", name=printable(instance.name)))
+            live_fixes.wait_then(widget, ready, lambda: live_fixes._go_on(widget, again), seconds=60)
+        return fix
+    return live_fixes.with_fix(text, maker)
 
 
 def running_session(window, argv):

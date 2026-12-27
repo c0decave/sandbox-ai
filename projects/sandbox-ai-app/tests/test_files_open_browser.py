@@ -339,15 +339,27 @@ def test_a_remote_file_is_copied_first(stood_in, tmp_path):
     assert files_page.FilesPage.copy_for_system_browser(files.Root(str(tmp_path / "far"), sandbox=True), "dir", "dir") is None
 
 
-def test_a_remote_file_larger_than_the_limit_is_not_offered(stood_in, monkeypatch):
+def test_a_remote_file_larger_than_the_limit_is_copied_after_a_question(stood_in, monkeypatch):
+    """Weekly review R3-B (B11): a remote file over EXPORT_LIMIT (32 MiB: a video, a PDF) was not offered at all
+    ("this one is larger than 32 MiB"). The human decides: asked once, copied whole to the private folder, opened."""
+    from conftest import wait_until
+    from PySide6.QtWidgets import QApplication
     page = stood_in.page
     select(page.left, "a.txt")
     monkeypatch.setattr(page.left, "remote", lambda: True)
     entry = page.left.by_name["a.txt"]
     monkeypatch.setattr(files_page, "EXPORT_LIMIT", 2)
-    assert "larger than" in page.system_browser_why(page.left, entry)
-    monkeypatch.setattr(files_page, "EXPORT_LIMIT", 1 << 20)
     assert page.system_browser_why(page.left, entry) is None
+    widgets.SHOWN.clear()
+    page.open_in_system_browser(page.left, entry)
+    assert [title for title, *_ in widgets.SHOWN] == ["Copy a large file first?"]
+    assert wait_until(QApplication.instance(), lambda: bool(stood_in.opened), 10), page.message.text()
+    from urllib.parse import unquote
+    copy = unquote(stood_in.opened[0][len("file://"):])
+    assert open(copy).read() == "alpha" and str(stood_in.ws) not in copy
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # (No: nothing is copied)
+    stood_in.opened.clear()
+    assert page.open_in_system_browser(page.left, entry) is None and stood_in.opened == []
 
 
 def test_the_targets_are_read_with_the_paths_in_the_background(setup, monkeypatch):

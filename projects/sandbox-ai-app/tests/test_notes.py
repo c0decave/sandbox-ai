@@ -113,7 +113,8 @@ def test_the_window_sends_a_note_typed_or_as_a_file(env, window, config, tmp_pat
         notes_window.new_note()
         notes_window.editor.setPlainText("# Plan\n\nFix the tests.")
         notes_window.save()
-        assert notes.read_note(notes.notes_folder("local", "web"), "Plan") == "# Plan\n\nFix the tests."
+        assert notes_window.folder == notes.session_folder("local", "web")
+        assert notes.read_note(notes_window.folder, "Plan") == "# Plan\n\nFix the tests."
         assert notes_window.send_button.isEnabled()
         notes_window.send()
         assert tab.lines == ["# Plan\n\nFix the tests."], "typed in, then Enter"
@@ -171,7 +172,7 @@ def test_a_rename_leaves_exactly_the_new_note(env, window, config, tmp_path, mon
     workspace.mkdir()
     instance = session(window, workspace)
     notes_window = window.open_notes(instance)
-    folder = notes.notes_folder("local", "web")
+    folder = notes_window.folder
     try:
         monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("Plan", True))
         notes_window.new_note()
@@ -206,3 +207,100 @@ def test_names_are_compared_casefolded_for_file_systems_that_ignore_case(config)
     assert notes.rename_note(folder, "Plan", "plan") and notes.read_note(folder, "plan") == "mine"
     assert notes.note_names(folder) == ["Fresh", "plan", "Plan B"]
     assert (os.stat(folder / "Fresh.md").st_mode & 0o777) == 0o600
+
+
+# -- a session's notes follow its id, not its name (class review round 2, R2A-4) --
+
+
+def listed(name, ident, created="2026-12-01T00:00:00Z", host="local", workspace="/srv/w"):
+    """A session as the Sessions page lists it: its name shown, its id (which a rename keeps), when it was made."""
+    from sandbox_ai_app import backend
+    return backend.Instance("session", f"session:{ident}", name, session=name, host=host, state="stopped",
+                            agent="claude", record={"workspace": workspace, "created": created}, ident=ident)
+
+
+def written(window, instance, text, name="Plan", monkeypatch=None):
+    notes_window = window.open_notes(instance)
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: (name, True))
+    notes_window.new_note()
+    notes_window.editor.setPlainText(text)
+    notes_window.save()
+    notes_window.close()
+
+
+def shown(window, instance):
+    notes_window = window.open_notes(instance)
+    try:
+        return {name: notes.read_note(notes_window.folder, name) for name in notes.note_names(notes_window.folder)}
+    finally:
+        notes_window.close()
+
+
+def test_a_renamed_session_keeps_its_notes_and_a_new_one_of_an_old_name_gets_none(env, window, config,  # noqa: F811
+                                                                                   monkeypatch, wait):
+    """R2A-4: the notes were kept by the name shown. Renamed (Sessions › Rename…), Notes… opened an empty folder of
+    the new name; a later session of the old name - its id too, the first name - showed the first one's notes. They
+    are kept by the session's id now, and an earlier session of that id (ended, deleted) keeps its notes apart."""
+    page = window.sandboxes
+    first = listed("review", "review")
+    page.instances[first.key] = first
+    written(window, first, "# private\n", monkeypatch=monkeypatch)
+    # Rename… through the page, with a host that says yes
+    ran = []
+    monkeypatch.setattr(page, "current", lambda: first)
+    monkeypatch.setattr(page.sai, "host_run", lambda host, *args, **kw: ran.append(args) or (0, "", ""))
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("review-old", True))
+    page.rename()
+    assert wait(lambda: ran, 10) and ran[0][:3] == ("rename", "review", "review-old"), ran
+    renamed = listed("review-old", "review")  # (as the list reads it again: the name changed, the id stayed)
+    page.instances = {renamed.key: renamed}
+    assert shown(window, renamed) == {"Plan": "# private\n"}
+    # that session deleted, a new one of the same name later: the id is the same, the session is not
+    page.instances = {}
+    fresh = listed("review", "review", created="2026-12-20T00:00:00Z")
+    page.instances[fresh.key] = fresh
+    assert shown(window, fresh) == {}, "another session's notes"
+    assert not window.open_notes(fresh).list.count()
+    window.open_notes(fresh).close()
+
+
+def test_notes_kept_by_name_before_are_found_by_the_sessions_id(config):
+    """Folders of notes kept by the name shown (before 0.2.87): the session of that name takes them as its id's."""
+    old = notes.notes_folder("local", "review-old")
+    notes.write_note(old, "Plan", "mine")
+    folder = notes.session_folder("local", "review", "review-old", "2026-12-01T00:00:00Z")
+    assert notes.note_names(folder) == ["Plan"] and notes.read_note(folder, "Plan") == "mine"
+    assert not old.exists(), "moved, not copied"
+    assert notes.session_folder("local", "review", "review-old", "2026-12-01T00:00:00Z") == folder
+
+
+def test_a_copy_or_move_to_a_host_takes_the_notes_along(config):
+    """R2A-4: moved to a host, the session there had no notes (they stayed under this machine's name). After a copy
+    they are under the session there too, after a move only there; an earlier session of that id there keeps its own
+    apart."""
+    here = notes.session_folder("local", "web", "web", "2026-12-01T00:00:00Z")
+    notes.write_note(here, "Plan", "mine")
+    there_before = notes.session_folder("lab", "web-2", "web-2", "2026-01-01T00:00:00Z")
+    notes.write_note(there_before, "Old", "someone else's")
+    notes.carry_notes("local", "web", "lab", "web-2", move=False)
+    assert notes.note_names(here) == ["Plan"]
+    there = notes.session_folder("lab", "web-2", "web-2", "2026-12-21T00:00:00Z")
+    assert notes.note_names(there) == ["Plan"], "only the copied session's notes"
+    notes.carry_notes("local", "web", "lab2", "web", move=True)
+    assert notes.note_names(here) == [] and \
+        notes.note_names(notes.session_folder("lab2", "web", "web", "x")) == ["Plan"]
+
+
+def test_an_earlier_sessions_notes_are_set_apart_before_notes_kept_by_name_are_taken_over(config):
+    earlier = notes.session_folder("local", "web", "web", "2026-01-01T00:00:00Z")
+    notes.write_note(earlier, "Old", "someone else's")
+    notes.write_note(notes.notes_folder("local", "web-new"), "Mine", "mine")
+    folder = notes.session_folder("local", "web", "web-new", "2026-12-01T00:00:00Z")
+    assert notes.note_names(folder) == ["Mine"], "the earlier session's note is not mixed in"
+    aside = list((notes.host_folder("local") / notes_store_ended()).iterdir())
+    assert len(aside) == 1 and notes.note_names(aside[0]) == ["Old"]
+
+
+def notes_store_ended():
+    from sandbox_ai_app import notes_store
+    return notes_store.ENDED

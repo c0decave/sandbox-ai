@@ -26,7 +26,7 @@ def web(logged_in, monkeypatch):  # noqa: F811
     host = short_host()
     host.env["SANDBOX_AI_SECRETS_PLAIN"] = "1"
     logged_in.svc.api.runner = real(host)
-    monkeypatch.setattr(tw.w, "newer_needed", lambda name, args: None)  # (this checkout is that host's sandbox-ai)
+    monkeypatch.setattr(tw.w, "newer_needed", lambda name, args, runner=None: None)  # (this checkout is that host's sandbox-ai)
     monkeypatch.setattr(tw.w, "as_given_on", lambda name, runner=None: True)
     logged_in.host = host
     yield logged_in

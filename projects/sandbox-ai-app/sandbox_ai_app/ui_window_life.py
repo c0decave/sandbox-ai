@@ -12,8 +12,8 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtCore import QProcess, QTimer
 
 from .widgets import AsyncCommand, ThreadCall, working
-from .session_start import StartTab
-from . import applog, backend, minimized, terminal, theme, unlock_offer, widgets
+from .session_start import StartTab, TunnelEnd
+from . import applog, backend, minimized, terminal, terminal_tools, theme, unlock_offer, widgets
 from .files import printable
 from .i18n import tr
 
@@ -61,15 +61,29 @@ class WindowLifeMixin:
                     applog.log("INFO", "terminal", f"{printable(title)}: Chromium's sandbox cannot start now - a "
                                                    "terminal window instead of a tab")
                     if ended is None:
-                        self.terminal_window(argv, title)
-                    elif not self.terminal_window(argv, title, ended=ended):
+                        self.terminal_window(argv, title, tab=False)
+                    elif not self.terminal_window(argv, title, ended=ended, tab=False):
                         ended(-1)
                     return
                 told = ended
-                if isinstance(ended, StartTab):
+                if isinstance(ended, (StartTab, TunnelEnd)):  # (TunnelEnd: handed on to its StartTab)
                     ended.view = view  # (a start: its page says in this tab why it did not run, start_ended)
                     if not hasattr(getattr(view, "bridge", view), "exited"):
                         told = None  # (no tab whose command's end is told: nothing is said then)
+                if not isinstance(ended, (StartTab, TunnelEnd)) and list(argv[:1]) == ["ssh"] and \
+                        hasattr(getattr(view, "bridge", view), "exited") and callable(getattr(view, "start_tail", None)):
+                    # A command on a host (resume, attach, shell, login ...) that ended on an SSH failure with a fix
+                    # from here: the fix is offered in place of ssh's raw words, then the same tab again (a start
+                    # does it itself: session_start.start_fix) - live audit 2026-12-25, R1.
+                    def fix_offered(status, view=view):
+                        from . import ssh_offer
+                        try:
+                            tail = view.start_tail()
+                        except RuntimeError:  # the tab is gone
+                            tail = ""
+                        ssh_offer.tab_ended(self, self.sai, argv, status, tail,
+                                            lambda: self.in_terminal(argv, title, embedded, cwd, ended))
+                    getattr(view, "bridge", view).exited.connect(fix_offered)
                 if told is not None:
                     # From the tab's terminal bridge, which outlives a tab closed while its command runs until the
                     # command is gone: the tab's own signal went with the tab, and the end was never told (a start
@@ -110,10 +124,14 @@ class WindowLifeMixin:
         else:
             page.refresh_remote([host])
 
-    def terminal_window(self, argv, title, ended=None):
+    def terminal_window(self, argv, title, ended=None, tab=True):
         """ARGV in a terminal window of the desktop (SANDBOX_AI_TERMINAL, or one found); False if none starts.
         ENDED(status): called with ARGV's exit status, which the window's shell writes to a file of a private folder
-        (looked for every second: the window's own process says nothing, a terminal may hand it to a server)."""
+        (looked for every second: the window's own process says nothing, a terminal may hand it to a server). No
+        terminal emulator: a tab of the app when it has them (TAB: not when the tab itself could not be)."""
+        if tab and self.sai.in_terminal(argv, title) is None and terminal.available()[0]:
+            applog.log("INFO", "terminal", f"{printable(title)}: no terminal emulator found - a tab of the app instead")
+            return self.in_terminal(argv, title, embedded=True, ended=ended)
         status_file = None
         if ended is not None:
             import tempfile
@@ -124,9 +142,14 @@ class WindowLifeMixin:
         if command is None:
             applog.log("WARNING", "terminal", f"{printable(title)}: not started - no terminal emulator found (set "
                                               "SANDBOX_AI_TERMINAL)")
+            if terminal_tools.offer_webengine(self, tr("No terminal emulator found, and the app's own terminal tabs need "
+                                                 "QtWebEngine, which is not installed.")):
+                return False  # (installed from here: the app's own tabs, after its restart)
             # (the command line in the fixed-width font, open: what the human runs instead)
             widgets.warn(self, tr("No terminal"), tr("No terminal emulator found. Set SANDBOX_AI_TERMINAL, or run:"),
                          details=shlex.join(argv), details_shown=True)
+            if terminal.MISSING and callable(getattr(self, "show_page", None)):
+                self.show_page("terminals")  # (its Install QtWebEngine gives the app its own terminal tabs)
             return False
         started = QProcess.startDetached(command[0], command[1:])
         ok = started[0] if isinstance(started, tuple) else started
@@ -448,6 +471,9 @@ class WindowLifeMixin:
             widgets.LOG_WINDOW_OPENER = None
         if unlock_offer.default_sai is self.sai:
             unlock_offer.default_sai = None
+        from . import update_offer
+        if update_offer.default_window is self:
+            update_offer.default_window = None
         if widgets.EMERGENCY_ACTION is self.actions.get("emergency-cut"):
             widgets.EMERGENCY_ACTION = None
         if getattr(self, "log_window", None) is not None:

@@ -87,6 +87,24 @@ def test_release_a_target_runs_mcp_allow_and_says_a_refusal(qapp, scenario):
     dialog.deleteLater()
 
 
+def test_the_release_of_a_metadata_service_says_what_it_hands_the_server(qapp):
+    """sandbox-ai 0.2.89 opens a cloud's metadata service named exactly as ADDRESS:PORT: the dialog says the risk (this
+    host's cloud credentials) and leaves Release to the human; a network of it stays sandbox-ai's refusal."""
+    sent = []
+    dialog = MF.ReleaseTargetDialog(None, "terraform", submit=lambda *args: sent.append(args[:3]))
+    ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+    for value in ("169.254.169.254:80", "[fd00:ec2::254]:80"):
+        dialog.value.setText(value)
+        assert ok.isEnabled() and "cloud's metadata service" in dialog.reason.text(), value
+        assert "cloud credentials" in dialog.reason.text() and dialog.reason.isVisibleTo(dialog)
+    dialog.value.setText("10.0.0.7:80")
+    assert ok.isEnabled() and not dialog.reason.text()
+    dialog.kind.setCurrentIndex(dialog.kind.findData("network"))
+    dialog.value.setText("169.254.0.0/16")
+    assert not dialog.reason.text()  # (sandbox-ai refuses it, said after Release)
+    dialog.deleteLater()
+
+
 def test_sai_host_mcp_allow_runs_the_command_here(sai, homes):
     with pytest.raises(ValueError, match="no MCP server nosuch"):
         sai.host_mcp_allow("local", "nosuch", "tcp", "10.0.0.1:22")
@@ -113,7 +131,9 @@ def test_the_mcp_page_has_release_a_target_for_one_server(qapp, sai, homes, monk
     monkeypatch.setattr(ui.McpPage, "refresh", lambda self: None)
     monkeypatch.setattr(ui.McpPage, "load_catalog", lambda self, auto=False: None)
     page = ui.McpPage(sai)
-    assert page.release_button in page.server_buttons and "sandbox-ai mcp allow" in page.release_button.toolTip()
+    # (no server selected: greyed with that reason - audit r4 P16 -, its own tooltip back with a selection)
+    assert page.release_button in page.server_buttons and "sandbox-ai mcp allow" in page.release_button._tooltip
+    assert not page.release_button.isEnabled() and "Select a server first." in page.release_button.toolTip()
     page.deleteLater()
 
 

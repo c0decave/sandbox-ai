@@ -25,27 +25,27 @@ import re
 # sha512 integrity (Containerfile.opencode2.lock, scripts/opencode2_lock.py): never the @opencode/cli launcher, whose
 # install script copies the binary in or runs npm install itself.
 PACKAGE = "@opencode/cli"
-VERSION = "2.2.5"
+VERSION = "2.5.1"
 TAG = "v" + VERSION
-COMMIT = "9bbb8ce18c80f099e0e448775f59d965ead40a21"
-PUBLISHED = "2026-10-30T23:19:37Z"  # the last of its packages below (the x64 baseline build)
+COMMIT = "d98c6c183c72d0f9aa66108721b2a27c04936df2"
+PUBLISHED = "2026-12-09T20:32:07Z"  # the last of its packages below (the x64 build)
 REPOSITORY = "https://github.com/anomalyco/opencode"
 REGISTRY = "https://registry.npmjs.org"
 # Debian architecture -> (npm package, its sha512 integrity on the registry). amd64-baseline: for x64 CPUs without
 # AVX2 (upstream's launcher makes the same choice).
 PLATFORMS = {
     "amd64": ("@opencode/cli-linux-x64",
-              "sha512-BkHAfTqNsg/qphyHNrnH+DGkOxZsGjamNpM5DvwoEvz7ZAPNw8mEbMXGTCDOAH+/+40Eqeie6KNZBZZQwPCjaA=="),
+              "sha512-U0NG5ofVscMnoZoDas9NUfZ+6dDc26Tm1yhBBpcR2LioteLzy4dyKjxYVFTFjS0UinqiKLn0iJfbDzG4XUONjg=="),
     "amd64-baseline": ("@opencode/cli-linux-x64-baseline",
-                       "sha512-oPOT+EMmdz56HnSFPRVwZ0QTVL5defhOacnwzazu0XOuCWUtEKh8icIn323SdCLtqZtzjuU1mt6p2/13V93WWg=="),
+                       "sha512-JxxfupVb7E9XwWRkvL8XMy918o0NuBDyoZnEgaBbpjrNiOG6rx4+QNyyNb+iQbFRwuNIGNLCDVzrT6sVQ68Cvg=="),
     "arm64": ("@opencode/cli-linux-arm64",
-              "sha512-O4qOy/WRYQmhClMB/5qBaoYfzaDK1+PJRQOfU80ixyj5ruQbCxraH+VW2UyHb6RWOlUv41fec+isd62LvCuwuA=="),
+              "sha512-2CZ0V0Fd5be4B1K+eh9B8UISg+LxifXlwsiOMGCCgZswYeqVrPLu7XbXA0+WYk/sAAC6sydUer8YJxoEJJwMpA=="),
 }
-# The pin rule: a third-party release only once it is at least this old. The next release, ready for its review:
-# 2.2.6 waits for connecting MCP servers before opencode run's first model call (2.2.5 does not:
+# The pin rule: a third-party release only once it is at least this old. The next release, ready for its review
+# (2.2.6 and later wait for connecting MCP servers before opencode run's first model call; 2.2.5 did not:
 # docs/OPENCODE2_REVIEW.md, "Known gap"). scripts/opencode2_lock.py refuses a release younger than this.
 MIN_AGE = datetime.timedelta(days=14)
-NEXT = {"version": "2.2.6", "eligible": "2026-11-20"}  # its x64 binary published 2026-11-06 23:38 UTC
+NEXT = {"version": "2.6.0", "eligible": "2026-12-31"}  # published 2026-12-17 08:42 UTC
 
 NAME = "OpenCode 2"
 BINARY = "opencode2"  # the image's command (upstream's second name for its binary; "opencode" is the same)

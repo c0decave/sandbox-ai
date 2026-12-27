@@ -19,7 +19,7 @@ from . import board as B
 LIVE, OPTIONS, RESTART = "live", "options", "restart"
 # The options whose Add now the app gives (the Sessions page's calls; board_live_parts.add_now).
 ADD = ("--workspace", "--toolchain", "--device", "--mcp", "--helper", "--with", "--service", "--browser", "--kit",
-       "--api-key", "--secret-env", "--git-token-secret", "--git-token-env", "--git-token-file",
+       "--ssh-key", "--api-key", "--secret-env", "--git-token-secret", "--git-token-env", "--git-token-file",
        "--allow-host", "--allow-domain", "--allow", "--allow-tcp", "--allow-udp", "--allow-host-port", "--dns",
        "--nameserver")
 # What can be taken out again while it runs (what was added during the run).

@@ -248,8 +248,8 @@ def all_pointers():
 
 
 def test_the_storyboard_points_at_something():
-    assert len({where.split("/")[0] for where, _, _ in all_pointers()}) >= 4, \
-        "the Board, Sessions, Terminals and Approvals videos point at things"
+    assert len({where.split("/")[0] for where, _, _ in all_pointers()}) >= 3, \
+        "the Board, Sessions and Approvals videos point at things"  # (Terminals pointed at its Sessions section: gone)
 
 
 def test_every_pointer_of_the_storyboard_names_a_known_element():

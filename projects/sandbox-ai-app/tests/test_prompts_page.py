@@ -229,3 +229,50 @@ def test_the_page_needs_no_more_width_than_the_smallest_window_gives_it(qapp, en
             qapp.processEvents()
     finally:
         i18n.set_language("en")
+
+
+# -- a host's library: the same page, asked over SSH (remote parity P6) --
+
+def test_a_hosts_prompt_library_is_listed_and_changed_on_that_host(qapp, env, monkeypatch):
+    import json
+    sai = backend.SandboxAI()
+    monkeypatch.setattr(sai, "host_entries", lambda: [{"name": "local", "kind": "local"},
+                                                      {"name": "ct1", "kind": "ssh", "ssh": "admin@192.0.2.10"}])
+    asked = []
+    real = sai.host_run
+
+    def host_run(name, *args, timeout=120, input=None, limit=None):
+        asked.append((name, args, input))
+        if name == "local":
+            return real(name, *args, timeout=timeout, input=input)
+        if args[:2] == ("prompts", "list"):
+            return 0, json.dumps([{"id": "far-review", "name": "Far review", "kind": "task", "builtin": False,
+                                   "replaces_builtin": False, "description": "kept on ct1", "source": "yours"}]), ""
+        if args[:2] == ("prompts", "show"):
+            return 0, json.dumps({"id": "far-review", "name": "Far review", "kind": "task", "builtin": False,
+                                  "replaces_builtin": False, "description": "kept on ct1", "text": "look twice"}), ""
+        return 0, "ok\n", ""
+    monkeypatch.setattr(sai, "host_run", host_run)
+    page = prompts_page.PromptsPage(sai)
+    page.refresh()
+    assert page.host() == "local" and asked[-1][0] == "local" and "Far review" not in names(page)
+    page.hosts.set_host("ct1")
+    page.host_changed()
+    assert names(page) == ["Far review"] and asked[-1][:2] == ("ct1", ("prompts", "list", "-j"))
+    choose(page, "Far review")
+    assert ("ct1", ("prompts", "show", "far-review", "-j"), None) in asked or \
+        any(name == "ct1" and args[:2] == ("prompts", "show") for name, args, _ in asked)
+    # Save: on that host, the text on standard input (never an argument of the command there)
+    page.new()
+    page.name.setText("Mine there")
+    page.text.setPlainText("a secret plan")
+    page.save()
+    host, words, sent = next(one for one in reversed(asked) if one[1][:2] == ("prompts", "save"))
+    assert host == "ct1" and sent == "a secret plan" and "a secret plan" not in words
+    assert words[words.index("--file") + 1] == "-" and "--text" not in words
+    # Import, Duplicate, Delete, Export: there too
+    page.import_text("---\nname: x\n---\nbody\n", replace=False)
+    assert asked[-2][:2] == ("ct1", ("prompts", "import", "-")) and asked[-2][2].startswith("---")
+    assert not [one for one in asked if one[0] == "local" and one[1][:2] in (("prompts", "save"), ("prompts", "import"))]
+    assert not (library(env) / "mine-there.md").exists(), "nothing lands on this machine"
+    page.deleteLater()

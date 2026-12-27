@@ -216,3 +216,19 @@ agent starts (`HookManager::load`).
 - Against: the consent dialog preselects Yes upstream (never shown here); the model catalog download has no switch
   (refused at the proxy instead); a large code base that releases weekly (about 1,128 crates); its scheduler and
   gateway are long-running servers (off here, on the loopback when on); not live-tested in a sandbox when reviewed; it has been since (see above). The review is repeated for every release taken in.
+
+## Update to 1.62.0 (2026-12-21)
+
+| | |
+|---|---|
+| Version | `1.62.0`: GitHub release `v1.62.0`, published 2026-12-04 18:39 UTC, the newest release at least 14 days old (1.63.0 and 1.64.0 are younger) |
+| Commit | `12226d47d49606fae384e3e212c68f08ef862454` (`git ls-remote`: `refs/tags/v1.62.0`) |
+| Binaries | `goose-x86_64-unknown-linux-gnu.tar.gz` `816785d30921e8aa116e4492461f53af9d4e5719e769ffeb6e031c8bb78148e2`, `goose-aarch64-unknown-linux-gnu.tar.gz` `8e6a7b25c2ab982db8d6fde91f31f1e2d76ae80fb43ce3cb98f4ee9ecd8fbcd0` (GitHub's asset digests; Containerfile.goose.lock) |
+
+What changed for sandbox-ai (release notes of 1.58.0 to 1.62.0; the sources at both tags):
+- Telemetry: `crates/goose/src/posthog.rs` and `otel/otlp.rs` are unchanged (`GOOSE_TELEMETRY_OFF`,
+  `GOOSE_TELEMETRY_ENABLED`, the OpenTelemetry switches); every variable sandbox-ai sets is still read.
+- Removed upstream: chat mode, the `goose review` subcommand, ACP client-delegated developer tools; the GDK was
+  renamed oi-kit. sandbox-ai uses none of them: its modes `smart_approve` and `auto` remain.
+- Hooks: the same `HookEvent`s; hooks now fire directly in Goose instead of through the GDK.
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (goose)` runs it.

@@ -24,6 +24,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -285,6 +286,29 @@ def test_live_macos_devices(tmp_path):
           "notes:", scan["notes"])
 
 
+def test_live_macos_demo_device(tmp_path):
+    """sandbox-ai demo-device on this Mac (no /proc, class review R2B-4): start, status and stop find the device it
+    started, stop ends it (its port free again, its process gone) and a second start works."""
+    env = environment(tmp_path)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    for _ in range(2):
+        done = run([SAI, "demo-device", "start", "--port", port], env, timeout=60)
+        assert done.returncode == 0, said(done)
+        pid = int(re.search(r"\(PID (\d+)\)", done.stdout)[1])
+        status = run([SAI, "demo-device", "status"], env, timeout=60)
+        assert status.returncode == 0 and f"PID {pid}" in status.stdout, said(status)
+        stop = run([SAI, "demo-device", "stop"], env, timeout=60)
+        assert stop.returncode == 0 and "was not running" not in stop.stdout, said(stop)
+        for _ in range(50):
+            if run(["ps", "-p", pid], env, timeout=30).returncode != 0:
+                break
+            subprocess.run(["sleep", "0.1"], check=False)
+        else:
+            pytest.fail(f"the demo device (PID {pid}) still runs after stop")
+
+
 def test_live_macos_app_starts(tmp_path):
     """sandbox-ai.app (SAI_LIVE_APP, else the one in the new disk image, put into a folder of the test's): its
     signature holds, its command line says its version and that it is the macOS app (doctor's first line: a
@@ -388,3 +412,71 @@ def test_live_macos_app_install_now_and_roll_back(tmp_path):
         done = run([*cli_of(app), "--version"], env)
         assert done.stdout.strip() == f"sandbox-ai {old}", said(done)
         assert sorted(p.name for p in app.parent.iterdir()) == ["sandbox-ai.app"], "nothing is left beside the app"
+
+
+def test_live_macos_stop_ends_the_run_in_seconds_with_its_whole_end(tmp_path):
+    """Class review R2C-1: on macOS every `sandbox-ai stop` took 50-70 s - the supervisor thawed the remote `podman
+    run` client (SIGCONT) after passing SIGTERM on, the client then never ended, and after 30 s the supervisor was
+    killed: its end (login write-backs, memory, summaries) never ran and the stop named the pod "left behind by an
+    earlier run". A real session (claude, in a terminal) is started, run, paused and stopped twice: each stop ends
+    within 15 s, the supervisor's end ran (its proxy summary, exit status 143), no pod "left behind"."""
+    import pty
+    import threading
+    import time
+    if STANDIN:
+        pytest.skip("a check of a real podman machine")
+    env = environment(tmp_path)
+    if run(["podman", "image", "exists", "localhost/claude-sandbox:latest"], env, timeout=120).returncode != 0:
+        pytest.skip("needs the claude image on this Mac's podman machine: sandbox-ai build claude")
+    work = tmp_path / "ws"
+    work.mkdir()
+    state = Path(env["XDG_STATE_HOME"]) / "sandbox-ai" / "sessions"
+
+    def started(name):
+        primary, secondary = pty.openpty()
+        process = subprocess.Popen([str(SAI), "claude", "-N", name], cwd=work, env=env, stdin=secondary,
+                                   stdout=secondary, stderr=secondary, start_new_session=True)
+        os.close(secondary)
+
+        def drain():  # (a terminal nobody reads stops its writer)
+            with contextlib.suppress(OSError):
+                while os.read(primary, 65536):
+                    pass
+        threading.Thread(target=drain, daemon=True).start()
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            listed = run([SAI, "list", "--json"], env, timeout=120)
+            with contextlib.suppress(ValueError):
+                if any(item.get("name") == name and item.get("state") == "running"
+                       for item in json.loads(listed.stdout or "[]")):
+                    return process
+            assert process.poll() is None, f"the start of {name} ended: exit {process.returncode}"
+            time.sleep(2)
+        pytest.fail(f"{name} did not run within 240 s")
+
+    names = []
+    try:
+        for name, pause in (("macstop-plain", False), ("macstop-paused", True)):
+            names.append(name)
+            process = started(name)
+            time.sleep(15)  # (the agent up, its first requests through the proxy)
+            if pause:
+                done = run([SAI, "pause", name], env, timeout=120)
+                assert done.returncode == 0, said(done)
+            begun = time.monotonic()
+            done = run([SAI, "stop", name], env, timeout=180)
+            took = time.monotonic() - begun
+            assert done.returncode == 0, said(done)
+            assert took < 15, f"stop {name} took {took:.1f} s: {said(done)}"
+            assert "earlier run" not in done.stderr and "killed" not in done.stderr, said(done)
+            ended = json.loads((state / name / "exit.json").read_text())
+            assert ended.get("status") == 143, ended
+            log = (state / name / "supervisor.log").read_text(errors="replace")
+            assert "proxy: " in log and "HTTP request(s)" in log, log[-2000:]
+            print(f"{name}: stop took {took:.1f} s, exit {ended['status']}")
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=30)
+    finally:
+        for name in names:
+            run([SAI, "stop", name], env, timeout=180)
+            run([SAI, "delete", name, "--yes"], env, timeout=180)

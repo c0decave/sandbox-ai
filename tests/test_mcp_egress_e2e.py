@@ -157,7 +157,9 @@ def test_e2e_a_targets_server_reaches_what_was_released_and_mcp_allow_opens_more
         assert started.returncode == 0, started.stderr
         allowed = host.run("mcp", "allow", "fr", "--allow-tcp", "192.168.1.40:5037", timeout=120)
         assert allowed.returncode == 0 and "reaches 192.168.1.40:5037 now" in allowed.stdout, allowed.stderr
-        refused = host.run("mcp", "allow", "fr", "--allow-tcp", "169.254.169.254:80", timeout=120)
+        # A cloud's metadata service: never as a network (0.2.89: named exactly as ADDRESS:PORT it is opened, with
+        # a warning - test_mcp_metadata_exact)
+        refused = host.run("mcp", "allow", "fr", "--allow-private", "169.254.0.0/16", timeout=120)
         assert refused.returncode != 0 and "metadata" in refused.stderr
         done = connect(host, "fr", [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}])
         assert '"echo": "initialize"' in done.stdout, (done.stdout, done.stderr)

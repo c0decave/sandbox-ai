@@ -361,7 +361,7 @@ REASONS = (
     (r"its broker had ended without closing it \(killed, or the machine restarted\)",
      N_("its broker had ended without closing it (killed, or the machine restarted)")),
     (rf"its broker is gone without closing it: sandbox-ai bridge revoke {_ID} closes what it left",
-     N_("its broker is gone without closing it: sandbox-ai bridge revoke {id} closes what it left")),
+     N_("its broker is gone without closing it: Revoke… closes what it left")),
     (r"nothing was heard from (?P<host>.{1,80}) for (?P<n>[0-9]+) s \(the connection is gone\)",
      N_("nothing was heard from {host} for {n} s (the connection is gone)")),
 )

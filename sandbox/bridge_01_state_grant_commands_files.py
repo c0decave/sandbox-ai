@@ -466,15 +466,15 @@ def find_side(name):
     runs = net.running()
     run, display = None, None
     try:
-        entry = module("starts").find(name)
+        entry = module("starts").find_awake(name, "the bridge")
     except ValueError:
         entry = None
     if entry is not None:
         if entry.get("kind") == "mcp":
             raise ValueError(f"{shown(entry['name'])} is an MCP server's sandbox: a bridge joins agent sessions")
-        if entry.get("state") == "paused":
-            raise ValueError(f"{shown(entry['name'])} is paused: resume it first (sandbox-ai resume "
-                             f"{shown(entry['name'])})")
+        if entry.get("state") == "paused":  # (the human's pause or a canary's: fixes.paused_refusal)
+            raise module("fixes").paused_refusal(entry.get("directory"), shown(entry["name"]), "add the bridge",
+                                                 entry["name"])
         if entry.get("state") != "running":
             raise ValueError(f"{shown(entry['name'])} does not run ({shown(entry.get('state'), 20)}): a bridge joins "
                              "running sessions")
@@ -488,13 +488,20 @@ def find_side(name):
         raise ValueError(f"{shown(display)} is no agent session of its own (an MCP server or a helper): a bridge joins "
                          "agent sessions")
     if not record.get("mcp_live"):
-        raise ValueError(f"{shown(display)} was started by a version of sandbox-ai that cannot take an MCP server "
-                         "while it runs: restart it, then add the bridge")
+        error = ValueError(f"{shown(display)} was started by a version of sandbox-ai that cannot take an MCP server "
+                           "while it runs: restart it, then add the bridge")
+        # (the restart that gives it one: offered by bridge's main, then the add again - dead-end r9 s5a)
+        error.restart = ["resume", entry["name"], "--restart"] if entry is not None else None
+        raise error
     if record.get("podman_url") or record.get("container"):
         raise ValueError(f"{shown(display)} runs in another machine (--podman-url, or podman machine on macOS): its "
                          "supervisor cannot be handed the bridge's socket")
+    if net.run_paused(record) and entry is None and isinstance(record.get("name"), str):
+        # (a run named by its id, found paused: resume_offered as find_awake does for a start's name - dead-end r9 s5a)
+        module("fixes").resume_offered(record["name"], "paused", "go on with the bridge",
+                                       directory=record.get("directory"))
     if net.run_paused(record):
-        raise ValueError(f"{shown(display)} is paused: resume it first (sandbox-ai resume {shown(display)})")
+        raise module("fixes").paused_refusal(record.get("directory"), shown(display), "add the bridge", display)
     checks = record.get("workspace_checks") if isinstance(record.get("workspace_checks"), dict) else {}
     workspaces = checks.get("workspaces") if isinstance(checks.get("workspaces"), list) else []
     main = workspaces[0] if workspaces and isinstance(workspaces[0], dict) else {}
@@ -1007,9 +1014,15 @@ def plan_bridge(sides, grants, ask, limits, until_at, both, dry_run, out):
             with contextlib.suppress(Exception):
                 reap(ident)
         elif live(other) in LIVE_STATES:
-            raise ValueError(f"{shown(sides['a']['name'])} and {shown(sides['b']['name'])} are bridged already "
-                             f"({ident}); to change what it allows: sandbox-ai bridge revoke {ident}, then add it "
-                             "anew")
+            # (another grant for the two: asked - No first, the bridge they have ends - and that one revoked here,
+            # then this one added; dead-end r9 s5a: it named `bridge revoke ID`, then the add to type again)
+            if dry_run or not module("fixes").choice_asked(
+                    f"{shown(sides['a']['name'])} and {shown(sides['b']['name'])} are bridged already ({ident}): end "
+                    "that bridge and add this one"):
+                raise ValueError(f"{shown(sides['a']['name'])} and {shown(sides['b']['name'])} are bridged already "
+                                 f"({ident}); to change what it allows: sandbox-ai bridge revoke {ident}, then add it "
+                                 "anew")
+            revoke(ident, out, reason="replaced by a new bridge of the two (sandbox-ai bridge add)")
     while True:
         ident = secrets.token_hex(4)
         if not bridge_dir(ident).exists():
@@ -1087,6 +1100,12 @@ def resume(ident, out=print):
         if is_remote(data[side]):
             continue  # (its half there checks its own kill switch when it hears of the resume)
         cut = module("net").cut_state(data[side]["directory"])
+        # (the kill switch is the human's: asked - No first - and lifted here, then the bridge goes on; dead-end
+        # r9 s5a: it named `net cut NAME off` to type, then the resume again)
+        if cut and module("fixes").choice_asked(f"the kill switch of {shown(data[side]['name'])} still holds "
+                                                f"({shown(cut, 80)}): lift it and resume the bridge"):
+            lifted = module("fixes").run_one(["sandbox-ai", "net", "cut", data[side]["name"], "off"], True)[0]
+            cut = module("net").cut_state(data[side]["directory"]) if lifted == 0 else cut
         if cut:
             raise ValueError(f"the kill switch of {shown(data[side]['name'])} still holds ({cut}): lift it first "
                              f"(sandbox-ai net cut {shown(data[side]['name'])} off)")

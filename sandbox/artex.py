@@ -495,6 +495,13 @@ def read_image(words):
     return words[0][len("sha256:"):] if words[0].startswith("sha256:") else words[0], built
 
 
+def tools_missing(l, tools):
+    """The refusal for host TOOLS that are not installed, with the package fix of the launcher's fix plan
+    (fixes.tools_missing: asked about with everything else the start lacks)."""
+    fixes = getattr(l, "FIXES", None)
+    return fixes.tools_missing(tools) if fixes else ValueError(f"Required tool missing: {tools[0]}")
+
+
 def image_state(a, l=None, run=None):
     """(ID, build hash or None: built before the label) of sandbox-ai's ARTEX image in this machine's Podman, or None
     (not there, or not sandbox-ai's)."""
@@ -504,7 +511,7 @@ def image_state(a, l=None, run=None):
         done = run(l.podman_command(a, "image", "inspect", "--format", INSPECT_FORMAT, IMAGE),
                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
-        raise ValueError("Required tool missing: podman") from None
+        raise tools_missing(l, ["podman"]) from None
     return read_image((done.stdout or "").split(None, 2)) if done.returncode == 0 else None
 
 
@@ -1098,6 +1105,15 @@ def pending(runs=None, alive=None):
     return found
 
 
+def restart_offered(name):
+    """The session NAME started again for a new ARTEX (sandbox-ai resume NAME --restart: its conversation continues),
+    asked on a terminal (fixes.restart_offered); its exit status, None when nobody was asked or it was declined."""
+    spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_artex", HERE / "fixes.py")
+    fixes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixes)
+    return fixes.restart_offered(None, ["resume", name, "--restart"])
+
+
 def ended_console_text(entry):
     """What `artex console` says of a start whose ARTEX ended (consoles' ENTRY, "state" ended): the error first, its
     output's file, how to get a new ARTEX (review round 4 of 0.2.84: it looked usable, its error last, exit 0)."""
@@ -1290,7 +1306,10 @@ def console_command(argv, out=print, runs=None):
         print(f"sandbox-ai artex: {ended_console_text(entry)}", file=sys.stderr)
         if args.json:
             out(json.dumps(entry, indent=2))
-        return 1
+            return 1
+        # (the session's restart for a new ARTEX asked and done here - dead-end r9 s5a: stop, then resume, to type)
+        status = restart_offered(entry["name"])
+        return 1 if status is None else status
     if args.json:
         out(json.dumps(entry, indent=2))
         return 0

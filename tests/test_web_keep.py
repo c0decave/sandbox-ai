@@ -4,6 +4,7 @@ saves the ticked ones first (`keep NAME --yes --only=ID ...`), then stops with -
 with --no-keep; nothing to save, or a host that saves unasked or never: the question as before. The default
 keep_at_stop (ask | save | off) of a host: save is asked first (it widens later starts unasked)."""
 import json
+from pathlib import Path
 import shutil
 
 import pytest
@@ -212,13 +213,19 @@ def test_the_resume_s_last_run_list_is_the_hosts_own_and_its_answer_is_passed(lo
         logged_in.runner.calls.clear()
         status, out = logged_in("POST", "/api/hosts/ct1/starts/web/resume", {"again": again, "confirm": True})
         assert status == 200, out
-        assert logged_in.runner.calls == [("ct1", ["resume", *words, "web"])], again
+        assert resumed(logged_in) == [("ct1", ["resume", *words, "web"])], again
     # Released again widens what the sandbox reaches: asked first; an id that is no item's is refused.
     logged_in.runner.calls.clear()
     status, out = logged_in("POST", "/api/hosts/ct1/starts/web/resume", {"again": True})
     assert status == 400 and out.get("confirm") == "net-allow" and logged_in.runner.calls == []
     status, out = logged_in("POST", "/api/hosts/ct1/starts/web/resume", {"again": ["--allow-all"], "confirm": True})
     assert status == 400 and logged_in.runner.calls == []
+
+
+def resumed(logged_in):
+    """What ran on the host for a resume, without the read of what its start names (session options: which secrets
+    the host lacks is looked at first - test_web_resume_secrets)."""
+    return [call for call in logged_in.runner.calls if call[1][:2] != ["session", "options"]]
 
 
 # --- a resume or restart asks what you kept 'always' that its start does not read (2026-12-12) ------------------------
@@ -237,7 +244,7 @@ def test_the_kept_list_is_the_hosts_own_and_the_answer_goes_with_the_resume(logg
         status, out = logged_in("POST", "/api/hosts/ct1/starts/web/resume",
                                 {"restart": True, "take_kept": answer, "confirm": True})
         assert status == 200, out
-        assert logged_in.runner.calls == [("ct1", ["resume", "--restart", *words, "web"])], answer
+        assert resumed(logged_in) == [("ct1", ["resume", "--restart", *words, "web"])], answer
     # Taking them in widens what the sandbox reaches: asked first; an answer that is no yes or no is refused.
     logged_in.runner.calls.clear()
     status, out = logged_in("POST", "/api/hosts/ct1/starts/web/resume", {"take_kept": True, "confirm": "start-restart"})
@@ -305,15 +312,18 @@ def test_a_security_mode_restart_passes_the_answer_about_what_the_run_released(l
     assert status == 400 and logged_in.runner.calls == []
 
 
-def test_a_host_older_than_the_restart_answer_is_told_to_update(logged_in, monkeypatch):
-    """An older host's mcp attach and mode do not know --again: said as every newer option is (update that host),
-    never a usage line."""
+def test_a_host_older_than_the_restart_answer_restarts_without_it_and_says_so(logged_in, monkeypatch):
+    """An older host's mcp attach and mode do not know --again: the restart runs there without it - as it ran before
+    the page asked (bug class B2: never a refused restart, never a usage line) - and the answer says the host is
+    older (tests/test_restart_answers_older_host.py: every restart, a version known or found out)."""
     hosts = w.module("hosts")
     monkeypatch.setattr(hosts, "older_than", lambda host, since: "0.2.50" if tuple(since) > (0, 2, 50) else None)
+    monkeypatch.setattr(hosts, "known_version", lambda name, path=None: ("0.2.50", hosts.version_key("0.2.50")))
     status, out = logged_in("POST", "/api/hosts/ct1/mode/web", {"mode": "high", "restart": True, "again": False,
                                                                  "confirm": True})
-    assert status != 200 and "0.2.50" in json.dumps(out), out
+    assert status == 200 and "0.2.50" in out["older"] and "--no-again" in out["older"], out
     assert not any("--no-again" in call[1] for call in logged_in.runner.calls)
+    assert [call[1][:5] for call in logged_in.runner.calls] == [["mode", "web", "high", "--yes", "--restart"]]
 
 
 RESTART_DRIVER = FAKE_DOM + r"""
@@ -399,8 +409,8 @@ const LIST = __LIST__;
 def test_every_restart_card_of_the_page_asks_what_the_run_released_for_the_run(tmp_path):
     """The page's More… (Restart with these), the security mode's Change and restart and an MCP server attached with a
     restart (a running start) read the start's list (GET .../again: what its restart would offer) and ask first, as
-    Resume does - the buttons saying Restart -, and send the answer with the restart ("again": true, the ticked ids, or
-    false). Nothing kept or an older host: the restart as before. The German words are the desktop app's."""
+    Resume does - the buttons saying Restart -, and send the answer with the restart (the ticked ids - all of them is
+    exactly those shown -, or false). Nothing kept or an older host: the restart as before. The German words are the desktop app's."""
     items = [{"id": "host:cdn.example.net", "kind": "host", "value": "cdn.example.net", "source": "approval",
               "scope": "run", "option": ["--allow-host", "cdn.example.net"], "offered": True, "why": None},
              {"id": "dns:192.0.2.53", "kind": "dns", "value": "192.0.2.53", "source": "net allow", "scope": None,
@@ -412,7 +422,7 @@ def test_every_restart_card_of_the_page_asks_what_the_run_released_for_the_run(t
     assert reads == ["/api/hosts/ct1/starts/web/again"] and sent == 0, "the list is read, nothing restarted yet"
     assert "cdn.example.net" in card and "192.0.2.53" in card
     assert result["moreAll"] == ["/api/hosts/ct1/starts/web/resume", {"workspaces": ["/srv/lib"], "mcp": [], "mounts": [],
-                                                                      "restart": True, "confirm": True, "again": True}]
+                                                                      "restart": True, "confirm": True, "again": ["host:cdn.example.net", "dns:192.0.2.53"]}]
     assert result["moreSome"][1]["again"] == ["host:cdn.example.net"]
     assert result["moreNone"][1]["again"] is False
     assert result["moreCancel"] == [0, 0, False], "Cancel: nothing restarted"
@@ -422,30 +432,152 @@ def test_every_restart_card_of_the_page_asks_what_the_run_released_for_the_run(t
                                               "confirm": True}, which
     assert result["modeAsked"] == [True, 0]
     assert result["modeAll"] == ["/api/hosts/ct1/mode/web", {"mode": "high", "restart": True, "drop": [], "confirm": True,
-                                                             "again": True}]
+                                                             "again": ["host:cdn.example.net", "dns:192.0.2.53"]}]
     assert result["attachAsked"] == [True, 0]
     assert result["attachAll"] == ["/api/hosts/ct1/mcp/files/attach", {"start": "web", "restart": True, "confirm": True,
-                                                                       "again": True}]
+                                                                       "again": ["host:cdn.example.net", "dns:192.0.2.53"]}]
     assert result["attachStopped"][0] is False and "again" not in result["attachStopped"][1][1]
     assert result["german"] == ["Neu starten und die angehakten wieder freigeben", "Ohne sie neu starten (sie vergessen)"]
 
 
-def test_a_resume_and_a_restart_of_the_agent_ask_what_you_kept_always_and_mcp_and_mode_do_not():
-    """What you kept 'always' that a start does not read (resume --take-kept) is asked where the page sends a resume - the
-    plain Resume, More… with a restart, the Network card's restart of the agent - and nowhere that is another
-    command (mcp attach|start, mode --restart take no such word)."""
+def test_every_restart_the_page_sends_asks_what_you_kept_always():
+    """What you kept 'always' that a start does not read (resume --take-kept) is asked wherever the page restarts a
+    start - the plain Resume, More… with a restart, the Network card's restart of the agent, an agent added with a
+    restart (review 2026-12-21 R2-2), the security mode's restart, an MCP server attached or started for a start with a
+    restart (R2-7) -, after what its run released, and the answer goes with the restart."""
     script = (tw.ROOT / "sandbox/web/app.js").read_text()
-    assert script.count("await askKept(") == 3
-    assert "askKept(main, s, button)" in script and "askKept(main, { name, host }, again, true)" in script
-    assert "take_kept" in script and script.count("body.take_kept = kept") == 2
-    for other in ('askAgain(main, { name: body.for, host }, null, true)', 'askAgain(main, { name, host }, null, true);'):
-        assert other in script  # (the mcp and mode restarts ask what was released, not what was kept)
+    assert script.count("await askKept(") == 7
+    assert "askKept(main, s, button)" in script and 'askKept(main, { name, host }, again, true, "resume")' in script
+    assert 'askKept(main, { name, host }, null, true, "agents")' in script and \
+        'askKept(main, { name, host }, null, true, "mode")' in script, "agents add --restart, mode --restart"
+    assert 'askKept(main || document.getElementById("main"), { name: start, host }, attach, true, "mcp")' in script, "mcp attach"
+    assert 'askKept(main, { name: body.for, host }, null, true, "mcp")' in script, "mcp start --for START --restart"
+    assert script.count("body.take_kept = kept") == 6
+    for again, kept in (('askAgain(main, { name: body.for, host }, null, true, "mcp")', 'askKept(main, { name: body.for, host }'),
+                        ('askAgain(main || document.getElementById("main"), { name: start, host }, attach, true, "mcp")',
+                         'askKept(main || document.getElementById("main"), { name: start, host }')):
+        assert script.index(again) < script.index(kept), "what was released is asked first"
     assert script.index("async function askKept") < script.index("async function reviewThenResume")
+
+
+KEPT = {"start": "web", "project": "/d/.sandbox-ai.json", "file": "trusted", "items": [
+    {"id": "host:kept.example.org", "kind": "host", "value": "kept.example.org", "source": "project file",
+     "option": ["--allow-host", "kept.example.org"], "applied": False, "offered": True,
+     "why": "it is started with --no-config"}]}
+
+
+def test_the_mode_and_mcp_restarts_pass_the_answer_about_what_you_kept(logged_in):
+    """mode --restart, mcp attach --restart and mcp start --for START --restart take --take-kept and --no-take-kept as
+    resume --restart does (review 2026-12-21 R2-7); without a restart the answer is refused."""
+    for answer, words in ((True, ["--take-kept"]), (False, ["--no-take-kept"])):
+        logged_in.runner.calls.clear()
+        status, out = logged_in("POST", "/api/hosts/ct1/mode/web",
+                                {"mode": "high", "restart": True, "again": False, "take_kept": answer, "confirm": True})
+        assert status == 200, out
+        assert logged_in.runner.calls == [("ct1", ["mode", "web", "high", "--yes", "--restart", "--no-again", *words,
+                                                   "--json"])]
+        logged_in.runner.calls.clear()
+        status, out = logged_in("POST", "/api/hosts/ct1/mcp/demo/attach",
+                                {"start": "web", "restart": True, "take_kept": answer, "confirm": True})
+        assert status == 200, out
+        assert logged_in.runner.calls == [("ct1", ["mcp", "attach", "demo", "web", "--json", "--restart", *words])]
+        logged_in.runner.calls.clear()
+        status, out = logged_in("POST", "/api/hosts/ct1/mcp/demo/start",
+                                {"for": "web", "restart": True, "take_kept": answer, "confirm": True})
+        assert status == 200, out
+        assert logged_in.runner.calls == [("ct1", ["mcp", "start", "--for=web", "--json", "--restart", *words, "demo"])]
+    logged_in.runner.calls.clear()
+    for path, body in (("/api/hosts/ct1/mode/web", {"mode": "high", "take_kept": True, "confirm": True}),
+                       ("/api/hosts/ct1/mcp/demo/attach", {"start": "web", "take_kept": True, "confirm": True}),
+                       ("/api/hosts/ct1/mcp/demo/start", {"for": "web", "take_kept": False, "confirm": True}),
+                       ("/api/hosts/ct1/mcp/demo/start", {"take_kept": True, "confirm": True})):
+        status, out = logged_in("POST", path, body)
+        assert status == 400 and "restart" in out["error"] and logged_in.runner.calls == [], path
+    status, out = logged_in("POST", "/api/hosts/ct1/mode/web", {"mode": "high", "restart": True, "take_kept": "--all",
+                                                                 "confirm": True})
+    assert status == 400 and logged_in.runner.calls == []
+
+
+KEPT_DRIVER = FAKE_DOM + r"""
+const posts = () => calls.filter(c => c.method !== "GET").map(c => [c.path, JSON.parse(c.body)]);
+const byId = (id) => document.getElementById(id);
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c", terminals: true }; state.host = "ct1"; state.page = "logs"; state.hosts = [{ name: "ct1", kind: "ssh", ssh: "root@ct1", port: 22 }];', context);
+  const PLAN = { mode: "high", was: "medium", direction: "stricter", can_live: true, can_restart: true, live: [], restart: [], drop: [],
+                 confirm: false, opens: [], closes: [] };
+  answer = (method, path, sent) => {
+    if (path.endsWith("/again")) return { start: "web", setting: "ask", items: [] };
+    if (path.endsWith("/kept")) return __KEPT__;
+    if (path === "/api/hosts/ct1/mode/web" && method === "GET") return { mode: "medium", started: "medium", pending: [] };
+    if (path === "/api/hosts/ct1/mode/web") return JSON.parse(sent || "{}").dry_run ? PLAN : Object.assign({}, PLAN, { applied: { restart: true } });
+    return method === "GET" ? [] : { output: "ok" };
+  };
+  const reset = () => { calls.length = 0; main.children = []; };
+  const lastPost = () => posts().slice(-1)[0];
+  const sent = () => posts().filter(([, b]) => !b.dry_run).length;
+  const mode = async (which) => {
+    reset();
+    vm.runInContext('modeCard(__main, { name: "web", id: "web-1", host: "ct1", state: "running", kind: "session", directory: "/d", keep: true, mode: "medium" })', context);
+    await settle();
+    const choice = byId("mode-choice");
+    choice.value = "high"; choice.fire("change"); await settle();
+    button(main, "Change and restart…").fire("click");
+    button(main, "Yes, change and restart").fire("click"); await settle();
+    result["modeAsked" + which] = [Boolean(byId("kept-card")), sent()];
+    button(byId("kept-card"), which).fire("click"); await settle();
+    result["mode" + which] = [lastPost(), sent()];
+  };
+  await mode("Take them in"); await mode("Restart without them"); await mode("Cancel");
+  const attachWith = async (which) => {
+    reset();
+    vm.runInContext('globalThis.__parts = attachControls({ name: "mcp-files", host: "ct1" }, [{ name: "web", kind: "session", directory: "/d", state: "running", host: "ct1" }], __main)', context);
+    const parts = vm.runInContext("__parts", context);
+    main.append(...parts);
+    const [attach, choose, label] = parts;
+    choose.value = "web"; label.children.find(n => n.tagName === "input").checked = true;
+    attach.fire("click");
+    button(main, "Yes, attach and restart").fire("click"); await settle();
+    result["attachAsked" + which] = [Boolean(byId("kept-card")), posts().length];
+    button(byId("kept-card"), which).fire("click"); await settle();
+    result["attach" + which] = [lastPost(), posts().length];
+  };
+  await attachWith("Take them in"); await attachWith("Cancel");
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_mode_and_attach_restarts_of_the_page_ask_what_you_kept_always(tmp_path):
+    """Review 2026-12-21 R2-7: the security mode's Change and restart and an MCP server attached with a restart read
+    what you kept 'always' that the start does not read (GET .../kept) and ask, as Resume does; the answer goes with
+    the restart ("take_kept"), Cancel restarts nothing."""
+    result = run_driver(tmp_path, KEPT_DRIVER.replace("__KEPT__", json.dumps(KEPT)), "restart-kept")
+    assert result["modeAskedTake them in"] == [True, 0], "asked before anything is changed"
+    # (what the restart lacks there is asked first: audit 4 F11, test_web_resume_fix_plan)
+    assert result["modeTake them in"] == [["/api/hosts/ct1/mode/web", {"mode": "high", "restart": True, "drop": [],
+                                                                       "confirm": True, "take_kept": True}], 2]
+    assert result["modeRestart without them"][0][1]["take_kept"] is False
+    assert result["modeCancel"][1] == 0, "Cancel: nothing changed"
+    assert result["attachAskedTake them in"] == [True, 0]
+    assert result["attachTake them in"] == [["/api/hosts/ct1/mcp/files/attach", {"start": "web", "restart": True,
+                                                                                  "confirm": True, "take_kept": True}], 2]
+    assert result["attachCancel"][1] == 0
 
 
 def test_the_restart_of_the_agent_and_a_server_started_for_a_start_ask_too():
     """The two restarts the driver above does not draw (the Network card's 'Restart the agent now', which is a resume
     --restart, and Start of an MCP server for a start with its restart ticked) read the list and ask first as well."""
     script = (tw.ROOT / "sandbox/web/app.js").read_text()
-    assert 'askAgain(main, { name, host }, again, true)' in script, "the agent's restart (resume --restart)"
-    assert 'askAgain(main, { name: body.for, host }, null, true)' in script, "mcp start --for START --restart"
+    assert 'askAgain(main, { name, host }, again, true, "resume")' in script, "the agent's restart (resume --restart)"
+    assert 'askAgain(main, { name: body.for, host }, null, true, "mcp")' in script, "mcp start --for START --restart"
+
+
+def test_the_release_again_card_sends_exactly_the_ids_it_showed():
+    """Review 2026-12-21 r5 M1: every box ticked sent a bare --again, which released what an end of the run added
+    after the card read its list (an address the human never saw). The card answers with the ids it showed."""
+    script = (Path(__file__).resolve().parents[1] / "sandbox" / "web" / "app.js").read_text()
+    start = script.index("async function askAgain(")
+    body = script[start:script.index("\n}\n", start)]
+    assert "close(ids.length ? ids : false)" in body and "close(true)" not in body

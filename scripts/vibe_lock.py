@@ -23,9 +23,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "sandbox" / "Containerfile.vibe.lock"
 PYTHON = "3.14"
-VERSION = "3.1.5"  # sandbox/vibe.py: VERSION
-# The newest day a file may be published: 14 days before the release was taken in (2026-12-12).
-CUTOFF = "2026-11-28T00:00:00Z"
+VERSION = "3.2.1"  # sandbox/vibe.py: VERSION
+# The newest day a file may be published: 14 days before the release was taken in (2026-12-21).
+CUTOFF = "2026-12-07T00:00:00Z"
 HEADER = f"""\
 # Mistral Vibe's Python dependencies, hash-pinned: the image installs exactly these
 # (uv pip install --require-hashes --no-build) from pypi.org. Made by scripts/vibe_lock.py: mistral-vibe {VERSION}

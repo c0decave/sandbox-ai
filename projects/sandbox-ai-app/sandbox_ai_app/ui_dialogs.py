@@ -59,6 +59,27 @@ def given_network(text):
             "host_ports": [str(p) for p in items("host_ports")]}
 
 
+SHOWN_PER_KIND = 4
+
+
+def by_address(pairs):
+    """["ADDRESS:PORT"] as one entry per address: "ADDRESS:PORT" alone, "ADDRESS (N ports)" for several."""
+    ports = {}
+    for pair in pairs or ():
+        address, _, port = str(pair).rpartition(":")
+        ports.setdefault(address or str(pair), []).append(port)
+    return [f"{address}:{found[0]}" if len(found) == 1 else tr("{address} ({count} ports)", address=address,
+                                                                  count=len(found))
+            for address, found in sorted(ports.items(), key=lambda item: (-len(item[1]), item[0]))]
+
+
+def first_few(values, shown=SHOWN_PER_KIND):
+    """The first SHOWN values, then "+N more"."""
+    values = list(values)
+    rest = len(values) - shown
+    return ", ".join(values[:shown]) + (" " + tr("+{count} more", count=rest) if rest > 0 else "")
+
+
 class NetworkDialog(QDialog):
     def __init__(self, parent, presets, title, supported=None, current=None, op="allow", draft=None, prefill=None):
         """CURRENT (given_network): what the run may reach now - shown above; to allow (OP), its host sets ticked and
@@ -77,13 +98,17 @@ class NetworkDialog(QDialog):
         self.given.setProperty("role", "notice")
         parts = []
         if current:
-            for label, values in ((tr("names"), sorted(current.get("hosts") or ())), ("IP:PORT", current.get("tcp")),
-                                  (tr("IP:PORT (UDP)"), current.get("udp")), (tr("networks"), current.get("nets")),
+            for label, values in ((tr("names"), sorted(current.get("hosts") or ())),
+                                  ("IP:PORT", by_address(current.get("tcp"))),
+                                  (tr("IP:PORT (UDP)"), by_address(current.get("udp"))),
+                                  (tr("networks"), current.get("nets")),
                                   (tr("ports on this computer"), current.get("host_ports"))):
                 if values:
-                    parts.append(f"{label}: {', '.join(values)}")
-        self.given.setText(tr("Allowed already during this run (What it may reach… lists everything): {what}",
-                              what="; ".join(parts)) if parts else "")
+                    parts.append(f"{label}: {first_few(values)}")
+        # One short line (user 2026-12-21: after a port scan it listed ~480 IP:PORT, "vollgemüllt"): a few of each,
+        # the ports of an address counted; the whole list is What it may reach….
+        self.given.setText(tr("Allowed already during this run: {what}", what="; ".join(parts)) if parts else "")
+        self.given.setToolTip(safe_tooltip(tr("What it may reach… lists everything.")) if parts else "")
         form.addRow(self.given)
         self.given.setVisible(bool(parts))
         self.hosts = QLineEdit()
@@ -248,8 +273,13 @@ class DeviceDialog(QDialog):
     a path typed in (DRAFT: kept until sent, drafts.py). PROBLEM: why the host's devices could not be read (said in a
     line: a path may still be typed)."""
 
+    GPU_ROLE = Qt.ItemDataRole.UserRole + 1
+
     def __init__(self, parent, candidates, title=None, added=None, draft=None, scanned=None, listing=None,
-                 problem=None, host="local"):
+                 problem=None, host="local", restart=False):
+        """RESTART: the start is a session that can be restarted with an option - a GPU kind can then be chosen
+        (gpu(): the caller asks the one restart question, restart_question; audit r4 P8: it was greyed "set it on the
+        part and start again")."""
         super().__init__(parent)
         self.setWindowTitle(title or tr("Add device"))
         layout = QVBoxLayout(self)
@@ -270,17 +300,22 @@ class DeviceDialog(QDialog):
             for entry in entries:
                 detected.update(entry["nodes"])
                 have = DP.has(entry, values, nodes)
+                gpu = entry["option"] == "--gpu" and not entry["refused"] and not have
                 why = entry["refused"] and tr("sandbox-ai refuses it: {why}", why=entry["refused"]) or \
                     (have and tr("added already during this run")) or \
-                    (entry["option"] == "--gpu" and tr("--gpu cannot change while it runs: set it on the part and "
-                                                       "start again"))
+                    (gpu and not restart and tr("--gpu cannot change while it runs: set it on the part and "
+                                                "start again"))
                 shown = entry["label"] + (f"  ({tr('refused')})" if entry["refused"] else
                                           f"  ({tr('added already')})" if have else
                                           f"  ({tr('restart needed')})" if entry["option"] == "--gpu" else
                                           f"  ({entry['note']})" if entry.get("note") else "")
                 item = QListWidgetItem(shown)
                 item.setData(Qt.ItemDataRole.UserRole, entry["value"])
-                item.setToolTip(safe_tooltip(why or entry["value"]))
+                item.setToolTip(safe_tooltip(why or (tr(
+                    "--gpu cannot change while it runs: choosing it restarts the session with it (asked first)")
+                    if gpu else entry["value"])))
+                if gpu and not why:
+                    item.setData(self.GPU_ROLE, entry["value"])
                 if why:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
                 self.list.addItem(item)
@@ -334,6 +369,13 @@ class DeviceDialog(QDialog):
 
     def path(self):
         return self.edit.text().strip()
+
+    def gpu(self):
+        """The GPU kind chosen in the list (nvidia, rocm), or None: not a device to add - the session restarts with
+        --gpu KIND."""
+        item = self.list.currentItem()
+        kind = item.data(self.GPU_ROLE) if item is not None else None
+        return kind if isinstance(kind, str) and kind and self.path() == kind else None
 
 
 class WorkspaceDialog(QDialog):
@@ -467,6 +509,7 @@ HELPER_TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCod
 
 
 COPY_CHOICE = "copy:"  # LiveMcpDialog's choice of a server of another host (its data)
+CATALOG_CHOICE = "catalog:"  # LiveMcpDialog's choice of a server of the host's catalogs, added there first (audit 5 F12)
 
 
 def blocked_copy(result):
@@ -504,6 +547,11 @@ class LiveMcpDialog(QDialog):
                     widgets.set_row_enabled(self.choice, self.choice.count() - 1, False)
                     widgets.set_row_tip(self.choice, self.choice.count() - 1,
                                         tr("It reaches it already: Remove MCP server… takes it back"))
+        # A server of the host's catalogs not added there yet: chosen next, added, then attached (audit 5 F12: the list
+        # had only the servers added already)
+        self.choice.addItem(tr("From the catalog…"), CATALOG_CHOICE)
+        self.choice.setItemData(self.choice.count() - 1, tr("A server of the catalogs there, added first, then "
+                                                            "attached"), Qt.ItemDataRole.ToolTipRole)
         # A server of another host, copied here first (sandbox-ai mcp copy: checked, then asked) - what a host without
         # servers of its own offers (reported on coding-101)
         self.choice.addItem(tr("From another host…"), COPY_CHOICE)
@@ -532,8 +580,10 @@ class LiveMcpDialog(QDialog):
         how = {"claude": tr("Claude Code finds it in /mcp; if it is not listed there, restart the agent."),
                "codex": tr("Codex reads its MCP servers when it starts: restart the agent to use it."),
                "opencode": tr("OpenCode reads its MCP servers when it starts: restart the agent to use it.")}
-        form.addRow(plain_label(tr("It is opened in the running sandbox now, without a restart, and kept for its "
-                                   "later starts.") + (" " + how[agent] if agent in how else ""), role="secondary"))
+        form.addRow(explanation(tr("It is opened in the running sandbox now, without a restart, and kept for its "
+                                   "later starts.")))
+        if agent in how:  # (what to do for the agent to use it: always shown)
+            form.addRow(plain_label(how[agent], role="secondary"))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -541,7 +591,8 @@ class LiveMcpDialog(QDialog):
         self.resize(520, 0)
 
     def value(self):
-        """("server", NAME), ("helper", AGENT) or ("copy", ""): a server of another host."""
+        """("server", NAME), ("helper", AGENT), ("catalog", ""): a server of the catalogs there, or ("copy", ""): a
+        server of another host."""
         kind, _, value = str(self.choice.currentData() or "").partition(":")
         return kind, value
 
@@ -657,8 +708,8 @@ class ResumeDialog(QDialog):
                             tr("Resume {name} on {host} with…", name=printable(name), host=printable(host)))
         form = QFormLayout(self)
         if host != LOCAL:
-            form.addRow(plain_label(tr("Paths on {host}: chosen from {host}'s folders (over SSH).",
-                                       host=printable(host)), role="secondary"))
+            form.addRow(explanation(tr("Paths on {host}: chosen from {host}'s folders (over SSH).",
+                                       host=printable(host))))
         self.workspaces = ListField(path=True)
         self.workspaces.set_host(host)
         self.workspaces.setToolTip(tr("Folders added at /workspaces/<name>, one per line (--workspace)"))
@@ -698,8 +749,8 @@ class ResumeDialog(QDialog):
         self.start_button = buttons.addButton(tr("On the Board page…"), QDialogButtonBox.ButtonRole.ActionRole)
         self.start_button.setAutoDefault(False)
         set_enabled(self.start_button, start is not None, tr(
-            "The options this session was created with are not known here (a session of another host, or one made "
-            "by an older sandbox-ai)"), tr(
+            "The options this session was created with are not known here (its host did not say them, or it was "
+            "made by an older sandbox-ai)"), tr(
             "Show this session's whole start on the Board page, with what is added here: as a board or as fields "
             "and its command line, to look at, change and start as a new start. The session itself is not changed "
             "(only OK does that); Take out is not applied there."))

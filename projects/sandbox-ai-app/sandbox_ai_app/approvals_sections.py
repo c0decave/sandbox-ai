@@ -23,11 +23,12 @@ from PySide6.QtWidgets import (
 )
 
 from . import backend
+from . import said_fix
 from . import l10n
 from . import tables
 from . import applog
 from . import theme
-from .files import printable, printable_text
+from .files import error_words, printable, printable_text
 from .i18n import N_, tr
 from .widgets import (
     ask_first, background, choose, compact_combo, confirm, explanation, fill, fill_session_combo, flow, list_menu, listing,
@@ -98,13 +99,12 @@ def why_text(entry):
     if kind == "policy":
         return tr("The administrator's policy refuses it. Only your administrator can change that.")
     if kind == "cut":
-        return tr("The kill switch cuts it. What you allow meanwhile stays cut until the cut is lifted (Sessions › "
-                  "Kill switch).")
+        return tr("The kill switch cuts it. What you allow meanwhile stays cut until the cut is lifted.")
     if kind == "blocked":
-        return tr("You blocked it always for this project (Inspection › Remembered › Forget lifts it).")
+        return tr("You blocked it always for this project.")
     if kind == "taint":
-        return tr("Untrusted content entered the run, and the rules for tainted runs hold. `sandbox-ai net untaint` "
-                  "takes that back, if you trust what entered.")
+        return tr("Untrusted content entered the run, and the rules for tainted runs hold. Untaint takes that back, "
+                  "if you trust what entered.")
     guard = entry.get("guard") if isinstance(entry.get("guard"), dict) else None
     if kind in ("proxy-request", "embedded-url", "relay", "exfil", "test-action"):
         what = {"proxy-request": tr("A request that asks a server to forward it to another one hides where it really goes."),
@@ -539,9 +539,61 @@ class BlockedSection(QWidget):
                 lines.append(tr("Nothing can be allowed here: sandbox-ai would have to open more than was refused "
                                 "(or the name carries a canary token, which is never looked up)."))
             self.detail.setText("\n".join(lines))
+            lift = self.lift_of(entry)
+            if lift is not None:  # (what lifts it, right beside why it was refused - audit r4 P6)
+                self.detail.offer(*lift)
         else:
             self.detail.setText(tr("{count} selected", count=len(chosen)) if chosen else "")
         self.update_buttons()
+
+    def lift_of(self, entry):
+        """(words, what does it) of what lifts the refusal ENTRY from here, on the host of the start shown - the kill
+        switch's cut (Lift the cut: at once, it only gives back), a block kept always for the project (Forget…),
+        the run's taint (Untaint…), both asked first - or None. Before: the reason named the Sessions page, the
+        Inspection tab or `sandbox-ai net untaint`."""
+        kind, run = entry.get("kind"), entry.get("run")
+        target = self.header.remote_target()
+        host = target[0] if target is not None else "local"
+        if kind not in ("cut", "blocked", "taint") or not backend.valid_run(run or ""):
+            return None
+
+        def done(result, error):
+            self.acting = None
+            status, out, err = result if error is None else (1, "", printable_text(error))
+            if status != 0:
+                self.message.setText(printable_text((err or out).strip()[-500:]) or tr("exit status {status}",
+                                                                                      status=status))
+            else:
+                self.message.setText("")
+            self.refresh(force=True)
+
+        def send(*args):
+            self.acting = "lift"
+            self.update_buttons()
+            self.message.setText(tr("Working…"))
+            background(self.sai.host_run, host, *args, timeout=90, owner=self, work=True, done=done)
+
+        def on_host(text):
+            return text if host == "local" else tr("On {host}: {text}", host=printable(host), text=text)
+        if kind == "cut":
+            return tr("Lift the cut"), lambda: send("net", "cut", run, "off", "--json")
+        if kind == "taint":
+            return tr("Untaint…"), lambda: ask_first(
+                self, "net-untaint", tr("Untaint {run}", run=printable(run)), on_host(tr(
+                    "Lift the taint of {run}? Untrusted content entered it; the rules for tainted runs (what it may "
+                    "reach, what is asked) no longer hold until such content enters it again. Only when you checked "
+                    "what came in.", run=printable(run))), tr("Untaint")) and send("net", "untaint", run)
+        records = dict(self.header.records())
+        record = next(iter(records.values()), {}) if target is not None else records.get(run) or {}
+        project = record.get("workspace") if isinstance(record, dict) else None
+        where = entry.get("target") if isinstance(entry.get("target"), dict) else {}
+        value = where.get("host") or where.get("tcp")
+        if not (isinstance(project, str) and project and isinstance(value, str) and value):
+            return None
+        return tr("Forget…"), lambda: ask_first(self, "approval-forget", tr("Forget"), on_host(tr(
+            "Forget the block of {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now "
+            "keep refusing it until they end (allow it there on the Blocked tab).", entry=printable(value),
+            project=printable(project))), tr("Forget")) and send("approvals", "forget", project, value)
 
     def update_buttons(self):
         chosen = self.selected()
@@ -636,7 +688,7 @@ class BlockedSection(QWidget):
                         if question:
                             result = call("approvals", "allow", question, "--scope", "run", timeout=60)
                 except (ValueError, OSError) as exc:
-                    result = (1, "", str(exc))
+                    result = (1, "", error_words(exc))
                 done.append((entry, result))
             return done
 
@@ -695,8 +747,7 @@ class BlockedSection(QWidget):
             failed = [(entry, err or out) for entry, (status, out, err) in result if status != 0]
             if failed:
                 self.message.setText("\n".join(tr("{what}: {error}", what=printable(entry.get("what")),
-                                                  error=printable_text(str(why).strip().splitlines()[-1] if str(why).strip()
-                                                                  else "?")) for entry, why in failed[:6]))
+                                                  error=printable_text(said_fix.ending(why, "?"))) for entry, why in failed[:6]))
             else:
                 cut = [entry for entry, _ in result if self.cut_of(entry.get("run"))]
                 self.message.setText(tr("Done.") + ((" " + tr("The kill switch holds: what you allowed stays cut until "
@@ -721,7 +772,8 @@ REACH_SOURCES = {"provider": N_("the agent's provider"), "frontier": N_("--front
                  "project": N_("the project file"), "option": N_("the start's own options"),
                  "approved": N_("approved always"), "toolchain": N_("a toolchain's registries"),
                  "git-login": N_("a Git login"), "api-key": N_("an API key"), "publish": N_("a publish login"),
-                 "llm": N_("--llm"), "feature": N_("an agent feature"), "policy": N_("the administrator's policy")}
+                 "llm": N_("--llm"), "feature": N_("an agent feature"), "policy": N_("the administrator's policy"),
+                 "again": N_("released again at its resume (this run only)")}
 REACH_KINDS = {"preset": N_("HTTPS (port 443)"), "https": N_("HTTPS (port 443)"), "wildcard": N_("host wildcard"),
                "tcp": N_("TCP port"), "network": N_("every port and protocol"), "host-port": N_("a port of this computer"),
                "dns": N_("DNS (lookups)"), "everything": N_("every destination (--egress-all-allow)"),
@@ -917,6 +969,7 @@ class AllowedSection(QWidget):
         self.groups, self.nodes, self.items = [], [], {}
         self.opened, self.building = {}, False  # which rows the human folded open (by key), kept over a refresh
         self.rows_run = None  # the run the rows are of (the header may show another one while it is read)
+        self.unread = None  # what a chosen run's failed read said (no_run_why)
         layout = QVBoxLayout(self)
         self.revoke = QPushButton(tr("Revoke…"))
         self.revoke.setAccessibleName(tr("Revoke"))
@@ -1046,6 +1099,9 @@ class AllowedSection(QWidget):
             return
         self.reading = None
         self.rows_run = run if result is not None and error is None and result[0] == 0 else None
+        # (a chosen run's read that failed: what the buttons say then - not "choose one above"; audit r5 S17)
+        self.unread = None if self.rows_run is not None or run is None else \
+            printable_text(error or result[2] or result[1] or "").strip()[-300:] or "?"
         # (where the rows were read: kept with them - a start that ended meanwhile leaves the header's list of other
         # hosts' starts, and "HOST:NAME" must never be taken for the name of a run of this machine)
         self.rows_target = target if self.rows_run is not None else None
@@ -1227,7 +1283,7 @@ class AllowedSection(QWidget):
     def everything_why(self):
         """Why Allow everything is not possible now, or None."""
         if self.rows_run in (None, ALL):
-            return tr("Choose one running sandbox above first.")
+            return self.no_run_why()
         for row in self.rows:
             if row.get("destination") in EVERYTHING_NETS and row.get("revoke") == ["--allow", row["destination"]] or \
                     row.get("kind") == tr(REACH_KINDS["everything"]):
@@ -1235,13 +1291,30 @@ class AllowedSection(QWidget):
         record = self.header.remote.get(self.rows_run) or self.header.runs.get(self.rows_run)
         return everything_refusal(record)
 
+    def no_run_why(self):
+        """Why the buttons that need one run's rows have none: its read failed (said, a click reads again), else
+        none is chosen."""
+        unread = getattr(self, "unread", None)
+        return tr("What it may reach could not be read: {error}", error=unread) if unread else \
+            tr("Choose one running sandbox above first.")
+
+    def read_fix(self, button, why):
+        """What a click on BUTTON does while the run's read failed: what WHY names (the update of a too-old
+        sandbox-ai, a host's SSH fix: then the read), else the read again. None: nothing failed."""
+        if not why or not getattr(self, "unread", None):
+            return None
+        from . import ssh_offer, update_offer
+        return update_offer.click_fix(button, why, again=self.refresh) or \
+            ssh_offer.click_fix(button, why, again=self.refresh) or self.refresh
+
     def update_buttons(self):
         set_enabled(self.revoke, bool(self.selected()), tr("Choose what to revoke first."))
-        one = None if self.rows_run not in (None, ALL) else tr("Choose one running sandbox above first.")
+        one = None if self.rows_run not in (None, ALL) else self.no_run_why()
         for button in (self.keep, self.keep_all, self.copy):
-            set_enabled(button, one is None, one)
+            set_enabled(button, one is None, one, fix=self.read_fix(button, one))
         why = self.everything_why()
-        set_enabled(self.everything, why is None, why)
+        set_enabled(self.everything, why is None, why,
+                    fix=self.read_fix(self.everything, why) if self.rows_run in (None, ALL) else None)
         tainted = isinstance(self.taint, dict) and bool(self.taint.get("tainted"))
         why = one or (None if tainted else tr("It is not tainted: no untrusted content entered it (or its taint was "
                                                "taken back)."))
@@ -1386,10 +1459,9 @@ class AllowedSection(QWidget):
             if status != 0:
                 self.message.setText(tr("Not copied: {error}", error=printable_text((err or out).strip())))
                 return
-            from PySide6.QtWidgets import QApplication
-            QApplication.clipboard().setText(out)
+            from .widgets import copy_to_clipboard, not_copied
             self.message.setText(tr("Copied: what {run} may reach, as sandbox-ai net show prints it.",
-                                    run=printable(target[1])))
+                                    run=printable(target[1])) if copy_to_clipboard(out) else not_copied())
         self.run_command("net", "show", target[1], done=copied, timeout=60)
 
     def done(self, result, error):

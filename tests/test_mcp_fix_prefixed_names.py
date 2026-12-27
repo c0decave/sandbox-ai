@@ -56,8 +56,13 @@ def test_a_name_that_is_no_catalog_and_entry_stays_the_humans_to_define(tmp_path
     assert fixes["mcp:hub-nothing-like-it"]["verdict"] == "manual" and not fixes["mcp:hub-nothing-like-it"]["commands"]
     assert fixes["mcp:nobody-binwalk"]["verdict"] == "manual"
     assert "no catalog lists it" in fixes["mcp:nobody-binwalk"]["why"]
-    # (both catalogs have binwalk: the human's to choose, as before)
-    assert fixes["mcp:binwalk"]["verdict"] == "manual" and "several catalogs" in fixes["mcp:binwalk"]["why"]
+    # (both catalogs have binwalk: the human's to choose - since 0.2.87 as one question, each catalog's add an answer
+    # of it (audit 5 F11: it was a manual line "several catalogs, choose one" with nothing to choose); never by --fix)
+    assert "mcp:binwalk" not in fixes
+    for catalog in ("mcp", "hub"):
+        way = fixes[f"mcp:{catalog}:binwalk"]
+        assert way["verdict"] == "offered" and way["choice"] == "catalog:mcp:binwalk", way
+        assert way["commands"][0][:4] == ["sandbox-ai", "mcp", "add", f"{catalog}:binwalk"], way["commands"]
     assert made.stopped_at() is None
 
 

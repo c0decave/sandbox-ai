@@ -39,7 +39,7 @@ def test_a_claude_plan_has_a_bar_for_5h_and_for_the_week_from_the_unified_header
         anthropic_ratelimit_unified_5h_utilization=0.63, anthropic_ratelimit_unified_5h_reset=NOW + 7800,
         anthropic_ratelimit_unified_7d_utilization=0.12, anthropic_ratelimit_unified_7d_reset=NOW + 3 * 86400), NOW - 120)
     model = lim.usage_model(account(record), NOW)
-    assert model["label"] == "Anthropic plan login" and model["age"] == 120 and not model["stale"]
+    assert model["label"] == "Claude plan login" and model["age"] == 120 and not model["stale"]
     assert [(r["label"], r["used_pct"], r["state"]) for r in model["bars"]] == [("5h", 63.0, "ok"), ("weekly", 12.0, "ok")]
     five = model["bars"][0]
     assert five["resets_in"] == 7800 and lim.duration_text(five["resets_in"]) == "2 h 10 min" and not five["stale"]
@@ -150,7 +150,7 @@ def test_the_most_used_window_is_found_across_accounts():
         {"name": "weekly", "bucket": "window", "used_pct": 71, "resets_at": NOW + 86400}]}
     models = lim.usage_models([account(claude), account(codex)], NOW)
     model, row = lim.most_used(models)
-    assert model["label"] == "OpenAI plan login" and row["label"] == "weekly" and models[0] is model
+    assert model["label"] == "ChatGPT plan login" and row["label"] == "weekly" and models[0] is model
 
 
 def test_duration_text():
@@ -182,7 +182,7 @@ def test_llm_limits_prints_a_text_bar_per_window_through_the_entry_point(tmp_pat
     done = subprocess.run([str(ROOT / "sandbox-ai"), "llm", "limits"], capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 0, done.stderr
     lines = done.stdout.splitlines()
-    assert lines[0].startswith("Anthropic plan login: 5h 37% left, weekly 15% left")  # (what is left: the default)
+    assert lines[0].startswith("Claude plan login: 5h 37% left, weekly 15% left")  # (what is left: the default)
     assert lines[1].startswith("  [####--------]  37 % left  5h  resets in 2 h 9 min (") or \
         lines[1].startswith("  [####--------]  37 % left  5h  resets in 2 h 10 min (")
     assert lines[2].startswith("  [##----------]  15 % left  weekly  resets in 2 d 23 h (") and "(warn)" in lines[2]
@@ -193,7 +193,7 @@ def test_llm_limits_prints_a_text_bar_per_window_through_the_entry_point(tmp_pat
     assert set(document) == {"accounts", "settings", "polls", "models", "now"} and document["accounts"][0]["windows"][0]["name"] == "5h"
     # (the same model the apps draw, with the warn share of the setting: the web interface draws it as it is)
     [model] = document["models"]
-    assert model["label"] == "Anthropic plan login" and [r["state"] for r in model["bars"]] == ["ok", "warn"]
+    assert model["label"] == "Claude plan login" and [r["state"] for r in model["bars"]] == ["ok", "warn"]
     assert document["settings"]["warn"] == 80 and abs(document["now"] - now) < 60
 
 
@@ -217,7 +217,7 @@ def test_the_model_in_the_json_follows_the_configured_warn_share(tmp_path):
     document = json.loads(done.stdout)
     assert document["settings"]["warn"] == 50
     assert document["models"][0]["bars"][0]["state"] == "warn"  # (63 % is below the built-in 80, above the 50 chosen)
-    assert document["models"][0]["label"] == "OpenAI plan login"
+    assert document["models"][0]["label"] == "ChatGPT plan login"
 
 
 # --- review 0.2.82: JSON that stays JSON, windows that stay lines ---------------------------------------------------

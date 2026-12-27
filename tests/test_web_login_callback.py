@@ -1,7 +1,7 @@
 """The web interface's "Open" of a browser question whose login returns to the sandbox's loopback (oauth_relay.py):
 the catcher starts on the web's machine only for a browser on that machine (the page's client on its loopback), as
-`sandbox-ai approvals relay ID --url URL [--host HOST]` there; a browser elsewhere is told to use the device-code
-login. Nothing changes for any other question."""
+`sandbox-ai approvals relay ID --url URL [--host HOST]` there; a browser elsewhere gets the field for the address it
+ended on (tests/test_web_dead_ends_r3.py, W11). Nothing changes for any other question."""
 import json
 from pathlib import Path
 import sys
@@ -46,15 +46,16 @@ def test_a_browser_on_the_webs_machine_gets_the_catcher_there(host):
                                       *([] if host == "local" else ["--host", host])])
 
 
-def test_a_browser_elsewhere_is_told_to_use_the_device_login():
+def test_a_browser_elsewhere_is_asked_for_the_address_it_ended_on():
     call = client([QUESTION], "192.0.2.1")
     # Not read again for it: what the page listed last (its poll of every host's questions) says.
     status, out = call("POST", "/api/hosts/local/approvals/12-3-4", {"decision": "allow", "no_open": True})
-    assert status == 200 and "device-code login" not in out["output"]
+    assert status == 200 and "callback" not in out
     assert [args for _, args in call.runner.calls if args[:2] == ["approvals", "list"]] == []
     assert call("GET", "/api/approvals")[0] == 200
     status, out = call("POST", "/api/hosts/local/approvals/12-3-4", {"decision": "allow", "no_open": True})
-    assert status == 200 and "device-code login" in out["output"]
+    assert status == 200 and out["callback"] == {"paste": True, "url": QUESTION["callback"]["url"]}
+    assert "device-code login" not in out.get("output", "")
     assert not [args for _, args in call.runner.calls if args[:2] == ["approvals", "relay"]]
 
 

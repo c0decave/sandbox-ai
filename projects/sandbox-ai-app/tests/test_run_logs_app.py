@@ -186,8 +186,12 @@ def test_wrap_copy_save_and_the_folder(viewer, tmp_path, monkeypatch):
     assert window.folder_button.isEnabled()
     window.open_folder()
     assert opened == ["/s/sessions/web"]
-    remote = viewer([look(["x"], 2)], host="build-box", folder_request=opened.append)
-    assert not remote.folder_button.isEnabled() and "this machine" in remote.folder_button.toolTip()
+    # (0.2.87: a host start's log folder opens in the Files page too - that host's own entry, at the folder)
+    there = []
+    remote = viewer([look(["x"], 2)], host="build-box", folder_request=lambda *args: there.append(args))
+    assert remote.folder_button.isEnabled()
+    remote.open_folder()
+    assert there == [("/s/sessions/web", "build-box", True)]
 
 
 def test_a_host_too_old_says_update_it(viewer):

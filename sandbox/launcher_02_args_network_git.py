@@ -253,6 +253,8 @@ def settle_network(a, hosts, resolve_names):
     check_subnets(a, resolved)
     if not a.podman_url:  # (a remote engine's sandbox reaches that machine, not this one)
         warn_own_addresses(a)
+    for line in metadata_warnings(tcp_targets(a)):  # (as an MCP server's --allow-tcp: mcp.metadata_said)
+        warner(None)(line)
     for key, version in (("subnet", "ipv4"), ("subnet6", "ipv6")):
         if getattr(a, key):
             entry = sandbox_network(a)[version]
@@ -424,7 +426,7 @@ REACH_SOURCES = {"provider": "the agent's provider", "frontier": "--frontier", "
                  "project": "the project file", "option": "the start's options", "approved": "approved always",
                  "toolchain": "a toolchain's registries", "git-login": "a Git login", "api-key": "an API key",
                  "publish": "a publish login", "llm": "--llm", "feature": "an agent feature",
-                 "policy": "the administrator's policy"}
+                 "policy": "the administrator's policy", "again": "released again at its resume (this run only)"}
 REACH_SCOPES = {"project": "every start of the project", "approved": "every start of the project"}
 
 
@@ -489,6 +491,7 @@ def reach(a):
     app and the web show it) and the plan. What only the policy, the mode or a kill switch takes away is not in it."""
     project = given_by((getattr(a, "project_document", None) or {}).get("options") or [])
     typed = given_by(getattr(a, "start_tokens", None) or [])
+    again = given_by(getattr(a, "again_tokens", None) or [])  # (released again at its resume: again_released)
     implied = getattr(a, "implied_allows", None) or {}
     remembered_hosts = set(getattr(a, "remembered_hosts", None) or [])
     approved_tcp = set(getattr(a, "approved_tcp", None) or [])
@@ -517,6 +520,8 @@ def reach(a):
         option that implies it (implied_allows), else the start's options (a preset's, the mode's, the app's)."""
         if value in project[given_key]:
             return "project", getattr(a, "project_config", None)
+        if value in again[given_key] and value not in project[given_key]:
+            return "again", None
         if value in typed[given_key]:
             return "option", None
         if kind == "host" and value in remembered_hosts or kind == "tcp" and value in approved_tcp:
@@ -592,7 +597,8 @@ def reach(a):
     servers = nameservers(a)
     if servers:
         if a.nameserver:
-            source = "project" if set(a.nameserver) <= project["nameservers"] else "option"
+            source = "project" if set(a.nameserver) <= project["nameservers"] else \
+                "again" if set(a.nameserver) <= again["nameservers"] else "option"
         elif a.egress_all_allow and not a.dns:
             source = entries[0]["source"] if entries and entries[0]["kind"] == "everything" else "option"
         else:
@@ -631,6 +637,9 @@ def host_ports(a):
         raise ValueError(f"--allow-host-port {web[0]}: the web interface (sandbox-ai web) listens there; no sandbox "
                          "may reach it")
     return sorted(ports)
+
+
+WEB_DEFAULT_PORT = 8443  # sandbox-ai web's own port by default (webui.DEFAULT_LISTEN: a test keeps them alike)
 
 
 def web_service_ports():
@@ -803,6 +812,22 @@ def host_addresses(files=None, run=None):
     return addresses
 
 
+def metadata_warnings(pairs):
+    """[warning] for each (address, port) of PAIRS (--allow-tcp, net allow --allow-tcp) that is a cloud's metadata
+    service, named exactly: it is opened - you named it - and what it hands the sandbox is said (the same rule as an MCP
+    server's --allow-tcp, mcp.metadata_said; by a name it is never followed: runtime.follow_refusal)."""
+    found = []
+    for address, port in pairs:
+        try:
+            ip = ipaddress.ip_address(str(address))
+        except ValueError:
+            continue
+        if ip in RUNTIME.FOLLOW_METADATA or (ip.version == 6 and ip.ipv4_mapped in RUNTIME.FOLLOW_METADATA):
+            found.append(f"--allow-tcp {printable(str(address))}:{int(port)} is a cloud's metadata service: the sandbox "
+                         "reaches it and can take this host's cloud credentials there (its instance role, tokens)")
+    return found
+
+
 def warn_own_addresses(a, addresses=None, warn=None):
     """A warning for each --allow range that holds one of this computer's own ADDRESSES (host_addresses): the sandbox
     reaches what listens there on this computer (pasta and podman machine connect from it), past --allow-host-port.
@@ -955,6 +980,9 @@ def load_user_defaults(a):
         raise ValueError(f"{path}: packages_sync is one of {', '.join(PACKAGES_SYNC)} (the copy of the known "
                          "malicious packages: built at the installation and refreshed once a day by the update "
                          "timer, or left alone)")
+    if "images_refresh" in document and document["images_refresh"] not in IMAGES_REFRESH:
+        raise ValueError(f"{path}: images_refresh is one of {', '.join(IMAGES_REFRESH)} (the images in use rebuilt "
+                         "by the update timer when a rebuild is advised, or left alone)")
     if "file_reads" in document and document["file_reads"] not in RUNTIME.FILE_READS:
         raise ValueError(f"{path}: file_reads is one of {', '.join(RUNTIME.FILE_READS)} (how the file log of --log-dir "
                          "keeps reads: summed per folder, each file, none)")
@@ -1015,6 +1043,14 @@ def load_user_defaults(a):
                 RUNTIME.tls_host(host, "upstream_ca")
             except ValueError as exc:
                 raise ValueError(f"{path}: {exc}") from None
+    if "package_registries" in document:  # mirrors and registries of your own, for the package guard
+        try:
+            if not isinstance(document["package_registries"], dict):
+                raise ValueError("an object {\"HOST[/PREFIX]\": ECOSYSTEM}")
+            RUNTIME.package_registries(document["package_registries"])
+        except ValueError as exc:
+            raise ValueError(f"{path}: package_registries: {exc} (the base of every start's --package-registry)") \
+                from None
     if "decide" in document:  # one decision per kind of question (--decide)
         try:
             RUNTIME.decide_settings(document["decide"])
@@ -1054,6 +1090,10 @@ def load_user_defaults(a):
         raise ValueError(f"{path}: tcp_capture_limit is a number of KiB, {low} to {high} (what the proxy keeps of each "
                          f"direction of a connection that is no HTTP: databases, mail, raw TCP; 0: nothing; without it "
                          f"{RUNTIME.CAPTURE_LIMIT >> 10})")
+    if "pcap_limit" in document and (type(document["pcap_limit"]) is not int
+                                     or not 1 <= document["pcap_limit"] <= 1 << 20):
+        raise ValueError(f"{path}: pcap_limit is a number of MiB, 1 to {1 << 20} (what a pcap service keeps of one "
+                         "run's packets, in 10 files; without it 100)")
     for key in ("response_media", "tls_debug"):
         if key in document and not isinstance(document[key], bool):
             raise ValueError(f"{path}: {key} is true or false ("
@@ -2010,9 +2050,11 @@ def last_project_config(a):
         return None, None
     path = Path(record["path"])
     if str(path) not in trusted_configs():
-        raise ValueError(f"--last-config: the project file {printable(path)} is no longer in your trusted list "
-                         f"(sandbox-ai wizard forget): review it and trust it (sandbox-ai wizard trust "
-                         f"{shlex.quote(str(path))}), or start without it (a new start with --no-config)")
+        # (with its fix: looked at and trusted right here - wizard trust shows it and asks; project_refusal)
+        raise project_refusal(a, path, f"--last-config: the project file {printable(path)} is no longer in your "
+                              f"trusted list (sandbox-ai wizard forget): review it and trust it (sandbox-ai wizard "
+                              f"trust {shlex.quote(str(path))}), or start without it (a new start with --no-config)",
+                              f"the project file {printable(path)} is no longer in your trusted list")
     a.project_sha256 = record["sha256"]
     return path, checked_project_document(a, path, record["text"].encode())
 
@@ -2067,9 +2109,49 @@ def keep_project_record(a, *directories):
             raise
 
 
-def load_project_config(a):
+def project_refusal(a, path, message, missing):
+    """The refusal MESSAGE of a start A for its project file PATH (not trusted, changed since, or trusted and gone:
+    MISSING None), with what lifts it (fixes.py) - offered by the start itself, never only a line to copy: the file
+    looked at and trusted (`wizard trust` shows it and asks: on a terminal only, also with --fix), or - yours to
+    choose, never taken by --fix - the start without it; a trusted file that is gone: forgotten, or the start
+    without it. A kept start (resume) takes no --no-config: it gets the trust alone, its other way is in MESSAGE."""
+    new = not kept_start_key(a)
+    without = FIXES.fix("option", "no-config", missing or f"the trusted project file {path} is missing",
+                        "start without the project file", options={"add": ["--no-config"]},
+                        choice=f"project:{path}", needed=missing is None)
+    if missing is None:
+        ways = [FIXES.fix("project", str(path), without["missing"], "forget it: later starts here read no project "
+                          "file", [["sandbox-ai", "wizard", "forget", str(path)]], duration="seconds",
+                          choice=f"project:{path}", security="what the file restricted (network, folders, the mode) "
+                          "no longer applies to starts in this folder")]
+    else:
+        ways = [FIXES.fix("project", str(path), missing, "look at it and trust it (it is shown first)",
+                          [["sandbox-ai", "wizard", "trust", str(path)]], terminal=True, duration="seconds",
+                          security="a project file sets options of the start (folders, network, MCP servers): "
+                                   "whoever can write that folder wrote it; it is shown before you trust it")]
+    error = FIXES.Missing(message, [*ways, *([without] if new else [])])
+    error.early = True  # (refused before the start's options were complete: nothing else is looked ahead for)
+    return error
+
+
+def without_project_refusal(a, path, message, missing):
+    """The refusal MESSAGE of a new start A for a project file PATH it cannot take as it is (for another agent, or
+    for none: MISSING, in words), with its way on: the start without that file (--no-config) - yours to choose,
+    never taken by --fix. A kept start (resume) takes no --no-config: MESSAGE alone."""
+    if kept_start_key(a):
+        return ValueError(message)
+    error = FIXES.Missing(message, [FIXES.fix("option", "no-config", missing, "start without the project file",
+                                              options={"add": ["--no-config"]}, choice=f"project:{path}")])
+    error.early = True  # (refused before the start's options were complete: as project_refusal's)
+    return error
+
+
+def load_project_config(a, offer=False):
     """(path, document) of the trusted project configuration, or (None, None). The bytes read are kept on A
-    (a.project_text, a.project_sha256) for the start's record (project_record)."""
+    (a.project_text, a.project_sha256) for the start's record (project_record). OFFER (the start itself, which
+    says it on A: a.offer_project): a file that is not trusted, or trusted and gone, is refused with what lifts it
+    (project_refusal)."""
+    offer = offer or bool(getattr(a, "offer_project", False))
     a.project_text = a.project_sha256 = None
     if a.no_config:
         return None, None
@@ -2089,15 +2171,18 @@ def load_project_config(a):
             raise ValueError(f"Configuration not found: {path}")
         if str(path) in trusted:
             # Deleting a restrictive file must not silently drop its restrictions.
-            raise ValueError(f"The trusted project configuration {path} is missing; restore it, start with "
-                             f"--no-config, or run: sandbox-ai wizard forget {shlex.quote(str(path))}")
+            message = (f"The trusted project configuration {path} is missing; restore it, start with "
+                       f"--no-config, or run: sandbox-ai wizard forget {shlex.quote(str(path))}")
+            raise project_refusal(a, path, message, None) if offer else ValueError(message)
         return None, None
     # Hash and parse the very same bytes: no window to swap the file in between.
     data = read_config_bytes(path)
     known = trusted.get(str(path))
     if known != hashlib.sha256(data).hexdigest():
         state = "changed since it was trusted" if known else "not trusted"
-        raise ValueError(f"Project configuration {path} is {state}. {project_way_out(a, path)}")
+        message = f"Project configuration {path} is {state}. {project_way_out(a, path)}"
+        raise project_refusal(a, path, message, f"the project file {path} is {state}") if offer \
+            else ValueError(message)
     document = checked_project_document(a, path, data)
     a.project_text, a.project_sha256 = data.decode(), known
     return path, document
@@ -2116,13 +2201,16 @@ def checked_project_document(a, path, data):
     member = other != a.agent and other in AGENT_PROGRAMS and bool(getattr(a, "team_member", None))
     if other != a.agent and not member:
         if other in AGENT_PROGRAMS:
-            raise ValueError(f"{path} is for {other} (the project file's \"agent\"), and this start runs "
-                             f"{a.agent}: it would not apply. What helps: start {other} (sandbox-ai {other}); or "
-                             f"start {a.agent} without the file (sandbox-ai {a.agent} --no-config: none of its "
-                             f"settings then); or add {a.agent} to a running start of {other} as a team member "
-                             f"(sandbox-ai team add-member TEAM {a.agent}), which takes the file's project settings")
-        raise ValueError(f"{path} names no agent (\"agent\": {', '.join(sorted(AGENT_PROGRAMS))}); add one, or start "
-                         "with --no-config")
+            raise without_project_refusal(
+                a, path, f"{path} is for {other} (the project file's \"agent\"), and this start runs "
+                f"{a.agent}: it would not apply. What helps: start {other} (sandbox-ai {other}); or "
+                f"start {a.agent} without the file (sandbox-ai {a.agent} --no-config: none of its "
+                f"settings then); or add {a.agent} to a running start of {other} as a team member "
+                f"(sandbox-ai team add-member TEAM {a.agent}), which takes the file's project settings",
+                f"the project file {path} is for {other}, not {a.agent}")
+        raise without_project_refusal(a, path, f"{path} names no agent (\"agent\": "
+                                      f"{', '.join(sorted(AGENT_PROGRAMS))}); add one, or start with --no-config",
+                                      f"the project file {path} names no agent")
     for key in ("options", "agent_args", "workspaces"):
         values = document.get(key, [])
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
@@ -2214,12 +2302,16 @@ def member_document(path, document, a):
 PATH_OPTIONS = {"--mount": lambda v: v.rsplit(":", 2)[0], "--copy": lambda v: v.rsplit(":", 1)[0],
                 "--git-token-file": lambda v: v.partition("=")[2], "--local-config": str, "--auth-file": str,
                 "--import-codex-auth": str, "--state-dir": str, "--log-dir": str, "--gui-vnc": str,
-                "--git-credentials": str, "--runtime": str, "--workspace": str, "--kit-dir": str,
+                "--git-credentials": str, "--runtime": str, "--workspace": str, "--workspace-read-only": str,
+                "--kit-dir": str,
                 "--privacy-rules": str, "--rules": lambda v: "" if v.startswith("builtin:") else v,
                 # a library prompt's name is no path (prompts.looks_like_file)
                 "--instructions": lambda v: v if "/" in v or v[:1] in ("~", ".") or v.lower().endswith((".md", ".txt"))
                 else "",
-                "--upstream-ca": lambda v: v.partition("=")[2]}
+                "--upstream-ca": lambda v: v.partition("=")[2],
+                # (with bwrap a file of this machine; with podman a path in the image, which a copy's map leaves be;
+                # a bare command name - "python3", an MCP server's or a login's start - is looked up, no path)
+                "--binary": lambda v: v if v.startswith(("/", "~", "./", "../")) else ""}
 
 
 def relative_paths(options):

@@ -41,6 +41,15 @@ def ENDED_WHY():  # noqa: N802 - a text, translated when said
               "What was allowed always is under Inspection › Remembered.")
 
 
+def listed_order(entry):
+    """What the Approvals table lists ENTRY (host, run, record, question) by before it sorts the answered tabs by their
+    answers: this machine's first, then the other hosts by name; then when it was asked and its id as numbers
+    (backend.asked_order); then the run's name and the id as text, so that no two rows are ever equal and the order
+    never depends on the order the runs and hosts were read in."""
+    host, run, _, question = entry
+    return (host != LOCAL, str(host), backend.asked_order(question), str(run), str(question.get("id")))
+
+
 def entry_state(question):
     """open, timeout, allowed or refused (backend.question_state); a refusal without a question is refused."""
     return "refused" if isinstance(question, BlockedRow) else backend.question_state(question)
@@ -98,10 +107,20 @@ NAME_SCOPE_WORDS = {"once": N_("the name {name}, once"), "run": N_("the name {na
                     "always": N_("the name {name}, always")}
 
 
+def workspace_key(workspace):
+    """WORKSPACE as sandbox-ai keys a project (approved.json: the resolved path); itself when it cannot be resolved."""
+    try:
+        return str(Path(workspace).expanduser().resolve())
+    except (OSError, RuntimeError, ValueError):
+        return str(workspace)
+
+
 def scope_text(result):
     """RESULT's scope in the app's language - with the name where the name was allowed (its "name": Allow the name),
     not only its address; "" for none."""
     scope = result.get("scope") if isinstance(result, dict) else None
+    if isinstance(result, dict) and result.get("kept") == "always":
+        scope = "always"  # (the project keeps it - Allow always, Block always -; the run holds it for the run: r3 L2)
     name = result.get("name") if isinstance(result, dict) else None
     if scope in NAME_SCOPE_WORDS and isinstance(name, str) and backend.HOST_NAME.fullmatch(name):
         return tr(NAME_SCOPE_WORDS[scope], name=printable(name))
@@ -154,7 +173,10 @@ def kind_name(kind):
             "push": tr("push"),
             "browser": tr("open a URL"), "mcp": tr("MCP tool call"), "http": tr("HTTP request"),
             "tool": tr("agent tool"), "device": tr("device"), "canary": tr("canary"),
-            "bridge": tr("session bridge"), "mcp-egress": tr("MCP server connection")}.get(kind, printable(kind))
+            "bridge": tr("session bridge"), "mcp-egress": tr("MCP server connection"),
+            "mcp-tools": tr("changed MCP definitions"), "ssh-sign": tr("SSH sign-in"),
+            "ssh-legacy-crypto": tr("SSH with legacy cryptography"), "ssh-pin-host": tr("SSH host key"),
+            "mode": tr("security mode")}.get(kind, printable(kind))
 
 
 def shown(value, limit=300):
@@ -177,6 +199,24 @@ def package_of(question):
     return package if isinstance(package, dict) and package.get("name") else None
 
 
+# What the package guard's and the secret guard's questions name for "every run of the project" (their "allow"): only
+# these commands of sandbox-ai's own, with the package's spec or the values' WHAT@HOST (as the web UI's GUARD_ALLOW).
+GUARD_ALLOW = (re.compile(r"sandbox-ai (packages) allow ((?:npm|pypi|crates|go):[A-Za-z0-9@][A-Za-z0-9@/._+~-]{0,213}"
+                          r"(?:@[A-Za-z0-9][A-Za-z0-9.+_!-]{0,63})?)"),
+               re.compile(r"sandbox-ai (secret-guard) allow ((?:[a-z0-9][a-z0-9_.-]{0,63}@[A-Za-z0-9*][A-Za-z0-9.*-]"
+                          r"{0,252} ?){1,8})"))
+
+
+def guard_allow_argv(text):
+    """The words after sandbox-ai of a guard question's "allow" TEXT ("sandbox-ai packages allow pypi:requests",
+    "sandbox-ai secret-guard allow github-token@example.org ..."), or None: nothing else a question names is run."""
+    for pattern in GUARD_ALLOW:
+        found = pattern.fullmatch(text.strip()) if isinstance(text, str) else None
+        if found:
+            return [found[1], "allow", *found[2].split()]
+    return None
+
+
 def malicious_package(question):
     """QUESTION is about a download the package guard holds as a known malicious version (its advisory)."""
     package = package_of(question)
@@ -195,7 +235,14 @@ def package_rich(package, url):
                        ecosystem=shown(package.get("ecosystem", "?"), 10), package=R.code(name)).lines[0])
     facts = []
     if package.get("malicious"):
-        facts.append(tr("KNOWN MALICIOUS (advisory {advisory})", advisory=shown(package["malicious"], 64)))
+        # (where the verdict comes from: an advisory of osv.dev, or Datadog's dataset)
+        facts.append(tr("KNOWN MALICIOUS (listed in Datadog's malicious-software-packages-dataset)")
+                     if package.get("source") == "datadog" else
+                     tr("KNOWN MALICIOUS (advisory {advisory})", advisory=shown(package["malicious"], 64)))
+    if package.get("malicious_checked") is False:
+        facts.append(tr("NOT looked up in the known malicious packages ({why})",
+                        why=tr("the list here is damaged") if package.get("unchecked") == "damaged"
+                        else tr("this run has no list of them")))
     age = package.get("age_days")
     facts.append(tr("release age unknown") if not number(age) else tr("released 1 day ago") if age == 1
                  else tr("released {days} days ago", days=age))
@@ -284,7 +331,10 @@ def describe_rich(question):
         if question.get("kind") == "connect" and question.get("claimed"):
             question["host"] = question["claimed"]
     if isinstance(question, (backend.RemoteQuestion, BlockedRow)):
-        text = printable(question.get("question") or question.get("kind") or "?")
+        # (a host's question that carries no text is named by its kind in words, never by the kind's identifier -
+        # "mcp-egress", "ssh-pin-host": audit r4 P14)
+        text = printable(question.get("question") or "") or (
+            kind_name(question.get("kind")) if isinstance(question.get("kind"), str) and question.get("kind") else "?")
         said = backend.host_kind_label(question)  # (another host's: its English tag, said in this language)
         if said:  # (a label, not a message: the tag as the question's text carries it)
             tag = question["host_kind"].get("label") or said
@@ -292,8 +342,10 @@ def describe_rich(question):
         return R.recognise(text)
     kind = question.get("kind")
     if kind == "connect":
-        parts = list(R.fmt(tr("connect to {destination}"), destination=R.address(question.get("destination", "?")))
-                     .lines[0])
+        # (the host computer itself - macOS: the Mac's own services through podman machine -: said first, r4 M4)
+        parts = list(R.fmt(tr("connect to THIS COMPUTER (its own services) at {destination}")
+                           if question.get("this_host") is True else tr("connect to {destination}"),
+                           destination=R.address(question.get("destination", "?"))).lines[0])
         protocol = question.get("protocol")
         if protocol and protocol != "tcp":
             parts.append(("text", f" ({printable(protocol)[:10]})"))
@@ -386,7 +438,64 @@ def describe_rich(question):
     if kind == "canary":
         return R.fmt(tr("canary {name}: {summary}"), name=R.code(shown(question.get("canary", "?"), 40)),
                      summary=shown(question.get("summary", ""), 500))
-    return R.Rich([[("text", printable(kind))]])
+    if kind == "mcp-egress":
+        # An MCP server of a session wants a destination its session may not reach (LIVE-1: the row said only
+        # "mcp-egress"): the server, where it goes (the name and port, and the address the name is at), its session.
+        values = {"server": R.code(shown(question.get("server", "?"), 64)),
+                  "destination": R.address(shown(question.get("destination", "?"), 300)),
+                  "session": shown(question.get("session") or "", 80)}
+        parts = list(R.fmt(tr("MCP server {server} of the session {session} wants to connect to {destination}")
+                           if question.get("session") else
+                           tr("MCP server {server} (started on its own) wants to connect to {destination}"),
+                           **values).lines[0])
+        if question.get("name") and question.get("at_address"):
+            parts += [("text", " "), *R.fmt(tr("(at the address {address})"),
+                                             address=R.address(shown(question["at_address"], 80))).lines[0]]
+        return R.Rich([parts])
+    if kind == "mcp-tools":  # a server's definitions changed: before and after are in the details
+        tools = question.get("tools") if isinstance(question.get("tools"), list) else []
+        changes = ", ".join(f"{shown(t.get('tool'), 80)} ({shown(t.get('change'), 10)})" for t in tools[:6]
+                            if isinstance(t, dict)) + (" …" if len(tools) > 6 else "")
+        return R.fmt(tr("use the changed definitions of the MCP server {server}: {changes} (before and after in the "
+                        "details; Allow always pins them for the project)"),
+                     server=R.code(shown(question.get("server", "?"), 40)), changes=changes)
+    if kind == "ssh-sign":
+        hosts = question.get("hosts") if isinstance(question.get("hosts"), list) else []
+        return R.fmt(tr("sign in with the SSH key {ssh_key} to {host} as {user} (host key {hostkey}; this answer covers "
+                        "this one signature)"), ssh_key=R.code(shown(question.get("key", "?"), 40)),
+                     host=R.address(shown(", ".join(str(h) for h in hosts) or question.get("hostkey") or "?", 300)),
+                     user=shown(question.get("user", "?"), 64), hostkey=shown(question.get("hostkey", "?"), 80))
+    if kind == "ssh-legacy-crypto":
+        return R.fmt(tr("let the SSH proxy of the key {ssh_key} talk to {host} with legacy cryptography ({problem}); this "
+                        "answer covers this host for the rest of the run"),
+                     ssh_key=R.code(shown(question.get("key", "?"), 40)),
+                     host=R.address(f"{shown(question.get('host', '?'), 253)}:{shown(question.get('port', '?'), 6)}"),
+                     problem=shown(question.get("problem", ""), 200))
+    if kind == "ssh-pin-host":
+        return R.fmt(tr("trust the host key of {host} for the SSH proxy of the key {ssh_key}: {fingerprint} (compare it "
+                        "with the one you know for that host; this answer covers this run)"),
+                     host=R.address(f"{shown(question.get('host', '?'), 253)}:{shown(question.get('port', '?'), 6)}"),
+                     ssh_key=R.code(shown(question.get("key", "?"), 40)),
+                     fingerprint=f"{shown(question.get('keytype', ''), 40)} {shown(question.get('fingerprint', '?'), 80)}"
+                     .strip())
+    if kind == "mode":  # (no question: the run's security mode was changed)
+        return R.fmt(tr("security mode {was} → {mode}"), was=shown(question.get("was", "?"), 20),
+                     mode=shown(question.get("mode", "?"), 20))
+    return unknown_kind(question)
+
+
+def unknown_kind(question):
+    """The line of a question whose kind this app has no words for (a newer sandbox-ai's): the sentence its
+    sandbox-ai said where it carries one, else the kind with what the question names - never the kind's identifier
+    alone (LIVE-1)."""
+    from . import rich_notice as R
+    if isinstance(question.get("question"), str) and question["question"].strip():
+        return R.recognise(printable(question["question"]))
+    subject = [shown(question[key], 300) for key in ("server", "tool", "name", "destination", "url", "host", "key",
+                                                      "value") if isinstance(question.get(key), (str, int))
+               and not isinstance(question.get(key), bool) and str(question[key])]
+    name = kind_name(question.get("kind") or "?")
+    return R.Rich([[("text", f"{name}: {', '.join(subject)}" if subject else name)]])
 
 
 def said_here(question):
@@ -454,6 +563,10 @@ def why_asked(question):
     if kind == "name":
         return tr("Asked because this name is new on an address you opened: one address can serve many sites, and the "
                   "agent chose this one. Allow always remembers the name (not the address) for the project.")
+    if malicious_package(question) and package_of(question).get("source") == "datadog":
+        return tr("Asked by the package guard: this version is listed as malicious in Datadog's "
+                  "malicious-software-packages-dataset. Deny it unless you know why you need it; an allow covers "
+                  "this one download only.")
     if malicious_package(question):
         return tr("Asked by the package guard: this version is on the list of known malicious packages (advisory "
                   "{advisory}, https://osv.dev/vulnerability/{advisory}). Deny it unless you know why you need it; "
@@ -481,6 +594,9 @@ def why_asked(question):
             "warnings asks again.")
     if kind == "browser":
         return tr("The agent asks to open this page in your browser.")
+    if kind == "mcp-egress":
+        return tr("Asked because an MCP server reaches what its session may reach, and this is not among it. An "
+                  "answer opens it for this server only, not for the agent.")
     if kind == "canary":
         return tr("A decoy file was touched: nothing legitimate uses it. The sandbox waits for you.")
     if kind == "bridge":
@@ -664,7 +780,8 @@ def always_name(question):
     "pinned"), else None: the address is remembered. Another host's from what it says ("always")."""
     if not isinstance(question, dict) or question.get("kind") != "connect":
         return None
-    if isinstance(question, backend.RemoteQuestion):
+    if isinstance(question, backend.RemoteQuestion) and not isinstance(question.get("remembers"), dict):
+        # (an older host: its list has only the sentence)
         said = question.get("always") if isinstance(question.get("always"), str) else ""
         for pattern, how in ALWAYS_SAID:
             match = pattern.fullmatch(said)
@@ -724,7 +841,7 @@ def scope_tips(owner, entry):
             note = ""
         tip = safe_tooltip(f"{base} {note}" if note else base)
         button._tooltip = tip  # (set_enabled shows it while the button is on, its why while off)
-        if button.isEnabled():
+        if button.isEnabled() and widgets.fix_of(button) is None:  # (one that offers a fix says why: set_enabled)
             button.setToolTip(tip)
 
 
@@ -735,6 +852,10 @@ NAME_SCOPES = (("once", N_("Allow the name once")), ("run", N_("Allow the name f
 # The name at every address for the run (approvals allow ID --every-address): offered where the name keeps asking at
 # new addresses (a CDN's), which nothing contacts to prove it - the one answer that ends those questions.
 EVERY = "every"
+# A workbench's (--service bench) question for a package mirror: every mirror of Debian, PyPI, npm and crates.io for
+# the run in one answer (approvals allow ID --mirrors) - an entry of the same menu, shown where it is offered.
+MIRRORS = "mirrors"
+MIRRORS_LABEL = N_("Allow the package mirrors for this run")
 
 
 def EVERY_TIP(name):  # noqa: N802 - a text, translated when said
@@ -775,6 +896,9 @@ def name_button(owner):
         action = menu.addAction(tr(label))
         action.triggered.connect(lambda _=False, chosen=scope: owner.act_name(chosen))
         owner.name_actions[scope] = action
+    action = menu.addAction(tr(MIRRORS_LABEL))
+    action.triggered.connect(lambda _=False: owner.act_name(MIRRORS))
+    owner.name_actions[MIRRORS] = action
     button.setMenu(menu)
     owner.allow_name_button = button
     return button
@@ -791,6 +915,12 @@ def name_refused(page, entry, scope):
         return tr("Offered on a question only.")
     if ended(question):
         return ENDED_WHY()
+    if scope == MIRRORS:
+        if backend.mirrors_offer(question) is None:
+            return tr("Offered on a workbench's question for a package mirror.")
+        if not backend.answerable(question):
+            return tr("Answered already: nothing waits for it.")
+        return page.answer_rules(entry)["allow"] or page.scope_refused(entry, "run")
     if backend.claimed_name(question) is None:
         return NO_NAME_WHY()
     if not backend.answerable(question):
@@ -832,6 +962,12 @@ def update_name_button(page, owner, entry):
             else "")))
         if scope == EVERY:  # (shown only where it is offered: a menu entry greyed out on every other question is noise)
             action.setVisible(reasons[scope] is None or bool(question) and backend.every_address_offer(question))
+        if scope == MIRRORS:
+            mirrors = backend.mirrors_offer(question)
+            action.setVisible(mirrors is not None)
+            if mirrors is not None and reasons[scope] is None:
+                action.setToolTip(safe_tooltip(tr("every package mirror until this sandbox stops: {sets}",
+                                                  sets=printable(str(mirrors.get("sets") or "")))))
     first = next(iter(reasons.values()))
     possible = any(why is None for why in reasons.values())
     tip = tr("{name} at every address that proves to be it ({proof})", name=printable(offer[0]),
@@ -854,7 +990,7 @@ KIND_HOST_ACTION = "kind-host-allow"
 
 def KIND_TIP():  # noqa: N802 - a text, translated when said
     return tr("Every question of this kind, now and for the rest of this run, without a question; each one is recorded. "
-              "sandbox-ai approvals kinds takes it back.")
+              "Ask again about everything new takes it back.")
 
 
 def kind_refused(page, entry, decision):
@@ -881,12 +1017,25 @@ def kind_refused(page, entry, decision):
         if choice is None:
             return tr("That host's sandbox-ai offers no answer for a whole kind: update it.")
         if not choice["enabled"]:
-            return printable(choice["why"]) or tr("Not offered by that host.")
+            return host_choice_why(choice)
     if decision == "allow":
         if page.max_scope == "once":
             return tr("The administrator's policy approves at most once: an allow for the whole run is not given.")
         return page.answer_rules(entry)["allow"]
     return page.answer_rules(entry)["deny"]
+
+
+def host_choice_why(choice):
+    """Why another host does not offer CHOICE (one of its question's "kind_choices"), in the app's language where its
+    sandbox-ai's English sentence is known (its KIND_ONCE, KEEP_ONCE: the administrator's policy) - the German page
+    said it in English (weekly review R2-C, B15); any other reason as it came."""
+    why = str(choice.get("why") or "")
+    if why.startswith("the administrator's policy approves at most once"):
+        return tr("The administrator's policy approves at most once: an allow for the whole run is not given.")
+    if why.startswith("the administrator's policy approves at most for the run"):
+        return tr("The administrator's policy approves at most for the run: a decision for a host cannot be kept for "
+                  "the project.")
+    return printable_text(why) or tr("Not offered by that host.")
 
 
 def kind_host_label(host=None):
@@ -910,7 +1059,7 @@ def kind_host_refused(page, entry):
         if choice is None:
             return tr("That host's sandbox-ai offers no answer for a host: update it.")
         if not choice["enabled"]:
-            return printable(choice["why"]) or tr("Not offered by that host.")
+            return host_choice_why(choice)
         return None
     if page.max_scope != "always":
         return tr("The administrator's policy approves at most for the run: a decision for a host cannot be kept for "
@@ -1194,6 +1343,10 @@ def local_widest(policy, record, question, remembers=False):
         caps.append("run")
     if isinstance(question, dict) and malicious_package(question):
         caps.append("once")  # a known malicious package version: this one download (approvals.widest_answer)
+    if isinstance(question, dict) and question.get("this_host") is True:
+        caps.append("run")  # the host computer itself: never kept for the project (approvals.widest_answer)
+    if isinstance(question, dict) and question.get("kind") == "name" and question.get("once_connection") is True:
+        caps.append("once")  # a name on a connection allowed once: that connection alone (approvals.widest_answer)
     widest = min(caps, key=backend.SCOPES.index)
     if isinstance(question, dict) and question.get("kind") == "dns" and widest == "once":
         return None
@@ -1211,9 +1364,24 @@ def remembered_text(entry, kind):
     (push:RULE@REPOSITORY, kind "push-warning"), which is said in words - "pushes to REPOSITORY with the warning
     RULE"; the entry itself (what Forget takes) stays the row's key."""
     found = re.fullmatch(r"push:([^@\s]+)@(\S+)", entry) if kind == "push-warning" and isinstance(entry, str) else None
+    egress = re.fullmatch(r"egress:([^:\s]+):(\S+)", entry) if kind == "mcp-egress" and isinstance(entry, str) else None
+    if egress is not None:  # (egress:SERVER:NAME-or-ADDRESS:PORT: what Allow always keeps for a server's destination)
+        return tr("MCP server {server} to {destination}", server=printable(egress[1]), destination=printable(egress[2]))
     if found is None:
         return printable(entry)
     return tr("pushes to {repository} with the warning {rule}", repository=printable(found[2]), rule=printable(found[1]))
+
+
+def remembered_kind(kind):
+    """The kind of a remembered answer (backend.remembered_rows) in words."""
+    return {"host": tr("allowed: host name"), "tcp": tr("allowed: address and port"),
+            "mcp-request": tr("allowed: an MCP server's request"),
+            "mcp-egress": tr("allowed: an MCP server's destination"),
+            "privacy-warning": tr("allowed: a privacy warning to one host"),
+            "push-warning": tr("allowed: a push to one repository with this warning"),
+            "domain": tr("allowed: a domain and every name below it (project file)"),
+            "blocked-host": tr("blocked: host name"), "blocked-tcp": tr("blocked: address and port")
+            }.get(kind, printable(kind))
 
 
 def asker(name, record):

@@ -2,25 +2,26 @@
 # agents are layers on it (sandbox-ai build team --with hermes,qwen: team_image.py).
 # uv ships as a static binary in its official image; COPY --from takes only it. Pinned like the reviewed agents' images
 # (Containerfile.hermes and the others): their layers on this image install their CPython with it.
-ARG UV_VERSION=0.13.5
-# Floating tag: the current Active LTS line with its newest patch release.
-# Pin with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim.
-ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim
+ARG UV_VERSION=0.13.13
+# Pinned by digest: Node.js 26.14.0, the Active LTS line, a release at least 14 days old.
+# Another with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim (or sandbox-ai build --node).
+ARG NODE_IMAGE=docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 FROM ${NODE_IMAGE}
 
-# Pin to your reviewed CLI version for reproducible installs.
-ARG CLAUDE_VERSION=latest
-ARG CODEX_VERSION=latest
-ARG OPENCODE_VERSION=latest
+# The reviewed releases, as their own images' (Containerfile.claude, .codex, .opencode; at least 14 days old): the
+# launcher's flags are checked against them below.
+ARG CLAUDE_VERSION=2.1.346
+ARG CODEX_VERSION=0.174.0
+ARG OPENCODE_VERSION=1.19.6
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates bash git python3 python3-pip python3-venv firejail nftables ripgrep util-linux \
     vim netcat-traditional bind9-dnsutils iputils-ping iproute2 traceroute curl wget tmux \
     openssh-client rsync jq openssl \
     && rm -rf /var/lib/apt/lists/*
 # GitHub CLI from GitHub's own apt repository (Debian's gh is years behind),
-# the newest release at build time like the agent; the key comes over HTTPS.
+# the newest release at build time; the key comes over HTTPS.
 RUN mkdir -p -m 755 /etc/apt/keyrings \
     && wget -nv -O /etc/apt/keyrings/githubcli-archive-keyring.gpg \
        https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -58,5 +59,9 @@ RUN npm install --global "@anthropic-ai/claude-code@${CLAUDE_VERSION}" "@openai/
 COPY telemetry_guard.py /usr/local/lib/sandbox-ai/telemetry_guard.py
 RUN python3 -IS /usr/local/lib/sandbox-ai/telemetry_guard.py --install claude codex opencode
 RUN claude --version && codex --version && opencode --version
+# The options sandbox-ai's launcher gives this release, each listed by its own --help (agent_cli_contract.py):
+# a release that renamed or dropped one fails here, naming it - not in a session.
+COPY agent_cli_contract.py /usr/local/lib/sandbox-ai/agent_cli_contract.py
+RUN python3 -IS /usr/local/lib/sandbox-ai/agent_cli_contract.py claude codex opencode
 ENV HOME=/root
 WORKDIR /work

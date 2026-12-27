@@ -493,7 +493,7 @@ def test_the_vendored_hyperframes_telemetry_sends_nothing_with_sandbox_ais_envir
 # --- the CLIs the skills need, installed when an image is built, never at run time ---------------------------------
 
 im = load("images_for_vendored_skills", "sandbox/images.py")
-RECIPE_PINS = {"hyperframes": ("hyperframes", "0.8.214", 125), "playwright": ("playwright", "1.64.1", 2)}
+RECIPE_PINS = {"hyperframes": ("hyperframes", "0.8.214", 125), "playwright": ("playwright", "1.65.2", 2)}
 
 
 @pytest.mark.parametrize("recipe", sorted(RECIPE_PINS))

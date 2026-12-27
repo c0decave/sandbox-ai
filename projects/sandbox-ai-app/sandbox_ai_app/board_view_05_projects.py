@@ -118,11 +118,11 @@ class BoardProjectsMixin:
         self.undo.resetClean()  # (not applied: changes of the board shown)
         self.remote_project = (host, folder)
         self.show_folder()
-        self.show_notice(tr("A clone of {old}: on {host} it starts with {new} as its workspace, as shown (Apply "
-                            "writes project files on this machine only).", old=printable(old), host=printable(host),
-                            new=printable(folder)) if old else
-                         tr("A clone of this board: on {host} it starts with {new} as its workspace, as shown (Apply "
-                            "writes project files on this machine only).", host=printable(host), new=printable(folder)),
+        # (no word about where Apply writes: with a host chosen it writes and trusts the file there - apply_on_host)
+        self.show_notice(tr("A clone of {old}: on {host} it starts with {new} as its workspace, as shown.",
+                            old=printable(old), host=printable(host), new=printable(folder)) if old else
+                         tr("A clone of this board: on {host} it starts with {new} as its workspace, as shown.",
+                            host=printable(host), new=printable(folder)),
                          "notice-ok")
         return True
 
@@ -791,7 +791,7 @@ class BoardProjectsMixin:
         preset, values = chosen
         return self.new_from_preset(preset, values)
 
-    def new_from_preset(self, preset, values=None):
+    def new_from_preset(self, preset, values=None, start=True):
         """The board of PRESET (a Preset, or the key or id of one of the board's host's catalogue: its sandbox-ai
         presets, the app's own and yours) for the current project; VALUES fill in its placeholders (None: they stay,
         shown as problems until filled in on the board)."""
@@ -827,8 +827,29 @@ class BoardProjectsMixin:
         if B.placeholders(board) and values is not None:  # values given and some left empty: asked again, by name
             self.fill_in()
         self.say_left_to_fill()
-        self.check_prerequisites(why="preset")  # what the preset needs (an identity, an image variant) made now
+        # One click prepares AND starts (START: Create; a preset picked in the Start page's chooser only fills it in):
+        # what the preset needs (an identity, an image variant) made now, then its start - also when nothing had to be
+        # made (it started only when something was missing). With placeholders left the Start asks for them.
+        go_on = self.checked_preset_start() if start and not B.placeholders(self.board) else None
+        if not self.check_prerequisites(then=go_on, why="preset") and go_on is not None:
+            go_on()
         return board
+
+    def checked_preset_start(self):
+        """A preset's start (preset_continuation) once the launcher's check of its board is in: right after the board
+        was loaded no verdict is there yet, and a board the launcher refuses opened a terminal that failed. None on a
+        page without a Start of its own."""
+        start = self.preset_continuation()
+        if start is None:
+            return None
+
+        def go_on():
+            state, host = self.board.state(), self.host()
+            self.after_check = lambda: start() if self.board.state() == state and self.host() == host else \
+                self.changed_while_waiting(tr("the launcher's check ran"))
+            self.check()
+        go_on.preset = True
+        return go_on
 
     def save_board(self):
         """Save (button, Ctrl+S): the board where it belongs - into the preset of yours it was made from, at once and
@@ -906,8 +927,8 @@ class BoardProjectsMixin:
         """Export…: the board shown as one file (sandbox-ai board export --board -, on the board's host), where the
         human chooses (bundle_dialogs.ExportDialog: the images too when asked). Nothing of the board changes."""
         if not self.sai.board_bundle_supported():
-            warn(self, tr("Export"), tr("This sandbox-ai cannot export a board yet ({command}): update it.",
-                                        command="sandbox-ai board export"))
+            warn(self, tr("Export"), backend.too_old(tr(
+                "This sandbox-ai cannot export a board yet ({command}): update it.", command="sandbox-ai board export"), LOCAL))
             return None
         self.commit_edits()
         from .bundle_dialogs import ExportDialog
@@ -928,8 +949,8 @@ class BoardProjectsMixin:
             applog.swallowed("board", "import_session_state: not known", _exc)
             supported = False
         if not supported:
-            warn(self, tr("Import a session"), tr("This sandbox-ai cannot import a session yet ({command}): update it.",
-                                                  command="sandbox-ai session import"))
+            warn(self, tr("Import a session"), backend.too_old(tr(
+                "This sandbox-ai cannot import a session yet ({command}): update it.", command="sandbox-ai session import"), LOCAL))
             return None
         from . import session_state_dialogs as SSD
         return SSD.open_import(self, self.sai, owner=self)
@@ -938,8 +959,8 @@ class BoardProjectsMixin:
         """Import…: a board's or session's file taken in on the board's host (bundle_dialogs.ImportDialog: its plan
         first, Import asked), then shown here - not started."""
         if not self.sai.board_bundle_supported():
-            warn(self, tr("Import a board"), tr("This sandbox-ai cannot import a board yet ({command}): update it.",
-                                                command="sandbox-ai board import"))
+            warn(self, tr("Import a board"), backend.too_old(tr(
+                "This sandbox-ai cannot import a board yet ({command}): update it.", command="sandbox-ai board import"), LOCAL))
             return None
         from .bundle_dialogs import ImportDialog
         dialog = ImportDialog(self, self.sai, host=self.host(), path=path, owner=self,
@@ -1113,6 +1134,10 @@ class BoardProjectsMixin:
         class Left:  # what PlaceholderForm reads of a preset
             agent = None
             title = tr("the board")
+            # (a workspace left to fill in: the project's folder offered - PR.workspace_markers)
+            options = tuple(word for node in self.board.of_kind("workspace")
+                            if B.PLACEHOLDER.fullmatch(str(node.props.get("path") or ""))
+                            for word in ("--workspace", str(node.props.get("path"))))
             placeholders = tuple(PR.Placeholder(marker, B.placeholder_label(self.board, marker),
                                                 (self.board.labels.get(marker) or ["", ""])[1] if
                                                 len(self.board.labels.get(marker) or []) > 1 else "",
@@ -1122,7 +1147,9 @@ class BoardProjectsMixin:
             @staticmethod
             def text(value):
                 return value
-        form = PlaceholderForm(self.sai, Left, self, agent=B.values(self.board)[0], host=self.host())
+        form = PlaceholderForm(self.sai, Left, self, agent=B.values(self.board)[0], host=self.host(),
+                               folder=self.preset_folder() if not B.PLACEHOLDER.fullmatch(
+                                   str(self.preset_folder() or "")) else None)
         if widgets.AUTO_ANSWER is not None or widgets.exec_dropped(form) != QDialog.DialogCode.Accepted:
             return False
         values = {k: v for k, v in (form.values() or {}).items() if str(v or "").strip()}
@@ -1268,9 +1295,15 @@ class BoardProjectsMixin:
         wizard = SandboxWizard(self.sai, self.settings, self, board_host=self.host())
         wizard.written.connect(lambda board, directory: self.wizard_written(board, directory, asked=ask))
         wizard.board_wanted.connect(self.board_for_host)
+        wizard.terminal_wanted.connect(self.wizard_on_host)
         wizard.exec()
         widgets.drop_after_exec(wizard)  # (made anew each time; it wrote what it wrote before it closed)
         return wizard
+
+    def wizard_on_host(self, host):
+        """The project wizard of HOST, in a terminal there (`sandbox-ai wizard new` over SSH)."""
+        self.terminal(self.sai.host_terminal(host, "wizard", "new"), f"sandbox-ai wizard new ({printable(host)})",
+                      embedded=None, cwd=None)
 
     def board_for_host(self):
         """The wizard is for this machine; "Use the Board for a host" lands here: the host is chosen beside Apply."""
@@ -1318,11 +1351,6 @@ class BoardProjectsMixin:
         self.fill_findings()
         self.show_toolchain_needs()
         self.show_reach()
-        self.apply_button.setEnabled(not remote)
-        self.apply_button.setToolTip(safe_tooltip(tr("Apply writes the project file on this machine; on {host} the board starts "
-                                        "as it is (--no-config)", host=printable(host)) if remote else
-                                     tr("Write .sandbox-ai.json into the first workspace and trust it, after showing "
-                                        "it and what changes")))
         self.host_note.setVisible(remote)
         self.llm_servers = None  # the agent's Model server: that host's servers, read again (load_llm_servers)
         self.llm_problem = None
@@ -1435,6 +1463,8 @@ class BoardProjectsMixin:
             return
 
         def built(result, error):
+            from . import image_changes  # (no terminal tab: its end is said here - the Images page reads again)
+            image_changes.ended(argv, 1 if error is not None else result.returncode)
             if error is not None or result.returncode != 0:
                 applog.log("ERROR", "board", f"{' '.join(argv[-1:])}: " + printable_text(
                     str(error) if error is not None else (result.stdout or "") + (result.stderr or ""))[-20000:])
@@ -1450,14 +1480,16 @@ class BoardProjectsMixin:
                                        templates=self.template_names()) if p.level == "error"]
         services = [n for n in self.board.included() if n.kind == "service" and not n.props.get("raw")]
         if services and getattr(self, "user_images_failed", False):
-            # (not read: no service's image could be checked - the start would only be refused by the launcher)
+            # (not read: no service's image could be checked - the start would only be refused by the launcher; read
+            # again now - never "look at the Images page, then start again")
+            self.load_user_images()
             name = printable(services[0].props.get("name") or "?")
             found.append(B.Problem("error", tr(
-                "Your images on this computer could not be read (sandbox-ai images list), so the image of the service "
-                "{name} is not checked: look at the Images page, Your images, then start again.", name=name)
+                "Your images on this computer could not be read (sandbox-ai images list), so the image of the "
+                "service {name} is not checked: they are read again now.", name=name)
                 if self.host() == LOCAL else tr(
                 "Your images on {host} could not be read (sandbox-ai images list), so the image of the service "
-                "{name} is not checked: look at the Images page, Your images, then start again.",
+                "{name} is not checked: they are read again now.",
                 host=printable(self.host()), name=name), services[0].id))
         if getattr(self, "launcher_state", None) == self.board.state():
             found += [p for p in getattr(self, "launcher_found", []) if p.level == "error"]
@@ -1467,11 +1499,7 @@ class BoardProjectsMixin:
         """Show the project file of the board and what changes, then write and trust exactly it (in a thread).
         THEN runs once it is written (a start that needs the file); LEAD is said before the question. True when
         the file is being written."""
-        if self.host() != LOCAL:  # its folders are that host's: never a file of this machine at their paths
-            inform(self, tr("Project configuration"), tr(
-                "Apply writes the project file on this machine; on {host} the board starts as it is (--no-config)",
-                host=printable(self.host())))
-            return False
+        host = self.host()
         errors = self.errors()
         if errors:
             warn(self, tr("Not written"), "\n".join(p.text for p in errors))
@@ -1480,6 +1508,8 @@ class BoardProjectsMixin:
         if not main:
             inform(self, tr("Project configuration"), tr("Add a workspace first: the file is written there."))
             return False
+        if host != LOCAL:  # its folders are that host's: the file is written and trusted there, never one here
+            return self.apply_on_host(host, main, document, lead, then)
         if not self.create_missing(then=lambda: self.apply(then, lead), ask=True):
             return False  # (made first, after a yes: Apply goes on then)
         # Every key that will be trusted is named, what weakens the sandbox marked, and the details show the changes
@@ -1499,6 +1529,31 @@ class BoardProjectsMixin:
         at = (self.undo, self.undo.index())  # what is written: the board as it is now (it may change meanwhile)
         background(self.sai.write_project, main, document, owner=self, work=True, source=self.apply_button, timeout=60,
                    done=lambda result, error: self.applied(main, result, error, then, at))
+        return True
+
+    def apply_on_host(self, host, main, document, lead="", then=None):
+        """Apply for a board on HOST: the same question (against that host's defaults and the version trusted last
+        there), then MAIN/.sandbox-ai.json written over its SFTP and trusted by its sandbox-ai (host_project). THEN
+        runs once it is written and trusted (a start that needs the file there)."""
+        from . import host_project
+        intro = tr("Write {path} with this content and trust exactly it? The details show the changes against the "
+                   "version you trusted last, and the whole file.", path=f"{main}/.sandbox-ai.json")
+        left = B.left_out_of_file(self.sai, self.board)
+        if left:
+            intro += "\n\n" + tr("Not written into the file, which cannot hold them (a start of this board still "
+                                  "passes them): {options}", options=printable("; ".join(left)))
+        stack, index = self.undo, self.undo.index()  # what is written: the board as it is now
+
+        def written(path):
+            try:
+                if path and stack.index() == index:
+                    stack.setClean()
+            except RuntimeError:  # the project's tab was closed meanwhile: its stack is gone
+                pass
+            if path and then is not None:
+                then()
+        host_project.ask_and_write(self, self.sai, host, main, document, (lead + "\n\n" + intro) if lead else intro,
+                                   source=self.apply_button, done=written)
         return True
 
     def applied(self, main, result, error, then=None, at=None):
@@ -1645,7 +1700,7 @@ class BoardProjectsMixin:
             self.check()
             return False
         if errors:
-            self.say_not_started(errors)
+            self.say_not_started(errors, then=lambda: self.start(embedded, session))
             return False
         if not self.create_missing(then=lambda: self.start(embedded, session), ask=True):
             applog.log("INFO", "board", "the start waits: the board's missing folders are made first (or were not)")
@@ -1657,8 +1712,9 @@ class BoardProjectsMixin:
             return False
         untrusted = self.untrusted.get(self.key_of(self.directory))
         if untrusted and self.host() != LOCAL:
-            # Apply writes and trusts this machine's file, so it is not offered for another host: there the board starts
-            # as it is shown (--no-config: no project file is read there), after a yes to what came from that file.
+            # The untrusted file is this machine's: on another host the board starts as it is shown (--no-config: no
+            # project file is read there), after a yes to what came from that file. (Apply for that host -
+            # apply_on_host - writes and trusts the host's own file; the question no longer says there is none: r4 P20.)
             if not self.start_untrusted_on_host(untrusted):
                 return False
         elif untrusted:
@@ -1681,13 +1737,6 @@ class BoardProjectsMixin:
             return False
         servers = B.project_servers(self.board)
         host = self.host()
-        if servers and host != LOCAL:
-            warn(self, tr("Not started"), tr("The board uses MCP servers the project defines ({names}): the launcher "
-                                             "knows them only from the project's trusted .sandbox-ai.json, which "
-                                             "Apply writes on this machine. On {host}, use MCP servers registered "
-                                             "there (sandbox-ai mcp list).", names=", ".join(servers),
-                                             host=printable(host)))
-            return False
         if B.project_rules(self.board) is not None and host != LOCAL and self.rules_there(host) is None:
             # The project's own ruleset goes to that host first, over its SSH connection (rules receive there), and
             # holds there as --rules; then the start goes on. Before, the board was refused for another host (user
@@ -1730,11 +1779,8 @@ class BoardProjectsMixin:
         if not team and self.start_refused(embedded, session, recheck):
             return False
         if team:
-            if servers:
-                warn(self, tr("Not started"), tr("The board uses MCP servers the project defines ({names}); a team's "
-                                                 "members start without the project file. Use MCP servers "
-                                                 "registered with sandbox-ai mcp.", names=", ".join(servers)))
-                return False
+            if servers and self.__dict__.get("team_servers_there") != (host, tuple(servers)):
+                return self.register_team_servers(host, servers, embedded)
             return self.run_team_start(embedded)
         # Last, once everything above passed: is a session of that name there already (on this machine or the board's
         # host)? The same agent's that runs: its terminal. Another agent's, a paused one, one in the foreground: said
@@ -1749,6 +1795,43 @@ class BoardProjectsMixin:
                                         f"on {printable(host)} is looked up first (or was said)")
             return False
         return self.start_now(servers, embedded, session)
+
+    def register_team_servers(self, host, servers, embedded):
+        """A team whose board uses MCP servers the project defines (SERVERS): its members start without the project
+        file, so each is registered on the team's HOST first (team_servers.register: that host's `mcp import`, in the
+        background; one of that name there is used as it is), then team start runs (audit r4 P9: it was refused -
+        "use MCP servers registered with sandbox-ai mcp" - with only OK). What that host cannot take as it is, is said
+        per server; a host that cannot be asked says why, with its fix and the start again."""
+        from . import team_servers
+        wanted = {n.props["name"]: json.loads(json.dumps(n.props["definition"])) for n in self.board.included()
+                  if n.kind == "mcp" and n.props.get("name") in servers and B.is_project_server(n)}
+        state = self.board.state()
+        self.show_notice(tr("Registering the project's MCP servers on {host}…", host=printable(host)))
+
+        def again():
+            return self.start(embedded) if self.host() == host and self.board.state() == state else None
+
+        def known(result, error):
+            if error is not None:
+                warn(self, tr("Not started"), on_host(host, printable_text(str(error))), unlock=again)
+                return
+            made, problems = result
+            applog.log("INFO", "board", f"the team's start on {printable(host)}: the project's MCP servers "
+                                        f"{', '.join(servers)} - registered there now: {', '.join(made) or 'none'}")
+            if problems:
+                warn(self, tr("Not started"), on_host(host, "\n".join(
+                    tr("MCP server {name}: {problem}", name=printable(name), problem=printable_text(problem))
+                    for name, problem in problems)), unlock=again)
+                return
+            if self.host() != host or self.board.state() != state:
+                self.changed_while_waiting(tr("the project's MCP servers were registered"))
+                return
+            self.team_servers_there = (host, tuple(servers))
+            self.team_verdict = None  # (its last verdict was from before they were there)
+            self.run_team_start(embedded)
+        background(lambda: team_servers.register(self.sai, host, wanted), owner=self, source=self.apply_button,
+                   timeout=team_servers.IMPORT_SECONDS + 180, done=known)
+        return False
 
     def shared_unasked(self, then):
         """True while the board's wildcards below a shared service (--allow-shared-wildcard: anyone can rent a name
@@ -1786,6 +1869,8 @@ class BoardProjectsMixin:
     def start_now(self, servers, embedded, session):
         """The start itself, once every check passed: from the project's file when the board uses MCP servers the
         project defines (SERVERS), else exactly the board."""
+        if servers and self.host() != LOCAL:
+            return self.start_from_host_file(self.host(), servers, embedded, session)
         if servers:
             return self.start_from_project_file(servers, embedded, session)
         return self.run_start(B.launcher_argv(self.sai, self.board, local=self.host() == LOCAL,
@@ -1811,7 +1896,7 @@ class BoardProjectsMixin:
         self.show_missing(tr("Not started: the start needs what is not there yet."),
                           [(text, [(tr("Start again"), lambda: self.start()),
                                    (tr("Open the MCP servers page"), lambda: self.open_page("mcp"))])])
-        warn(self, tr("Not started"), text)
+        # (no box on top: the panel says it with its two buttons - round 2's leftover, "box plus panel")
 
     def prerequisites_made(self, host):
         """What the start's preparation made on HOST is there now: the MCP servers listed for it are read again."""
@@ -1969,16 +2054,30 @@ class BoardProjectsMixin:
         then()
         return False
 
-    def say_not_started(self, errors):
-        """Not started, and why (ERRORS); one about a service's image offers the Images page (Your images)."""
+    def say_not_started(self, errors, then=None):
+        """Not started, and why (ERRORS); one about a service's image offers to add it right here (from a registry,
+        on the board's host: fix_step.offer_images), then THEN - the start again -, or the Images page (Your images)."""
         text = "\n".join(p.text for p in errors)
         mine = self.user_image_names()
         mine = None if mine is None else mine | self.template_names()
-        lacking = {n.id for n in self.board.of_kind("service") if not n.props.get("raw") and (
-            mine is None or not str(n.props.get("image") or "").strip() or n.props.get("image") not in mine)}
+        lacking = {n.id: str(n.props.get("image") or "").strip() for n in self.board.of_kind("service")
+                   if not n.props.get("raw") and (mine is None or not str(n.props.get("image") or "").strip()
+                                                  or n.props.get("image") not in mine)}
         if any(p.node in lacking for p in errors):
-            if confirm(self, tr("Not started"), text, tr("Open the Images page"), reject=tr("Close")):
-                self.images_wanted.emit()
+            from . import fix_step
+            host, state = self.host(), self.board.state()
+            # (your images not read - MINE None: which one is missing is not known, so none is offered to be
+            # pulled; the Images page says what is there)
+            missing = [] if mine is None else list(dict.fromkeys(lacking[p.node] for p in errors if lacking.get(p.node)))
+
+            def added():  # (your images read again; the start goes on on the board it was offered for)
+                self.user_images = None
+                self.load_user_images()
+                if then is not None and self.host() == host and self.board.state() == state:
+                    then()
+            fix_step.offer_images(self, self.sai, host, tr("Not started"), text, missing, added,
+                                  open_images=self.images_wanted.emit,
+                                  runner=lambda *args, **kwargs: background(*args, **kwargs))
             return
         warn(self, tr("Not started"), text)
 
@@ -2014,17 +2113,17 @@ class BoardProjectsMixin:
 
     def start_untrusted_on_host(self, path):
         """The board came from the untrusted project file PATH of this machine and starts on another host: asked first
-        (Cancel the default) whether exactly the board shown may start there - the file itself is neither written
-        nor trusted (Apply is this machine's), and nothing of it is read on that host."""
+        (Cancel the default) whether exactly the board shown may start there - this machine's file is neither
+        written nor trusted by it, and nothing of it is read on that host."""
         asked = (self.board.state(), self.host(), str(path))
         if self.__dict__.get("untrusted_host_asked") == asked:  # (this start came round again: said yes to it already)
             return True
         host = printable(self.host())
         hidden = self.hidden_settings()
         text = tr(
-            "The board comes from {path}, which is not trusted. Apply (write and trust) is for this machine only, so "
-            "on {host} the board starts as it is shown, without any project file (--no-config). Look at every part of "
-            "the board first: whoever could write that folder chose it. Start it on {host} as shown?",
+            "The board comes from {path}, which is not trusted. On {host} the board starts as it is shown, without "
+            "any project file (--no-config): nothing of that file is read there. Look at every part of the board "
+            "first: whoever could write that folder chose it. Start it on {host} as shown?",
             path=printable(path), host=host)
         if hidden:
             text += "\n\n" + tr("It also passes what no part of the board shows:") + "\n" + "\n".join(hidden)
@@ -2069,9 +2168,53 @@ class BoardProjectsMixin:
             applog.log("INFO", "board", f"a tunnel to {printable(served)} for the start on {printable(host)}: "
                                         f"127.0.0.1:{found.port} there ({found.ident}), ends with the run "
                                         f"{printable(run)}")
-            self.run_start([*options, "--llm-via", str(found.port)], embedded, session, rechecked=True, tunnel=found)
+            started = False
+            try:
+                started = self.run_start([*options, "--llm-via", str(found.port)], embedded, session, rechecked=True,
+                                         tunnel=found)
+            finally:
+                if started is not True:  # (refused there after all: the tunnel made for it is not left open 30 min)
+                    found.close()
         background(self.sai.open_llm_tunnel, served, host, run, timeout=100, work=True, owner=self, done=made,
                    what=f"opening a tunnel to the LLM server {printable(served)} for the start on {printable(host)}")
+
+    def update_host_then_start(self, host, agent, options, embedded, session):
+        """Update sandbox-ai on HOST with its signed release (sandbox-ai hosts update HOST, in the background), then
+        the start again with what HOST takes now; a failed update is said."""
+        self.show_notice(tr("Updating sandbox-ai on {host}…", host=printable(host)))
+        applog.log("INFO", "board", f"sandbox-ai on {printable(host)} is updated for the start (asked)")
+
+        def updated(result, error):
+            problem = printable_text(error) if error is not None else \
+                printable(str((result or {}).get("error") or "")) if isinstance(result, dict) else ""
+            if problem and isinstance(result, dict) and (result.get("needs_password") or result.get("needs_sudo")):
+                # Hosts update with sudo, which cannot ask in the background: the update in a terminal tab, where
+                # sudo asks for the password; ended well, the start goes on as after an update here.
+                def in_tab(status):
+                    if status == 0:
+                        updated({}, None)
+                    elif alive(self):
+                        warn(self, tr("Not updated"), tr("{host}: update", host=printable(host)) + ": "
+                             + tr("exit status {status}", status=status))
+                if self.update_in_tab(host, in_tab):
+                    self.show_notice(tr("  {host}: the update runs in a terminal tab, where sudo asks for the "
+                                        "password", host=printable(host)).strip())
+                    return
+            if problem:
+                warn(self, tr("Not updated"), problem)
+                return
+            self.host_known.pop((host, agent), None)
+            getattr(self.sai, "forget_host_options", lambda name: None)(host)
+            self.host_reading.add((host, agent))
+
+            def read(found, error):
+                self.host_options_read(host, agent, found, error)
+                self.run_start(options, embedded, session, rechecked=True)
+            background(self.sai.host_launch_options, host, agent, timeout=90,
+                       what=f"reading which options the sandbox-ai on {host} takes after its update",
+                       done=self.while_alive(read))
+        background(self.sai.host_update, host, timeout=1800, what=f"updating sandbox-ai on {host} for a start",
+                   done=self.while_alive(updated))
 
     def run_start(self, options, embedded, session, rechecked=False, tunnel=None):
         """Run the start in a terminal; a failure to start it is a message, never an exception in a slot. The Bridge
@@ -2083,6 +2226,11 @@ class BoardProjectsMixin:
         try:
             agent, _, agent_args = B.values(self.board, self.sai)
             host = self.host()
+            own = backend.without_internal(options)
+            if own != list(options):  # (the launcher's own options of a recorded start: each start sets its own)
+                applog.log("INFO", "board", "the launcher's own options of an earlier start are not sent again: "
+                           + " ".join(word for word in options if word.partition("=")[0] in backend.INTERNAL_OPTIONS))
+                options = own
             if session and not backend.session_of_start(options, session):
                 applog.log("INFO", "board", "the start is a probe (--probe) or a dry run: it starts no session, so it "
                                             f"goes without the session name {printable(session)}")
@@ -2122,9 +2270,15 @@ class BoardProjectsMixin:
                                done=self.while_alive(again))
                     return True
                 if unknown:
-                    warn(self, tr("Not started"), tr("The sandbox-ai on {host} does not know these options: {list}. "
-                                                     "Take them off the board, or update sandbox-ai there.",
-                                                     host=printable(host), list=" ".join(unknown)))
+                    # (only options the human chose are named: the launcher's own were left out above)
+                    if confirm(self, tr("Not started"), tr("The sandbox-ai on {host} does not know these options: "
+                                                           "{list}. Take them off the board, or update sandbox-ai "
+                                                           "there.", host=printable(host), list=" ".join(unknown)),
+                               tr("Update sandbox-ai on {host}", host=printable(host)), reject=tr("Close")):
+                        if tunnel is not None:  # (that one is closed now: the start after the update opens its own)
+                            options = without_llm_via(options)
+                            self.llm_tunnel_answers[(host, served)] = True
+                        self.update_host_then_start(host, agent, options, embedded, session)
                     return False
                 if tunnelled and tunnel is None:  # (asked about in the start's preparation; made for this start, closed with it)
                     self.llm_tunnel_answers.pop((host, served), None)  # (a yes is for this start only)
@@ -2186,6 +2340,56 @@ class BoardProjectsMixin:
         if review.document != json.loads(json.dumps(document)):
             return "differs"
         return "same" if review.trusted else "untrusted"
+
+    def start_from_host_file(self, host, servers, embedded, session):
+        """start_from_project_file for a board on HOST (audit r3 A1: it was refused - "use MCP servers registered
+        there" - although Apply writes and trusts the file on the host): the project file there is read by that
+        host's sandbox-ai (in the background); trusted and exactly the board, the start takes it; else it is written
+        and trusted there after Apply's one question (apply_on_host), and the start goes on by itself."""
+        from . import host_project
+        document, main = B.project_document(self.sai, self.board)
+        names = ", ".join(servers)
+        if not main:
+            warn(self, tr("Not started"), tr("The board uses MCP servers the project defines ({names}); they are "
+                                             "written into the project file, which needs a workspace first.",
+                                             names=names))
+            return False
+        wanted = json.loads(json.dumps(document))
+
+        def read():
+            try:
+                shown = self.sai.host_project_show(host, host_project.path_of(main))
+            except backend.HostTooOld:
+                raise
+            except ValueError:
+                return "missing"
+            if shown.get("document") != wanted:
+                return "differs" if shown.get("document") is not None else "missing"
+            return "same" if shown.get("trusted_digest") and shown["trusted_digest"] == shown.get("digest") \
+                else "untrusted"
+
+        def go():
+            self.run_start(B.file_start_argv(self.sai, self.board), embedded, session)
+
+        def known(state, error):
+            if error is not None:  # (too old, an SSH failure: the warning offers its fix, then the start again)
+                warn(self, tr("Not started"), on_host(host, printable_text(str(error))),
+                     unlock=lambda: self.start_from_host_file(host, servers, embedded, session))
+                return
+            applog.log("INFO", "board", f"the start on {printable(host)} uses the project's MCP servers {names}: its "
+                                        f"project file {printable(main)}/.sandbox-ai.json there is {state}")
+            if state == "same":
+                go()
+                return
+            why = {"missing": tr("The project file is not written yet."),
+                   "untrusted": tr("The project file is not trusted (or changed since it was trusted)."),
+                   "differs": tr("The project file differs from the board.")}[state]
+            lead = tr("The board uses MCP servers the project defines ({names}). The launcher knows them only from "
+                      "the project's trusted .sandbox-ai.json. {why} It is written and trusted now, then the sandbox "
+                      "starts.", names=names, why=why)
+            self.apply_on_host(host, main, document, lead, then=go)
+        background(read, owner=self, source=self.apply_button, timeout=90, done=known)
+        return True
 
     def start_from_project_file(self, servers, embedded, session, written=False):
         """The board uses MCP servers the project defines: the launcher knows them only from the trusted project

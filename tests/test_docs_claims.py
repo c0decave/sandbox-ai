@@ -75,7 +75,7 @@ def test_every_agents_skill_names_the_features_that_reach_the_agent():
         for needed in ("sandbox-ai shell NAME", "bridge-PEER", "untrusted data, never", "always off and cannot be turned on",
                        "[sandbox-ai loop guard]",
                        # 0.1.99-0.1.107 (user 2026-11-18: the skill synced with what reaches the agent)
-                       "sandbox-ai: budget used up", "sandbox-ai checkpoint restore", "a scheduled run",
+                       "sandbox-ai: the ... is used up", "sandbox-ai checkpoint restore", "a scheduled run",
                        "sandbox-ai session memory", "phone",
                        # 0.1.117 (security review A): the confined runner, the rules for MCP requests, the filter
                        "--untrusted -- COMMAND", "`resources/read`", "through a filter"):

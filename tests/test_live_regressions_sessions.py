@@ -362,7 +362,6 @@ def test_an_agent_with_sixty_mcp_servers_starts_in_its_tmux_window(tmp_path, com
     script = script.replace(f"{shlex.quote(str(work))} bash", f"{shlex.quote(str(work))} true")
     script = script.replace("/sandbox/runtime.py", str(ROOT / "sandbox" / "runtime.py"))
     script = script.replace(str(rt.SESSION_CONFIG), str(config)).replace(rt.TMUX_DIR, str(tmux_dir))
-    socket_path = str(tmux_dir / "attach.sock")
     try:
         with open(tmp_path / "guard.log", "wb") as log:
             guard = subprocess.Popen(["sh", "-c", script], env=env, stdout=log, stderr=log)
@@ -376,8 +375,14 @@ def test_an_agent_with_sixty_mcp_servers_starts_in_its_tmux_window(tmp_path, com
             assert path.exists(), said
             assert path.read_text().strip() == f"ran {len(agent) - 4}", said  # (every argument after $0: sh -c SCRIPT codex)
     finally:
+        # (the guard ends with its tmux session and takes both relays along; killed at once - as this test did - it
+        # left its shell relay behind for good: `--internal-shell-relay …/tmux/shell.sock`, one per run)
         end_tmux(env)
-        end_processes(socket_path)
-        if guard.poll() is None:
+        try:
+            guard.wait(timeout=45)
+        except subprocess.TimeoutExpired:
             guard.kill()
-        guard.wait(timeout=30)
+            guard.wait(timeout=30)
+        relays = [pid for name in ("attach.sock", "shell.sock") for pid in processes_naming(str(tmux_dir / name))]
+        end_processes(str(tmux_dir) + os.sep)
+    assert relays == [], "the guard left a relay behind"

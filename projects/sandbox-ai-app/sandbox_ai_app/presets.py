@@ -43,12 +43,16 @@ ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 # (--workspace and --workspace-name only with a folder to fill in at the use; the launcher's own words to a start of
 # its own - --start-id, --helper-of, --vpn-lent-by, --team-member, --workspaces-as-given - never: from_document knows
 # every option the launcher takes, also those its --help leaves out.)
-REFUSED = ("--copy-auth", "--auth-file", "--auth-from-session", "--import-codex-auth", "--git-credentials", "--workspace",
-           "--workspace-name", "--config", "--no-config", "--session", "--dry-run", "--tmux-socket-dir", "--pod-name",
-           "--mcp-socket-dir", "--mcp-approvals-dir", "--start-id", "--helper-of", "--vpn-lent-by", "--team-member",
-           "--workspaces-as-given",
-           # (what a start lacks is fixed unasked only where the human said so: never by a preset passed on)
-           "--fix", "--fix-only", "--fix-plan")
+REFUSED_HERE = ("--copy-auth", "--auth-file", "--auth-from-session", "--import-codex-auth", "--git-credentials",
+                "--workspace", "--workspace-name", "--config", "--no-config", "--session", "--dry-run",
+                # (what a start lacks is fixed unasked only where the human said so: never by a preset passed on)
+                "--fix", "--fix-only", "--fix-plan")
+
+
+def refused_flags():
+    """What a preset may not carry: REFUSED_HERE and the launcher's own options of one start (backend.INTERNAL_OPTIONS,
+    the launcher's list once its parser is read: --dns-lists-allow, --vpn-lent-by ...; class review R1-3)."""
+    return REFUSED_HERE + tuple(backend.INTERNAL_OPTIONS)
 
 
 @dataclass(frozen=True)
@@ -708,6 +712,28 @@ def names_workspaces(preset):
     return any(option == "--workspace" or option.startswith("--workspace=") for option in preset.options)
 
 
+def workspace_markers(preset):
+    """The markers of PRESET's values that are its workspace (--workspace <folder:workspace>, a sandbox-ai preset's
+    --workspace {workspace}): what the project's folder fills in by default (build, PlaceholderForm)."""
+    options, found = list(getattr(preset, "options", ()) or ()), []
+    for index, option in enumerate(options):
+        value = options[index + 1] if option == "--workspace" and index + 1 < len(options) else \
+            option[len("--workspace="):] if option.startswith("--workspace=") else None
+        if value and B.PLACEHOLDER.fullmatch(str(value)) and str(value).startswith("<folder:"):
+            found.append(value)
+    return found
+
+
+def with_project_folder(preset, values, directory):
+    """VALUES with PRESET's workspace values that are not given filled in with DIRECTORY, the project's folder on the
+    start's host (user 2026-12-21: "warum wird denn nicht per default der tatsächliche Projektfolder genommen??");
+    VALUES as they are without a folder. None stays None where nothing is filled in."""
+    if not directory:
+        return values
+    missing = [m for m in workspace_markers(preset) if not str((values or {}).get(m) or "").strip()]
+    return {**(values or {}), **{marker: str(directory) for marker in missing}} if missing else values
+
+
 def fitted_options(options, cpus=None):
     """OPTIONS with --cpus no higher than this machine has (CPUS, default os.cpu_count()): a preset written for a
     big machine would otherwise be refused by the launcher on a smaller one."""
@@ -771,6 +797,7 @@ def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend
     filled in; a placeholder not given takes its default, an optional one left empty is left out; only one without
     a default stays, to be filled in on the board. BACKEND: the default backend of the settings. HOST: the machine the
     start is on (absent_defaults)."""
+    values = with_project_folder(preset, values, directory)  # (its workspace value: the project's folder)
     agent = preset.agent or agent or "claude"
     if preset.agents and agent not in preset.agents:
         agent = preset.agents[0]  # the preset is not for the agent of the settings: its first one
@@ -927,6 +954,8 @@ def to_document(preset):
 def from_document(sai, document):
     """The Preset of a JSON DOCUMENT (from the store or a file: untrusted), every value checked; ValueError
     (translated) with the reason otherwise. Anything that looks like a secret is refused."""
+    sai.parser_actions()  # (the launcher's own options as its list says them: refused)
+    refused_options = refused_flags()
     _check(isinstance(document, dict) and document.get("format") == FORMAT and document.get("version") == 1,
            N_("Not a preset of this app (format {format}, version 1)."), format=FORMAT)
     known = {"format", "version", "id", "title", "description", "category", "difficulty", "agent", "options",
@@ -979,7 +1008,7 @@ def from_document(sai, document):
         folder = str(value).partition("=")[2] if option == "--workspace-name" else str(value)
         return bool(B.PLACEHOLDER.fullmatch(folder.strip()))
     # A workspace only as a folder to fill in at the use, as a saved board names it.
-    refused = [o for o in REFUSED if values.get(o) and not (o in ("--workspace", "--workspace-name") and all(
+    refused = [o for o in refused_options if values.get(o) and not (o in ("--workspace", "--workspace-name") and all(
         to_fill_in(o, v) for v in (values[o] if isinstance(values[o], list) else [values[o]])))]
     _check(not refused, N_("A preset may not carry {options}: it copies a login into the sandbox or belongs to one "
                            "start."),
@@ -1010,7 +1039,7 @@ def from_document(sai, document):
         choices = entry.get("choices", [])
         _check(isinstance(choices, list) and len(choices) <= 8 and all(
             isinstance(c, list) and len(c) == 2 and all(isinstance(t, str) for t in c) and 0 < len(c[0]) <= 120
-            and CHOICE_VALUE.fullmatch(c[1]) and c[1] not in REFUSED for c in choices)
+            and CHOICE_VALUE.fullmatch(c[1]) and c[1] not in refused_options for c in choices)
             and (not choices or entry.get("default", "") in [c[1] for c in choices]),
             N_("A choice of a placeholder is a label and one option without a value (or none), not a refused one."))
         brought = entry.get("choice_options", [])
@@ -1115,6 +1144,8 @@ def folder_placeholders(options, keep):
         index += 1 if equals else 2
         if B.PLACEHOLDER.search(value):
             replaced = value
+        elif option == "--mcp-mount" and mcp_folder_word(value):
+            replaced = value  # (the start's workspace, its exchange folder ...: sandbox-ai's own word, no folder here)
         elif option == "--workspace":
             mark = marker("workspace")
             found.append((mark, tr("Workspace"), value))
@@ -1133,6 +1164,16 @@ def folder_placeholders(options, keep):
             replaced = f"{server}:{target}={mark}" + (f":{mode}" if colon else "")
         out += [option, replaced]
     return out, found
+
+
+def mcp_folder_word(value):
+    """True for an --mcp-mount VALUE (NAME:TARGET=SOURCE[:MODE]) whose SOURCE is one of sandbox-ai's words for a folder
+    of the start (workspace, exchange, empty, default) - no folder of a machine: never a value to fill in (a preset
+    saved from the mcp-all board asked for "Folder of the MCP server exec (/work)" five times)."""
+    _server, _, rest = str(value).partition(":")
+    _target, equals, source = rest.partition("=")
+    word = source.rpartition(":")[0] if source.endswith((":ro", ":rw")) else source
+    return bool(equals) and word in (*backend.MCP_WORK_WORDS, backend.MCP_DEFAULT_FOLDER)
 
 
 def machine_specific(options, paths, host=None):
@@ -1542,7 +1583,7 @@ def not_passed_on(sai, options):
     found = []
     for index, token in enumerate(tokens):
         name, equals, value = str(token).partition("=")
-        if name in NOT_PASSED_ON:
+        if name in NOT_PASSED_ON or name in backend.INTERNAL_OPTIONS:  # (the launcher's own: its list, R1-3)
             found.append(name)
         elif equals and backend.project_refused(name, value):
             found.append(f"{name} {value}")

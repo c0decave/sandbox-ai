@@ -315,6 +315,33 @@ def test_no_pure_confirmation_is_a_box_any_more_each_is_a_short_notice():
     assert CONVERTED <= in_notices, CONVERTED - in_notices
 
 
+# A box whose text only confirms (class review R5-9: CONVERTED is a closed list, a new "done" text passed): what
+# starts so, or says that something is so already, is a short notice - unless it warns, has details or asks.
+CONFIRMS = ("Saved", "Added", "Written", "Removed", "Imported", "Created", "Deleted", "Forgotten", "Copied",
+            "Stored", "Done")
+
+
+def confirmation(text):
+    return text.startswith(CONFIRMS) or text.rstrip().endswith(" already.") or " is added" in text
+
+
+def test_an_ok_box_never_only_confirms():
+    found = []
+    for path in sorted(PACKAGE.glob("*.py")):
+        tree = ast.parse(path.read_text(), str(path))
+        for name, node in calls(tree):
+            if name != "inform" or len(node.args) < 3:
+                continue
+            words = {k.arg for k in node.keywords}
+            if words & {"warning", "details", "error", "warnings", "unlock"}:
+                continue
+            texts = [inner.args[0].value for inner in ast.walk(node.args[2]) if isinstance(inner, ast.Call)
+                     and getattr(inner.func, "id", "") == "tr" and inner.args
+                     and isinstance(inner.args[0], ast.Constant) and isinstance(inner.args[0].value, str)]
+            found += [f"{path.name}:{node.lineno}: {text[:60]}" for text in texts if confirmation(text)]
+    assert found == [], "a pure confirmation is a short_notice, not an OK box"
+
+
 def test_the_command_outcomes_that_only_report_are_notices():
     """The success branch of ui.report() (device removed, limits set, mcp add), the attach and detach of an MCP
     server, Restore HOME without skips, a server's properties, mcp start/stop, Remove preset directory: notices."""
@@ -324,11 +351,13 @@ def test_the_command_outcomes_that_only_report_are_notices():
     assert "short_notice(parent, title, (out + err).strip()" in report and "warn(parent, title" in report
     for marker in ("def live_mcp_done(self, host, start, title, result, error):", "def detached(self, host, title,",
                    "def restored(self, title, result, error):", "def attached(self, name, result, error):",
-                   "def server_done(self, action, result, error, quiet=True):"):
+                   "def server_done(self, action, result, error, quiet=True, host=LOCAL, again=None, start=None):"):
         # (the page's code is in the ui_*.py modules: the one that has the method)
-        texts = [path.read_text() for path in sorted(PACKAGE.glob("ui_*.py")) if marker in path.read_text()]
+        # (0.2.87: some take more now - again=, host=, start=, live= for the fix offered in place: the head counts)
+        head = marker.removesuffix("):")
+        texts = [path.read_text() for path in sorted(PACKAGE.glob("ui_*.py")) if head in path.read_text()]
         assert len(texts) == 1, marker
-        body = texts[0][texts[0].index(marker):]
+        body = texts[0][texts[0].index(head):]
         body = body[:body.index("\n    def ")] if "\n    def " in body else body
         assert "short_notice" in body, marker
     settings = (PACKAGE / "settings.py").read_text()
@@ -363,7 +392,7 @@ def test_converted_call_sites_show_a_notice_instead_of_a_box(qapp, tmp_path, mon
         assert SN.SHOWN[-1] == ("Stop all", "Nothing runs that could be stopped.")
         # Settings: the login browser forgotten (asked first: the question stays)
         dialog = w.settings_dialog()
-        monkeypatch.setattr(login_browser, "forget", lambda: None)
+        monkeypatch.setattr(login_browser, "forget", lambda close=False: None)
         dialog.forget_login_browser()
         assert SN.SHOWN[-1] == ("Login browser", "Forgotten.")
         dialog.deleteLater()

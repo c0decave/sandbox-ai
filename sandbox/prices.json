@@ -1,9 +1,9 @@
 {
  "version": 1,
- "date": "2026-11-17",
+ "date": "2026-12-27",
  "currency": "USD",
  "unit": "USD per million tokens",
- "source": "The providers' list prices for their own APIs - standard tier, no batch discount, no regional or priority surcharge - as sandbox-ai knew them on the date above: Anthropic's from its API documentation of 2026-11-03, OpenAI's, Google's, DeepSeek's and xAI's from their pricing pages as last read. in: input not from the cache, cached: input read from the cache, write: input written to the cache (5 minutes; write_1h: one hour), out: output (reasoning included); long: the prices of a prompt above that many tokens. Prices change: compare with the provider's page, and set your own with sandbox-ai spend prices set MODEL in=.. out=.. cached=..",
+ "source": "The providers' list prices for their own APIs - standard tier, no batch discount, no regional or priority surcharge - as sandbox-ai knew them on the date above: Anthropic's from its API documentation of 2026-11-03 and the claude-api skill's model table of 2026-12-10 (claude-opus-5-6, claude-sonnet-5-6), OpenAI's, Google's, DeepSeek's and xAI's from their pricing pages as last read. in: input not from the cache, cached: input read from the cache, write: input written to the cache (5 minutes; write_1h: one hour), out: output (reasoning included); long: the prices of a prompt above that many tokens. Prices change: compare with the provider's page, and set your own with sandbox-ai spend prices set MODEL in=.. out=.. cached=..",
  "providers": {
   "anthropic": {
    "claude-fable-5-2": {
@@ -47,6 +47,13 @@
     "cached": 1,
     "write": 12.5,
     "write_1h": 20
+   },
+   "claude-opus-5-6": {
+    "in": 4,
+    "out": 20,
+    "cached": 0.2,
+    "write": 5,
+    "write_1h": 8
    },
    "claude-opus-5-5": {
     "in": 4,
@@ -103,6 +110,13 @@
     "cached": 1.5,
     "write": 18.75,
     "write_1h": 30
+   },
+   "claude-sonnet-5-6": {
+    "in": 2,
+    "out": 10,
+    "cached": 0.1,
+    "write": 2.5,
+    "write_1h": 4
    },
    "claude-sonnet-5-5": {
     "in": 2,

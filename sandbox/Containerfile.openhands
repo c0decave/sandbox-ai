@@ -9,17 +9,17 @@
 # the sandbox (a new release is reviewed, then built here). No Docker, no desktop app, no editor server.
 # uv ships as a static binary in its official image; COPY --from takes only it. Pinned: it also decides the CPython
 # build (the release Hermes' and Cairn's images use).
-ARG UV_VERSION=0.13.5
-# Floating tag: the current Active LTS line with its newest patch release (the Canvas needs Node.js 24 or later).
-# Pin with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim.
-ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim
+ARG UV_VERSION=0.13.13
+# Pinned by digest: Node.js 26.14.0, the Active LTS line, a release at least 14 days old (the Canvas needs Node.js 24 or later).
+# Another with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim (or sandbox-ai build --node).
+ARG NODE_IMAGE=docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 FROM ${NODE_IMAGE}
 
 # The reviewed releases; others do not match the locks (npm ci and uv's hash check refuse them).
-ARG OPENHANDS_VERSION=1.34.0
-ARG OPENHANDS_SERVER_VERSION=1.58.1
+ARG OPENHANDS_VERSION=1.54.0
+ARG OPENHANDS_SERVER_VERSION=1.69.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates bash git python3 python3-pip python3-venv firejail nftables ripgrep util-linux \
     vim netcat-traditional bind9-dnsutils iputils-ping iproute2 traceroute curl wget tmux \

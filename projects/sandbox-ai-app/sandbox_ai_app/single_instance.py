@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -126,6 +127,50 @@ class Instance(QObject):
         if held is None:
             return instance_probe.connect(self.path) is None
         return held
+
+    def can_end(self):
+        """Whether "Quit it and start this one" is offered: an app too old to make way, whose process the socket
+        named (the kernel's word for who listens there, never a number the app said)."""
+        kind, running = self.notice or (None, None)
+        return kind == "old" and isinstance(getattr(running, "pid", None), int) and running.pid > 1 \
+            and running.pid != os.getpid()
+
+    def question_text(self):
+        """The question of that offer, short (the box's buttons say the rest)."""
+        _kind, running = self.notice
+        named = (tr("sandbox-ai-app {version}", version=running.version) if running.version
+                 else tr("An older sandbox-ai-app"))
+        return tr("{named} is still running (from {path}, process {pid}) and is too old to make way by itself. Quit "
+                  "it now? Its terminal tabs end with it.", named=named, path=running.path or "?", pid=running.pid)
+
+    def end_running(self, wait=None):
+        """Quit it and start this one (the human's choice): the app too old to make way is ended (SIGTERM to the
+        process that listens on the app's socket NOW - asked again, so never a process that took the number since),
+        and once it is gone this start claims. True: this is the app now (dead-end audit r2, A11: "in a terminal:
+        kill PID - then start sandbox-ai-app again")."""
+        if not self.can_end():
+            return False
+        pid = self.notice[1].pid
+        _answer, now = instance_probe.exchange(self.path, b"hidden", wait=0)
+        if now != pid:
+            applog.log("WARNING", "instance", f"process {pid} no longer listens on {self.path}: nothing ended")
+            return now is None and self.claim()
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError as exc:
+            applog.log("WARNING", "instance", f"process {pid} could not be ended: {exc}")
+            return False
+        applog.log("INFO", "instance", f"the older app (process {pid}) was told to end: the human chose it")
+        deadline = time.monotonic() + (QUIT_WAIT if wait is None else wait)
+        while time.monotonic() < deadline:
+            if instance_probe.connect(self.path) is None:  # nobody listens any more
+                self.notice, self.alert = None, False
+                return self.claim()
+            time.sleep(0.1)  # on the GUI thread on purpose: at start, no window yet, bounded
+        applog.log("WARNING", "instance", f"process {pid} did not end in time; this start ends")
+        return False
 
     def notice_text(self):
         """What the human is told about the app that runs (claim() False), in the language chosen; None if nothing."""

@@ -385,7 +385,7 @@ class PropertiesDialog(QDialog):
                 try:
                     done = root.measure(relative, cancelled=cancelled, progress=progress, seen=seen)
                 except (OSError, ValueError) as exc:
-                    done, partial = getattr(exc, "partial", files.Result()), str(exc)
+                    done, partial = getattr(exc, "partial", files.Result()), files.error_words(exc)
                 total.bytes += done.bytes
                 total.files += done.files
                 total.directories += done.directories

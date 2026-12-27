@@ -49,6 +49,29 @@ def test_project_way_out(scenario, tmp_path, monkeypatch):
         assert text.endswith("sandbox-ai resume web --last-config") and "--no-config" not in text
 
 
+def test_project_refusal(scenario, tmp_path, monkeypatch):
+    """A start's refusal of its project file carries what lifts it: the trust (on a terminal: `wizard trust` shows
+    it and asks) and - a choice - the start without it; a trusted file that is gone: forget it or start without it,
+    both a choice; a kept start gets no --no-config (it takes none)."""
+    path = tmp_path / ".sandbox-ai.json"
+    a = s.parse_args(["codex", "--workspace", str(tmp_path)])
+    if scenario == "happy":
+        error = s.project_refusal(a, path, "refused", f"the project file {path} is not trusted")
+        assert str(error) == "refused" and error.early
+        trust, without = error.fixes
+        assert trust["commands"] == [["sandbox-ai", "wizard", "trust", str(path)]] and trust["terminal"]
+        assert trust["needed"] and not trust["choice"] and trust["security"]
+        assert without["options"]["add"] == ["--no-config"] and without["choice"] and not without["needed"]
+    elif scenario == "sad":  # trusted and gone: nothing is done by --fix (both ways are a choice)
+        forget, without = s.project_refusal(a, path, "gone", None).fixes
+        assert forget["commands"] == [["sandbox-ai", "wizard", "forget", str(path)]] and forget["security"]
+        assert forget["choice"] == without["choice"] and forget["needed"] and without["needed"]
+    else:
+        folder, argv = kept_session(tmp_path)
+        fixes = s.project_refusal(s.parse_args(argv), path, "refused", "not trusted").fixes
+        assert [item["kind"] for item in fixes] == ["project"]
+
+
 def test_last_project_config(scenario, tmp_path):
     folder, argv = kept_session(tmp_path)
     path = tmp_path / ".sandbox-ai.json"
@@ -2119,9 +2142,10 @@ def test_remove_stale_pod(scenario, monkeypatch):
         assert s.remove_stale_pod(engine, "agent-mcp-x", "/own") is True
         assert calls[-1] == ["podman", "pod", "rm", "--force", "agent-mcp-x"]
     elif scenario == "sad":
-        with pytest.raises(ValueError, match="not created here"):
+        with pytest.raises(ValueError, match="not created here") as refused:
             s.remove_stale_pod(engine, "agent-mcp-x", "/own")
-        assert len(calls) == 1
+        # (its state asked too: one that does not run gets its removal offered - r8 C8-9; nothing removed here)
+        assert len(calls) == 2 and refused.value.fixes[0]["id"] == "pod:agent-mcp-x"
     else:
         assert s.remove_stale_pod(engine, "agent-mcp-x", "/own") is False
 

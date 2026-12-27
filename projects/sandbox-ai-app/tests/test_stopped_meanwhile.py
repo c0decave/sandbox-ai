@@ -59,7 +59,7 @@ def test_a_stopped_starts_row_says_why_it_ended(window):
     row = page.start_row(stopped("c1", ended_by="signal",
                                  ended_evidence="the sandbox's agent was ended by SIGTERM (exit status 143)"))
     assert row["cells"][6] == "stopped: ended by a signal"
-    assert "Why it ended: the sandbox's agent was ended by SIGTERM (exit status 143). More: sandbox-ai why c1" in \
+    assert "Why it ended: the sandbox's agent was ended by SIGTERM (exit status 143). More: Why…" in \
         row["tip"]
     assert page.start_row(stopped("c2", ended_by="agent-exit", ended_evidence="x"))["cells"][6] == "stopped"
     assert page.start_row(stopped("c3"))["cells"][6] == "stopped"

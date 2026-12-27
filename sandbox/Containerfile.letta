@@ -5,16 +5,16 @@
 # install analytics, not the downloads of ripgrep's), nothing is piped into a shell. Letta Code cannot update itself:
 # its install is read-only in the sandbox (a new release is reviewed, then built here).
 # uv ships as a static binary in its official image; COPY --from takes only it (MCP servers and kits use uvx).
-ARG UV_VERSION=0.13.5
-# Floating tag: the current Active LTS line with its newest patch release (Letta Code needs Node.js 22.23.4, 24.22.1
+ARG UV_VERSION=0.13.13
+# Pinned by digest: Node.js 26.14.0, the Active LTS line, a release at least 14 days old (Letta Code needs Node.js 22.23.4, 24.22.1
 # or 26.12.1 and later of each line). Pin with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim.
-ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim
+ARG NODE_IMAGE=docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 FROM ${NODE_IMAGE}
 
 # The reviewed release; another one does not match the lock (npm ci refuses it).
-ARG LETTA_VERSION=0.34.36
+ARG LETTA_VERSION=0.34.93
 # fd-find and ripgrep: Letta Code downloads fd and ripgrep from GitHub when none is installed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates bash git python3 python3-pip python3-venv firejail nftables ripgrep fd-find util-linux \
@@ -61,14 +61,14 @@ RUN printf '{"name":"sandbox-ai-letta","private":true,"dependencies":{"@letta-ai
     && find @img @cursor @vscode -mindepth 1 -maxdepth 1 -type d \
          \( -name 'sharp-*' -o -name 'sdk-*' -o -name 'ripgrep-*' \) ! -name "*-linux-${arch}" -exec rm -rf {} + \
     && test "$(node -p 'require("/opt/letta/node_modules/@letta-ai/letta-code/package.json").version')" = "${LETTA_VERSION}" \
-    && ln -s /opt/letta/node_modules/@letta-ai/letta-code/letta.js /usr/local/bin/letta
+    && ln -s /opt/letta/node_modules/@letta-ai/letta-code/dist/letta.js /usr/local/bin/letta
 # Its start script and what it lays in are mounted here by the launcher (read-only, sandbox/letta.py); telemetry is
 # off for every letta (the launcher sets the same, and the update check's switch, per start).
 ENV LETTA_CODE_TELEM=0 DO_NOT_TRACK=1 SCARF_ANALYTICS=false
-# sandbox-ai's telemetry guard (telemetry_guard.py): Letta Code's entry file (letta.js) imports it first. Whatever
-# starts it in the sandbox - the launcher, a shell, another agent - LETTA_CODE_TELEM or Scarf's analytics switched on,
-# an OpenTelemetry endpoint and the like are refused and the opt-out variables pinned first; the launcher mounts its
-# current copy read-only over this one.
+# sandbox-ai's telemetry guard (telemetry_guard.py): Letta Code's entry file (dist/letta.js, which imports the bundle
+# letta.js in its own process) imports it first. Whatever starts it in the sandbox - the launcher, a shell, another
+# agent - LETTA_CODE_TELEM or Scarf's analytics switched on, an OpenTelemetry endpoint and the like are refused and the
+# opt-out variables pinned first; the launcher mounts its current copy read-only over this one.
 COPY telemetry_guard.py /usr/local/lib/sandbox-ai/telemetry_guard.py
 RUN python3 -IS /usr/local/lib/sandbox-ai/telemetry_guard.py --install letta
 # --version checks for updates too unless told not to.

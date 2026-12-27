@@ -1032,7 +1032,7 @@ def test_qts_libraries_are_ones_sandbox_ais_images_have(tmp_path):
                 "curl"}
     for path in sorted((ROOT / "sandbox").glob("Containerfile.*")):
         text = path.read_text()
-        if "node:lts-bookworm-slim" not in text or "xvfb" not in text:
+        if "ARG NODE_IMAGE=docker.io/library/node:" not in text or "xvfb" not in text:
             continue  # (not an agent image: a service's, the browser's)
         words = set(text.replace("\\\n", " ").split())
         assert packages <= words, (path.name, sorted(packages - words))
@@ -1066,7 +1066,7 @@ def test_chromes_libraries_are_ones_sandbox_ais_images_have(tmp_path):
     seen = 0
     for path in sorted((ROOT / "sandbox").glob("Containerfile.*")):
         text = path.read_text()
-        if "node:lts-bookworm-slim" not in text or "xvfb" not in text:
+        if "ARG NODE_IMAGE=docker.io/library/node:" not in text or "xvfb" not in text:
             continue  # (not an agent image: a service's, the browser's)
         seen += 1
         assert packages <= set(text.replace("\\\n", " ").split()), (path.name, sorted(packages - set(text.split())))

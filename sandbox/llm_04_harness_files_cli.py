@@ -888,7 +888,7 @@ def statuses(name=None, get=None, read=None):
         seen = limits_module().load()
         usage = limits_module().load_defaults_settings()
         warn, show = usage["warn"], usage["show"]
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - the limits are an extra: listed without them
         seen = None
     for entry in read_all if seen is not None else []:
         with contextlib.suppress(Exception):
@@ -949,6 +949,13 @@ def show_limits(args, out, get=None, http=None):
         jobs = limits.jobs_for(settings, wanted, lambda found: secret_values(found, get)[0],
                                ["claude", "codex"], secret)
         if args.name and not wanted and not [j for j in jobs if args.name in (j.provider, j.alias)]:
+            # (allowed when asked - No first: its key goes to its provider's usage API from now on - then asked now;
+            # dead-end r9 s5a: the defaults line was one to type)
+            if args.name in load_store()["endpoints"] and not getattr(args, "json", False) and \
+                    fixes_module().choice_asked(f"poll {printable(args.name)}'s usage limits from this host (with its "
+                                                "key, now and from now on)") and \
+                    fixes_module().run_one(limits.poll_allowed_command(args.name))[0] == 0:
+                return show_limits(args, out, get, http)
             say(f"nothing to ask for {printable(args.name)}: allow it first (sandbox-ai defaults set usage_limits "
                 "'{\"poll\": [\"NAME\"]}'); a plan login has its own switch (\"subscription\")")
         poller = limits.Poller(jobs, settings["interval"] * 60, lambda events: None, warn=settings["warn"], http=http)
@@ -962,6 +969,21 @@ def show_limits(args, out, get=None, http=None):
             for text in [e["text"] for e in found or []]:
                 say(printable(text))
     return limits.show(args, out)
+
+
+WATCH_MAX = 86400
+
+
+def watch_seconds(value):
+    """--watch's SECONDS: a finite number of at most a day (inf, 1e400 or nan: refused by the parser, never a
+    traceback out of time.sleep - class review R2C-9)."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if not math.isfinite(seconds) or seconds > WATCH_MAX:
+        raise argparse.ArgumentTypeError(f"at most {WATCH_MAX} seconds (a day): {value!r}")
+    return seconds
 
 
 def watch_sleep(seconds):
@@ -1052,7 +1074,15 @@ def public_view(endpoint):
     return view
 
 
-def add(args, out=print, get=None):
+def fixes_module():
+    """fixes.py (the fix plan: a secret that is not kept is asked about and kept on a terminal)."""
+    spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_llm_cli", HERE / "fixes.py")
+    fixes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixes)
+    return fixes
+
+
+def add(args, out=print, get=None, offer=None):
     """sandbox-ai llm add: check everything that can be checked offline, copy the CA, then store."""
     if args.name is None:
         raise ValueError("llm add needs a name for the endpoint: sandbox-ai llm add NAME ...")
@@ -1109,7 +1139,9 @@ def add(args, out=print, get=None):
             "by default")
     get = get or load_secret_store_module().get
     for name in [args.api_key_secret, *headers.values()]:
-        if name and get(name) is None:
+        # (asked on a terminal and kept right there - OFFER: the tests' - else the note with its command)
+        if name and get(name) is None and not (offer or fixes_module().secret_offered)(
+                name, f"the LLM server {args.name}"):
             out(f"note: there is no secret {name} yet; keep it with: sandbox-ai secrets set {name}")
     old = store["endpoints"].get(args.name) if isinstance(store["endpoints"].get(args.name), dict) else {}
     if old.get("models") and old.get("url") == record.get("url") and old.get("kind") == record.get("kind"):
@@ -1157,6 +1189,8 @@ def add(args, out=print, get=None):
     out(f"Kept in {store_path()}. Check it with: sandbox-ai llm check {args.name}")
     for line in provider_lines(kept, provider):
         out(line)
+    if offer is None:  # (the check it names, asked once on a terminal and run here - audit r2, C26)
+        fixes_module().next_offered("check it", ["sandbox-ai", "llm", "check", args.name])
     return 0
 
 
@@ -1202,6 +1236,7 @@ def clone(source, name, out=print, api_key_secret=None, model=None):
         out(printable(f"note: {name} and {source} use the same key ({kept['api_key_secret']}); a key of its own: "
                       f"sandbox-ai llm add {name} --replace --api-key-secret SECRET (the others kept)"))
     out(f"Kept in {store_path()}. Check it with: sandbox-ai llm check {name}")
+    fixes_module().next_offered("check it", ["sandbox-ai", "llm", "check", name])  # (asked once on a terminal)
     return 0
 
 
@@ -1575,7 +1610,7 @@ def main(argv, out=print, get=None):
                                                          "without NAME.")
     watching.add_argument("name", nargs="?")
     watching.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
-    watching.add_argument("-w", "--watch", type=float, metavar="SECONDS",
+    watching.add_argument("-w", "--watch", type=watch_seconds, metavar="SECONDS",
                           help=f"read again every SECONDS (at least {WATCH_MIN}) until Ctrl-C; with --json one line "
                                "per reading")
     limiting = commands.add_parser(
@@ -1613,6 +1648,8 @@ def main(argv, out=print, get=None):
                          help="Ollama: unloaded after SECONDS idle (default: stays until unloaded)")
     loading.add_argument("-f", "--force", action="store_true",
                          help="reload a model a running sandbox uses all the same")
+    loading.add_argument("--pull", action="store_true",
+                         help="Ollama: pull a model the server has not first (a download, on the server)")
     unloading = commands.add_parser("unload", help="unload a model or one instance of it",
                                               description="Unload a model (every instance of it) or one instance; "
                                                           "refused while a running sandbox uses it, unless "
@@ -1741,6 +1778,7 @@ def main(argv, out=print, get=None):
             if shares and args.name in shares["shares"]:
                 for line in sharing.host_lines(args.name, found, shares["shares"][args.name]):
                     out(line)
+                sharing.keys_offered(args.name, found, shares["shares"][args.name], out)  # (asked: r9 s5a)
             return 0
         if args.command == "clone":
             with settings_lock(store_path()):

@@ -29,6 +29,21 @@ def session_parts():
     return loaded
 
 
+@pytest.fixture(autouse=True)
+def team_image_read_at_once(monkeypatch):
+    """A restart reads whether the host has the team image its agents need (team_build, in the background; tested in
+    test_team_image_restart_app): here at once - these stand-ins name no other agent, so the restart is as it was."""
+    from sandbox_ai_app import team_build
+
+    def at_once(function, *args, done, **kw):
+        try:
+            result = function(*args)
+        except Exception as exc:  # noqa: BLE001 - as background hands it on
+            return done(None, exc)
+        return done(result, None)
+    monkeypatch.setattr(team_build, "background", at_once)
+
+
 @pytest.fixture
 def asked(monkeypatch):
     questions = []
@@ -87,7 +102,8 @@ def test_restart_with_is_in_the_right_click_and_not_for_a_stopped_session(sandbo
     assert add.entries[-1] is page.run_named["restart-with"], "Add… ▸ Restart with… (a terminal tab's menu too)"
     instance.state = "stopped"
     page.update_buttons()
-    assert not page.run_named["restart-with"].isEnabled()
+    # (round 3, A5: a stopped session's button is marked, its click resumes it and goes on - no greyed button)
+    assert page.run_named["restart-with"].property("fix") == "true"
 
 
 @pytest.mark.parametrize("kind, option, value", [("publish", "--publish", "npm"), ("vpn", "--vpn", "tor-1"),

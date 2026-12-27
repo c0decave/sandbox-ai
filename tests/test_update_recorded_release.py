@@ -147,7 +147,9 @@ def test_this_checkout_is_newer_than_the_release_and_never_offered_a_downgrade(t
     assert f"installed: {installed} (a git checkout, {ROOT})" in out
     assert f"available: {RELEASE} (https://github.com/c0decave/sandbox-ai)" in out
     assert f"signature: good, by the trusted key {KEY}" in out
-    assert "update: git -C" in out
+    # (the checkout's update is sandbox-ai's own command since the CLI dead-end round 4, Q14: it asks, then pulls
+    # and installs - no two lines to copy)
+    assert f"update: sandbox-ai update (it asks, then does both: git -C {ROOT} pull, ./install.sh --from .)" in out
     if installed != RELEASE:
         assert f"older than the installed {installed}" in out
     found = status(command, env)

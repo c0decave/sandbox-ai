@@ -70,7 +70,7 @@ def test_a_call_with_long_arguments_is_asked_on_the_approvals_page(qapp, env):
 def test_a_notification_offers_no_allow_for_a_call_it_cannot_show_whole(qapp, monkeypatch):
     """sandbox-ai's own desktop notification offers no Allow for a tool call whose arguments it cannot show whole
     (release notes); the app's notification of a new question offered Allow (and Allow always…) for it all the same -
-    one click let a call through whose arguments were never seen. Block and the way to the page stay."""
+    one click let a call through whose arguments were never seen. Deny and the way to the page stay."""
     from sandbox_ai_app import ui
     monkeypatch.setattr(backend, "setting", lambda key, *a: True if key in ("notify", "notifications") else
                         backend.SETTINGS.get(key))
@@ -87,6 +87,7 @@ def test_a_notification_offers_no_allow_for_a_call_it_cannot_show_whole(qapp, mo
     ui.MainWindow.questions_changed(window, 2, [("claude-abc", long_call, ("local", "claude-abc", "1700000000-1-1")),
                                                 ("claude-abc", short_call, ("local", "claude-abc", "1700000000-1-2"))])
     labels = [[label for label, _ in actions] for actions in shown]
-    assert labels[0] == ["Deny for this run", "Block always", "Open approvals"], labels
-    assert labels[1] == ["Allow once", "Allow for this run", "Allow always", "Deny for this run", "Block always",
+    # (no Block always for a tool call: it cannot work there - 5fd0b7c57, one rule on every surface)
+    assert labels[0] == ["Deny for this run", "Open approvals"], labels
+    assert labels[1] == ["Allow once", "Allow for this run", "Allow always", "Deny for this run",
                          "Open approvals"], labels

@@ -170,7 +170,7 @@ def test_another_agents_rows_in_a_shared_table_are_not_what_an_image_is_built_fr
 
 
 def test_the_build_hash_of_an_image_follows_its_own_rows_of_the_telemetry_guard(tmp_path):
-    for name in ("Containerfile.claude", "telemetry_guard.py"):  # (0.2.86's image copies in only the guard)
+    for name in ("Containerfile.claude", "telemetry_guard.py", "agent_cli_contract.py"):
         (tmp_path / name).write_bytes((ROOT / "sandbox" / name).read_bytes())
     own = images.build_hash("claude", tmp_path)
     assert own == images.build_hash("claude"), "the same from a copy"
@@ -181,6 +181,8 @@ def test_the_build_hash_of_an_image_follows_its_own_rows_of_the_telemetry_guard(
     (tmp_path / "telemetry_guard.py").write_text(text.replace('"claude": "Claude Code"', '"claude": "Claude"'))
     assert images.build_hash("claude", tmp_path) != own, "its own row: a rebuild"
     (tmp_path / "telemetry_guard.py").write_text(text)
+    (tmp_path / "agent_cli_contract.py").write_text("# changed\n")
+    assert images.build_hash("claude", tmp_path) != own, "a file it copies in whole counts whole"
     (tmp_path / "Containerfile.claude").write_text("FROM scratch\n")
     assert images.build_hash("claude", tmp_path) != own
 

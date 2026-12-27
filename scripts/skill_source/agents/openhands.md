@@ -12,9 +12,8 @@ telemetry consent); what the human changes in the settings page is kept until a 
 - The Canvas listens on `127.0.0.1:8000` inside this sandbox; the human sees it in the sandbox's own
   browser (`--browser`), never from outside. Its key changes at every start.
 - You run locally: your terminal and file editor work in this sandbox (the Docker runtime is
-  refused, there is no Docker here). There is no editor server and no browser tool in this image.
-- The agent server and the automation backend are the reviewed releases in the image; nothing of
-  OpenHands is downloaded at start and you cannot update yourself (a new release is a new image).
+  refused). There is no editor server and no browser tool in this image.
+- Nothing of OpenHands is downloaded at start; you cannot update yourself (a new release is a new image).
 - Off unless the human started you with `--openhands-enable FEATURE` (each opens only its own
   hosts): `automations` (the automation backend on the loopback) and `model-catalog` (LiteLLM's model
   catalog from raw.githubusercontent.com). ACP agents (`npx` packages), remote backends and plugin

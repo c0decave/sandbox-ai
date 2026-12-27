@@ -475,7 +475,8 @@ def from_package(entry, run, redact):
         return None
     label = " ".join(str(part) for part in (ecosystem, name, version) if part)
     spec = f"{ecosystem}:{name}" + (f"@{version}" if version else "")
-    details = {key: package[key] for key in ("ecosystem", "name", "version", "age_days", "malicious", "new_name_days")
+    details = {key: package[key] for key in ("ecosystem", "name", "version", "age_days", "malicious", "source",
+                                             "new_name_days", "malicious_checked", "unchecked")
                if package.get(key) is not None}
     known = "if you know the package: sandbox-ai packages allow " + spec + " (every run of the project) or " \
             "--allow-package " + spec + " (one start)"
@@ -489,11 +490,22 @@ def from_package(entry, run, redact):
         question = question if isinstance(question, str) and re.fullmatch(r"[0-9-]{1,40}", question) else None
         answer = f"sandbox-ai approvals allow {question}" if question else "the app's Approvals page"
         if package.get("malicious"):
+            where = "listed in Datadog's malicious-software-packages-dataset" if package.get("source") == "datadog" \
+                else f"the advisory: https://osv.dev/vulnerability/{package['malicious']}"
             fix = (f"it stays refused. Only your answer allows this one download ({answer}), never a list or an "
-                   f"answer for the run; the advisory: https://osv.dev/vulnerability/{package['malicious']}")
+                   f"answer for the run; {where}")
             return record("package", f"download of {label}", entry.get("reason") or "a known malicious package",
                           fix, run, entry.get("process"), label, "malicious", source="proxy", stays=True, when=when,
                           redact=redact, details=details, level="error")
+        if entry.get("rule") == "not-judged":
+            # An archive of GitHub the guard could not tell the Composer package of (review B1): held for the human.
+            where = f"github.com/{package.get('repository')}"
+            return record("package", f"an archive of {where} is not judged by the package guard",
+                          entry.get("reason") or "GitHub did not say which Composer package it is",
+                          f"answer its question ({answer}; an answer for the run covers the run's further ones); with "
+                          "api.github.com open to the run (sandbox-ai net allow) the guard asks GitHub which package "
+                          "an archive is", run, entry.get("process"), where, "not-judged", source="proxy", when=when,
+                          redact=redact, details={"ecosystem": ecosystem, "repository": str(package.get("repository"))})
         if not name:
             return record("package", f"{entry.get('method')} {entry.get('url')}", entry.get("reason") or "refused",
                           "it stays refused: no package manager sends such a path", run, entry.get("process"),
@@ -503,6 +515,40 @@ def from_package(entry, run, redact):
                       entry.get("rule"), source="proxy", when=when, redact=redact, details=details)
     if event != "http":
         return None
+    if package.get("unjudged"):
+        # A registry you named (--package-registry) served a download whose address the guard cannot read as a
+        # package: it passed without any check - said once per run and registry (review L2), never silently.
+        if not package.get("unjudged_first"):
+            return None
+        registry = str(package.get("registry") or "a registry you named")
+        if package.get("repository"):  # (an archive of GitHub that passed by the human's answer: review B1)
+            return record("package", f"an archive of github.com/{package['repository']} passed not judged by the "
+                          "package guard",
+                          f"GitHub did not say which Composer package it is ({package.get('why')}): this archive, and "
+                          "what your answer let pass after it, was not looked up in the known malicious packages",
+                          "nothing to do where you know the repository; with api.github.com open to the run "
+                          "(sandbox-ai net allow) the guard asks GitHub which package an archive is", run,
+                          entry.get("process"), registry, "not-judged", source="proxy", when=when, redact=redact,
+                          details={"ecosystem": ecosystem, "repository": str(package["repository"])})
+        return record("package", f"a download from {registry} is not judged by the package guard",
+                      f"its address ({entry.get('url')}) is none the guard can read as a package of {ecosystem}, and "
+                      f"{registry}'s package lists named it for none: this download and the run's further ones like "
+                      "it pass not judged - no lookup in the known malicious packages, no age or new-name check",
+                      "nothing to do where you trust that registry; its downloads at the ecosystem's usual addresses, "
+                      "or at the addresses its package lists name, are judged", run, entry.get("process"), registry,
+                      "not-judged", source="proxy", when=when, redact=redact,
+                      details={"ecosystem": ecosystem, "registry": registry})
+    if package.get("unchecked_first"):
+        # The lists were not there to be searched (no copy on this machine, a damaged one, a copy without this
+        # ecosystem): said once per run and ecosystem, never silent - with what puts it right.
+        why = {"no list": "this run has no list of them", "damaged": "the list here is damaged (changed after its "
+               "sync)"}.get(package.get("unchecked"), str(package.get("unchecked")))
+        return record("package", f"{ecosystem} downloads are not looked up in the known malicious packages",
+                      f"{why}: this download ({label}) and the run's further {ecosystem} downloads pass with the age "
+                      "and new-name checks alone",
+                      "the next start fetches the signed copy by itself (now: sandbox-ai packages update, or Fix in "
+                      "the app's Supply chain page)", run, entry.get("process"), ecosystem, "no-list", source="proxy",
+                      when=when, redact=redact, details=details)
     if package.get("missing"):
         return record("package", f"{ecosystem} {name}: no such package",
                       f"the registry does not know this name (404) - {slop}", "check the name: nothing was "
@@ -688,6 +734,17 @@ def from_connection(entry, run, redact):
         return from_secret(entry, run, redact)
     if event == "http" and isinstance(entry.get("llm_loop"), dict):
         return from_loop(entry, run, redact)
+    if event == "tls-passthrough" and isinstance(entry.get("package"), dict) and entry["package"].get("unseen_first"):
+        # A registry whose TLS passes unopened (--no-inspect): the package guard sees none of its downloads - said
+        # once per run and host (review 3, B6).
+        registry = str(entry["package"].get("registry") or entry.get("host"))
+        return record("package", f"downloads from {registry} are not seen by the package guard",
+                      f"its TLS passes unopened (--no-inspect {registry}): nothing downloaded from it in this run is "
+                      "looked up in the known malicious packages or checked for its age",
+                      f"where that is not meant: sandbox-ai net revoke {run_word(run)} --no-inspect {registry} (given "
+                      "during the run), or a start without it", run, entry.get("process"), registry, "not-seen", source="proxy",
+                      when=entry.get("time"), redact=redact,
+                      details={"ecosystem": str(entry["package"].get("ecosystem")), "registry": registry})
     if isinstance(entry.get("package"), dict) and (event == "http" or entry.get("ruleset") == PACKAGE_RULESET):
         return from_package(entry, run, redact)
     if isinstance(entry.get("dns_list"), dict) and event == "denied":

@@ -23,10 +23,10 @@ HERE = Path(__file__).resolve().parent
 # when it was taken in (DSH publishes pre-releases only: a developer preview). Dependencies locked with versions
 # published before LOCK_BEFORE (scripts/agent_npm_lock.py, Containerfile.dsh.lock).
 PACKAGE = "@deepseek-ai/dsh"
-VERSION = "0.2.1-rc.5"
-COMMIT = "b830ec950faba0a46dda564be3e2d854afed94f1"
-INTEGRITY = "sha512-WkyJZv4zl9sCAxSzRctGm58m0rilGqwR6pniBiLOz5CPDfHfDuAUicg0AAazXI7oj/Cph6/cjNTncA/rpLTXpw=="
-LOCK_BEFORE = "2026-10-30T00:00:00Z"
+VERSION = "0.3.0-rc.1"
+COMMIT = "bb6cdc38265d7e445b9ae6e18ff025cc918a9b87"
+INTEGRITY = "sha512-phmaf91dmom0fQ7aHhLz37fV8jl6NAbpZYCUd3/g8AJ6ifwRvly5bWRr9nzgoAFPJ/n0SGiGgJG9ksaSLmWPKA=="
+LOCK_BEFORE = "2026-12-13T00:00:00Z"
 REPOSITORY = "https://github.com/deepseek-ai/deepseek-harness"
 MANAGED_DIR = "/etc/dsh"
 SESSION_DIR = "dsh"  # in the session directory, mounted read-only at MANAGED_DIR

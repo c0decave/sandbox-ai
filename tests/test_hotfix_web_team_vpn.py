@@ -194,7 +194,8 @@ def test_the_argv_of_a_team_start_parses_with_the_real_command_line(monkeypatch)
     assert (name, agents, workspace, options) == ("t1", ["goose", "dsh"], "/srv/w", ["--allow-pypi"])
     # (0.1.98: each member's role and own options too - none here; tests/test_board_teams.py has them)
     assert kw == {"vpn": "anon", "member_vpn": {"dsh": "wg1"}, "shared_openvpn": True, "roles": {},
-                  "member_options": {}, "dry_run": False, "login_question": True}  # (the web's terminal asks)
+                  "member_options": {}, "dry_run": False, "login_question": True,  # (the web's terminal asks)
+                  "fix": False}  # (0.2.87: --fix makes what a member lacks unasked; the web makes its fix plan first)
 
 
 def test_a_host_older_than_the_vpn_options_is_told_to_update(monkeypatch):
@@ -250,12 +251,12 @@ const byId = (id) => body.all().find(n => n.id === id);
   byId("team-vpn-qwen").value = "office"; byId("team-vpn-qwen").fire("change");
   result.box.push(box());
   shared.checked = true; shared.fire("change");
-  buttonIn(main, "Start the team in a terminal").fire("click");
+  buttonIn(main, "Start the team in a terminal").fire("click"); await settle();   // the team's fix plan is asked first
   // the team's profile, one member's own, the box hidden again: its value is not sent
   byId("team-vpn").value = "wg1"; byId("team-vpn").fire("change");
   byId("team-vpn-qwen").value = ""; byId("team-vpn-qwen").fire("change");
   result.box.push(box());
-  buttonIn(main, "Start the team in a terminal").fire("click");
+  buttonIn(main, "Start the team in a terminal").fire("click"); await settle();
   result.started = vm.runInContext("terminalsOpened.slice()", context);
   // a host whose profiles cannot be listed: said, the team starts without a VPN
   vm.runInContext("clear(__main); terminalsOpened.length = 0", context);

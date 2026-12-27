@@ -11,6 +11,11 @@ def read_or_empty(path):
         return ""
 
 
+# Called with (args, exit status) after each SandboxAI.call (in the thread that ran it): what follows a command of
+# the app whatever started it (image_changes: a build ended, the pages that show images read again).
+COMMAND_ENDED = []
+
+
 class SandboxAICore:
     """One sandbox-ai installation."""
 
@@ -50,6 +55,15 @@ class SandboxAICore:
                     module._liveness = self.module("liveness")
                 self._modules[name] = module
             return self._modules[name]
+
+    def forget_module(self, name):
+        """Load sandbox-ai's module NAME afresh at its next use (after an update of this machine's sandbox-ai)."""
+        with self._modules_lock:
+            self._modules.pop(name, None)
+
+    def end_launcher(self, pid):
+        """End the launcher PID that has not registered (end_launcher: SIGTERM, its own stop). ValueError: not one."""
+        return end_launcher(pid, self.agents, info=self.procinfo())
 
     def procinfo(self):
         """sandbox-ai's procinfo.py on macOS (no /proc there: sysctl), None elsewhere or with a sandbox-ai too old to
@@ -167,7 +181,53 @@ class SandboxAICore:
             self.logged_call(argv, args, result, time.monotonic() - began, timeout)
         except Exception:  # noqa: BLE001 - a log line never changes a command's outcome
             pass
+        from . import ran  # (the host it ran on travels with what it said: ran.py - whatever shows it fixes it there)
+        result = ran.note(ran.host_of_args(args), result)
+        if result[0] == 2 and result.ran_on == "local":  # (this machine's launcher does not know it: audit r5 S4)
+            result = ran.Result(self.usage_here(args, result), "local")
+        if result[0] != 0:  # (a refusal that names what fixes it: kept for whoever shows its words - said_fix.py)
+            from . import said_fix
+            said_fix.note(result, result.ran_on)
+        for hook in COMMAND_ENDED:  # (what follows a command of the app: image_changes - the pages read again)
+            try:
+                hook(args, result[0])
+            except Exception:  # noqa: BLE001 - a follower never changes a command's outcome
+                pass
         return result
+
+    def usage_here(self, args, result):
+        """RESULT ((status, out, err) of `sandbox-ai ARGS` on this machine) with the answer of a launcher that does
+        not know the command or an option the app sent - its main's "unknown command 'team'; see sandbox-ai --help",
+        argparse's "invalid choice: 'team'" for a command word, "unrecognized arguments: --json" for an option sent -
+        as what it means: this machine's sandbox-ai is older than the app (noted by tr: whatever shows it offers
+        "Update sandbox-ai", then what failed again), on ONE line with what it said, short - a consumer that keeps
+        the last line or the first 300 characters shows it too (audit r5 S4: plain boxes with OK only; only a
+        host's answer was read). A usage error that is no missing command (a value refused, an argument missing)
+        stays as it is."""
+        status, out, err = result
+        said = str(err or "")
+        if status != 2 or not TOO_OLD_WORDS.search(said):
+            return result
+        try:
+            line = next((line.strip() for line in reversed(said.splitlines()) if TOO_OLD_WORDS.search(line)), "")
+            sent = [str(word) for word in args]
+            choice = re.search(r"invalid choice: '([^']*)'", line)
+            unknown = re.search(r"unrecognized arguments: (.*)$", line)
+            lacks = "unknown command" in line or "unknown option" in line \
+                or choice is not None and choice[1] in sent[:3] and not re.search(r"argument -", line) \
+                or unknown is not None and any(word.startswith("-") and word.split("=")[0] in [
+                    one.split("=")[0] for one in sent] for word in unknown[1].split())
+            if not lacks:
+                return result
+            from .i18n import tr
+            words = [word for word in sent[:2] if not word.startswith("-")] or ["…"]
+            found = tr("This machine's sandbox-ai does not know `sandbox-ai {command}` yet: it needs a newer version.",
+                       command=printable(" ".join(words)))
+            short = printable(re.sub(r" \(choose from .*$|; see sandbox-ai --help$", "", line))[:200]
+            return status, out, f"{found} ({short})"
+        except Exception as _exc:  # noqa: BLE001 - said as it came
+            applog.swallowed("backend", "SandboxAI.usage_here: said as it came", _exc)
+            return result
 
     def logged_call(self, argv, args, result, seconds, timeout):
         """One command of call() in the log: its command line (secrets masked: applog.argv_text; a secret goes as
@@ -224,7 +284,7 @@ class SandboxAICore:
                                            subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                            start_new_session=True)
         except OSError as exc:
-            return 127, "", f"sandbox-ai {' '.join(args[:2])}: {exc}"
+            return 127, "", f"sandbox-ai {' '.join(args[:2])}: {error_words(exc)}"
         with self._signal_lock:
             self._processes.add(process)
             closing = self._closing
@@ -329,6 +389,7 @@ class SandboxAICore:
         cached = getattr(self, "_parser_actions", None)
         if cached is None or cached[0] is not launcher:
             cached = self._parser_actions = (launcher, tuple(self.launcher_parser()._actions))
+            take_hidden(launcher, cached[1])  # (the launcher's own options: its list, R1-3)
         return cached[1]
 
     def launcher_parser(self):
@@ -456,7 +517,7 @@ class SandboxAICore:
         """Whether this sandbox-ai's session copy|move has --replace (a session of that name there deleted first)."""
         return hasattr(self.module("sessions"), "remote_session")
 
-    def session_transfer_plan(self, name):
+    def session_transfer_plan(self, name, host="local"):
         """(host paths, problems) of session NAME's copy to another host (`sandbox-ai session plan NAME --json`, a
         process of its own: reading the plan changes directory, which in this process would move every thread's):
         the absolute folders and files of this machine its options name, with what its trusted project file adds -
@@ -464,7 +525,8 @@ class SandboxAICore:
         no such session, or an answer that is not a plan."""
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", str(name)):
             raise ValueError(f"not a session: {printable(name)}")
-        status, out, err = self.call("session", "plan", str(name), "--json", timeout=60)
+        # (HOST: a session of that host - its plan read there, the folders are that host's)
+        status, out, err = self.host_run(host or "local", "session", "plan", str(name), "--json", timeout=60)
         if status != 0:
             lines = (err or out or "").strip().splitlines()
             raise ValueError(printable(lines[-1] if lines else f"sandbox-ai session plan: exit {status}")[:300])
@@ -476,6 +538,52 @@ class SandboxAICore:
         if not (isinstance(paths, list) and isinstance(problems, list)):
             raise ValueError("sandbox-ai session plan: not a plan")
         return [str(p) for p in paths if isinstance(p, str)], [str(p) for p in problems]
+
+    def transfer_fix_plan(self, name, host, maps=(), source="local"):
+        """What session NAME lacks on HOST before a copy or move there (direct-fix round 0.2.87): what it starts with
+        there (`sandbox-ai session plan NAME --map LOCAL=REMOTE... --json`: its agent and options, folders moved by
+        MAPS [(local, remote)]) asked of that host as a start (`AGENT --no-config OPTIONS --fix-plan`, host_fix_plan:
+        the copy passes --no-config). ValueError / HostTooOld as host_fix_plan."""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", str(name)):
+            raise ValueError(f"not a session: {printable(name)}")
+        words = [f"--map={local}={remote}" for local, remote in maps if "=" not in str(local)]
+        # (SOURCE: the host the session is on - its plan is read there)
+        status, out, err = self.host_run(source or "local", "session", "plan", str(name), *words, "--json", timeout=60)
+        try:
+            plan = json.loads(out) if status == 0 else None
+        except (ValueError, RecursionError):
+            plan = None
+        if not isinstance(plan, dict) or not isinstance(plan.get("agent"), str) or \
+                not isinstance(plan.get("options"), list):
+            raise ValueError(printable_text((err or out or "").strip()[-300:]) or "sandbox-ai session plan: not a plan")
+        return self.host_fix_plan(host, plan["agent"], ["--no-config", *[str(word) for word in plan["options"]]])
+
+    def session_places_supported(self):
+        """Whether this sandbox-ai plans a copy's folders on the target host first (`--plan-folders`, 0.2.87)."""
+        return (self.directory / "transfer_folders.py").is_file()
+
+    def session_folder_plan(self, name, host, maps=(), with_workspace=False, new_name=None, source=None,
+                            replace=False):
+        """Where the folders of session NAME go on HOST, asked of that host before anything is sent (`sandbox-ai
+        session copy [SOURCE:]NAME HOST [--map=…]... [--with-workspace] --plan-folders`, which sends and changes
+        nothing): {"host", "home", "known", "folders": [{"path", "there", "action", "sure", "why", ...}]} - THERE the
+        place proposed for PATH (the same path when it can be used or made there). NEW_NAME, REPLACE: as the copy
+        will run - the host answers with the place an earlier run of the same copy made ("again": its files there
+        are replaced), never a second folder beside it. ValueError: refused, or no plan."""
+        words = session_transfer_args("copy", name, host, new_name, maps, False, bool(replace),
+                                      **({"source": source} if source not in (None, "", "local") else {}))
+        status, out, err = self.call(*words, *(["--with-workspace"] if with_workspace else []), "--plan-folders",
+                                     timeout=90)
+        try:
+            plan = json.loads(out) if status == 0 else None
+        except (ValueError, RecursionError):
+            plan = None
+        if not isinstance(plan, dict) or not isinstance(plan.get("folders"), list):
+            lines = (err or out or "").strip().splitlines()
+            raise ValueError(printable(lines[-1] if lines else "sandbox-ai session copy --plan-folders: not a plan")[:300])
+        plan["folders"] = [f for f in plan["folders"] if isinstance(f, dict) and isinstance(f.get("path"), str)
+                           and isinstance(f.get("there"), str)]
+        return plan
 
     def session_copy(self, name, host, new_name=None, maps=(), check=False, replace=False, **state):
         """`sandbox-ai session copy NAME HOST [--as NEW] [--map=LOCAL=REMOTE]... [--check] [--replace]` (STATE:
@@ -502,14 +610,29 @@ class SandboxAICore:
             applog.swallowed("backend", "progress_event: transfer_progress.py cannot be loaded", _exc)
             return None
 
+    def session_delete_source_supported(self):
+        """Whether this sandbox-ai's session move deletes the session it leaves behind on request (--delete-source,
+        0.2.87)."""
+        return hasattr(self.module("session_state"), "source_after_move")
+
     def session_state_supported(self):
         """Whether this sandbox-ai carries a session's state: session copy|move with it, duplicate, import (0.1.193)."""
         return (self.directory / "session_state.py").is_file()
 
-    def session_state_json(self, *args, timeout=None):
+    def session_state_json(self, *args, timeout=None, host="local", source=None):
         """The JSON object `sandbox-ai ARGS` prints; ValueError with the end of what it said when it failed (several
-        lines: an import lists what it asks)."""
-        status, out, err = self.call(*args, timeout=timeout or TRANSFER_SECONDS + STATE_SECONDS)
+        lines: an import lists what it asks). HOST: run there (`sandbox-ai hosts run`); SOURCE: a file of this machine
+        that is its standard input there, byte for byte (an archive for `session import -`: hosts.run_with_file)."""
+        timeout = timeout or TRANSFER_SECONDS + STATE_SECONDS
+        if host in (None, "local"):
+            status, out, err = self.call(*args, timeout=timeout)
+        elif source is not None:
+            if not self.valid_host_name(host):
+                raise ValueError("invalid host")
+            status, out, err = self.ssh_clean(host, self.module("hosts").run_with_file(host, list(args), source,
+                                                                                       timeout=timeout))
+        else:
+            status, out, err = self.host_run(host, *args, timeout=timeout)
         try:
             data = json.loads(out) if status == 0 else None
         except (ValueError, RecursionError):
@@ -526,19 +649,29 @@ class SandboxAICore:
             if not isinstance(value, str) or not SESSION_NAME.fullmatch(value):
                 raise ValueError("a session's name is 1-40 letters, digits, '_', '.' or '-', beginning with a letter or "
                                  "digit")
-        folder = state.pop("folder", None)
+        folder, host = state.pop("folder", None), state.pop("host", "local")
         if folder and not (isinstance(folder, str) and folder.startswith("/") and "\n" not in folder):
             raise ValueError("the folder of the duplicate is an absolute path")
         return self.session_state_json("session", "duplicate", name, new_name, "--json",
-                                       *(["--folder", folder] if folder else []), *state_words(True, **state))
+                                       *(["--folder", folder] if folder else []), *state_words(True, **state), host=host)
 
     def session_import(self, path, new_name=None, maps=(), check=False, replace=False, grant=False,
-                       no_workspace=False, yes=False, checked=None):
+                       no_workspace=False, yes=False, checked=None, host="local"):
         """`sandbox-ai session import PATH --json ...` (session_import_args): with CHECK what it would start with -
         {"options", "asked", "approvals", "warnings", "manifest_sha256", ...} - nothing kept; else the session made
-        (CHECKED: only the archive a check looked at, checked_archive of its answer). ValueError."""
-        return self.session_state_json(*session_import_args(path, new_name, maps, check, replace, grant, no_workspace,
-                                                            yes, checked))
+        (CHECKED: only the archive a check looked at, checked_archive of its answer). HOST: a session of that host
+        from this machine's archive PATH (`session import -` there, the archive its standard input). ValueError."""
+        args = session_import_args(path, new_name, maps, check, replace, grant, no_workspace, yes, checked)
+        if host in (None, "local"):
+            return self.session_state_json(*args)
+        if not os.path.isfile(args[-1]):
+            raise ValueError(f"no archive {printable(args[-1])}")
+        return self.session_state_json(*args[:-1], "-", host=host, source=args[-1])
+
+    @staticmethod
+    def valid_host_name(name):
+        """Whether NAME may go to `sandbox-ai hosts run` as a host's name (never read as an option)."""
+        return isinstance(name, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name))
 
     def session_new_supported(self, host="local"):
         """Whether the sandbox-ai of HOST has `session new-from` and `session preset` (0.2.73 on)."""
@@ -695,6 +828,9 @@ class SandboxAICore:
         AGAIN: the words of the question about what the run released for the run (again_args)."""
         status, out, err = self.call("mcp", "attach", name, start, "--json",
                                      *(["--restart", *again_args(again)] if restart else []), timeout=600)
+        refused = live_refused(status, out, err)  # (what fixes it, for live_fixes: never a refusal read as done)
+        if live_offers(refused):
+            raise refused
         try:
             return json.loads(out)
         except (ValueError, RecursionError):
@@ -884,7 +1020,7 @@ class SandboxAICore:
         if status == 0:
             return f"(the secret {name} kept for it was removed again)"
         return (f"(the secret {name} kept for it stays - it could not be removed: "
-                f"{printable_text(((err or '') + (out or '')).strip())[-200:]}; sandbox-ai secrets delete {name})")
+                f"{printable_text(((err or '') + (out or '')).strip())[-200:]}; Credentials › Secrets removes it)")
 
     def add_login(self, host, command, add_args, secret, value=None, existed=None):
         """login_steps on HOST, one after the other: (status, out, err) of the first that failed, or of the add. A
@@ -1108,6 +1244,54 @@ class SandboxAICore:
         tunnel.port, tunnel.ident = found["port"], str(found.get("id") or "")
         return tunnel
 
+    def open_artex_tunnel(self, host, port, timeout=30, connect=None):
+        """An SSH tunnel from this computer's 127.0.0.1 to ARTEX's console on HOST's 127.0.0.1:PORT (what `hosts run
+        HOST --artex-tunnel -- artex console START` makes in a terminal), held as a process of this app until it is
+        closed or the app ends (stop_commands): `ssh -N -L 127.0.0.1:LOCAL:127.0.0.1:PORT` with the host's own settings
+        (its key, port and known hosts), LOCAL the same port when free here. An LlmTunnel whose port is LOCAL, once
+        LOCAL accepts a connection; ValueError with ssh's words when it ends first or nothing answers in TIMEOUT."""
+        import socket
+        if host in (None, "", "local") or not isinstance(port, int) or not 0 < port < 65536:
+            raise ValueError("a host and the console's port there")
+        hosts = self.module("hosts")
+        entry = hosts.load().get(host)
+        if entry is None:
+            raise ValueError(f"no host {printable(host)}")
+        local = free_local_port(port)
+        base = list(hosts.ssh_base(entry, tty=False))
+        cut = base.index("--")
+        argv = [*base[:cut], "-N", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+                "-L", f"127.0.0.1:{local}:127.0.0.1:{port}", *base[cut:]]
+        try:
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                       start_new_session=True)
+        except OSError as exc:
+            raise ValueError(printable_text(exc)) from None
+        with self._signal_lock:
+            self._processes.add(process)
+            closing = self._closing
+        tunnel = LlmTunnel(self, process)
+        tunnel.port, tunnel.ident = local, f"artex:{host}:{port}"
+        if closing:  # (as in _call: the app closed its commands meanwhile - this ssh would outlive it)
+            self.end_groups([process], grace=0)
+            tunnel.close()
+            raise ValueError("the app is closing")
+        connect = connect or (lambda: socket.create_connection(("127.0.0.1", local), timeout=1).close())
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and process.poll() is None:
+            try:
+                connect()
+                return tunnel
+            except OSError:
+                time.sleep(0.2)
+        err = b""
+        if process.poll() is not None:
+            with contextlib.suppress(OSError, ValueError):
+                err = process.stderr.read() or b""
+        tunnel.close()
+        raise ValueError(printable_text(err.decode(errors="replace").strip()[-300:])
+                         or f"no tunnel to {printable(host)}:{port} within {timeout} s")
+
     # -- approvals --
 
     def questions(self, answered=False, runs=None):
@@ -1230,11 +1414,17 @@ class SandboxAICore:
         """Whether this sandbox-ai has the SSH proxy (ssh_proxy.py beside the launcher: `sandbox-ai ssh-keys sessions`)."""
         return (self.directory / "ssh_proxy.py").is_file()
 
-    def ssh_sessions(self):
+    def ssh_sessions(self, host="local"):
         """[{"id", "kind", "target", "user", "command", "started", "ended", "live", "status", "reason", "bytes_in",
         "bytes_out", "recording", "run", "name"}] of the SSH sessions of the running sandboxes that have an SSH proxy (a key
         of mode proxy): live ones from the proxy's control socket, else what its recordings say (the registry's files and
-        the socket only: no Podman, the Sessions page reads them with every look); [] with a sandbox-ai that has none."""
+        the socket only: no Podman, the Sessions page reads them with every look); [] with a sandbox-ai that has none.
+        HOST: the sandboxes of that host (`sandbox-ai ssh-keys sessions --json` there, each row with its "host"; a
+        sandbox-ai there that does not name the run of a session yet lists none)."""
+        if host not in (None, "local"):
+            rows = self.host_json(host, "ssh-keys", "sessions", "--json", timeout=30)
+            return [{**row, "host": host} for row in (rows if isinstance(rows, list) else [])
+                    if isinstance(row, dict) and row.get("id") and row.get("run")]
         if not self.ssh_proxy_supported():
             return []
         proxy = self.module("ssh_proxy")
@@ -1255,16 +1445,34 @@ class SandboxAICore:
         with proxy.link_for(found) as link:
             return link.request(request)
 
-    def ssh_inject(self, run, session, text):
-        """Type TEXT into the live SSH session SESSION of RUN (marked as the human's in the recording); ValueError says why not."""
+    def ssh_on_host(self, host, *words, input=None):
+        """`sandbox-ai ssh-keys WORDS` on HOST for a session there (inject, kill): RUN and SESSION are plain names, never
+        read as an option; ValueError with what it said."""
+        for word in words[1:3]:
+            if not isinstance(word, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", word):
+                raise ValueError("not a run or a session")
+        status, out, err = self.host_run(host, "ssh-keys", *words, timeout=30, input=input)
+        if status != 0:
+            said = (err or out or "").strip()
+            raise ValueError(said.removeprefix("sandbox-ai ssh-keys: ")[-500:] or f"exit status {status}")
+        return {"ok": True}
+
+    def ssh_inject(self, run, session, text, host="local"):
+        """Type TEXT into the live SSH session SESSION of RUN (marked as the human's in the recording); ValueError says why
+        not. HOST: a sandbox of that host (`ssh-keys inject RUN SESSION --stdin` there: the text on standard input)."""
+        if host not in (None, "local"):
+            return self.ssh_on_host(host, "inject", run, session, "--stdin", input=text)
         import base64
         answer = self.ssh_control(run, {"op": "inject", "session": session, "data": base64.b64encode(text.encode()).decode()})
         if not answer.get("ok"):
             raise ValueError(str(answer.get("error") or "the proxy refused"))
         return answer
 
-    def ssh_kill(self, run, session):
-        """End the live SSH session SESSION of RUN (asked first by the page: ssh-kill); ValueError says why not."""
+    def ssh_kill(self, run, session, host="local"):
+        """End the live SSH session SESSION of RUN (asked first by the page: ssh-session-end); ValueError says why not. HOST: a
+        sandbox of that host (`ssh-keys kill RUN SESSION` there)."""
+        if host not in (None, "local"):
+            return self.ssh_on_host(host, "kill", run, session)
         answer = self.ssh_control(run, {"op": "kill", "session": session})
         if not answer.get("ok"):
             raise ValueError(str(answer.get("error") or "the proxy refused"))
@@ -1375,8 +1583,8 @@ class SandboxAICore:
             applog.swallowed("backend", "kind_host", exc)
             return None
 
-    def answer(self, ident, decision, scope="once", name=False, domain=None, yes=False, all_of_kind=False,
-               keep_host=False, every_address=False, address=False):
+    def answer(self, ident, decision, scope="once", name=False, domain=None, yes=False, all_of_kind=False, open_only=False,
+               keep_host=False, every_address=False, address=False, mirrors=False):
         """Answer question IDENT through `sandbox-ai approvals allow|deny --scope SCOPE` - an open one, one nobody
         answered in time, or one answered already (the run's decision changed; SCOPE None: sandbox-ai's default, for
         the run); DECISION "ask-again": `sandbox-ai approvals ask-again` (what the run decided is forgotten). Deny
@@ -1386,16 +1594,21 @@ class SandboxAICore:
         domain and every name below it (--domain DOMAIN; YES: a shared service's risk confirmed, --yes). ALL_OF_KIND:
         this answer for every question of its kind in the run (--all-of-kind: young-packages, new-packages, pushes):
         for the run, an allow or a deny, nothing else with it. KEEP_HOST (an allow of a push's kind): only for the
-        push's host (--host: pushes@HOST) and kept in the project file (--keep): later starts never ask.
+        push's host (--host: pushes@HOST) and kept in the project file (--keep): later starts never ask. OPEN_ONLY (a
+        row shown open): --open-only where this copy knows it - answered elsewhere meanwhile, nothing changes (r3 M6).
         EVERY_ADDRESS (with NAME, for the run): the name at every address (--every-address), where the question offers
         it. ADDRESS: every port of a connection question's address (--address: net allow --allow-net ADDRESS), run or
-        always."""
-        if keep_host and (not all_of_kind or decision != "allow"):
+        always. MIRRORS (an allow for the run, alone): every package mirror its workbench question offers
+        (--mirrors)."""
+        if mirrors and (decision != "allow" or scope != "run" or name or domain or all_of_kind or every_address
+                        or address or keep_host):
             return 2, "", "invalid question or answer"
-        if every_address and (not name or decision != "allow" or scope not in ("run", "always")):
+        if keep_host and (not all_of_kind or decision != "allow"):
             return 2, "", "invalid question or answer"
         if address and (decision != "allow" or scope not in ("run", "always") or name or domain or all_of_kind
                         or every_address):
+            return 2, "", "invalid question or answer"
+        if every_address and (not name or decision != "allow" or scope not in ("run", "always")):
             return 2, "", "invalid question or answer"
         if not self.question_id.fullmatch(str(ident)) or decision not in ("allow", "deny", "ask-again") or \
                 scope not in (*SCOPES, None) or (name or domain) and decision != "allow" or name and domain or \
@@ -1410,8 +1623,10 @@ class SandboxAICore:
         return self.call("approvals", decision, ident, *(["--scope", scope] if scope else []),
                          *(["--name"] if name else []), *(["--every-address"] if every_address else []),
                          *(["--domain", domain] if domain else []), *(["--address"] if address else []),
+                         *(["--mirrors"] if mirrors else []),
                          *(["--yes"] if domain and yes else []), *(["--all-of-kind"] if all_of_kind else []),
-                         *(["--host", "--keep"] if keep_host else []), timeout=90)
+                         *(["--host", "--keep"] if keep_host else []),
+                         *(["--open-only"] if open_only and self.takes_open_only("local") else []), timeout=90)
 
     def answer_all(self, decision, scope=None, run=None, host="local", ids=None):
         """`sandbox-ai approvals allow|deny --all [--run RUN] [--scope SCOPE] --json` on HOST (this machine: here, else
@@ -1482,8 +1697,8 @@ class SandboxAICore:
             said = (err or out or "").strip()
             if "unknown command 'policy'" in said or "invalid choice: 'policy'" in said:
                 from .i18n import tr  # (no Qt)
-                raise ValueError(tr("the sandbox-ai on {host} is too old to tell its policy (sandbox-ai policy show, "
-                                    "0.2.76): update it there (sandbox-ai hosts update {host})", host=printable(name)))
+                raise ValueError(too_old(tr("the sandbox-ai on {host} is too old to tell its policy (0.2.76)",
+                                            host=printable(name)), name))
             raise ValueError(said[-300:] or f"exit status {status}")
         return {"policy": data["policy"], "error": data.get("error") if isinstance(data.get("error"), str) else None,
                 "path": data.get("path") if isinstance(data.get("path"), str) else None}
@@ -1500,6 +1715,32 @@ class SandboxAICore:
         "blocked-tcp". Older sandbox-ai
         versions lack it: AttributeError."""
         return remembered_rows(self.module("approvals").remembered())
+
+    def approved_signature(self):
+        """(mtime, size) of sandbox-ai's file of approvals kept always, None when there is none (or it cannot be
+        read): a list of them is read again when it changed."""
+        try:
+            stat = self.module("approvals").approved_file().stat()
+        except (OSError, AttributeError):
+            return None
+        return stat.st_mtime_ns, stat.st_size
+
+    def kept_always_questions(self):
+        """{project: {question ids}} whose answers the project still keeps "always" (approvals.kept_always_questions),
+        read again only when its file changed. Older sandbox-ai versions lack it: AttributeError."""
+        approvals = self.module("approvals")
+        reader = approvals.kept_always_questions
+        try:
+            stat = approvals.approved_file().stat()
+            signature = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            return {}
+        cached = getattr(self, "_kept_always", None)
+        if cached and cached[0] == signature:
+            return cached[1]
+        kept = reader()
+        self._kept_always = (signature, kept)
+        return kept
 
     def host_remembered(self, name):
         """remembered() of host NAME: `sandbox-ai approvals remembered --json` there, over SSH. ValueError: no
@@ -1604,7 +1845,9 @@ class SandboxAICore:
         """`sandbox-ai devices add RUN PATH` (on HOST): the device until the sandbox ends (own process group)."""
         if not valid_run(run) or not valid_device(path):
             return 2, "", "invalid run or device"
-        return self.host_run(host, "devices", "add", run, path, timeout=120)
+        # (--json: a refusal with its structure, and on success the udev rule of a node your user cannot open as a
+        # fix - live_done; live_fixes offers it)
+        return live_done(*self.live_run(host, "devices", "add", run, path, timeout=120))
 
     def remove_device(self, run, path, host="local"):
         """`sandbox-ai devices remove RUN DEVICE` (on HOST): DEVICE a device added during the run, or its id (as
@@ -1618,14 +1861,14 @@ class SandboxAICore:
     def host_toolchains(self, host="local"):
         """{"installed": [row], "catalog": [row], "signed": bool, "problem": text or None} of HOST: its store
         (`toolchain list --json`) and what the signed catalog offers its machine (`toolchain catalog --json`; not
-        read: "problem" says why, the store is listed all the same). ValueError: the store was not read (a
-        sandbox-ai without toolchains there)."""
-        installed = self.host_json(host, "toolchain", "list", "--json", timeout=60)
+        read: "problem" says why, the store is listed all the same). HostTooOld: a sandbox-ai without toolchains
+        there; ValueError: the store was not read."""
+        installed = self.host_json(host, "toolchain", "list", "--json", timeout=60, too_old=True)
         if not isinstance(installed, list):
             raise ValueError("not a list of toolchains")
         rows = [row for row in installed if isinstance(row, dict) and valid_toolchain(row.get("name"))
                 and isinstance(row.get("version"), str)]
-        catalog, signed, problem = [], False, None
+        catalog, signed, problem, more = [], False, None, {"unverified": 0, "fixes": [], "elsewhere": [], "arch": ""}
         try:
             found = self.host_json(host, "toolchain", "catalog", "--json", timeout=90)
             catalog = [row for row in found.get("toolchains", []) if isinstance(row, dict)
@@ -1633,16 +1876,27 @@ class SandboxAICore:
             signed = (found.get("signature") or {}).get("state") == "good"
             if not signed:
                 problem = printable_text(str((found.get("signature") or {}).get("reason") or "not signed"))[:300]
+                # (never silently empty - audit 5 F1: how many it has, and what makes the check possible there)
+                more["unverified"] = len(catalog)
+                with contextlib.suppress(ValueError):
+                    more["fixes"] = checked_fix_plan(json.dumps({"fixes": found.get("signature_fixes") or []}))[
+                        "fixes"]
+            # (what the catalog has only for other machines: said as that - audit 5 F3)
+            more["elsewhere"] = [{"name": item["name"], "arch": [printable(str(a))[:20] for a in item.get("arch")
+                                                                 or []][:8]}
+                                 for item in found.get("elsewhere") or [] if isinstance(item, dict)
+                                 and valid_toolchain(item.get("name"))][:64]
+            more["arch"] = printable(str(found.get("arch") or ""))[:20]
         except (ValueError, OSError, AttributeError) as exc:
-            problem = printable_text(str(exc))[-300:]
-        return {"installed": rows, "catalog": catalog if signed else [], "signed": signed, "problem": problem}
+            problem = error_words(exc)[-300:]
+        return {"installed": rows, "catalog": catalog if signed else [], "signed": signed, "problem": problem, **more}
 
     def toolchains_of_run(self, run, host="local"):
         """[row] of the toolchains of the running sandbox RUN on HOST (`toolchain list --run RUN --json`): "name",
         "version", "source" (start, added), "commands". ValueError: not answered."""
         if not valid_run(run):
             raise ValueError("invalid run")
-        data = self.host_json(host, "toolchain", "list", "--run", run, "--json", timeout=60)
+        data = self.host_json(host, "toolchain", "list", "--run", run, "--json", timeout=60, too_old=True)
         if not isinstance(data, list):
             raise ValueError("not a list of toolchains")
         return [row for row in data if isinstance(row, dict) and valid_toolchain(row.get("name"))]
@@ -1661,7 +1915,7 @@ class SandboxAICore:
         """`sandbox-ai toolchain attach RUN NAME` on HOST: mounted read-only into the running sandbox."""
         if not valid_run(run) or not valid_toolchain(name):
             return 2, "", "invalid run or toolchain"
-        return self.host_run(host, "toolchain", "attach", run, name, *(["--offline"] if offline else []), timeout=300)
+        return self.live_run(host, "toolchain", "attach", run, name, *(["--offline"] if offline else []), timeout=300)
 
     def toolchain_detach(self, run, name, host="local", force=False):
         """`sandbox-ai toolchain detach RUN NAME [--force]` on HOST."""
@@ -1782,7 +2036,7 @@ class SandboxAICore:
             self.require_options(host, ("workspace", "add"), ["--name"] if name else [])
         except HostTooOld as exc:
             return 2, "", str(exc)
-        return self.host_run(host, "workspace", "add", run, str(directory), *(["--ro"] if read_only else []),
+        return self.live_run(host, "workspace", "add", run, str(directory), *(["--ro"] if read_only else []),
                              *([f"--name={name}"] if name else []), timeout=120)
 
     def remove_workspace(self, run, value, force=False, host="local"):
@@ -1908,12 +2162,18 @@ class SandboxAICore:
                         record["status"] = status
             if state == "running":  # its terminal there yet, still starting, or none (terminal_state)
                 record = {**record, **self.session_terminal(ident)}
+            elif state in ("paused", "stopped", "orphaned"):
+                # whose pause: a canary's is resumed only by the human's answer (canary_pause) - also after a stop,
+                # which leaves the canary's mark on the start (listed "stopped; a canary had paused it")
+                with contextlib.suppress(Exception):
+                    record = {**record, **paused_by(self.module("sessions").session_dir(ident))}
             if isinstance(sizes.get(ident), dict):
                 record = {**record, "storage": sizes[ident]}
             found.append(Instance("session", f"session:{ident}", name, run=run, session=name, project=workspace,
                                   agent=agent, backend=engine, started=record.get("started") or created, state=state,
                                   proxy=record.get("proxy") if run else None, pid=record.get("pid"), record=record,
-                                  foreground=self.foreground_start(name, ids.get(name)), ident=ident))
+                                  foreground=self.foreground_start(name, ids.get(name)), ident=ident,
+                                  created=created if isinstance(created, str) else ""))
         by_pid = {record.get("pid"): run for run, record in runs.items()
                   if isinstance(record, dict) and record.get("kind") == "mcp" and record.get("pid")}
         for name, state in servers.items():
@@ -1940,7 +2200,8 @@ class SandboxAICore:
                                   project=record.get("workspace", ""), agent=record.get("agent", ""),
                                   backend=record.get("backend", ""), started=record.get("started", ""),
                                   state=run_state(record), proxy=record.get("proxy"), pid=record.get("pid"),
-                                  record=record))
+                                  record={**record, **paused_by(record.get("directory"))}
+                                  if run_state(record) == "paused" else record))
         known = {str(i.pid) for i in found if i.pid} | {str(state.get("pid")) for state in servers.values()}
         info = self.procinfo()
         for pid, agent, argv, cwd in launcher_processes(self.agents, proc, info):
@@ -2078,3 +2339,31 @@ class SandboxAICore:
             thread.join(CUT_WAIT + 30)
             found.setdefault(host, (124, "", "no answer in time"))
         return found
+
+    def host_connection_records(self, host, source, count=300):
+        """The newest COUNT records of the newest connection log of SOURCE on HOST as its proxy recorded them - request,
+        answer, the TLS proxy's debug record (`sandbox-ai logs SOURCE --connections --parsed -n COUNT` there): what
+        the Connections page shows of a chosen request. SOURCE: the arguments of `sandbox-ai activity` (a run,
+        --session NAME, --log-dir DIR, --project DIR). ValueError: not answered."""
+        source = list(source)
+        if len(source) == 2 and source[0] == "--project" and valid_directory(source[1]):
+            where = [f"--project={source[1]}"]
+        elif len(source) == 2 and source[0] == "--log-dir" and valid_directory(source[1]):
+            where = [source[1]]
+        elif source and valid_run(source[-1]) and (len(source) == 1 or source[:-1] == ["--session"]):
+            where = [source[-1]]
+        else:
+            raise ValueError("a start, a session, a log folder or a project folder")
+        status, out, err = self.host_run(host, "logs", *where, "--connections", "--parsed", "-n", str(int(count)),
+                                         timeout=150, limit=64 << 20)
+        if status != 0:
+            raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
+        records = []
+        for line in out.splitlines():
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+        return records

@@ -384,13 +384,19 @@ def test_buttons_follow_the_kind_and_say_why_not(window, env, sleepers, monkeypa
     assert page.stop_button.isEnabled() == page.stoppable
     page.table.selectRow(widgets.find_row(page.table, "session:work"))
     assert page.session_buttons["resume"].isEnabled() and page.session_buttons["delete"].isEnabled()
-    assert not page.session_buttons["attach"].isEnabled() and "stopped" in page.session_buttons["attach"].toolTip()
+    # (audit r4 P2: Attach of a stopped session is no dead end any more - its click resumes it first, then attaches)
+    attach = page.session_buttons["attach"]
+    assert widgets.fix_of(attach) is not None and "stopped" in attach.toolTip()
     # Review 5 (A3): an MCP server can be taken out of a stopped session's options; nothing else runs on it.
     assert not page.stop_button.isEnabled() and page.run_named["remove-mcp"].isEnabled()
-    assert not any(b.isEnabled() for b in page.run_buttons if b is not page.run_named["remove-mcp"])
+    # (round 3, A5: a button that offers its fix - resume the session, then the action - stays clickable and is
+    # marked; none of them runs its action on the stopped session)
+    assert not any(b.isEnabled() and b.property("fix") != "true" for b in page.run_buttons
+                   if b is not page.run_named["remove-mcp"])
     page.table.selectRow(widgets.find_row(page.table, f"pid:{loose.pid}"))
-    assert not page.stop_button.isEnabled() and "not registered" in page.stop_button.toolTip()
-    assert not page.run_buttons[0].isEnabled() and "terminal" in page.run_buttons[0].toolTip()
+    # (0.2.87, S4: a launcher that has not registered is stopped by ending its process - never "End it in its terminal")
+    assert page.stop_button.isEnabled() and widgets.fix_of(page.stop_button) is None
+    assert not page.run_buttons[0].isEnabled() and "not registered" in page.run_buttons[0].toolTip()
 
 
 def test_stop_runs_the_command_of_its_kind(window, env, monkeypatch, sleepers, wait):

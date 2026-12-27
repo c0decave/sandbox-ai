@@ -104,8 +104,8 @@ class DeviceCodeWindow(QDialog):
         buttons.addStretch(1)
         buttons.addWidget(self.close_button)
         layout.addLayout(buttons)
-        if refused:
-            self.open_button.setEnabled(False)
+        if refused:  # (not opened by itself; the human decides - weekly review R3-B, B11: no refusal without anyway)
+            self.open_button.setText(tr("Open anyway, past the VPN or Tor"))
             self.open_button.setToolTip(safe_tooltip(refused))
         self.expiry = QTimer(self)
         self.expiry.setSingleShot(True)

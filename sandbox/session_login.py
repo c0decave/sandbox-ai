@@ -1253,6 +1253,34 @@ def give_login(run, agent=None, from_session=None, expect=None, restart=False):
     return result
 
 
+GIVE_LOGIN = re.compile(r"(?:no central (?P<none>[a-z0-9-]+) login is stored|the central (?P<bad>[a-z0-9-]+) login "
+                        r"is not usable)")
+GIVE_STOPPED = re.compile(r"(?P<name>\S+) does not run \((?:stopped|orphaned)\): a login is given to a sandbox "
+                          r"that runs")
+
+
+def give_offered(error, host, run, from_session=None, run_command=None):
+    """What a `login give` refusal ERROR names that this machine can do, asked once on a terminal and done (on HOST
+    when given): no central login, or one that is not usable - `sandbox-ai login AGENT` there (its own sign-in on
+    this terminal), then the give again; RUN stopped - its start again (`resume RUN`, with --auth-from-session
+    FROM_SESSION when another session's login was asked for), which takes that login itself. True once done."""
+    fixes = inspect().module("fixes")
+    text = str(error)
+    via = [] if host is None else ["hosts", "run", host, "--"]
+    found = GIVE_LOGIN.search(text)
+    if found:
+        agent = found["none"] or found["bad"]
+        return fixes.next_offered(f"log in {agent} (then it is given)",
+                                  ["sandbox-ai", *via, "login", agent], run_command=run_command) == 0
+    stopped = GIVE_STOPPED.search(text)
+    if stopped:
+        words = ["resume", str(run), *(["--auth-from-session", str(from_session)] if from_session else [])]
+        return fixes.next_offered(f"start {one_line(run)} again" + (" with that login" if from_session else
+                                                                    " (it takes the central login)"),
+                                  ["sandbox-ai", *via, *words], run_command=run_command) == 0
+    return False
+
+
 def give_parser():
     """The parser of `sandbox-ai login give` (its own: `login` hands the launcher's options on; also what completes
     the command, completion.OWN_PARSERS)."""
@@ -1292,8 +1320,20 @@ def cli_give(argv, out=print, ask=None):
         raise ValueError("--expect is the 8 hex characters of a login's fingerprint")
     host = None if local_host(a.host) else a.host
     words = [a.run, *([a.agent] if a.agent else []), *([f"--from-session={a.from_session}"] if a.from_session else [])]
-    shown = give_preview(a.run, a.agent, a.from_session) if host is None else \
-        remote(host, ["give", *words, "--dry-run", "--json"])
+
+    def preview_of():
+        return give_preview(a.run, a.agent, a.from_session) if host is None else \
+            remote(host, ["give", *words, "--dry-run", "--json"])
+    try:
+        shown = preview_of()
+    except ValueError as exc:
+        # (no central login to give, or one that is not usable: logged in right here - on that host -, asked once on
+        # a terminal, then given; a stopped run: started again with it - dead-end round 9, slice 2)
+        if a.json or not give_offered(exc, host, a.run, a.from_session):
+            raise
+        if "does not run (" in str(exc):
+            return 0
+        shown = preview_of()
     login = shown.get("login") if isinstance(shown.get("login"), dict) else {}
     run = shown.get("run") if isinstance(shown.get("run"), dict) else {}
     where = "" if host is None else f" on {one_line(host)}"
@@ -1347,11 +1387,14 @@ def cli_give(argv, out=print, ask=None):
 
 def remote(host, args, timeout=120):
     """The JSON `sandbox-ai login ARGS` prints on HOST (over SSH); ValueError with what it said."""
-    status, out, err = inspect().module("hosts").run(host, ["login", *args], timeout=timeout)
+    hosts = inspect().module("hosts")
+    # (an older sandbox-ai there: its update offered right here, then asked again - hosts.run_updated, r8 C8-4)
+    status, out, err = hosts.run_updated(host, ["login", *args], timeout=timeout)
     if status != 0:
         text = one_line((err or out).strip()[-600:])
-        if "unrecognized arguments" in text or "invalid choice" in text:
-            text = f"the sandbox-ai on {host} is older and cannot do this: update it (sandbox-ai hosts update {host})"
+        if hosts.too_old_there(host, status, out, err):
+            raise hosts.too_old_error(host, f"{one_line(host)}: the sandbox-ai there is older and cannot do this: "
+                                            f"update it (sandbox-ai hosts update {one_line(host)})")
         raise ValueError(f"{one_line(host)}: {text.removeprefix('sandbox-ai login: ') or f'exit status {status}'}")
     try:
         data = json.loads(out)
@@ -1414,8 +1457,14 @@ def cli_import(a, out=print, ask=None):
         out(json.dumps(result, indent=2) if a.json else "Nothing to do: it is the central login already.")
         return 0
     if shown.get("needs_replace") and not a.replace:
-        raise ValueError(f"the central {a.agent} login is of another account, or its account cannot be told: add "
-                         "--replace to replace it")
+        question = (f"the central {a.agent} login is of another account, or its account cannot be told: replace it "
+                    "with this one")
+        if a.json or a.yes or not (ask(question + "?") if ask is not None else
+                                   inspect().module("fixes").choice_asked(question)):
+            raise ValueError(f"the central {a.agent} login is of another account, or its account cannot be told: "
+                             "add --replace to replace it")
+        a.replace = True  # (asked, No first: the yes below is not asked again - dead-end round 9, slice 2)
+        a.yes = True
     if not a.yes:
         where = "" if host is None else f" on {one_line(host)}"
         question = (f"Import this login as the central {a.agent} login{where}? Every {a.agent} sandbox started from "

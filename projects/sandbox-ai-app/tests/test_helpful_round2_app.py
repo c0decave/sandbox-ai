@@ -104,6 +104,42 @@ def test_another_image_or_the_tests_images_are_not_looked_at(view, monkeypatch):
     assert view.agent_image_need("local") == []  # (built: the start is not held up for it)
 
 
+def test_a_start_with_other_agents_looks_at_the_team_image_not_the_agents_own(view, monkeypatch):
+    """Review 2026-12-21 (R1-4): claude --with codex runs the team image (the launcher's team_image), yet the app
+    asked Podman for localhost/claude-sandbox and offered its build (minutes, for an image the start never uses) -
+    and said nothing when the team image was the one missing. The team image is the launcher's plan's to name now."""
+    monkeypatch.delenv("SANDBOX_AI_MCP_NO_IMAGE_CHECK", raising=False)
+    monkeypatch.setattr(prerequisites.shutil, "which", lambda name: "/usr/bin/podman" if name == "podman" else None)
+    looked = []
+    monkeypatch.setattr(view, "agent_images_built", lambda host, agents: looked.extend(agents) or
+                        {a: False for a in agents})
+    view.shown(["--with", "codex"])
+    assert view.agent_image_need("local") == []
+    view.check_prerequisites(then=lambda: view.started.append(1), why="start")
+    assert looked == [] and asked() == [] and view.started == [1], widgets.SHOWN
+    assert any(args[-1] == "--fix-plan" for args in view.ran), "the host's plan is read: it knows the team image"
+    # The team image missing: the plan names it, and it is in the one question and built first.
+    team = {"id": "image:localhost/team-sandbox:latest", "kind": "image", "name": "localhost/team-sandbox:latest",
+            "missing": "the image of claude (localhost/team-sandbox:latest) is not built on this host",
+            "title": "build it", "commands": [["sandbox-ai", "build", "team"]], "command": "sandbox-ai build team",
+            "duration": "some minutes", "unsigned": False, "security": "", "terminal": False, "needed": True,
+            "verdict": "offered", "why": ""}
+    real = view.sai.host_run
+
+    def run(name, *args, **kw):
+        if args and args[-1] == "--fix-plan":
+            view.ran.append((name, *args))
+            built = ("local", "build", "team") in view.ran
+            return 0, json.dumps({"fixes": [] if built else [team], "questions": "all", "mode": "medium"}), ""
+        return real(name, *args, **kw)
+    monkeypatch.setattr(view.sai, "host_run", run)
+    view.started.clear()
+    view.check_prerequisites(then=lambda: view.started.append(1), why="start")
+    (text,) = asked()
+    assert "localhost/team-sandbox:latest" in text and "claude-sandbox" not in text, text
+    assert ("local", "build", "team") in view.ran and view.started == [1], widgets.SHOWN
+
+
 def test_a_missing_vpn_profile_is_a_tor_line_of_the_same_question(view, monkeypatch):
     view.shown(["--vpn", "anon"])
     view.check_prerequisites(then=lambda: view.started.append(1), why="start")
@@ -120,7 +156,42 @@ def test_declined_the_tor_line_leaves_the_vpn_page_and_the_button(view, monkeypa
     view.check_prerequisites(then=lambda: view.started.append(1), why="start")
     assert view.profiles == [] and view.started == []
     said = "\n".join(text for title, text, _ in widgets.SHOWN if title == "Not started")
-    assert "VPN profile anon: make it under Credentials › VPN" in said
+    assert "VPN profile anon: it needs its keys or login." in said
+
+
+def test_a_missing_vpn_profile_and_a_variant_without_recipe_are_made_from_the_start_which_goes_on(view, monkeypatch):
+    """Dead-end audit r2, A15: "make it under Credentials › VPN ..., then start again" and "make it on the Images
+    page (sandbox-ai images new NAME ...)" sent the human away; their buttons make it here and the start goes on."""
+    from sandbox_ai_app import vpn_page
+    shown = []
+    monkeypatch.setattr(view, "show_missing", lambda lead, problems: shown.append(problems))
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # (no Tor profile: another kind is wanted)
+    view.shown(["--vpn", "anon"])
+    view.check_prerequisites(then=lambda: view.started.append(1), why="start")
+    buttons = dict(shown[-1][0][1])
+    assert list(buttons) == ["New VPN profile…", "Make a Tor profile"]
+    asked_for = []
+
+    def add(parent, sai, done=None, host="local", host_label="", name=""):
+        asked_for.append((host, name))
+        view.profiles.append(name)
+        done(name)
+    monkeypatch.setattr(vpn_page, "add_profile", add)
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    buttons["New VPN profile…"]()
+    assert asked_for == [("local", "anon")] and view.started == [1], "made in its own dialog, then the start"
+    # the variant: `images new NAME --from AGENT` on the start's host, then read again
+    view.started.clear()
+    del shown[:]
+    view.shown(["--image-variant", "mine"])
+    view.provide({"--image-variant": ["mine"]}, [], "local", None, lambda: view.started.append(1), "start")
+    buttons = dict(shown[-1][0][1])
+    assert list(buttons) == ["Make it now", "Open the Images page"]
+    read = []
+    monkeypatch.setattr(view, "check_prerequisites", lambda then=None, why="start": read.append(why) or then())
+    buttons["Make it now"]()
+    assert ("local", "images", "new", "mine", "--from", "claude", "--json") in view.ran
+    assert read == ["start"] and view.started == [1], "read again (it is built with the rest), then the start"
 
 
 def test_a_way_to_start_changes_only_the_options_it_names():
@@ -142,6 +213,36 @@ def test_the_update_of_an_older_host_is_a_fix_run_on_this_machine():
     assert backend.checked_fix_plan(json.dumps({"fixes": [{**item, "commands": [["sandbox-ai", "publish-logins", "add",
                                                                                  "npm", "--secret", "T"]]}]}))[
         "fixes"][0]["verdict"] == "offered"
+
+
+@pytest.mark.parametrize("answer", [{"needs_password": True, "error": "sudo on lab wants a password"},
+                                    {"needs_sudo": True, "error": "the installation on lab belongs to root"}])
+def test_update_sandbox_ai_on_a_host_from_the_boards_refusal_asks_for_sudo_in_a_terminal_tab(view, monkeypatch,
+                                                                                             answer):
+    """"does not know these options" -> Update sandbox-ai on HOST: an update whose sudo wants a password (hosts update
+    with sudo) failed with a message only. Now it runs in a terminal tab, where sudo asks; ended well, the start goes
+    on with what the host takes now."""
+    from sandbox_ai_app import board_view
+    monkeypatch.setattr(board_view, "background", at_once)
+    tabs, read, starts = [], [], []
+    monkeypatch.setattr(view.sai, "host_update", lambda host, *a, **k: {"name": host, "before": "0.2.70",
+                                                                         "after": None, **answer})
+    monkeypatch.setattr(view.sai, "host_update_terminal", lambda name, *a: ["ssh", "-tt", name, "sudo", "update"])
+    monkeypatch.setattr(view.sai, "host_launch_options", lambda host, agent: read.append(host) or set())
+    monkeypatch.setattr(view, "prerequisite_terminal",
+                        lambda: (lambda argv, title, ended: tabs.append((argv, title, ended)) or True))
+    monkeypatch.setattr(view, "run_start", lambda options, *a, **k: starts.append(list(options)))
+    view.update_host_then_start("lab", "claude", ["--workspace", "/w"], False, None)
+    assert [(argv, title) for argv, title, _ in tabs] == [(["ssh", "-tt", "lab", "sudo", "update"], "lab: update")]
+    assert not [text for title, text, _ in widgets.SHOWN if title == "Not updated"], widgets.SHOWN
+    assert starts == []
+    tabs[0][2](0)
+    assert read == ["lab"] and starts == [["--workspace", "/w"]]
+    tabs.clear()
+    view.update_host_then_start("lab", "claude", ["--workspace", "/w"], False, None)
+    tabs[0][2](1)  # (the update in the tab failed: said, nothing starts)
+    assert starts == [["--workspace", "/w"]]
+    assert any(title == "Not updated" for title, _text, _ in widgets.SHOWN), widgets.SHOWN
 
 
 def test_an_image_still_missing_after_its_build_is_said_not_built_again(view, monkeypatch):

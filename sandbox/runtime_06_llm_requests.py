@@ -1351,7 +1351,7 @@ class LlmToolAnswer:
     LIMIT = 16 << 20  # a line longer than this passes as it came (no event of a model's answer is)
 
     def __init__(self, names, plain=()):
-        self.names, self.plain, self.pending, self.changed = names or {}, set(plain or ()), b"", 0
+        self.names, self.plain, self.pending, self.changed = names or {}, set(plain or ()), LineBuffer(), 0
         self.calls = set()  # the ids of the stream's calls of a PLAIN tool
 
     def call(self, item):
@@ -1399,15 +1399,14 @@ class LlmToolAnswer:
     def feed(self, payload):
         """PAYLOAD (identity bytes of the stream) with its whole lines rewritten; a line's beginning is kept back
         until its end comes (flush gives the rest)."""
-        *lines, self.pending = (self.pending + payload).split(b"\n")
-        data = b"".join(self.line(line) + b"\n" for line in lines)
+        data = b"".join(self.line(line) + b"\n" for line in self.pending.lines(payload))
         if len(self.pending) > self.LIMIT:
-            data, self.pending = data + self.pending, b""
+            data += self.pending.take()
         return data
 
     def flush(self):
-        data, self.pending = self.line(self.pending) if self.pending else b"", b""
-        return data
+        rest = self.pending.take()
+        return self.line(rest) if rest else b""
 
     def whole(self, data):
         """DATA, a whole answer: one JSON document rewritten (as it came when nothing in it changes); anything else as
@@ -1488,7 +1487,7 @@ class LlmUsageAnswer:
     LIMIT = 16 << 20  # a line longer than this passes as it came
 
     def __init__(self, usage=True, hidden=()):
-        self.pending, self.changed, self.renamed = b"", 0, 0
+        self.pending, self.changed, self.renamed = LineBuffer(), 0, 0
         self.usage, self.hidden = usage, set(hidden or ())
 
     def rename(self, block):
@@ -1534,15 +1533,14 @@ class LlmUsageAnswer:
     def feed(self, payload):
         """PAYLOAD (identity bytes of the stream) with its whole lines rewritten; a line's beginning is kept back
         until its end comes (flush gives the rest)."""
-        *lines, self.pending = (self.pending + payload).split(b"\n")
-        data = b"".join(self.line(line) + b"\n" for line in lines)
+        data = b"".join(self.line(line) + b"\n" for line in self.pending.lines(payload))
         if len(self.pending) > self.LIMIT:
-            data, self.pending = data + self.pending, b""
+            data += self.pending.take()
         return data
 
     def flush(self):
-        data, self.pending = self.line(self.pending) if self.pending else b"", b""
-        return data
+        rest = self.pending.take()
+        return self.line(rest) if rest else b""
 
     def whole(self, data):
         """DATA, a whole answer: one JSON document rewritten (as it came when nothing in it changes); anything else as

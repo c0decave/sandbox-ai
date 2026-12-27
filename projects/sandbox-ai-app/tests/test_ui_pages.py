@@ -151,12 +151,12 @@ def test_connections_page_shows_a_log(window, env, wait):
     page.parsed.setChecked(True)  # (the records as sandbox-ai keeps them; the wire: test_wire_view_app.py)
     page.refresh_directories()  # read in a thread
     assert wait(lambda: page.table.rowCount() == 2)
-    page.refused.setChecked(True)
+    page.f_outcome.setCurrentIndex(page.f_outcome.findData("problems"))  # (0.2.86: was "only refused and errors")
     assert page.table.rowCount() == 1 and page.table.item(0, 1).text() == "denied"
     page.table.selectRow(0)
     assert '"reason": "SSH"' in page.detail.toPlainText()
     # Sorted, a row still shows its own record (here: "denied" moves above "http").
-    page.refused.setChecked(False)
+    page.f_outcome.setCurrentIndex(0)
     page.table.sortByColumn(1, Qt.SortOrder.AscendingOrder)
     assert '"reason": "SSH"' in page.detail.toPlainText(), "the selection stays on its record across a refill"
     page.detail.clear()
@@ -315,7 +315,10 @@ def test_sandboxes_lists_and_manages_the_other_hosts_starts(window, wait, monkey
     # While it runs, what it may reach, its workspaces, devices and limits are changed there; its log is there.
     assert all(b.isEnabled() for key, b in page.run_named.items() if key != "browser"), \
         "its log too: the Connections page reads it there"
-    assert "no browser of its own" in page.run_named["browser"].toolTip()  # (started without --browser)
+    # (started without --browser. Round 5: the button stays enabled, and a click offers the restart with one - no
+    # reason that names an option to type)
+    assert "It has no browser: a click offers to restart it with one." in page.run_named["browser"].toolTip()
+    assert page.run_named["browser"].isEnabled() and "--browser" not in page.run_named["browser"].toolTip()
     # The Host filter: all, this machine, each host.
     assert page.host_filter.isVisibleTo(page)
     assert [page.host_filter.itemData(i) for i in range(page.host_filter.count())] == [None, "local", "ct1", "ct2"]
@@ -536,7 +539,8 @@ def test_statistics_page(window, env, wait):
     assert (models.item(0, 0).text(), models.item(0, 1).text()) == ("claude-x", "2")
     tokens = {page.tables["tokens"].item(r, 0).text(): page.tables["tokens"].item(r, 1).text()
               for r in range(page.tables["tokens"].rowCount())}
-    assert tokens == {"input_tokens": "150", "output_tokens": "40"}
+    # (the kinds of tokens in words, as sandbox-ai spend counts them - the usage audit, 79cb7a93e)
+    assert tokens == {"Input (not from the cache)": "150", "Output": "40"}
     hosts = page.tables["hosts"]
     bar = lambda row: hosts.item(row, 2).data(widgets.BAR_ROLE)  # noqa: E731
     assert hosts.item(0, 0).text() == "api.anthropic.com" and bar(0) == 1.0 and bar(1) == 0.5

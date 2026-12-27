@@ -1,4 +1,4 @@
-"""The doctor's results for a human: grouped by area, status icons in the theme's colours, the fix command copyable;
+"""The doctor's results for a human: grouped by area, status icons in the theme's colours, Fix does what fixes a check;
 from the doctor module, from --json and from an older sandbox-ai's text output."""
 import pytest
 
@@ -42,20 +42,114 @@ def test_results_are_grouped_by_area_with_problems_first(qapp):
     view.deleteLater()
 
 
-def test_the_fix_command_is_copied_never_run(qapp):
+def test_the_fix_command_is_still_copyable_from_the_menu(qapp):
     view = D.DoctorView()
     view.set_results(RESULTS)
     copied = []
     view.copied.connect(copied.append)
     namespaces = next(item for item in view.items() if "User namespaces" in item.text(0))
     view.tree.setCurrentItem(namespaces)
-    assert view.copy_button.isEnabled()
     assert view.copy_selected() == "sudo sysctl user.max_user_namespaces=15000"
     assert qapp.clipboard().text() == "sudo sysctl user.max_user_namespaces=15000" and copied == [copied[0]]
     root = next(item for item in view.items() if "Ordinary user" in item.text(0))
     view.tree.setCurrentItem(root)
-    assert not view.copy_button.isEnabled(), "advice in words has no command"
+    assert not view.fix_button.isEnabled(), "advice in words has nothing to run"
     view.deleteLater()
+
+
+class FixSai:
+    """What Fix asks of the backend: a command of sandbox-ai's own in a terminal on HOST, others (root's) there too."""
+
+    def secrets_unlock(self, *_):
+        return 0, "", ""
+
+    def host_terminal(self, host, *args):
+        return ["sai-on", host, *args]
+
+    def host_commands_terminal(self, host, commands):
+        return ["sh-on", host, " && ".join(" ".join(c) for c in commands)]
+
+
+class FixWindow(QtWidgets.QWidget):
+    def __init__(self, status=0):
+        super().__init__()
+        self.sai, self.tabs, self.status = FixSai(), [], status
+        self.view = D.DoctorView(self)
+        self.checked = []
+        self.view.recheck = lambda: self.checked.append(1)
+
+    def in_terminal(self, argv, title, embedded=None, cwd=None, ended=None):
+        self.tabs.append(list(argv))
+        ended(self.status)
+        return True
+
+
+JSON = [{"status": "warn", "check": "Image opencode", "detail": "localhost/opencode-sandbox:latest missing",
+         "hint": "sandbox-ai build opencode", "group": "Engine",
+         "fix": {"id": "image:opencode", "kind": "image", "title": "build it", "verdict": "offered",
+                 "commands": [["sandbox-ai", "build", "opencode"]]}},
+        {"status": "fail", "check": "podman machine", "detail": "podman-machine-default is stopped",
+         "hint": "podman machine start podman-machine-default", "group": "Engine"},
+        {"status": "fail", "check": "newuidmap, newgidmap", "detail": "not found", "hint": "install uidmap",
+         "group": "Engine", "fix": {"title": "install it", "verdict": "manual",
+                                    "commands": [["sudo", "apt-get", "install", "-y", "uidmap"]]}},
+        {"status": "ok", "check": "Python", "detail": "3.12", "hint": ""}]
+
+
+def test_the_doctors_own_fix_and_a_hints_commands_are_what_fix_runs():
+    checks = {c["check"]: c for c in D.normalize(JSON)}
+    assert checks["Image opencode"]["fix"]["commands"] == [["sandbox-ai", "build", "opencode"]]
+    assert checks["podman machine"]["fix"]["commands"] == [["podman", "machine", "start", "podman-machine-default"]]
+    assert checks["Python"]["fix"] is None
+    assert D.fix_commands("sandbox-ai needs rootless Podman: podman machine stop m; podman machine set --rootful=false m") \
+        == [["podman", "machine", "stop", "m"], ["podman", "machine", "set", "--rootful=false", "m"]]
+    assert D.fix_commands("podman machine init --rootful=false && podman machine start") == \
+        [["podman", "machine", "init", "--rootful=false"], ["podman", "machine", "start"]]
+    assert D.fix_commands("run sandbox-ai as your normal user, never with sudo") == []
+    bad = D.normalize([{"status": "warn", "check": "x", "detail": "", "hint": "",
+                        "fix": {"commands": [["sudo", "rm\n-rf", "/"]], "verdict": "manual"}}])
+    assert bad[0]["fix"] is None, "a host's words with a line break are never run"
+
+
+def test_fix_all_asks_once_runs_each_on_the_host_checked_and_checks_again(qapp, monkeypatch):
+    from sandbox_ai_app import widgets
+    asked = []
+    monkeypatch.setattr(widgets, "confirm", lambda parent, title, text, accept, **k: asked.append((text, k)) or True)
+    window = FixWindow()
+    window.view.set_results(JSON, host="mac")
+    assert window.view.fix_all_button.isEnabled()
+    assert window.view.fix_all()
+    assert len(asked) == 1 and "mac" in asked[0][0] and "sudo asks" in asked[0][0]
+    assert "sandbox-ai build opencode" in asked[0][1]["details"]
+    # (what installs a tool first - a later fix may need it: audit 2026-12-25, R27 - then the doctor's order)
+    assert window.tabs == [["sh-on", "mac", "sudo apt-get install -y uidmap"],
+                           ["sai-on", "mac", "build", "opencode"],
+                           ["sh-on", "mac", "podman machine start podman-machine-default"]]
+    assert window.checked == [1], "checked again once, after the last"
+    window.deleteLater()
+
+
+def test_a_fix_that_fails_stops_there_and_checks_again(qapp, monkeypatch):
+    from sandbox_ai_app import widgets
+    monkeypatch.setattr(widgets, "confirm", lambda *a, **k: True)
+    window = FixWindow(status=1)
+    window.view.set_results(JSON, host="mac")
+    window.view.fix_all()
+    assert window.tabs == [["sh-on", "mac", "sudo apt-get install -y uidmap"]] and window.checked == [1]
+    assert "exit status 1" in window.view.summary.text()
+    window.deleteLater()
+
+
+def test_a_declined_question_runs_nothing(qapp, monkeypatch):
+    from sandbox_ai_app import widgets
+    monkeypatch.setattr(widgets, "confirm", lambda *a, **k: False)
+    window = FixWindow()
+    window.view.set_results(JSON, host="mac")
+    item = next(item for item in window.view.items() if "Image opencode" in item.text(0))
+    window.view.tree.setCurrentItem(item)
+    assert window.view.fix_button.isEnabled() and not window.view.fix_selected()
+    assert window.tabs == [] and window.checked == []
+    window.deleteLater()
 
 
 def test_json_of_another_host_and_the_text_of_an_older_sandbox_ai(qapp):
@@ -107,7 +201,7 @@ def test_a_narrow_pane_stays_readable_and_an_unknown_answer_is_shown_as_it_came(
     view.tree.setCurrentItem(namespaces)
     text = view.detail.toPlainText()
     assert text.startswith("Problem: User namespaces") and "user.max_user_namespaces is 0" in text
-    assert "Command (double-click the row or Copy copies it): sudo sysctl user.max_user_namespaces=15000" in text
+    assert "Fix does it: sudo sysctl user.max_user_namespaces=15000" in text
     view.set_text("sandbox-ai doctor: everything is \x1b[32mfine\x1b[0m here\nno table at all")
     assert view.count() == 0 and "does not read" in view.summary.text()
     assert "\\x1b[32mfine" in view.detail.toPlainText() and "no table at all" in view.detail.toPlainText()
@@ -143,3 +237,35 @@ def test_the_sandbox_ai_that_answered_heads_the_checks(qapp):
     assert view.version_line.text() == "sandbox-ai 0.1.79 — a checkout (/work); Python 3.11.2"
     view.set_results([{"status": "ok", "check": "Python"}], host="ct1")
     assert view.version_line.isHidden() and view.version_line.text() == "", "no version known: no line"
+
+
+def test_a_tool_is_installed_before_the_fixes_that_use_it_and_a_hint_with_a_blank_is_no_command(qapp, monkeypatch):
+    """Live audit 2026-12-25, R27: Fix all ran `podman machine init && podman machine start` before `brew install
+    podman` (the doctor's order), and the Git identity's fix was `git config --global user.name` without a value."""
+    from sandbox_ai_app import widgets
+    assert D.fix_commands("git config --global user.name ...; needed only for --git-identity") == []
+    mac = [{"status": "fail", "check": "podman machine", "detail": "none",
+            "hint": "podman machine init --rootful=false && podman machine start"},
+           {"status": "fail", "check": "Podman", "detail": "not found", "hint": "install podman",
+            "fix": {"id": "tool:podman", "kind": "tool", "name": "podman", "commands": [["brew", "install", "podman"]],
+                    "verdict": "offered", "terminal": True}},
+           {"status": "warn", "check": "Git identity", "detail": "no usable global user.name/user.email",
+            "hint": "git config --global user.name ...; needed only for --git-identity"}]
+    monkeypatch.setattr(widgets, "confirm", lambda *a, **k: True)
+    asked = []
+    monkeypatch.setattr(D, "ask_identity", lambda parent, host: asked.append(host) or ("Ada L", "ada@example.org"))
+    window = FixWindow()
+    window.view.set_results(mac, host="mac")
+    assert window.view.fix_all()
+    assert asked == ["mac"]
+    assert window.tabs == [["sh-on", "mac", "brew install podman && podman machine init --rootful=false && podman "
+                            "machine start && git config --global user.name Ada L && git config --global "
+                            "user.email ada@example.org"]]
+    window.deleteLater()
+    monkeypatch.setattr(D, "ask_identity", lambda parent, host: None)  # (cancelled: the other fixes still run)
+    window = FixWindow()
+    window.view.set_results(mac, host="mac")
+    assert window.view.fix_all()
+    assert window.tabs == [["sh-on", "mac", "brew install podman && podman machine init --rootful=false && podman "
+                            "machine start"]]
+    window.deleteLater()

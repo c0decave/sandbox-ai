@@ -453,6 +453,13 @@ def write_config(a, session):
     return path
 
 
+def tools_missing(l, tools):
+    """The refusal for host TOOLS that are not installed, with the package fix of the launcher's fix plan
+    (fixes.tools_missing: asked about with everything else the start lacks)."""
+    fixes = getattr(l, "FIXES", None)
+    return fixes.tools_missing(tools) if fixes else ValueError(f"Required tool missing: {tools[0]}")
+
+
 def image_id(a, l=None, run=None):
     """The ID of sandbox-ai's Cairn image in this machine's Podman, or None (not there, or not sandbox-ai's: its
     label sandbox-ai.role must be cairn)."""
@@ -463,7 +470,7 @@ def image_id(a, l=None, run=None):
                                     '{{.Id}} {{index .Labels "sandbox-ai.role"}}', IMAGE),
                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
-        raise ValueError("Required tool missing: podman") from None
+        raise tools_missing(l, ["podman"]) from None
     words = (done.stdout or "").split()
     if done.returncode != 0 or len(words) != 2 or words[1] != ROLE or \
             not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", words[0]):

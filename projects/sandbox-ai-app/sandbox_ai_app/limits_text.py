@@ -26,6 +26,7 @@ PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRo
              "melious": "Melious", "opencode": "OpenCode Go", "deepseek": "DeepSeek", "groq": "Groq", "xai": "xAI",
              "google": "Google"}
 KINDS = {"api": N_("limit|API key"), "subscription": N_("limit|plan login"), "key": N_("limit|key")}
+PLANS = {"anthropic": "Claude", "openai": "ChatGPT"}  # (whose plan a plan login is: limits.PLAN_LABELS)
 POLL_HOSTS = ("openrouter.ai", "opencode.ai", "api.deepseek.com", "api.melious.ai")  # (limits.POLL_HOSTS)
 LIMIT_HOSTS = (*POLL_HOSTS, "api.anthropic.com", "api.openai.com", "chatgpt.com", "api.mistral.ai", "api.groq.com",
                "api.x.ai")  # (the hosts whose answers carry limits: runtime.LIMIT_HOSTS)
@@ -139,13 +140,15 @@ def line(account, now=None, show="left"):
 
 
 def label(account):
-    """The name of an account: "Anthropic plan login", "OpenRouter key work"."""
+    """The name of an account: "Claude plan login" (a second one with its account's fingerprint: "Claude plan login
+    1a2b3c4d"), "OpenRouter key work" (limits.account_label)."""
     provider, kind, alias = (str(account.get(k) or "") for k in ("provider", "kind", "alias"))
     if provider.startswith("llm:"):
         return tr("{name} (LLM server)", name=provider[4:])
-    name = PROVIDERS.get(provider) or provider
+    name = (PLANS.get(provider) if kind == "subscription" else None) or PROVIDERS.get(provider) or provider
     which = tr(KINDS[kind]) if kind in KINDS else kind
-    return f"{name} {which}" + ("" if alias in ("login", "key", "") else f" {alias}")
+    return f"{name} {which}" + ("" if alias in ("login", "key", "") else
+                                f" {alias[6:] if alias.startswith('login-') else alias}")
 
 
 def clean(found):

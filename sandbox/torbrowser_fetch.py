@@ -42,20 +42,19 @@ import tarfile
 import tempfile
 import urllib.request
 
-# The pinned release (checked again 2026-11-28 against archive.torproject.org's listing): 16.0.1, the stable Tor
-# Browser for Linux of 2026-11-10 (its archives 2026-11-09, signed 2026-11-10; Firefox ESR 153.7.0) - 18 days old, the
-# newest one for Linux released on or before 2026-11-14 (14 days before). 16.0.2 (2026-11-10) is Android only; 16.0.3
-# (2026-11-24, Firefox ESR 153.8.0) is younger than 14 days and not taken: whether it fixes a critical issue could not
-# be read from here (its advisories' pages do not answer) - look again from 2026-12-08 on.
+# The pinned release (checked 2026-12-21 against archive.torproject.org's listing): 16.0.3, the stable Tor Browser
+# for Linux of 2026-11-24 (Firefox ESR 153.8.0) - 27 days old, the newest one released on or before 2026-12-07 (14 days
+# before). 16.0.4 (2026-12-08) is younger than 14 days and not taken (sandbox-ai's rule; a security release is taken
+# early only when the user agrees). Before: 16.0.1 (2026-11-10, Firefox ESR 153.7.0), pinned on 2026-11-28.
 # 16.0 was the first stable release with an official linux-aarch64 build beside linux-x86_64 (16.0, 2026-11-02;
-# 15.0.x had i686 and x86_64 only). Its SHA-256s were written from the archives downloaded on 2026-11-28 from
-# archive.torproject.org after their signatures verified with gpgv against the key pinned below (VALIDSIG of the
-# primary key, signing subkey 022DA248432D2A0E0F54E65E316C1FACD62D07D9); they equal those Arch's AUR pinned (aur.git
-# .SRCINFO, commit aaf69d1427 of 2026-11-10). The build checks both again.
-VERSION = "16.0.1"
-RELEASED = "2026-11-10"
-SHA256 = {"x86_64": "5b36ad610c20c81faa72caf27d1cd3a11f14a327c320b4cec581400016ba78b0",
-          "aarch64": "4eea79c87a6741a4777bef7376e374565a941ab3f758bc32bf22425b54170031"}
+# 15.0.x had i686 and x86_64 only). 16.0.3's SHA-256s are those of the release's sha256sums-signed-build.txt from
+# archive.torproject.org, whose signature verified with gpgv against the key pinned below on 2026-12-21 (VALIDSIG of
+# the primary key, signing subkey 022DA248432D2A0E0F54E65E316C1FACD62D07D9). The build checks the archive's own
+# signature and its SHA-256 again.
+VERSION = "16.0.3"
+RELEASED = "2026-11-24"
+SHA256 = {"x86_64": "b039d69954c941c3e36fb8139418acad9bc19c11018a9eb6cfcabb5a62fddabe",
+          "aarch64": "cb2727303a94cefb831d8bf4452eef9a5b71e3ec0e4d49d8b243c809fb29b070"}
 # The Tor Project's names of the architectures it builds Tor Browser for Linux for (and nothing else: i686 ended with
 # 16.0, and no other one is built).
 PLATFORMS = {"x86_64": "linux-x86_64", "aarch64": "linux-aarch64"}

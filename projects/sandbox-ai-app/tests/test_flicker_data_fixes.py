@@ -89,35 +89,6 @@ def listing(count, tick=0):
             for n in range(count)]
 
 
-def test_the_terminals_list_of_starts_keeps_its_buttons_when_one_start_changes(qapp, env, monkeypatch):  # noqa: F811
-    """Every change of one start's row (its state, a step of its start) removed the Open terminal button of each row
-    and made them all again: measured with 40 starts, one flipping, 194 Show and ~400 Move and Resize of the cells
-    in 6 s. The buttons stay; the one whose row says something else is set."""
-    monkeypatch.setattr(terminal, "available", lambda web=None: (False, "not in this test"))
-    page = terminal.TerminalsPage(sai=backend.SandboxAI())
-    page.refresh_starts = lambda: None  # (the listing is given by the test)
-    page.resize(900, 600)
-    page.show()
-    page.sessions_fold.setChecked(True)
-    page.starts_read(terminal.LOCAL, listing(40), None)
-    settle(300)
-    buttons = [page.list.cellWidget(row, 4) for row in range(page.list.rowCount())]
-    assert len(buttons) == 40 and all(buttons)
-    page.list.selectRow(20)
-    with Probe() as probe:
-        for tick in range(1, 6):
-            page.starts_read(terminal.LOCAL, listing(40, tick), None)
-            spin(60)
-    assert [page.list.cellWidget(row, 4) for row in range(40)] == buttons, "the buttons were made again"
-    assert widgets.selected_keys(page.list) == [widgets.row_key(page.list, 20)] and page.list.currentRow() == 20
-    changes = probe.of(page, ["Show", "Hide", "Move", "Resize"])
-    cells = {key: number for key, number in changes.items() if "QPushButton" in key[0] or "viewport/QWidget" in key[0]}
-    assert cells == {}, f"the buttons moved, were shown or sized again: {cells}"
-    page.starts_read(terminal.LOCAL, listing(40, 1)[:39] + [{**listing(41)[40], "attachable": False}], None)
-    assert page.list.cellWidget(39, 4) is None and page.list.cellWidget(0, 4) is buttons[0]
-    page.close()
-
-
 def monitor_runs(count, tick):
     """COUNT runs of three projects as `sandbox-ai top --json` gives them: every look has other samples."""
     return [{"run": f"claude-web{n}", "name": f"web{n}", "agent": "claude", "project": f"/p/project{n % 3}",

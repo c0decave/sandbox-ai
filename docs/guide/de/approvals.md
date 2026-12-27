@@ -53,7 +53,7 @@ Die Seite Freigaben der App hat zwei Tabs:
 - *Inspektion* zeigt je eine Sandbox: *Jetzt erlaubt* (was sie erreichen darf, mit den Spalten *Warum* und *Gilt für* und *Zurücknehmen…*, *Untaint…*, *Für spätere Starts behalten…*, *Als Text kopieren*; die Git-Logins, API-Schlüssel und Variablen, die ein Lauf im Lauf bekam, stehen dort auch und werden mit *Zurücknehmen…* zurückgenommen, eine Variable mit `secrets revoke`) und *Gemerkt* (was immer erlaubt oder blockiert ist, mit *Vergessen…*). Sitzungen › *Was sie erreichen darf…* öffnet Inspektion › Jetzt erlaubt.
 - Eine neue Frage schaltet den Tab nie um.
 - **Zweizeilig:** Die Listen zeigen einen langen Sandbox-Namen, eine URL oder eine Frage auf zwei Zeilen umbrochen; das Kästchen *Einzeilig (eingeklappt)* klappt sie auf eine Zeile ein (lange Texte gekürzt, der ganze Text beim Darüberfahren und unter *Details*), für den nächsten Start gemerkt.
-- **Was eine Zeile sagt:** Eine Antwort, die der Host selbst gab, steht als `automatisch erlaubt (--ask allow)` oder `automatisch erlaubt (beim Start freigegeben: …)`, nie als Ihre; eine Antwort, die den Namen erlaubte, sagt es (`erlaubt (der Name cdn.example.com, für diesen Lauf)`). Der Verlauf zeigt Ortszeit und Geltungsbereich und Grund in der Sprache der App.
+- **Was eine Zeile sagt:** Eine Antwort, die der Host selbst gab, steht als `automatisch erlaubt (--ask allow)` oder `automatisch erlaubt (beim Start freigegeben: …)`, nie als Ihre; eine Antwort, die den Namen erlaubte, sagt es (`erlaubt (der Name cdn.example.com, für diesen Lauf)`). Der Verlauf zeigt Ortszeit und Geltungsbereich und Grund in der Sprache der App; **Antworten von** listet die Antworten eines Hosts in derselben Tabelle, und die Verbindungs- oder Namensfrage eines Hosts hat dieselben Details (was ihr Lauf zuvor mit dieser Adresse tat, auf diesem Host gelesen).
 
 **Ein Knopf je Geltungsbereich.** Die Seite Freigaben der App, ihr Fragen-Fenster (über einem anderen Dialog), das Popup einer Frage und die Seite Freigaben der Weboberfläche beantworten ein Erlauben mit einem Knopf je Geltungsbereich, je ein Klick: dieselben drei Worte in der Desktop-Benachrichtigung, der Hilfe und den Ausgaben der CLI und der Hilfe.
 
@@ -61,14 +61,16 @@ Die Seite Freigaben der App hat zwei Tabs:
 |---|---|
 | **Einmal erlauben** | genau diese Verbindung oder Anfrage (`--scope once`) |
 | **Für diesen Lauf erlauben** | jede gleiche Anfrage, bis die Sandbox stoppt (`--scope run`) |
-| **Immer erlauben** | dieses Projekt, auch seine späteren Starts: Spätere Starts und fortgesetzte Sitzungen werden nicht erneut gefragt (`--scope always`) |
+| **Immer erlauben** | dieses Projekt, auch seine späteren Starts: Spätere Starts und fortgesetzte Sitzungen werden nicht erneut gefragt (`--scope always`); eine Verbindung: ihr Name, wo ihr Zertifikat ihn beweist, sonst ihre Adresse |
 
-- **Der Hauptknopf:** Bei einer Verbindung oder Namensabfrage ist *Für diesen Lauf erlauben* der Hauptknopf (hervorgehoben), bei allem anderen *Einmal erlauben*. In der App behalten die Knöpfe Reihenfolge und Platz (der Toast listet den Hauptknopf zuerst).
+- **Der Hauptknopf:** Ab der 2. Frage zu einem Namen ist *Namen erlauben* (für diesen Lauf) der Hauptknopf (hervorgehoben), bei einer anderen Verbindung oder Namensabfrage *Für diesen Lauf erlauben*, bei allem anderen *Einmal erlauben*. In der App behalten die Knöpfe Reihenfolge und Platz (der Toast listet den Hauptknopf zuerst).
 - **Ein Geltungsbereich, den die Frage nicht bekommen kann,** ist ein deaktivierter Knopf, dessen Tooltip sagt warum (ein Popup lässt ihn weg): das `max_approval_scope` des Administrators, der Sicherheitsmodus des Laufs, ein Push, dessen Warnungen keine Regel nennen, eine Anfrage, ein Tool-Aufruf oder Gerät (höchstens für den Lauf; ein Push mit benannten Warnungen kann für sein Repository und diese Warnungen immer erlaubt werden), der Alarm eines Canarys oder eine zu öffnende Seite (einmal).
+- **Dieser Rechner selbst** (seine eigenen Adressen; auf macOS auch der Weg der VM zum Loopback des Mac): Die Ports der Web-Oberfläche werden ohne Frage abgelehnt; jeder andere Port wird als `connect to THIS COMPUTER (its own services) at ...` gefragt, höchstens für den Lauf, nie Immer sperren.
+- **Listen** kennzeichnen, was das Projekt behält: Eine Antwort Immer erlauben oder Immer sperren steht als `(always)` da (`"kept": "always"` in `--json`, wo `"remembers"` sagt, was sie behält).
 - **Tasten und Klicks:**
   - In der App: Strg+Return (einmal), Strg+Umschalt+Return (für diesen Lauf), Strg+Umschalt+A (immer). Enter in der Liste antwortet mit dem Hauptknopf (hervorgehoben; bei mehreren gewählten Zeilen ihre Adressen, wie hervorgehoben: *Namen erlauben* beantwortet eine Frage), aber nur in einer Liste, die Sie selbst gewählt haben (ein Klick, Tab, die Taste der Fragen), nie in einem Fenster, das eben aufging (das Fragen-Fenster erscheint über einem Dialog, in den Sie vielleicht tippen). Das Fragen-Fenster hat keine Antwort als Standardknopf.
   - Der Text einer Benachrichtigung beantwortet beim Klick nichts (der der App, des Desktops, des Browsers): nur ihre Knöpfe.
-  - In einer fokussierten Zeile der Webseite: a, r, p und d (eine Zeile ist nie von selbst fokussiert).
+  - In einer fokussierten Zeile der Webseite: Enter (die hervorgehobene Antwort), a, r, p, d und Escape (hebt die Auswahl der Zeile auf); eine Zeile ist nie von selbst fokussiert. Das Web bietet *Für diesen Lauf ablehnen* und *Einmal ablehnen* bei jeder Frage; seine Erklärungszeilen zeigt es nur mit *Erklärungen anzeigen* (Kopfzeile, standardmäßig aus).
 - Der Hinweis nach einer Antwort nennt den Geltungsbereich. Eine Namensabfrage sagt, was ihre Antwort öffnet (HTTPS, Port 443, der Adressen des Namens), und eine spätere Frage zu einem anderen Port dieses Namens sagt, dass der Name nur für HTTPS freigegeben ist.
 
 **Wie lange jede Antwort gilt** (Zelle für Zelle getestet in `tests/test_released_holds.py`; das Review `docs/reviews/released-holds-2026-11-27.md`):
@@ -90,8 +92,11 @@ sandbox-ai approvals show ID                  # one question in full: a tool cal
 sandbox-ai approvals allow ID --scope run     # once (default), run, always
 sandbox-ai approvals allow ID --no-open       # a browser question: allowed, the page not opened on this host (open it where you are)
 sandbox-ai approvals allow ID --name --scope run   # a connection's NAME, not only its address: every address that proves to be it
+sandbox-ai approvals allow ID --every-address --scope run   # der NAME einer Verbindung an jeder Adresse, bis die Sandbox stoppt, wo die Frage es anbietet (die eines CDN): jede Verbindung zeigt das Zertifikat des Namens
+sandbox-ai approvals allow ID --mirrors        # die Frage einer Werkbank (--service bench) nach einer Paketquelle: jede Quelle von Debian, PyPI, npm und crates.io, bis die Sandbox stoppt
 sandbox-ai approvals allow ID --domain [DOMAIN] [--scope run|always] [--yes]   # its domain and every name below it (as net allow --allow-domain)
 sandbox-ai approvals deny ID [--scope once|always] # default: not asked again in this run; always: blocked for the project
+sandbox-ai approvals allow|deny ID --open-only  # nur solange sie noch offen ist: eine inzwischen anderswo gegebene Antwort bleibt ("no open question")
 sandbox-ai approvals history [RUN]            # questions and their answers
 sandbox-ai approvals remembered [--json]      # what is allowed/blocked always, per project: name or address, how, when, from which question
 sandbox-ai approvals forget PROJECT ENTRY     # forget one (a host name, IP:PORT, domain:DOMAIN kept from a question)
@@ -121,7 +126,7 @@ sandbox-ai approvals all RUN on|off [--scope PATTERNS|all] [--json]   # --pentes
 - Beantworten Sie sie, wann Sie dazu kommen: Ein Erlauben gilt sofort für den nächsten Versuch der Anfrage (für den Lauf: das Ziel wird jetzt geöffnet; einmal: für den nächsten Versuch gehalten; ein Name wird für den Lauf festgeschrieben), und der nächste Versuch derselben Anfrage wartet wieder auf dieselbe Frage, statt eine neue zu stellen.
 - Nichts wird sofort abgelehnt, weil es unbeantwortet ist (bis 0.1.98 wurde dieselbe Anfrage 2 Minuten lang ohne Frage abgelehnt, und das ließ sich nicht zurücknehmen).
 - Ihre eigenen Antworten behalten ihren Geltungsbereich: Ein Ablehnen (`run`, der Standard) wird in diesem Lauf nicht erneut gefragt.
-- Jede Antwort lässt sich ändern, solange die Sandbox läuft: auf der Seite Freigaben (Erlaubt, Abgelehnt) oder mit `sandbox-ai approvals allow ID`, `deny ID` und `ask-again ID` auf die beantwortete Frage (für den Lauf oder `--scope always`, wo das gehalten wird). Ein Ablehnen oder Erneut fragen bei etwas, das Sie erlaubt hatten, schließt es wieder: Die Adresse wird ab dann abgelehnt, ein Name entfestgeschrieben und seine Adressen geschlossen (eine in diesem Moment offene Verbindung endet ebenfalls).
+- Jede Antwort lässt sich ändern, solange die Sandbox läuft: auf der Seite Freigaben (Erlaubt, Abgelehnt) oder mit `sandbox-ai approvals allow ID`, `deny ID` und `ask-again ID` auf die beantwortete Frage (für den Lauf oder `--scope always`, wo das gehalten wird). Wo der Lauf höchstens einmal freigibt, bietet ein Erlauben an, erneut zu fragen; ein Ablehnen von etwas, das das Projekt immer erlaubt, bietet an, es dort auch zu vergessen; `approvals history` eines beendeten Starts bietet die `activity` seines letzten Laufs an (einmal im Terminal gefragt, `--fix` ohne Frage). Ein Ablehnen oder Erneut fragen bei etwas, das Sie erlaubt hatten, schließt es wieder: Die Adresse wird ab dann abgelehnt, ein Name entfestgeschrieben und seine Adressen geschlossen (eine in diesem Moment offene Verbindung endet ebenfalls).
 
 **Namen, die es nicht gibt**
 
@@ -270,6 +275,7 @@ sandbox-ai spend prices remove my-model [--provider NAME]
 
 - Codex' Runden über seinen WebSocket (die Responses-API, Codex' Standard) werden wie HTTP-Anfragen gezählt: Die Nutzung jeder Antwort wird aus den Frames gelesen, während sie vorbeigehen (der Proxy nimmt das Kompressionsangebot aus diesem Handshake). Bei einem ChatGPT-Tarif als Abo, bei einem API-Schlüssel je Token; ein aufgebrauchtes Budget beendet die Verbindung nach der Runde, die es aufbrauchte.
 - "USD x + Abo" heißt, einige Anfragen des Laufs wurden wirklich je Token bezahlt.
+- Die Statistik (App, Web, `sandbox-ai logs`) zählt die Arten von Token - Eingabe nicht aus dem Cache, aus dem Cache gelesen, in ihn geschrieben (davon für 1 Stunde), Ausgabe (davon Denken) -, dieselben Zahlen wie `spend`; ihre Tabelle der Modellkosten zeigt die Token jedes Modells neben seinen Kosten. Unter einem Cent haben die Kosten überall vier Stellen (`USD 0.0067`).
 
 **Budgets.** `--budget USD` für einen Start (`-bu`; auch `"budget"` in `defaults.json` (`sandbox-ai defaults set budget 5`) oder in der `.sandbox-ai.json` des Projekts; die Kommandozeile gewinnt gegen die Projektdatei, die Projektdatei gegen Ihre Standardwerte) und Limits je Tag oder Monat für ein Projekt oder für alles (`spend limit set`). Das Limit eines Tages oder Monats zählt, was jeder Lauf darin ausgab: die Läufe vor diesem bei seinem Start, die neben ihm laufenden binnen etwa einer halben Minute (der Launcher sagt es dem Proxy).
 

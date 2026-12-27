@@ -144,3 +144,50 @@ def test_the_board_and_the_start_page_take_files_to_hide(qapp, monkeypatch, env)
         assert window.launch.form.values()["--hide"] == [".env"]
     finally:
         close(window)
+
+
+def test_check_with_a_host_chosen_asks_that_hosts_sandbox_ai(qapp, tmp_path, monkeypatch, wait):
+    """0.2.87 (remote parity): before, "The start is on another host: its launcher checks the files at the start"."""
+    sai, asked = backend.SandboxAI(), []
+    answer = {"ok": False, "rulesets": [{"path": "/etc/r/ok.json", "ok": True, "counts": {"http": 2, "mcp": 1}},
+                                        {"path": "/etc/r/bad.json", "ok": False, "error": "no JSON object"}]}
+    monkeypatch.setattr(sai, "host_run", lambda host, *args, **kw: asked.append((host, args)) or
+                        (1, json.dumps(answer), ""))
+    listed = ["/etc/r/ok.json", "/etc/r/bad.json"]
+    widget = rules_tools.RulesetTools(sai, lambda: list(listed), listed.append, lambda: [], local=lambda: False,
+                                      host=lambda: "far")
+    widget.check()
+    assert wait(lambda: "bad.json" in widget.result.text(), 20), widget.result.text()
+    assert asked == [("far", ("rules", "check", "--json", "/etc/r/ok.json", "/etc/r/bad.json"))]
+    assert "2 HTTP and 1 MCP" in widget.result.text() and "no JSON object" in widget.result.text()
+    with pytest.raises(ValueError, match="absolute"):
+        sai.rules_check(["relative.json"], "far")
+    widget.deleteLater()
+
+
+def test_audit_r3_r10_the_example_and_show_work_for_a_start_on_a_host(qapp, monkeypatch, wait):
+    """Live audit r3, R10: with a host chosen "New from example…" and "Show" said "The start is on another host:
+    write the ruleset there ..." - the example is written on that host (rules receive, over its SSH connection) and
+    added with its path there; Show asks that host's sandbox-ai (rules show)."""
+    sai, asked = backend.SandboxAI(), []
+    shown = {"agent": "claude", "rulesets": [{"name": "example", "from": "--rules", "http": [], "mcp": []}]}
+
+    def host_run(host, *args, **kw):
+        asked.append((host, args, kw.get("input")))
+        if args[:2] == ("rules", "receive"):
+            return 0, json.dumps({"path": "/home/u/.config/sandbox-ai/received-rules/abc.json"}), ""
+        return 0, json.dumps(shown), ""
+    monkeypatch.setattr(sai, "host_run", host_run)
+    monkeypatch.setattr(rules_tools, "show_text", lambda parent, title, text: asked.append(("shown", title, text)))
+    listed = []
+    widget = rules_tools.RulesetTools(sai, lambda: list(listed), listed.append, lambda: ["/srv/work"],
+                                      local=lambda: False, host=lambda: "far")
+    widget.new_from_example()
+    assert wait(lambda: listed == ["/home/u/.config/sandbox-ai/received-rules/abc.json"], 20), widget.result.text()
+    assert asked[0][:2] == ("far", ("rules", "receive", "--json")) and json.loads(asked[0][2]) == rules_tools.EXAMPLE
+    assert "far" in widget.result.text() and "another host" not in widget.result.text()
+    widget.show_all()
+    assert wait(lambda: any(one[0] == "shown" for one in asked), 20), widget.result.text()
+    assert asked[1][:2] == ("far", ("rules", "show", "--agent", "claude", "--json", "--", "--rules",
+                                    "/home/u/.config/sandbox-ai/received-rules/abc.json", "--workspace", "/srv/work"))
+    widget.deleteLater()

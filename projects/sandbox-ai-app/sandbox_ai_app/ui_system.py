@@ -13,7 +13,7 @@ from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from .board_view import HostCombo
 from .i18n import N_, tr
 from . import applog, backend, i18n, labels, theme, widgets
-from .widgets import flow, outcome, plain_label, safe_tooltip, show_text, table
+from .widgets import explanation, flow, outcome, plain_label, safe_tooltip, show_text, table
 from .files import printable, printable_text
 
 from .ui_common import LOCAL
@@ -47,7 +47,7 @@ class PrivacyDialog(QDialog):
         form.addRow(tr("Project rules"), self.project)
         self.every = QCheckBox(labels.shown(tr("Every tracked and untracked file, also unchanged ones (--all)")))
         form.addRow(self.every)
-        self.note = plain_label(role="secondary")
+        self.note = explanation()
         form.addRow(self.note)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -158,7 +158,8 @@ class SystemPage(QWidget):
         row.addStretch()
         doctor_layout.addLayout(row)
         from .doctor_view import DoctorView
-        self.checks = DoctorView()  # by area, status icons in the theme's colours, the fix command copyable
+        self.checks = DoctorView()  # by area, status icons in the theme's colours, Fix does what fixes a check
+        self.checks.recheck = self.check
         doctor_layout.addWidget(self.checks)
         layout.addWidget(doctor, 1)
         tools = QGroupBox(tr("Images, updates, privacy"))
@@ -173,7 +174,7 @@ class SystemPage(QWidget):
         self.update_version.setPlaceholderText(tr("X.Y.Z (empty: the newest)"))
         self.update_version.setToolTip(tr("Update to this version (sandbox-ai update --version), e.g. to go back"))
         self.update_version.setAccessibleName(tr("Version to update to"))
-        self.update_version.setMaximumWidth(150)
+        widgets.fit_placeholder(self.update_version, 150)
         privacy = QPushButton(tr("Privacy check of a repository…"))
         privacy.clicked.connect(self.privacy)
         self.privacy_button = privacy
@@ -307,11 +308,12 @@ class SystemPage(QWidget):
             warn(self, tr("Host check (sandbox-ai doctor)"), printable_text(error))
             return
         try:
-            groups = getattr(self.sai.module("doctor"), "group_of", None)
+            module = self.sai.module("doctor")
+            groups, fixes = getattr(module, "group_of", None), getattr(module, "fix_of", None)
         except Exception as _exc:  # noqa: BLE001 - the view's own table of areas
             applog.swallowed("ui", "SystemPage.checked: the view's own table of areas", _exc)
-            groups = None
-        self.checks.set_results(results, groups)
+            groups = fixes = None
+        self.checks.set_results(results, groups, fixes=fixes)
 
     def tool(self, args):
         self.terminal(self.sai.command(*args), "sandbox-ai " + " ".join(args))

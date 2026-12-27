@@ -177,7 +177,7 @@ def test_adding_a_provider_stores_the_key_as_a_secret_and_sends_only_the_provide
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_an_older_sandbox_ai_is_told_to_update_and_nothing_is_added(tmp_path):
     result = drive(tmp_path)
-    assert "0.2.72" in result["old"] and "Hosts" in result["old"]
+    assert "0.2.72" in result["old"] and "Update ct1 now" in result["old"]
     assert result["oldPosts"] == 0
     assert "Wait until" in result["oldStatus"] or "0.2.72" in result["oldStatus"]
 

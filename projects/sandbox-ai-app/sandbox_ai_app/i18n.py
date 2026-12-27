@@ -22,6 +22,7 @@ import os
 import re
 
 from .texts import PARTS, load
+from .too_old_texts import TEXTS as TOO_OLD_TEXTS, note as note_too_old
 
 LANGUAGES = ("en", "de", "pl", "fi")  # every language the app can be shown in
 BUILT_IN = ("en", "de")  # the languages of TEXTS below: every entry has both
@@ -138,7 +139,10 @@ def tr(key, **values):
         text = entry.get(_language) or entry["en"] if entry else key
     else:
         text = _added.get(key) or (entry["en"] if entry else key)
-    return _finish(text, values, _language)
+    text = _finish(text, values, _language)
+    if key in TOO_OLD_TEXTS:  # (a sandbox-ai too old for it: noted, so whatever shows the text offers its update)
+        note_too_old(key, values, text)
+    return text
 
 
 def text_in(language, key, **values):

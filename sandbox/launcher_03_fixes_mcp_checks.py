@@ -326,9 +326,14 @@ def other_agent_llm(a, agent, role, commands=None):
     model = choice or lead_model
     known = list(found.get("models") or [])
     if choice and known and choice not in known:
-        raise ValueError(f"--llm-for {agent}={choice}: the LLM server {name} has no model {choice} (it listed: "
-                         f"{', '.join(known[:12])}{' ...' if len(known) > 12 else ''}; sandbox-ai llm models {name} "
-                         f"reads them again). What works: the run's model {lead_model}: {commands(agent)}")
+        # (with its fix: the server's models read again - one loaded since is known then - and the start tried again)
+        raise FIXES.Missing(f"--llm-for {agent}={choice}: the LLM server {name} has no model {choice} (it listed: "
+                            f"{', '.join(known[:12])}{' ...' if len(known) > 12 else ''}; sandbox-ai llm models {name} "
+                            f"reads them again). What works: the run's model {lead_model}: {commands(agent)}",
+                            [FIXES.fix("llm", name, f"the LLM server {name} listed no model {choice} when it was "
+                                       "last read", "read its models again, then start again",
+                                       [["sandbox-ai", "llm", "models", name]], duration="seconds",
+                                       ident=f"llm-models:{name}")])
     if model != lead_model and found["kind"] == "lmstudio":
         text = (f"{title} would use {model} on {name} (LM Studio), which holds {lead_model} for {a.agent}: LM Studio "
                 f"unloads {lead_model} when {model} loads, and loads it again at the lead's next request - each waits "
@@ -462,7 +467,16 @@ def add_ssh_keys(a):
         try:
             key = module.find(name, keys)
         except ValueError as exc:
-            raise ValueError(f"--ssh-key {name}: {exc}") from None
+            if not module.NAME.fullmatch(str(name)):
+                raise ValueError(f"--ssh-key {name}: {exc}") from None
+            # (a key that is not kept: added now - its targets and its key file asked in this terminal, as a secret
+            # a start lacks is; `ssh-key:NAME` in the plan, for the app and the web; dead-end audit r5, T4)
+            raise FIXES.Missing(f"--ssh-key {name}: {exc}", [FIXES.fix(
+                "ssh-key", name, f"there is no SSH key {name}", "add it now: its targets and the private key's "
+                "file are asked in this terminal (the key is kept as a secret, never shown)",
+                [["sandbox-ai", "ssh-keys", "add", name]], duration="seconds", terminal=True,
+                security="the agent reaches the key's targets through an SSH proxy that holds the key; it never "
+                         "sees the key")]) from None
         server = module.server_name(name)
         image = getattr(a, "ssh_image", None)
         if image is None and key["mode"] == "mcp":  # (the SSH image is the MCP servers': a key container uses the agent's, the proxy's is checked at the start)
@@ -847,6 +861,9 @@ def start_image_checks(a):
     for name, image in start_vpn_images(a).items():  # (before the MCP servers behind it start: built here too)
         wanted.setdefault(image, f"the VPN {name}")
     answers, failed, build_failed = {}, {}, set()
+    # An agent's image that is there but outdated: the start goes on with it, its build begins in the background
+    # (image_refresh.py: one line, the next restart takes the new one). A missing one is built first, below.
+    stale_note = refresh_check(a)
 
     def agent_of(image):
         return wanted.get(image, "the start")
@@ -903,6 +920,11 @@ def start_image_checks(a):
                     answers[image] = True
                 elif outcome.get("failed"):
                     build_failed.add(image)  # (its build ran just now and failed: said with the fix below)
+        if answers.get(a.image) is True and stale_note is not None:
+            note = stale_note()
+            if note:
+                print(f"agent-sandbox: {note}", file=sys.stderr)
+                LOG.info("image", f"{a.image}: {note}")
         where = f" (Podman at {printable(a.podman_url)})" if a.podman_url else ""
         if any(answer is False for answer in answers.values()):
             where += podman_store_note(a)
@@ -921,8 +943,8 @@ def start_image_checks(a):
                                                    "first)" if image in build_failed else "")
                 if answers.get(image) is False else
                 f"Podman could not say whether the image of {agent} ({image}) is there (podman image exists: exit "
-                f"status {failed[image][0]}{': ' + failed[image][1] if failed[image][1] else ''}); "
-                "check the host with: sandbox-ai doctor"
+                f"status {failed[image][0]}{': ' + failed[image][1] if failed[image][1] else ''})"
+                + ("" if machine_fix(a) is not None else "; check the host with: sandbox-ai doctor")
                 for image, agent in wanted.items() if answers.get(image) is False or image in failed]
 
     def checked():
@@ -932,9 +954,47 @@ def start_image_checks(a):
         checked.fixes = [] if os.environ.get(AUTO_BUILD_OFF) == "1" else \
             [image_fix_item(a, agent, image) for image, agent in wanted.items()
              if answers.get(image) is False and image not in build_failed]
+        engine = machine_fix(a) if failed else None  # (Podman did not answer: its machine stopped, on a Mac)
+        if engine is not None:
+            checked.fixes.append(engine)
+        elif failed:  # (else what only the doctor can name: offered, not a line to copy)
+            checked.fixes.append(doctor_fix("Podman could not say whether an image is there"))
         return found
     checked.fixes = []
     return checked
+
+
+def refresh_check(a):
+    """image_refresh.start_check of the start A's own image (an agent's or a variant), begun now; None where a start
+    says nothing of it: a dry run, another Podman (--podman-url), an MCP server's or a helper's sandbox, or with
+    SANDBOX_AI_NO_AUTO_BUILD=1."""
+    image = getattr(a, "image", None)
+    if not image or a.dry_run or a.podman_url or getattr(a, "mcp_socket_dir", None) or getattr(a, "helper_of", None) \
+            or os.environ.get(AUTO_BUILD_OFF) == "1" or not str(image).startswith(f"localhost/{a.agent}-sandbox"):
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_image_refresh_for_start",
+                                                      Path(__file__).resolve().parent / "image_refresh.py")
+        refresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(refresh)
+        return refresh.start_check(image)
+    except Exception as exc:  # noqa: BLE001 - never a reason for a start to fail
+        LOG.debug("image", "whether the start's image is outdated was not looked at", exc)
+        return None
+
+
+def machine_fix(a, platform=None, machine=None):
+    """The fix when Podman could not answer on a Mac because its machine (the Linux VM it runs in) is not running -
+    after a reboot it is stopped: `podman machine start NAME` (no root; the start goes on once it runs). None
+    elsewhere, with another Podman service (--podman-url), or when the machine runs."""
+    if (platform or sys.platform) != "darwin" or getattr(a, "podman_url", None):
+        return None
+    machine = podman_machine() if machine is None else machine
+    name, state = machine.get("Name"), machine.get("State")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name) or state == "running":
+        return None
+    return FIXES.fix("engine", "podman-machine", f"Podman's machine {name} is {printable(str(state or 'not running'))}",
+                     "start it (podman machine start)", [["podman", "machine", "start", name]], duration="~30 s")
 
 
 AUTO_BUILD_OFF = "SANDBOX_AI_NO_AUTO_BUILD"  # =1: a start builds no missing image of its own (tests)
@@ -1183,15 +1243,70 @@ def fix_questions_default():
     return value if value in FIXES.QUESTIONS else FIXES.QUESTIONS[0]
 
 
-def offer_fixes(error, mode=None, about="this command", again="run it again", terminal=None, read=None):
+def offer_fixes(error, mode=None, about="this command", again="run it again", terminal=None, read=None, yes=False,
+                flag=None):
     """What a live action (mcp attach, toolchain attach, kits attach) does with the refusal ERROR that carries fixes
     (fixes.py), as a start does: on a terminal the fixes are listed and asked about (your fix_questions), done with
     their output, and the ids done returned - the action is then tried again; declined, without a terminal, or with
     only what sandbox-ai cannot do: a ValueError with the commands that fix it. MODE: the security mode of the run it
-    acts on (an offer never widens it). READ: the answers (tests)."""
-    return FIXES.resolve(str(error), getattr(error, "fixes", None) or [], mode=mode or MODES.NAMES[2],
-                         questions=fix_questions_default(), terminal=terminal, read=read, printable=printable,
-                         about=about, again=again, flag=None)
+    acts on (an offer never widens it). YES (the action's --yes, named FLAG in its refusal): what it needs done
+    without asking, as a start's --fix (never a choice: a license stays yours). The command's --fix (fixes.assumed:
+    main.FIX_ANSWERS) is that yes too - one flag for "do what it lacks" on every command (dead-end audit r5, T6).
+    READ: the answers (tests)."""
+    fixes = getattr(error, "fixes", None) or []
+    began = []
+    yes = bool(yes) or FIXES.assumed()
+
+    def out(text):
+        if str(text).startswith("fix "):
+            began.append(text)
+        FIXES.say(text)
+    try:
+        return FIXES.resolve(str(error), fixes, mode=mode or MODES.NAMES[2], questions=fix_questions_default(),
+                             fix_all=bool(yes), terminal=terminal, read=read, printable=printable, about=about,
+                             again=again, flag=flag, out=out)
+    except ValueError as exc:
+        if not began:  # (nothing ran: the refusal keeps its structure for --json - live_refusal)
+            exc.fixes, exc.refused, exc.mode = list(fixes), str(error), mode
+            for key in ("code", "restart", "resume"):
+                if getattr(error, key, None) is not None:
+                    setattr(exc, key, getattr(error, key))
+        raise
+
+
+# what a live action's refusal is, for programs (live_refusal); canary-paused: fixes.canary_gate's - a canary paused
+# it, and only the human's explicit answer (sandbox-ai canaries resume NAME, after a question that names it) goes on
+LIVE_CODES = ("fixes", "paused", "restart", "refused", "canary-paused", "starting")  # (starting: waited for)
+LIVE_REASONS = {"paused": "paused", "too-old": "restart", "remote": "restart"}  # mcp.NotLive's reasons as codes
+
+
+def live_refusal(error, mode=None, restart=None, resume=None):
+    """A live action's refusal ERROR (mcp/toolchain/kits/plugins attach, workspace add, devices add) as one JSON object
+    for programs - the app and the web read it, as a start's {"refused", "fixes"} line: {"ok": false, "error" and
+    "refused" (the refusal, without its lines to copy), "code" (LIVE_CODES: fixes - FIXES make what it lacks, then the
+    action again; paused - resume RESUME first; restart - only the new start RESTART (the words after sandbox-ai)
+    gives it; refused - nothing does; starting - its supervisor did not come up in the time waited), "restart", "resume", "fixes" (fixes.plan_json's, judged by the run's security
+    MODE)}. RESTART, RESUME: the caller's words where the refusal names none itself."""
+    fixes = list(getattr(error, "fixes", None) or [])
+    code = getattr(error, "code", None) or LIVE_REASONS.get(getattr(error, "reason", None))
+    words = getattr(error, "restart", None) or (restart if code == "restart" else None)
+    if code in ("paused", FIXES.CANARY_CODE) and resume is None:
+        resume = getattr(error, "resume", None)
+    if code not in LIVE_CODES:
+        code = "fixes" if fixes else "restart" if words else "refused"
+    plan = FIXES.plan_json(fixes, mode or getattr(error, "mode", None) or MODES.NAMES[2],
+                           fix_questions_default())["fixes"] if fixes else []
+    text = printable(str(getattr(error, "refused", None) or error))
+    return {"ok": False, "error": text, "refused": text, "code": code,
+            "restart": [str(word) for word in words] if words else None,
+            "resume": str(resume) if code in ("paused", FIXES.CANARY_CODE) and resume else None, "fixes": plan,
+            **({"canary": printable(str(getattr(error, "canary", "") or ""))} if code == FIXES.CANARY_CODE else {})}
+
+
+def live_refused(error, mode=None, restart=None, resume=None, out=print):
+    """ERROR said as live_refusal's JSON in one line on standard output (OUT); 1, the exit status of a refusal."""
+    out(json.dumps(live_refusal(error, mode=mode, restart=restart, resume=resume)))
+    return 1
 
 
 def bwrap_agent_fixes(a, binary):
@@ -1269,83 +1384,85 @@ def mcp_fixes(a, mcp, missing, catalogs=None):
             found.append(FIXES.fix("mcp", name, lacking, "define it yourself, or start without it",
                                    manual="no catalog lists it (sandbox-ai mcp catalog)"))
             continue
-        if len(matches) > 1:
-            choices = " | ".join(f"sandbox-ai mcp add {prefix}:{name}" for prefix, _ in matches)
-            found.append(FIXES.fix("mcp", name, lacking, "add the one you want",
-                                   manual=f"it is in several catalogs, choose one: {choices}"))
-            continue
-        prefix, entry = matches[0]
-        state = (entry.get("_signature") or {}).get("state")
-        label = mcp.catalog_label(entry.get("_catalog") or prefix)
-        if state == "bad":
-            found.append(FIXES.fix("mcp", name, lacking, "nothing of that catalog is used",
-                                   manual=f"the signature of its catalog ({label}) does not verify"))
-            continue
-        pending = isinstance(builder.pending_entry(entries, named), tuple)
-        # (only a folder of this machine: the start's own word - workspace, exchange, empty - is that start's, applied
-        # at its start; the server is added with its default and never takes the project for every later start)
-        given = [f"{target}={value['host']}" + (f":{value['mode']}" if value.get("mode") else "")
-                 for target, value in mounts.get(name, {}).items() if value["host"] not in mcp.FOLDER_MARKERS]
-        # A folder the start does not give needs no --mount: `mcp add` gives it its default (/work: an exchange folder of
-        # the session, any other a folder of the server's own), said in the fix. A variable its entry requires is
-        # declared with it (--env NAME: read from your environment or the secret NAME when the server starts).
-        try:
-            terms = mcp.terms_module().checked(entry)
-        except ValueError as exc:  # (a catalog's malformed terms: the entry is not used - said, never taken for none)
-            found.append(FIXES.fix("mcp", name, lacking, "nothing of that entry is used", manual=str(exc)))
-            continue
-        asked_terms = terms if terms is not None and not mcp.terms_module().accepted(terms) else None
-        # (the variable its license terms name is given by their acceptance, not read from your environment)
-        required = [v["name"] for v in entry.get("env", []) if isinstance(v, dict) and v.get("required")
-                    and isinstance(v.get("name"), str) and not (terms and v["name"] == terms["accept_env"])]
-        command = ["sandbox-ai", "mcp", "add", named, *(["--as", alias] if alias else []),
-                   *(["--build", "--yes"] if pending else []),
-                   *(["--accept-terms"] if asked_terms else []),
-                   *(["--unsigned"] if state != "good" else []),
-                   *(word for value in given for word in ("--mount", value)),
-                   *(word for variable in required for word in ("--env", variable))]
-        network = str(entry.get("network") or "none")
-        refused = mcp_mode_refusal(a, name, {"image": MCP_BUILD_PLACEHOLDER,
-                                             "network": "full" if network in ("full", "lan") else network})
-        problem, folders = None, ""
-        if not refused:
-            try:  # (what `mcp add` would refuse before anything is pulled or built - shown then, never guessed)
-                planned = mcp.definition_from_entry(
-                    {**entry, "kind": "oci", "image": entry.get("image") or MCP_BUILD_PLACEHOLDER,
-                     **({"digest": "sha256:" + "0" * 64} if pending else {})}, given,
-                    [*required, *([f"{terms['accept_env']}={terms['accept_value']}"] if terms else [])])
-                folders = mcp.folders_text(name, planned)
-            except ValueError as exc:
-                problem = str(exc)
-        if pending:
-            title = "build it here from its reviewed source (the catalog's repository at the catalog's commit) and add it"
-            security = "nobody signed the image that is built here; it is shown as unsigned wherever it appears"
-        elif state != "good":
-            title = f"add it from its catalog ({label}), which is not signed"
-            security = "nobody vouched for that catalog's entry"
-        else:
-            title = f"add it from its signed catalog ({label}; its image is pulled by digest)"
-            security = ""
-        if alias:
-            title += f", under the name {alias}"
-        if network != "none" and not refused:
-            title += f", with network ({network}" + (f": {', '.join(map(str, entry.get('hosts') or []))}"
-                                                       if network == "allowlist" else "") + ")"
-        if folders:  # (where its folders are: the start's own --mcp-mount, else their defaults)
-            title += f"; its folders - {folders}"
-        if required:
-            title += (f"; its variable{'s' if len(required) > 1 else ''} {', '.join(required)} from your environment "
-                      "or the secret of that name")
-        if asked_terms:
-            # License terms are yours to accept: a question of its own (No first), never done by --fix or "Fix all",
-            # not offered in high and paranoid; its yes is the acceptance, kept once for your user (mcp_terms.py).
-            title = f"accept the {asked_terms['name']} and " + title
-            security = (f"by this you accept the {asked_terms['name']} ({asked_terms['url']}): {asked_terms['summary']}"
-                        + (f"; {security}" if security else ""))
-        found.append(FIXES.fix("mcp", name, lacking, title, [command], duration="minutes" if pending else "a download",
-                               unsigned=pending or state != "good", security=security,
-                               refused=refused or "", manual="" if refused or not problem else problem,
-                               **({"choice": f"license:mcp:{name}", "terms": f"mcp:{name}"} if asked_terms else {})))
+        # In several catalogs (mcp:binwalk and hub:binwalk): one question, each catalog's add one answer of it
+        # (audit 5 F11: it was a manual line "choose one" with nothing to choose).
+        several = len(matches) > 1
+        for prefix, entry in matches:
+            way = {"choice": f"catalog:mcp:{name}", "ident": f"mcp:{prefix}:{name}"} if several else {}
+            if several:
+                named, alias = f"{prefix}:{name}", ""
+            state = (entry.get("_signature") or {}).get("state")
+            label = mcp.catalog_label(entry.get("_catalog") or prefix)
+            if state == "bad":
+                found.append(FIXES.fix("mcp", name, lacking, "nothing of that catalog is used",
+                                       manual=f"the signature of its catalog ({label}) does not verify", **way))
+                continue
+            pending = isinstance(builder.pending_entry(entries, named), tuple)
+            # (only a folder of this machine: the start's own word - workspace, exchange, empty - is that start's, applied
+            # at its start; the server is added with its default and never takes the project for every later start)
+            given = [f"{target}={value['host']}" + (f":{value['mode']}" if value.get("mode") else "")
+                     for target, value in mounts.get(name, {}).items() if value["host"] not in mcp.FOLDER_MARKERS]
+            # A folder the start does not give needs no --mount: `mcp add` gives it its default (/work: an exchange folder of
+            # the session, any other a folder of the server's own), said in the fix. A variable its entry requires is
+            # declared with it (--env NAME: read from your environment or the secret NAME when the server starts).
+            try:
+                terms = mcp.terms_module().checked(entry)
+            except ValueError as exc:  # (a catalog's malformed terms: the entry is not used - said, never taken for none)
+                found.append(FIXES.fix("mcp", name, lacking, "nothing of that entry is used", manual=str(exc), **way))
+                continue
+            asked_terms = terms if terms is not None and not mcp.terms_module().accepted(terms) else None
+            # (the variable its license terms name is given by their acceptance, not read from your environment)
+            required = [v["name"] for v in entry.get("env", []) if isinstance(v, dict) and v.get("required")
+                        and isinstance(v.get("name"), str) and not (terms and v["name"] == terms["accept_env"])]
+            command = ["sandbox-ai", "mcp", "add", named, *(["--as", alias] if alias else []),
+                       *(["--build", "--yes"] if pending else []),
+                       *(["--accept-terms"] if asked_terms else []),
+                       *(["--unsigned"] if state != "good" else []),
+                       *(word for value in given for word in ("--mount", value)),
+                       *(word for variable in required for word in ("--env", variable))]
+            network = str(entry.get("network") or "none")
+            refused = mcp_mode_refusal(a, name, {"image": MCP_BUILD_PLACEHOLDER,
+                                                 "network": "full" if network in ("full", "lan") else network})
+            problem, folders = None, ""
+            if not refused:
+                try:  # (what `mcp add` would refuse before anything is pulled or built - shown then, never guessed)
+                    planned = mcp.definition_from_entry(
+                        {**entry, "kind": "oci", "image": entry.get("image") or MCP_BUILD_PLACEHOLDER,
+                         **({"digest": "sha256:" + "0" * 64} if pending else {})}, given,
+                        [*required, *([f"{terms['accept_env']}={terms['accept_value']}"] if terms else [])])
+                    folders = mcp.folders_text(name, planned)
+                except ValueError as exc:
+                    problem = str(exc)
+            if pending:
+                title = "build it here from its reviewed source (the catalog's repository at the catalog's commit) and add it"
+                security = "nobody signed the image that is built here; it is shown as unsigned wherever it appears"
+            elif state != "good":
+                title = f"add it from its catalog ({label}), which is not signed"
+                security = "nobody vouched for that catalog's entry"
+            else:
+                title = f"add it from its signed catalog ({label}; its image is pulled by digest)"
+                security = ""
+            if alias:
+                title += f", under the name {alias}"
+            if network != "none" and not refused:
+                title += f", with network ({network}" + (f": {', '.join(map(str, entry.get('hosts') or []))}"
+                                                           if network == "allowlist" else "") + ")"
+            if folders:  # (where its folders are: the start's own --mcp-mount, else their defaults)
+                title += f"; its folders - {folders}"
+            if required:
+                title += (f"; its variable{'s' if len(required) > 1 else ''} {', '.join(required)} from your environment "
+                          "or the secret of that name")
+            if asked_terms:
+                # License terms are yours to accept: a question of its own (No first), never done by --fix or "Fix all",
+                # not offered in high and paranoid; its yes is the acceptance, kept once for your user (mcp_terms.py).
+                title = f"accept the {asked_terms['name']} and " + title
+                security = (f"by this you accept the {asked_terms['name']} ({asked_terms['url']}): {asked_terms['summary']}"
+                            + (f"; {security}" if security else ""))
+            found.append(FIXES.fix("mcp", name, lacking, title, [command], duration="minutes" if pending else "a download",
+                                   unsigned=pending or state != "good", security=security,
+                                   refused=refused or "", manual="" if refused or not problem else problem,
+                                   **({"choice": f"license:mcp:{name}", "terms": f"mcp:{name}"} if asked_terms else {}),
+                                   **way))
     return found
 
 
@@ -1799,6 +1916,23 @@ def nvidia_cdi_available():
     return False
 
 
+def nvidia_cdi_fixes(which=None):
+    """The fixes (fixes.py) for --gpu nvidia without a CDI specification: the specification generated by the NVIDIA
+    Container Toolkit's nvidia-ctk - root's line, so shown where nobody can be asked and run with sudo after a yes
+    on a terminal (fixes.with_root; the app's and the web's Fix run it in a terminal: `tool:nvidia-cdi` in the
+    plan). Without nvidia-ctk the toolkit comes first, which is NVIDIA's own package repository: shown, never done
+    (dead-end audit r5, T5)."""
+    generate = ["sudo", "nvidia-ctk", "cdi", "generate", f"--output={CDI_DIRS[0]}/nvidia.yaml"]
+    missing = "there is no CDI specification for NVIDIA GPUs (" + ", ".join(map(str, CDI_DIRS)) + ")"
+    if not (which or shutil.which)("nvidia-ctk"):
+        return [FIXES.fix("tool", "nvidia-ctk", "the NVIDIA Container Toolkit (nvidia-ctk) is not installed on this "
+                          "host", "install the NVIDIA Container Toolkit, then generate the specification",
+                          [generate], manual="the toolkit comes from NVIDIA's own package repository, which is "
+                          "yours to add; then run the line shown")]
+    return [FIXES.fix("tool", "nvidia-cdi", missing, "generate it with nvidia-ctk", [generate],
+                      duration="seconds", manual=FIXES.ROOT_WHY)]
+
+
 def gpu_devices(a):
     """[(path, kind)] of --gpu; kind "cdi" is a CDI device name (Podman's way to NVIDIA GPUs)."""
     if not a.gpu:
@@ -1807,9 +1941,10 @@ def gpu_devices(a):
         if a.backend == "podman":
             # A remote Podman (--podman-url) has its own CDI specifications, so only a local one is checked.
             if not a.podman_url and not nvidia_cdi_available():
-                raise ValueError("--gpu nvidia: no CDI specification for NVIDIA GPUs in "
-                                 + ", ".join(map(str, CDI_DIRS)) + "; install the NVIDIA Container Toolkit and "
-                                 "run: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml")
+                raise FIXES.Missing("--gpu nvidia: no CDI specification for NVIDIA GPUs in "
+                                    + ", ".join(map(str, CDI_DIRS)) + "; install the NVIDIA Container Toolkit and "
+                                    "run: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml",
+                                    nvidia_cdi_fixes())
             return [("nvidia.com/gpu=all", "cdi")]
         try:
             names = sorted(path.name for path in DEV.iterdir() if re.fullmatch(NVIDIA_NODES, path.name))
@@ -1913,8 +2048,8 @@ def device_access(path):
     info = os.stat(path)
     uid, gid = os.getuid(), os.getgid()
     try:
-        raw = os.getxattr(path, "system.posix_acl_access")
-    except OSError:
+        raw = getattr(os, "getxattr")(path, "system.posix_acl_access")  # (Linux: POSIX ACLs as udev sets them)
+    except (OSError, AttributeError):
         raw = b""
     entries = []
     if len(raw) >= 4 and struct.unpack_from("<I", raw)[0] == 2:
@@ -2121,17 +2256,27 @@ def wildcard_needs_questions(a, given, domain):
     """The refusal of the wildcard GIVEN (*.DOMAIN, --allow-domain DOMAIN) in a start that asks nothing: what is
     missing, in plain words, and the ways out."""
     hosts = f"--allow-host api.{domain}"
+
+    def way_out(option, typed):
+        # Where the option came from decides the way out: "drop" only what the start's own options gave (R5-10: lax
+        # sets --ask off; "drop --ask off" named an option nobody had typed).
+        where = option_origin(a, option.split()[0])
+        if where == "the start's own options":
+            return f"drop {option}"
+        if where.startswith("the security mode "):
+            return f"choose a security mode that {typed} ({option}: {where})"
+        return f"take {option} out of {where}"
     if not proxy_enabled(a):
         return (f"{given} cannot be combined with --no-proxy: a name below {domain} is opened as the sandbox answers "
                 f"its lookup or the connection proxy proves its connection, and without the proxy neither happens. "
-                f"Either drop --no-proxy, or name the hosts one by one ({hosts})"
+                f"Either {way_out('--no-proxy', 'runs the proxy')}, or name the hosts one by one ({hosts})"
                 + origins_said(a, [(given, "host", "*." + domain)]))
     if getattr(a, "probe", False):
         return (f"{given} needs the sandbox's questions, which a probe does not ask: a name below {domain} is opened "
                 f"as its lookup is answered. Name the hosts one by one ({hosts})")
     return (f"{given} needs the sandbox's questions (not with --ask off): a name below {domain} is opened as its "
-            f"lookup is answered, and with --ask off nobody answers it. Either drop --ask off, or name the hosts one "
-            f"by one ({hosts})" + origins_said(a, [(given, "host", "*." + domain)]))
+            f"lookup is answered, and with --ask off nobody answers it. Either {way_out('--ask off', 'asks')}, or name "
+            f"the hosts one by one ({hosts})" + origins_said(a, [(given, "host", "*." + domain)]))
 
 
 def wildcard_with_dns(a, given, domain):

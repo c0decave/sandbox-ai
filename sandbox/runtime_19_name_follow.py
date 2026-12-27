@@ -614,3 +614,61 @@ def follow_ports(value):
             raise ValueError(f"follow_tcp: {key}: a list of 1 to 64 ports")
         found.setdefault(key, set()).update(ports)
     return found
+
+
+# --- claude.ai's connectors (security review 2026-12-21, G-05: the connection proxy's layer) ---------------------------
+#
+# Claude Code's claude.ai connectors (Gmail, Drive, Calendar, Claude Docs, artifacts) reach their services through
+# claude.ai's MCP proxy, past sandbox-ai's MCP gateway. Off by default: Claude Code's managed settings pin
+# ENABLE_CLAUDEAI_MCP_SERVERS=false (the launcher's first layer). This one holds even for a program that ignores them:
+# while they are off, the proxy (and the DNS stub's question) refuses the MCP proxy's name - by its name only: its
+# addresses are api.anthropic.com's. The switch is the managed settings file (the session's, read-only in the
+# sandbox): `sandbox-ai kits connectors START on|off` rewrites it, and this side reads it again when it changed.
+CLAUDE_CONNECTOR_HOSTS = ("mcp-proxy.anthropic.com",)
+CLAUDE_CONNECTORS_ENV = "ENABLE_CLAUDEAI_MCP_SERVERS"
+CLAUDE_CONNECTORS_REASON = ("claude.ai connectors are off here (they bypass sandbox-ai's MCP rules): on with "
+                            "--claude-connectors, or sandbox-ai kits connectors START on")
+
+
+def claude_connectors_on(document, default):
+    """Whether Claude Code's managed settings DOCUMENT leave the connectors on (no ENABLE_CLAUDEAI_MCP_SERVERS=false
+    in its "env"); DEFAULT for a document that is not such settings."""
+    env = document.get("env") if isinstance(document, dict) else None
+    if not isinstance(env, dict):
+        return bool(default)
+    return str(env.get(CLAUDE_CONNECTORS_ENV, "")).strip().lower() not in ("false", "0", "no", "off")
+
+
+def connectors_refusal(host, on):
+    """Why a connection or lookup of HOST is refused while the connectors are not ON (CLAUDE_CONNECTORS_REASON), or
+    None: another name, or they are on."""
+    name = question_name(host)
+    return CLAUDE_CONNECTORS_REASON if not on and name in CLAUDE_CONNECTOR_HOSTS else None
+
+
+class ClaudeConnectors:
+    """The connectors' switch as the proxy and the supervisor read it: CONFIG {"on": the start's --claude-connectors,
+    "settings": Claude Code's managed settings in the sandbox, when it runs there}. The file, read again when it
+    changed, decides; one that cannot be read leaves the start's setting."""
+
+    def __init__(self, config):
+        config = config if isinstance(config, dict) else {}
+        self.default = config.get("on") is True
+        self.settings = Path(config["settings"]) if isinstance(config.get("settings"), str) else None
+        self.lock, self.seen, self.on = threading.Lock(), None, self.default
+
+    def enabled(self):
+        if self.settings is None:
+            return self.default
+        with self.lock:
+            try:
+                stamp = written_anew(self.settings, self.seen)
+                if stamp is not None:
+                    data = self.settings.read_bytes()[:1 << 20]
+                    self.on, self.seen = claude_connectors_on(json.loads(data), self.default), stamp
+            except (OSError, ValueError, RecursionError):
+                self.on, self.seen = self.default, None
+            return self.on
+
+    def refusal(self, host):
+        return connectors_refusal(host, self.enabled()) if question_name(host) in CLAUDE_CONNECTOR_HOSTS else None

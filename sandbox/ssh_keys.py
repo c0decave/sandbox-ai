@@ -80,6 +80,7 @@ import json
 import os
 from pathlib import Path
 import re
+import base64
 import subprocess
 import sys
 import threading
@@ -491,12 +492,14 @@ def image_reference(run=subprocess.run):
     return f"{IMAGE_REPO}@{UNBUILT}", False, False
 
 
-def image_fix(name):
-    """The fix (fixes.py) for the SSH image missing for the MCP server NAME: sandbox-ai build ssh."""
+def image_fix(name, missing=None, ident=None):
+    """The fix (fixes.py) for the SSH image missing for the MCP server NAME: sandbox-ai build ssh. MISSING, IDENT:
+    what is said missing and the fix's id where it is not that server's (the SSH proxy of a start: ssh_proxy)."""
     fixes = module("fixes", "_fixes")
-    return fixes.fix("mcp-image", name, f"the image of the MCP server {name} ({IMAGE_TAG}) is not in Podman's store",
+    return fixes.fix("mcp-image", name, missing or f"the image of the MCP server {name} ({IMAGE_TAG}) is not in "
+                                                   "Podman's store",
                      "build sandbox-ai's SSH image (Debian's OpenSSH client and Python, nothing else)",
-                     [["sandbox-ai", "build", "ssh"]], duration="a few minutes", network=True)
+                     [["sandbox-ai", "build", "ssh"]], duration="a few minutes", network=True, ident=ident)
 
 
 def guard_variables(a=None, launcher=None):
@@ -552,10 +555,35 @@ def public(key):
     return dict(key)
 
 
-def add(args, out, check_secret=None):
+def ask_values(args, read=None, terminal=None):
+    """`ssh-keys add NAME` without --for or --secret (what a start's fix for an unknown --ssh-key NAME runs; dead-end
+    audit r5, T4): asked on a terminal - the targets, and the private key's file, kept as the secret SSH_KEY_NAME
+    (empty: a secret of that name is kept already). Without a terminal: the refusal names both options."""
+    if args.targets and args.secret:
+        return
+    fixes = module("fixes", "_fixes")
+    if not (fixes.on_terminal() if terminal is None else terminal):
+        raise ValueError(f"ssh-keys add {args.name}: --secret SECRET (the private key) and --for TARGET (where it may "
+                         "reach) are needed; on a terminal both are asked")
+    read = read or input
+    if not args.targets:
+        args.targets = str(read(f"The targets the key {args.name} may reach ([USER@]HOST[:PORT], several with a "
+                                "comma): ")).strip()
+        if not args.targets:
+            raise ValueError("no target given: nothing was kept")
+    if not args.secret:
+        args.secret = "SSH_KEY_" + re.sub(r"[^A-Za-z0-9_]", "_", args.name).upper()
+        if not getattr(args, "key_file", None):
+            file = str(read(f"The private key's file (kept as the secret {args.secret}, never shown; empty: that "
+                            "secret is kept already): ")).strip()
+            args.key_file = file or None
+
+
+def add(args, out, check_secret=None, read=None, terminal=None):
     """ssh-keys add: the key's record, checked, kept under its lock."""
     if not NAME.fullmatch(args.name):
         raise ValueError(f"a key's name is lower case letters, digits, - and _ (at most 27): {args.name!r}")
+    ask_values(args, read, terminal)
     if not SECRET.fullmatch(args.secret):
         raise ValueError(f"--secret {args.secret!r}: the name of a secret of sandbox-ai secrets")
     mode = args.mode or DEFAULT_MODE
@@ -570,6 +598,8 @@ def add(args, out, check_secret=None):
                              "known_hosts": known, "commands": commands[0], "allowlist": allowlist,
                              "transfers": args.transfers or "no-secrets", "max_transfer": size,
                              "confirm": bool(args.confirm)})
+    if getattr(args, "key_file", None):
+        keep_key_file(args.secret, args.key_file, out)
     problem = (check_secret or secret_problem)(args.secret)
     if problem:
         raise ValueError(problem)
@@ -590,6 +620,12 @@ def add(args, out, check_secret=None):
         out(f"  {proxy.WATCH_NOTICE[0].upper() + proxy.WATCH_NOTICE[1:]}.")
         out(f"  {proxy.FORWARD_NOTICE[0].upper() + proxy.FORWARD_NOTICE[1:]}. Needs Podman (not Bubblewrap) and the SSH image: "
             "sandbox-ai build ssh")
+        fixes = module("fixes", "_fixes")
+        if fixes.on_terminal() if terminal is None else terminal:  # (not there, or of other files: asked, built here)
+            _, built, stale = image_reference()
+            if not built or stale:
+                fixes.next_offered("build the SSH image" + (" again" if built else ""), ["sandbox-ai", "build", "ssh"],
+                                   read=read, terminal=True)
     if mode == "agent":
         out(f"  {agent_module().LIMIT_NOTICE}")
         try:
@@ -603,6 +639,34 @@ def add(args, out, check_secret=None):
     return 0
 
 
+KEY_FILE_LIMIT = 64 << 10  # (a private key file is a few kB)
+
+
+def keep_key_file(secret, file, out, run=subprocess.run):
+    """ssh-keys add --key-file FILE: the private key file FILE kept as the secret SECRET (the base64 of its bytes,
+    one line - what the key's record reads), by `sandbox-ai secrets set SECRET` with the value on its standard input:
+    never an argument, never printed. Refused when a secret of that name is kept already (it is not replaced)."""
+    store = module("secret_store", "_store")
+    if store.get(secret) is not None:
+        raise ValueError(f"the secret {secret} is kept already: leave --key-file out to use it, or give another "
+                         "--secret name for this key file")
+    path_ = Path(file).expanduser()
+    try:
+        data = path_.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"--key-file {file}: {exc.strerror or exc}") from None
+    if not data.strip() or len(data) > KEY_FILE_LIMIT:
+        raise ValueError(f"--key-file {file}: not a private key file (empty, or more than {KEY_FILE_LIMIT >> 10} kB)")
+    here = Path(__file__).resolve().parent
+    stub = here / "launcher" / "main.py"
+    done = run([sys.executable, "-I", str(stub if stub.is_file() else here / "main.py"), "secrets", "set", secret],
+               input=base64.b64encode(data) + b"\n", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if done.returncode != 0:
+        raise ValueError(f"the key file was not kept as the secret {secret}: "
+                         + (done.stderr or done.stdout or b"").decode("utf-8", "replace").strip()[-400:])
+    out(f"{secret}: the private key of {path_} is kept as a secret (its file stays where it is)")
+
+
 def secret_problem(secret):
     """Why the secret SECRET is no private key of sandbox-ai secrets, or None. Its value is read here and never shown. A secret is
     one line, so the key is the base64 of its file (or its text with \\n for the line breaks: ssh_mcp.key_text)."""
@@ -611,7 +675,8 @@ def secret_problem(secret):
     except (OSError, ValueError) as exc:
         return f"the secret {secret} cannot be read: {exc} (sandbox-ai secrets unlock)"
     if value is None:
-        return (f"there is no secret {secret}: keep the private key first (a secret is one line: the base64 of the key's file): "
+        return (f"there is no secret {secret}: add --key-file FILE and the private key's file is kept as that secret "
+                f"- or keep it yourself (a secret is one line: the base64 of the key's file): "
                 f"base64 < KEYFILE | tr -d '\\n' | sandbox-ai secrets set {secret}")
     try:
         server_module().key_text(value)
@@ -955,9 +1020,13 @@ def parser():
                                             "secrets set SECRET), --for the targets it may reach. A start with "
                                             "--ssh-key NAME gives the agent tools for them, never the key.")
     added.add_argument("name")
-    added.add_argument("--secret", required=True, metavar="SECRET", help="the secret (sandbox-ai secrets) holding the private key")
-    added.add_argument("--for", dest="targets", required=True, metavar="TARGET[,TARGET...]",
-                       help="[USER@]HOST[:PORT], a name with a dot or an address: the only places the key reaches")
+    added.add_argument("--secret", metavar="SECRET", help="the secret (sandbox-ai secrets) holding the private key "
+                                                          "(without it: asked on a terminal, with the key's file)")
+    added.add_argument("--key-file", metavar="FILE",
+                       help="the private key's file: kept as the secret SECRET now (when no secret of that name is kept)")
+    added.add_argument("--for", dest="targets", metavar="TARGET[,TARGET...]",
+                       help="[USER@]HOST[:PORT], a name with a dot or an address: the only places the key reaches "
+                            "(without it: asked on a terminal)")
     added.add_argument("--mode", choices=MODES, help="proxy (the default): an SSH proxy beside the agent holds the key, the "
                                                       "agent uses plain ssh/scp/sftp/git and everything is recorded; you can "
                                                       "watch, type into and end its sessions. mcp: an MCP server holds the key "

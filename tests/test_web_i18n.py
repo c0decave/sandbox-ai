@@ -139,9 +139,11 @@ LITERALS = literals(APP)
 
 
 def catalog():
-    """TEXTS of i18n.js, read as JSON (its entries are written so: double quotes, comment lines of their own)."""
+    """TEXTS of i18n.js, read as JSON (its entries are written so: double quotes, comment lines of their own; a comma
+    after the last entry is allowed, as scripts/i18n_coverage.py reads it - two branches that both append then merge)."""
     body = I18N.split("const TEXTS = {", 1)[1].split("\n};", 1)[0]
     body = "\n".join(line for line in body.splitlines() if not line.strip().startswith("//"))
+    body = re.sub(r",\s*$", "", body.strip())
     return json.loads("{" + body + "}")
 
 
@@ -209,6 +211,8 @@ NOT_WORDS = {
     "GH_WORK", "phone",
     # the cloud providers' brand names (LLM_PROVIDER_NAMES)
     "Mistral", "Melious", "Anthropic", "OpenCode Go", "Groq", "Google",
+    # the plans' brand names (LIMIT_PLANS: "Claude plan login")
+    "Claude",
     # a server's name in the usage limits field's placeholder
     "openrouter-work",
     # the reading fonts' family names (CSS font-family values; their labels are translated)
@@ -219,6 +223,8 @@ NOT_WORDS = {
     "my-plugins", "review", "ffmpeg jq", "RUN apt-get update && apt-get install -y --no-install-recommends tree", "data",
     # the session files' search: an example of its patterns
     "*.jsonl, **/rollout-*",
+    # examples in the placeholders of the package guard's page (a package, a registry of your own)
+    "npm:left-pad@1.3.0", "pypi:requests@2.32.0", "nexus.example.org/repository/npm-all=npm",
     # the launcher's own words a start's terminal is read for (never shown by the page)
     "agent-sandbox: /work is ",
 }

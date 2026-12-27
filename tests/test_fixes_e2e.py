@@ -225,24 +225,39 @@ def test_a_failing_fix_stops_the_start_with_the_end_of_its_log_and_the_command_t
     assert "Try it again with: sandbox-ai build claude" in text and "nothing was started" in text
 
 
-def test_a_toolchain_that_cannot_be_added_says_why_and_how_to_retry(host):
-    """The toolchain is not in the store, and the catalog of this (test) host is not signed (a local one: no test
-    reads the published catalog over the network): `toolchain add` refuses it - the fix failed, its words are the
-    refusal's, the start did not go on."""
+def test_a_failing_fix_stops_no_other_fix_and_the_refusal_names_what_failed_and_what_was_done(host):
+    """--fix with the image build failing and an identity missing: the identity is made all the same (it was never
+    tried: "fix 1/2 failed ... nothing was started" and the next attempt built first again), and the refusal says
+    which failed and which were done (review 2026-12-21, R2-5)."""
+    done = host.run("claude", "--identity", "work", "--fix", env={"FAKE_PODMAN_BUILD_FAIL": "1"})
+    text = done.stderr
+    assert done.returncode == 1 and host.stopped_at() is None and CLAUDE not in host.images()
+    assert "work" in identities(host), text[-2000:]
+    assert "failed: sandbox-ai build claude ended with exit status" in text
+    assert "Done: fix 2/2" in text and "nothing was started" in text, text[-2000:]
+
+
+def test_a_toolchain_the_catalog_has_not_is_said_as_that_never_offered(host):
+    """The toolchain is not in the store, and the catalog of this (test) host does not have it (a local one: no test
+    reads the published catalog over the network): no add is offered that can only fail (audit 3 G17, live: "add it
+    from the signed catalog: sandbox-ai toolchain add nosuchtc"), --fix runs nothing - the refusal says why."""
     host.add_image(CLAUDE)
     catalogs = host.directory / "catalogs"
     (catalogs / "sandbox-ai-mcp").mkdir(parents=True)
     (catalogs / "sandbox-ai-mcp" / "toolchains.json").write_text(json.dumps(
         {"schema": "sandbox-ai-toolchains", "version": 1, "toolchains": []}))
     host.env["SANDBOX_AI_LOCAL_CATALOGS"] = str(catalogs)
-    refused = host.run("claude", "--toolchain", "go")
+    refused = host.run("claude", "--toolchain", "nosuchtc")
     lines = [line.strip() for line in refused.stderr.splitlines()]
-    assert refused.returncode == 1 and "sandbox-ai toolchain add go" in lines
-    assert any("the toolchain go is not in the store" in line for line in lines)
-    done = host.run("claude", "--toolchain", "go", "--fix")
+    assert refused.returncode == 1 and "sandbox-ai toolchain add nosuchtc" not in lines
+    assert any("the toolchain nosuchtc is not in the store" in line for line in lines)
+    assert "no toolchain nosuchtc in the catalog" in refused.stderr, refused.stderr[-2000:]
+    done = host.run("claude", "--toolchain", "nosuchtc", "--fix")
     assert done.returncode == 1 and host.stopped_at() is None
-    assert "fix 1/1 failed: sandbox-ai toolchain add go ended with exit status" in done.stderr
-    assert "Try it again with: sandbox-ai toolchain add go" in done.stderr
+    assert "fix 1/1" not in done.stderr and "no toolchain nosuchtc in the catalog" in done.stderr
+    plan = host.run("claude", "--toolchain", "nosuchtc", "--fix-plan")
+    (item,) = [item for item in json.loads(plan.stdout)["fixes"] if item["id"] == "toolchain:nosuchtc"]
+    assert item["verdict"] == "refused" and item["commands"] == []
 
 
 # --- the plan as JSON: what the app and the web interface ask about ------------------------------------------------
@@ -370,10 +385,13 @@ def test_doctor_ends_with_the_commands_and_fix_runs_those_that_are_sandbox_ais_o
     block = lines[at + 1:]
     assert "sandbox-ai build claude" in block and "sandbox-ai build codex" in block
     assert any(line.startswith("sandbox-ai doctor --fix runs the ") and "without asking" in line for line in block)
-    assert any("a login, the plugin installer and what needs root are yours to run" in line for line in block)
+    assert any("on a terminal sandbox-ai doctor asks about the others (a login, the plugin installer); what needs "
+               "root it asks about too, then runs with sudo" in line for line in block)
     assert host.builds() == []  # (the checks change nothing)
     fixed = host.run("doctor", "--plain", "--no-color", "--fix")
-    assert "fix 1/" in fixed.stderr and "done; run it again" in fixed.stderr, fixed.stderr[-800:]
+    assert "fix 1/" in fixed.stderr and "done; the host as it is now:" in fixed.stderr, fixed.stderr[-800:]
+    # (checked again and shown again - not "run it again"; the fake Podman's inspect does not show the doctor a build)
+    assert fixed.stdout.count("What fixes it (copy these lines):") == 2
     assert {CLAUDE, CODEX} <= set(host.images())
     # (a login runs in a terminal: never from a script; a host package is never installed)
     assert not any("login" in " ".join(call) for call in host.calls())

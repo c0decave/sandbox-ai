@@ -31,7 +31,9 @@ Options:
   -pu, --podman-url URL    Build with the Podman service at URL (another machine)
   -p,  --pin VERSION       Install exactly this agent version (one agent only); also
                            --build-arg <AGENT>_VERSION=VERSION
-  -u,  --uv VERSION        Use this uv image tag instead of latest (agents, team)
+       --newest            Claude Code, Codex, OpenCode (and team): the newest npm
+                           release instead of the reviewed one (maybe not 14 days old)
+  -u,  --uv VERSION        Use this uv image tag instead of the pinned one (agents, team)
   -n,  --node IMAGE        Use this Node.js base image, e.g. a tag or an @sha256 digest
                            (agents, team)
   -e,  --extension-only    Build only the extension layers, on the base image there is
@@ -39,11 +41,13 @@ Options:
   -h,  --help              Show this help
   -V,  --version           Show the version of sandbox-ai
 
-Every build uses the newest releases unless you pin them: the newest npm release
-of the agent (looked up first, so the cached install layer is rebuilt), the
-newest uv image and the current Node.js LTS image (--pull=newer). No image is
-built if a lookup fails. Each image is labelled with the agent version in it
-(sandbox-ai.agent-version).
+Every agent is built at the release sandbox-ai reviewed (at least 14 days old; the
+options the launcher gives are checked while the image is built), on the pinned
+uv and Node.js images: claude, codex and opencode take another with --pin VERSION or
+--newest (the newest npm release, looked up first; no image is built if that fails).
+A rebuild never goes older: when the image there has a newer release than the
+reviewed one, that one is kept (said; --pin builds an older one). Each image is
+labelled with the agent version in it (sandbox-ai.agent-version).
 
 hermes builds localhost/hermes-sandbox with Hermes Agent at the release sandbox-ai
 reviewed (Containerfile.hermes: its tag and commit, its Python dependencies
@@ -123,8 +127,9 @@ NAME --base IMAGE) gets the agent'"'"'s layers on that image instead (Debian 12;
 but uv'"'"'s image is pulled), then its extension.
 
 team builds localhost/team-sandbox:latest with Claude Code, Codex and OpenCode, the
-image of a start with --with AGENT (each agent at its newest release, or
---build-arg CLAUDE_VERSION=X.Y.Z and so on; no extensions). team --with A,B (or
+image of a start with --with AGENT (each agent at its reviewed release, or a newer
+one its images there have, or --build-arg CLAUDE_VERSION=X.Y.Z and so on; no
+extensions). Building claude, codex or opencode builds the team images there too. team --with A,B (or
 --with A --with B, or --with all) builds localhost/team-A-B-sandbox:latest: that
 image with Hermes, DSH, Qwen Code, Goose, OpenHands, nanobot, Letta Code, OpenCode 2
 Pi, oh-my-pi, Mistral Vibe or ZCode as layers on it (dsh, goose, hermes, letta, nanobot,
@@ -153,7 +158,7 @@ Debian archive at a fixed snapshot). No other commit or base is taken.
 vpn builds localhost/sandbox-ai-vpn:latest, the container of --vpn with a
 WireGuard, OpenVPN, Mullvad or Tailscale profile (WireGuard, wireguard-go,
 OpenVPN, Tailscale, nftables); pin its parts with --build-arg
-WIREGUARD_GO_VERSION=v0.0.YYYYMMDD (or none) or
+WIREGUARD_GO_VERSION=v0.0.YYYYMMDD or a pseudo-version (or none) or
 TAILSCALE_IMAGE=docker.io/tailscale/tailscale:vX.Y.Z. wireguard-go is only the
 fallback for a host without the wireguard module: when Go'"'"'s module proxy cannot
 be reached the image is built without it, and the build says so at the end.
@@ -215,7 +220,7 @@ trap 'build_status=$?; build_log "$([[ $build_status == 0 ]] && echo INFO || ech
 # EXIT trap along - the team, Cairn, Tor and browser builds left no end in launcher.log.
 last_step() { "$@"; exit $?; }
 
-podman_cmd=(podman) podman_url="" pin="" uv="" node="" agents=() variant="" variant_kind="" extension_only="" vpn="" team=""
+podman_cmd=(podman) podman_url="" pin="" newest="" uv="" node="" agents=() variant="" variant_kind="" extension_only="" vpn="" team=""
 python=${SANDBOX_AI_PYTHON:-python3}
 images=("$python" -I "$script_dir/images.py")
 while [[ $# -gt 0 ]]; do
@@ -227,6 +232,7 @@ while [[ $# -gt 0 ]]; do
     -pu|--podman-url) [[ $# -ge 2 && -n "$2" ]] || die_usage; podman_cmd+=(--remote --url "$2"); podman_url=$2; shift 2 ;;
     -e|--extension-only) extension_only=1; shift ;;
     -p|--pin) [[ $# -ge 2 && -n "$2" ]] || die_usage; pin=$2; shift 2 ;;
+    --newest) newest=1; shift ;;
     -u|--uv) [[ $# -ge 2 && -n "$2" ]] || die_usage; uv=$2; shift 2 ;;
     -n|--node) [[ $# -ge 2 && -n "$2" ]] || die_usage; node=$2; shift 2 ;;
     codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi|omp|vibe|zcode) agents=("$1"); shift; break ;;
@@ -385,6 +391,12 @@ if [[ -n "$pin" ]]; then
   [[ ${#agents[@]} == 1 ]] || { echo "sandbox-ai build: --pin applies to one agent, not $([[ -n "$team" ]] && echo team || echo all)" >&2; exit 2; }
   [[ "$pin" =~ $semver ]] || { echo "sandbox-ai build: --pin expects X.Y.Z: $pin" >&2; exit 2; }
 fi
+if [[ -n "$newest" ]]; then
+  [[ -z "$pin" ]] || { echo "sandbox-ai build: --pin or --newest, not both" >&2; exit 2; }
+  [[ -n "$team" && "$team" == 1 ]] || [[ " ${agents[*]} " =~ \ (claude|codex|opencode)\  ]] || {
+    echo "sandbox-ai build: --newest applies to claude, codex, opencode and team (the others: their reviewed release only)" >&2
+    exit 2; }
+fi
 [[ -z "$uv" || "$uv" =~ ^[0-9A-Za-z._-]+$ ]] || { echo "sandbox-ai build: --uv expects a tag: $uv" >&2; exit 2; }
 [[ -z "$node" || "$node" =~ ^[A-Za-z0-9./:@_-]+$ ]] || { echo "sandbox-ai build: --node expects an image: $node" >&2; exit 2; }
 if [[ "$variant_kind" == based ]]; then
@@ -402,6 +414,7 @@ package() {
 }
 
 # OpenCode 2, Hermes, DSH, Qwen Code, Goose, OpenHands, nanobot, Letta Code, Pi: the reviewed release only (its lock file belongs to it), never the newest.
+# Claude Code, Codex and OpenCode: the reviewed release by default (its ARG), another with --pin or --newest.
 reviewed_version() {
   sed -n "s/^ARG ${1^^}_VERSION=//p" "$script_dir/Containerfile.$1"
 }
@@ -410,12 +423,49 @@ reviewed_name() {
     openhands) echo OpenHands ;; nanobot) echo nanobot ;; letta) echo "Letta Code" ;; pi) echo Pi ;; omp) echo oh-my-pi ;; vibe) echo "Mistral Vibe" ;; zcode) echo ZCode ;; esac
 }
 
+# The version label LABEL of IMAGE in this Podman's store (X.Y.Z), else nothing: what a rebuild is compared with.
+present_version() {
+  local found id value
+  found=$("${raw_podman[@]}" image inspect --format "{{.Id}} {{index .Labels \"$2\"}}" "$1" 2>/dev/null) || return 0
+  read -r id value _ <<<"$found"
+  [[ "$id" =~ ^[0-9a-f]{12,64}$ && "$value" =~ $semver ]] && echo "$value"
+  return 0
+}
+# Whether IMAGE is in this Podman's store (its ID answered).
+image_there() {
+  local id
+  id=$("${raw_podman[@]}" image inspect --format '{{.Id}} {{index .Labels "sandbox-ai.role"}}' "$1" 2>/dev/null) || return 1
+  [[ "${id%% *}" =~ ^[0-9a-f]{12,64}$ ]]
+}
+LABEL_VERSION=sandbox-ai.agent-version
+# Whether release $1 is newer than $2 (X.Y.Z; a pre-release before its release).
+is_newer() {
+  "$python" -I -c 'import re, sys
+def key(v):
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)(.*)", v)
+    return (int(m[1]), int(m[2]), int(m[3]), 0 if m[4][:1] == "-" else 1) if m else (-1,)
+sys.exit(0 if key(sys.argv[1]) > key(sys.argv[2]) else 1)' "$1" "$2"
+}
+# The live bug 2026-12-26 ("neu starten nimmt kein neues claude image"): a rebuild at the reviewed release went OLDER
+# than the image there (built before at a newer one), and the restart then showed the older agent. Never silently:
+# the newer of the reviewed release and the one in IMAGES (IMAGE LABEL pairs) is built; --pin builds an older one.
+kept_or_reviewed() {
+  local version=$1 found
+  shift
+  while [[ $# -ge 2 ]]; do
+    found=$(present_version "$1" "$2")
+    if [[ -n "$found" ]] && is_newer "$found" "$version"; then version=$found; fi
+    shift 2
+  done
+  echo "$version"
+}
+
 team_build() {
-  # The base (Containerfile.team): Claude Code, Codex and OpenCode, each at its newest release unless a --build-arg
-  # pins it; no extensions. --with A,B (repeatable, "all"): the image with those agents as layers on the base
+  # The base (Containerfile.team): Claude Code, Codex and OpenCode, each at the release sandbox-ai reviewed (its ARG
+  # there; --newest: the newest npm release) unless a --build-arg pins it; no extensions. --with A,B (repeatable, "all"): the image with those agents as layers on the base
   # (team_image.py), the base built first when it is not there. The base built again: the team images with layers
   # that are there are built again on it, so that they share it.
-  local extra=(--pull=newer) labels=() agent given version with=() rest=() layer_list="" name list status=0
+  local extra=(--pull=newer) labels=() agent given version reviewed with=() rest=() layer_list="" name list status=0
   [[ -z "$pin$extension_only" ]] || {
     echo "sandbox-ai build: --pin and --extension-only apply to one agent's image, not team" >&2; exit 2; }
   while [[ $# -gt 0 ]]; do
@@ -439,9 +489,21 @@ team_build() {
     if [[ -n "$given" ]]; then
       version=${given#set:}
       [[ "$version" =~ $semver ]] || { echo "sandbox-ai build: ${agent^^}_VERSION expects X.Y.Z: '$version'" >&2; exit 2; }
-    else
+    elif [[ -n "$newest" ]]; then
       version=$(latest_version "$(package "$agent")")
       extra+=(--build-arg "${agent^^}_VERSION=$version")
+    else
+      reviewed=$(sed -n "s/^ARG ${agent^^}_VERSION=//p" "$script_dir/Containerfile.team")
+      # (never older than the team image there, nor than the agent's own image)
+      version=$(kept_or_reviewed "$reviewed" localhost/team-sandbox:latest "sandbox-ai.$agent-version" \
+                "localhost/$agent-sandbox:base" sandbox-ai.agent-version)
+      if [[ "$version" != "$reviewed" ]]; then
+        extra+=(--build-arg "${agent^^}_VERSION=$version")
+        echo "sandbox-ai build: team: $agent -> $version (kept: newer than the reviewed $reviewed;" \
+             "--build-arg ${agent^^}_VERSION=$reviewed builds that)" >&2
+        labels+=(--label "sandbox-ai.$agent-version=$version")
+        continue
+      fi
     fi
     echo "sandbox-ai build: team: $agent -> $version" >&2
     labels+=(--label "sandbox-ai.$agent-version=$version")
@@ -614,10 +676,26 @@ for agent in "${agents[@]}"; do
     versions[$agent]=$pin pinned[$agent]=1
   elif [[ -n "$given_set" ]]; then
     versions[$agent]=$given pinned[$agent]=given
-  else
+  elif [[ -n "$newest" ]]; then
     versions[$agent]=$(latest_version "$(package "$agent")")
+  else
+    reviewed=$(reviewed_version "$agent")
+    # (never older than the image this build replaces: kept_or_reviewed)
+    if [[ "$variant_kind" == based ]]; then
+      versions[$agent]=$(kept_or_reviewed "$reviewed" "localhost/${agent}-sandbox-${variant%%@*}:base" "$LABEL_VERSION")
+    else
+      versions[$agent]=$(kept_or_reviewed "$reviewed" "localhost/${agent}-sandbox:base" "$LABEL_VERSION" \
+                         "localhost/${agent}-sandbox:latest" "$LABEL_VERSION")
+    fi
+    pinned[$agent]=reviewed
+    [[ "${versions[$agent]}" == "$reviewed" ]] || pinned[$agent]=kept
   fi
-  echo "sandbox-ai build: $agent -> ${versions[$agent]}${pinned[$agent]:+ (pinned)}" >&2
+  case "${pinned[$agent]:-}" in
+    reviewed) said=" (reviewed)" ;; "") said="" ;;
+    kept) said=" (kept: the image there has it, newer than the reviewed $reviewed; --pin $reviewed builds that)" ;;
+    *) said=" (pinned)" ;;
+  esac
+  echo "sandbox-ai build: $agent -> ${versions[$agent]}$said" >&2
 done
 
 status=0
@@ -626,8 +704,9 @@ for agent in "${agents[@]}"; do
     # The agent's layers on your image (made ready first: images.py prep), with nothing pulled implicitly: uv's image
     # is pulled here as the other builds refresh it, the rest is local (--pull=never).
     prep=$("${images[@]}" prep "$variant" | tail -n 1) || exit 1
-    "${podman_cmd[@]}" pull "ghcr.io/astral-sh/uv:${uv:-latest}" >/dev/null || {
-      echo "sandbox-ai build: the uv image ghcr.io/astral-sh/uv:${uv:-latest} could not be pulled" >&2; exit 1; }
+    uv_tag=${uv:-$(sed -n 's/^ARG UV_VERSION=//p' "$script_dir/Containerfile.$agent")}
+    "${podman_cmd[@]}" pull "ghcr.io/astral-sh/uv:${uv_tag:-latest}" >/dev/null || {
+      echo "sandbox-ai build: the uv image ghcr.io/astral-sh/uv:${uv_tag:-latest} could not be pulled" >&2; exit 1; }
     extra=(--pull=never --build-arg "NODE_IMAGE=$prep")
     [[ "${pinned[$agent]:-}" == given ]] || extra+=(--build-arg "${agent^^}_VERSION=${versions[$agent]}")
     [[ -z "$uv" ]] || extra+=(--build-arg "UV_VERSION=$uv")
@@ -656,4 +735,19 @@ for agent in "${agents[@]}"; do
     "${images[@]}" ${podman_url:+--podman-url "$podman_url"} "${layer[@]}" || status=1
   fi
 done
+# A start with --with runs on the team image (Claude Code, Codex and OpenCode in one): built again too when it is
+# there, with the agent just built - else its restart stayed on the old one (live bug 2026-12-26). `build all` and
+# `build A B team` build it once themselves (SANDBOX_AI_BUILD_NO_TEAM=1 for the others).
+team_args=()
+for agent in "${agents[@]}"; do
+  [[ -z "$extension_only$variant" ]] || break  # (an extension or a variant: the team image has none of it)
+  case "$agent" in claude|codex|opencode) team_args+=(--build-arg "${agent^^}_VERSION=${versions[$agent]}") ;; esac
+done
+if [[ $status == 0 && -z "$extension_only$variant${SANDBOX_AI_BUILD_NO_TEAM:-}" && ${#team_args[@]} -gt 0 ]] \
+    && image_there localhost/team-sandbox:latest; then
+  echo "sandbox-ai build: team: the team images there (starts with --with) are built again too, with ${agents[*]}" \
+       "${versions[${agents[0]}]}" >&2
+  SANDBOX_AI_BUILD_CGROUP_SAID=1 "$BASH" "$script_path" ${podman_url:+--podman-url "$podman_url"} ${uv:+--uv "$uv"} \
+    ${node:+--node "$node"} team "${team_args[@]}" "$@" || status=1
+fi
 exit $status

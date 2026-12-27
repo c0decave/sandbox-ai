@@ -98,8 +98,19 @@ def test_open_project_folder_reviews_before_it_trusts(window, env, monkeypatch):
     assert not window.sai.review_project(evil).trusted
     assert window.board.untrusted.get(window.board.key_of(str(evil))), "shown on the board as not trusted"
     assert "--config" in launch.preview.toPlainText() and "not trusted yet" in widgets.SHOWN[-1][1]
+    # (Start asks what Apply asks - the board as it is shown, which has not got the refused option. The human says no:
+    # nothing is written, nothing trusted, nothing starts. Before, the yes of the lines above was still set here and
+    # the file was written in the background: this line passed only while that had not finished - red on a fast run)
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
     assert launch.start() is False and len(window.started) == count
+    assert widgets.SHOWN[-1][0] == "Write and trust" and "--config" not in widgets.SHOWN[-1][1]
     assert not window.sai.review_project(evil).trusted
+    assert "--config" in (evil / ".sandbox-ai.json").read_text(), "the file is as it was"
+    # After a yes: exactly what was shown is written and trusted - never the option the launcher refuses.
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    assert launch.start() is False and len(window.started) == count
+    assert wait_until(QtWidgets.QApplication.instance(), lambda: window.sai.review_project(evil).trusted, 30)
+    assert "--config" not in (evil / ".sandbox-ai.json").read_text()
 
 
 # -- updates, themes, languages --
@@ -168,15 +179,20 @@ def test_the_window_in_german(qapp, env, monkeypatch):
 
 
 def test_main_starts_quietly_without_sandbox_ai(qapp, monkeypatch):
+    """Without a sandbox-ai the start asks (first_start: install, choose the folder, Quit) - Quit ends it with 1, and
+    no box only says so."""
     from sandbox_ai_app import main
     monkeypatch.setattr(backend, "locate", lambda: (_ for _ in ()).throw(backend.Unavailable("missing")))
+    monkeypatch.setattr(backend, "setting", lambda name, *_a: "en" if name == "language" else "")
     shown = []
-    # (the app's own message, which waits for its OK: no window yet - widgets.warn(wait=True), never Qt's static)
     monkeypatch.setattr(widgets, "warn", lambda *a, **kw: shown.append((a, kw)))
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # (Quit)
+    monkeypatch.setattr(widgets, "SHOWN", [])
     monkeypatch.setattr(QtWidgets, "QApplication", type("A", (), {"__init__": lambda self, *a: None,
                                                                     "instance": staticmethod(lambda: None),
                                                                     "setApplicationName": lambda self, n: None}))
-    assert main.main([]) == 1 and shown and shown[-1][1] == {"wait": True}
+    assert main.main([]) == 1 and not shown
+    assert [title for title, _text, _ in widgets.SHOWN] == ["sandbox-ai not found"]
 
 
 def test_no_shell_with_untrusted_strings():
@@ -805,7 +821,7 @@ def test_a_running_start_on_another_host_is_changed_there(window, monkeypatch, w
     window.show_page("sandboxes")
     widgets.SHOWN.clear()
     page.add_workspace()
-    done("workspace", "add", "web", "/srv/data")
+    done("workspace", "add", "web", "/srv/data", "--json")  # (0.2.87: a live action with --json - live_run)
     assert seen[-1] == ("workspace", "web", "ct1") and "on ct1" in widgets.SHOWN[0][1], "a writable add is asked first"
     widgets.SHOWN.clear()
     page.remove_workspace()
@@ -813,7 +829,7 @@ def test_a_running_start_on_another_host_is_changed_there(window, monkeypatch, w
     assert ("ct1", ("workspace", "list", "web", "--json")) in ran, "chosen from what that host lists"
     assert refusal in widgets.SHOWN[0][1], "the question quotes sandbox-ai's own refusal"
     page.add_device()
-    done("devices", "add", "web", "/dev/ttyUSB0")
+    done("devices", "add", "web", "/dev/ttyUSB0", "--json")
     assert seen[-1] == ("device", [], "Add device to web on ct1"), "that host's devices: typed in"
     page.remove_device()  # the one added and not removed there, by its id
     done("devices", "remove", "web", "1")
@@ -980,3 +996,23 @@ def test_a_host_that_hangs_delays_no_other_and_one_removed_mid_read_is_gone(wind
     page.refresh_remote()
     assert wait(lambda: reads.count("ct1") == 3 and page.remote_reading is None, 10), "the next looks still read"
     assert "slow" not in page.remote and "slow" not in page.remote_problems
+
+
+def test_the_allowed_line_stays_short_after_a_port_scan(qapp):
+    """Live (user 2026-12-21, "vollgemüllt"): after a pentest's port scan the Allow… dialog's line listed every one of
+    ~480 IP:PORT and 18 names - a wall above the form. It is one short line: a few names and "+N more", the ports of
+    an address counted, not listed; the whole list stays in What it may reach… (named in the tooltip only)."""
+    from sandbox_ai_app.ui import NetworkDialog, given_network
+    names = [f"name{i}.example.org" for i in range(18)]
+    tcp = [{"address": "198.51.100.7", "port": p, "names": []} for p in range(1000, 1312)]
+    tcp += [{"address": "203.0.113.9", "port": p, "names": []} for p in (21, 22, 25)]
+    tcp += [{"address": "192.0.2.10", "port": 5432, "names": []}]
+    shown = {"https": [{"address": "192.0.2.1", "names": names}], "tcp": tcp, "all_ports": [], "host_wildcards": [],
+             "host_ports": []}
+    dialog = NetworkDialog(None, {}, "Allow", set(), current=given_network(json.dumps(shown)))
+    text = dialog.given.text()
+    assert len(text) <= 320, (len(text), text)
+    assert "198.51.100.7 (312 ports)" in text and "203.0.113.9 (3 ports)" in text and "192.0.2.10:5432" in text
+    assert "name0.example.org" in text and "+" in text and "more" in text
+    assert "1001" not in text and "lists everything" not in text
+    assert "What it may reach" in dialog.given.toolTip()

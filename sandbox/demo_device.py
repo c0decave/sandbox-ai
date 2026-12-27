@@ -221,13 +221,32 @@ def state_file():
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "demo-device.json"
 
 
+_procinfo = None
+
+
+def procinfo():
+    """procinfo.py beside this file (a process's arguments and start time: /proc on Linux, sysctl on macOS)."""
+    global _procinfo
+    if _procinfo is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_ai_procinfo_for_demo_device",
+                                                      Path(__file__).resolve().parent / "procinfo.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _procinfo = loaded
+    return _procinfo
+
+
 def running():
-    """{"pid", "port"} of the demo device this user runs, or None."""
+    """{"pid", "port"} of the demo device this user runs, or None: the recorded PID, when it is still the process
+    that was started (its start time, "pid_start"; a record without one: its arguments decide) and runs this file's
+    serve. Linux and macOS (procinfo; R2B-4: macOS has no /proc, and stop left the device running)."""
     try:
         data = json.loads(state_file().read_text())
         pid, port = int(data["pid"]), int(data["port"])
-        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        start = data.get("pid_start")
+        cmdline = b"\0".join(procinfo().recorded_cmdline(pid, start) or [])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
     return {"pid": pid, "port": port} if b"demo_device.py" in cmdline and b"serve" in cmdline else None
 
@@ -253,9 +272,12 @@ def start(port=DEFAULT_PORT, wait=5.0):
         said = os.read(ready_r, 16) if readable else b""
     finally:
         os.close(ready_r)
+    started = None
     if said.strip() == str(port).encode():
         state_file().parent.mkdir(parents=True, exist_ok=True)
-        state_file().write_text(json.dumps({"pid": process.pid, "port": port}))
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            started = procinfo().start_time(process.pid)
+        state_file().write_text(json.dumps({"pid": process.pid, "port": port, "pid_start": started}))
         return {"pid": process.pid, "port": port}
     if process.poll() is None:
         process.terminate()

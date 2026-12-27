@@ -268,8 +268,8 @@ def test_memory_stall(scenario, tmp_path):
 def test_memory_state(scenario, tmp_path):
     group = fake_cgroup(tmp_path, "g")
     if scenario == "happy":
-        assert s.memory_state(group) == {"current": 4294967296, "limit": 8589934592, "oom_kill": 2, "anon": 3000,
-                                         "shmem": 500}
+        assert s.memory_state(group) == {"current": 4294967296, "usage": 4294967296, "limit": 8589934592,
+                                         "oom_kill": 2, "anon": 3000, "shmem": 500}
     elif scenario == "sad":
         (group / "memory.max").write_text("max\n")  # no memory limit (the watch may still watch the CPU): 0
         assert s.memory_state(group)["limit"] == 0

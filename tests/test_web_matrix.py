@@ -116,6 +116,7 @@ class Web:
         self.processes.answers[("board", "import")] = (0, json.dumps({"problems": [], "board": "copy"}), "")
         # the supply-chain check's answer (the JSON echo has no "findings")
         self.processes.answers[("supply-chain", "check")] = (0, json.dumps({"version": 1, "findings": []}), "")
+        self.processes.answers[("rules", "check")] = (0, json.dumps({"rulesets": [], "ok": True}), "")
         # a search in a start's session files (the JSON echo has no "search")
         for pattern in ("*.jsonl", ".claude/**/s?.jsonl"):
             self.processes.answers[("session", "files", "web", "--json", f"--search={pattern}")] = (
@@ -208,10 +209,31 @@ ACTIONS = [
     # the DNS blocklists you tick (sandbox-ai dns-lists): the page's one read - catalog, what is ticked, exceptions
     ("GET", "/dns-lists", None, [["dns-lists", "catalog", "--json"], ["dns-lists", "status", "--json"],
                                  ["dns-lists", "list", "--all", "--json"]]),
+    # the package guard's host side (sandbox-ai packages): the page's one read, the list fetched anew, a package looked
+    # up, one allowed (asked first) and taken back
+    ("GET", "/packages", None, [["packages", "status", "--json"], ["packages", "list", "--all", "--json"]]),
+    ("POST", "/packages/update", {}, [["packages", "update", "--json"]]),
+    ("POST", "/packages/check", {"specs": ["npm:left-pad@1.3.0"]}, [["packages", "check", "npm:left-pad@1.3.0", "--json"]]),
+    ("POST", "/packages/allow", {"specs": ["pypi:requests@2.32.0"], "everywhere": True, "confirm": True},
+     [["packages", "allow", "pypi:requests@2.32.0", "--everywhere"]]),
+    ("POST", "/packages/forget", {"specs": ["npm:left-pad"], "project": "/home/u/proj"},
+     [["packages", "forget", "npm:left-pad", "--project", "/home/u/proj"]]),
+    # a sandbox's folder on that host (sandbox-ai folder): what it holds, and what a sandbox wrote made yours again
+    ("POST", "/folder-list", {"root": "/home/u/proj", "at": "src"},
+     [["folder", "list", "--root", "/home/u/proj", "--json", "--", "src"]]),
+    ("POST", "/folder-own", {"root": "/home/u/proj", "names": ["src/a.txt"]},
+     [["folder", "own", "--root", "/home/u/proj", "--json", "--", "src/a.txt"]]),
+    # that host's prompt library (sandbox-ai prompts): listed, one shown, one kept (its text on standard input), deleted
+    ("GET", "/prompts", None, [["prompts", "list", "--json"]]),
+    ("POST", "/prompts/show", {"name": "mine"}, [["prompts", "show", "mine", "--json"]]),
+    ("POST", "/prompts", {"name": "mine", "kind": "task", "text": "go"},
+     [["prompts", "save", "mine", "--kind", "task", "--appends", "--file", "-"]]),
+    ("POST", "/prompts/delete", {"name": "mine", "confirm": True}, [["prompts", "delete", "mine"]]),
     # what a start's model requests cost, its budgets, and a raise (sandbox-ai spend)
     ("GET", "/spend/web", None, [["spend", "run", "web", "--json"]]),
     ("POST", "/spend/web/raise", {"usd": "2.5", "confirm": True}, [["spend", "raise", "web", "2.5"]]),
     ("POST", "/spend/web/raise", {"usd": 10, "confirm": True}, [["spend", "raise", "web", "10"]]),
+    ("POST", "/spend-limit", {"period": "day", "usd": "5"}, [["spend", "limit", "set", "--all", "--day", "5"]]),
     ("GET", "/starts", None, [["list", "--json"]]),
     ("POST", "/starts/web/pause", {}, [["pause", "web"]]),
     ("POST", "/starts/web/resume", {}, [["resume", "web"]]),
@@ -303,20 +325,20 @@ ACTIONS = [
     ("GET", "/blocked/web", None, [["approvals", "blocked", "web", "--json"]]),
     ("GET", "/workspaces/web", None, [["workspace", "list", "web", "--json"]]),
     ("POST", "/workspaces/web", {"directory": "/home/u/src/lib", "read_only": True},
-     [["workspace", "add", "web", "/home/u/src/lib", "--ro"]]),
+     [["workspace", "add", "web", "/home/u/src/lib", "--ro", "--json"]]),
     ("POST", "/workspaces/web", {"directory": "/home/u/src/lib", "read_only": False, "confirm": True},
-     [["workspace", "add", "web", "/home/u/src/lib"]]),
+     [["workspace", "add", "web", "/home/u/src/lib", "--json"]]),
     ("POST", "/workspaces/web/remove", {"workspace": "/workspaces/lib", "force": True, "confirm": True},
      [["workspace", "remove", "web", "/workspaces/lib", "--force"]]),
     ("POST", "/workspaces/web", {"path": "/home/u/notes.md", "name": "notes", "read_only": True},
-     [["workspace", "add", "web", "/home/u/notes.md", "--name=notes", "--ro"]]),
+     [["workspace", "add", "web", "/home/u/notes.md", "--name=notes", "--ro", "--json"]]),
     # a folder of another machine (sshfs://): that host mounts it, in its canonical spelling (remotefs.parse)
     ("POST", "/workspaces/web", {"path": "sshfs://dev@build1/srv/data/", "read_only": False, "confirm": True},
-     [["workspace", "add", "web", "sshfs://dev@build1/srv/data"]]),
+     [["workspace", "add", "web", "sshfs://dev@build1/srv/data", "--json"]]),
     ("POST", "/workspaces/web/remove", {"workspace": "sshfs://dev@build1/srv/data"},
      [["workspace", "remove", "web", "sshfs://dev@build1/srv/data"]]),
     ("POST", "/workspaces/web", {"path": "smb://alice@nas/share/docs?secret=NAS_PW", "read_only": True},
-     [["workspace", "add", "web", "smb://alice@nas/share/docs?secret=NAS_PW", "--ro"]]),
+     [["workspace", "add", "web", "smb://alice@nas/share/docs?secret=NAS_PW", "--ro", "--json"]]),
     ("POST", "/starts/web/mcp-live", {"server": "files", "confirm": True},
      [["mcp", "attach", "files", "web", "--live", "--json"]]),
     ("POST", "/starts/web/mcp-live", {"helper": "claude", "confirm": True},
@@ -350,14 +372,24 @@ ACTIONS = [
     ("POST", "/starts/web/kits-live/remove", {"plugin": "sandcastle@sandbox-ai", "confirm": True},
      [["plugins", "detach", "web", "sandcastle@sandbox-ai", "--json"]]),
     ("POST", "/starts/web/agent-restart", {"confirm": True}, [["kits", "restart-agent", "web", "--json"]]),
+    # the human looked at the agent settings the refusal named, and starts it again all the same (review 2026-12-21, G-02)
+    ("POST", "/starts/web/agent-restart", {"confirm": True, "accept_workspace_changes": True},
+     [["kits", "restart-agent", "web", "--accept-workspace-changes", "--json"]]),
     # the sandbox's own browser for the running start now (browser_live.py): the start's own, or the one chosen
     ("POST", "/starts/web/browser", {"confirm": True}, [["browser", "start", "--json", "--", "web"]]),
     ("POST", "/starts/web/browser", {"kind": "firefox", "control": "human", "confirm": True},
      [["browser", "start", "--control=human", "--json", "--", "web", "firefox"]]),
+    # the browser in the way of a new one stopped from the page (r8 W8-5: "Stop it and start this one")
+    ("DELETE", "/starts/web/browser", {"confirm": True}, [["browser", "stop", "--json", "--", "web"]]),
     # a service beside the running start now, and out again (service_live.py)
     ("POST", "/starts/web/services", {"spec": "db:image=postgres,port=5432", "confirm": True},
      [["service", "add", "--json", "--", "web", "db:image=postgres,port=5432"]]),
     ("POST", "/starts/web/services/remove", {"name": "db"}, [["service", "remove", "--json", "--", "web", "db"]]),
+    # a service's logs, restart and files (0.2.88: logs --service, service restart|files)
+    ("POST", "/starts/web/services/restart", {"name": "pcap"}, [["service", "restart", "--json", "--", "web", "pcap"]]),
+    ("POST", "/starts/web/services/logs", {"name": "pcap", "lines": 500},
+     [["logs", "web", "--service", "pcap", "--lines", "500", "--json"]]),
+    ("POST", "/starts/web/services/files", {}, [["service", "files", "--json", "--", "web"]]),
     # review 6 W-F3: out of a stopped or paused start (its later starts)
     ("POST", "/starts/web/mcp/remove", {"server": "files", "confirm": True}, [["mcp", "detach", "files", "web", "--json"]]),
     ("GET", "/devices/web", None, [["devices", "list", "web", "--json"]]),
@@ -367,9 +399,9 @@ ACTIONS = [
     # build toolchains: the host's store, the running start's, attach (asked first), detach (forced: asked first)
     ("GET", "/toolchains", None, [["toolchain", "list", "--json"]]),
     ("GET", "/toolchains/web", None, [["toolchain", "list", "--run", "web", "--json"]]),
-    ("POST", "/toolchains/web", {"toolchain": "go", "confirm": True}, [["toolchain", "attach", "web", "go"]]),
+    ("POST", "/toolchains/web", {"toolchain": "go", "confirm": True}, [["toolchain", "attach", "web", "go", "--json"]]),
     ("POST", "/toolchains/web", {"toolchain": "jdk@21.0.13+9", "offline": True, "confirm": True},
-     [["toolchain", "attach", "web", "jdk@21.0.13+9", "--offline"]]),
+     [["toolchain", "attach", "web", "jdk@21.0.13+9", "--offline", "--json"]]),
     ("POST", "/toolchains/web/remove", {"toolchain": "go"}, [["toolchain", "detach", "web", "go"]]),
     ("POST", "/toolchains/web/remove", {"toolchain": "go", "force": True, "confirm": True},
      [["toolchain", "detach", "web", "go", "--force"]]),
@@ -476,6 +508,7 @@ ACTIONS = [
      [["workspace", "review", "claude-1a2b", "--log-dir=/srv/logs/app", "--restore=/work/package.json", "--yes",
        "--json"]]),
     # the supply-chain check of a project (sandbox-ai supply-chain check): offline, and online (confirmed)
+    ("POST", "/rules-check", {"project": "/srv/app"}, [["rules", "check", "--json", "--project=/srv/app"]]),
     ("POST", "/supply-chain", {"path": "/srv/app"},
      [["supply-chain", "check", "/srv/app", "--json", "--fail-on", "never"]]),
     ("POST", "/supply-chain", {"path": "/srv/app", "online": True, "confirm": True},
@@ -540,6 +573,15 @@ ACTIONS = [
      [["session", "duplicate", "web", "web-2", "--json", "--folder", "/srv/other"]]),
     ("POST", "/starts/web/session-duplicate", {"new": "web-2", "include_secrets": True, "confirm": True},
      [["session", "duplicate", "web", "web-2", "--json", "--include-secrets", "--yes"]]),
+    # a new sandbox with a session's settings (its plan, then started), a preset of yours of them (R3-A, B13)
+    ("POST", "/starts/web/new-from", {}, [["session", "new-from", "web", "--json"]]),
+    ("POST", "/starts/web/new-from", {"as": "web-2", "workspaces": ["/srv/neu"], "start": True},
+     [["session", "new-from", "web", "--json", "--name", "web-2", "--workspace", "/srv/neu", "--start"]]),
+    ("POST", "/starts/web/preset", {"id": "my-web", "title": "web"},
+     [["session", "preset", "web", "--as", "my-web", "--title", "web", "--json"]]),
+    ("GET", "/starts/web/options", None, [["session", "options", "web", "--json"]]),
+    ("POST", "/starts/web/options", {"drop": ["allow-host=example.org"]},
+     [["session", "options", "web", "--drop-option=allow-host=example.org", "--json"]]),
     ("POST", "/session-import", {"path": "/srv/in/web.tar.gz", "map": [["/home/me/w", "/srv/w"]], "check": True},
      [["session", "import", "--json", "--map=/home/me/w=/srv/w", "--check", "--", "/srv/in/web.tar.gz"]]),
     ("POST", "/session-import", {"path": "/srv/in/web.tar.gz", "as": "web", "replace": True, "grant_approvals": True,
@@ -722,7 +764,7 @@ ACTIONS = [
     ("POST", "/preset-dirs/remove", {"directory": "/srv/presets"}, [["presets", "dirs", "remove", "/srv/presets"]]),
     ("GET", "/canaries/web/list", None, [["canaries", "list", "web", "--json"]]),
     ("POST", "/canaries/web/tokens", {"confirm": True}, [["canaries", "list", "web", "--tokens", "--json"]]),
-    ("POST", "/canaries/web/resume", {"confirm": True}, [["canaries", "resume", "web"]]),
+    ("POST", "/canaries/web/resume", {"canary": True}, [["canaries", "resume", "web"]]),  # (its own flag: CONFIRM_KEYS)
     ("GET", "/kits/mv", None, [["kits", "show", "--json", "--", "mv"]]),
     ("POST", "/kits/mv/add-hook", {"file": "/srv/hooks/guard.sh", "agents": [], "confirm": True},
      [["kits", "add-hook", "--", "mv", "/srv/hooks/guard.sh"]]),
@@ -810,7 +852,13 @@ def test_every_action_in_every_login_state_on_every_host(web, state, host, metho
         assert web.processes.log == [], "nothing runs without a full login, the right token and origin"
         assert "error" in json.loads(data)
     else:
-        assert web.processes.args() == [(host, command) for command in commands]
+        ran = web.processes.args()
+        if path.startswith("/starts/") and path.endswith("/resume"):
+            # (a resume reads first which secrets its start names that host lacks - this machine too since 0.2.87,
+            # where the page asks for the value: test_web_resume_secrets, test_web_direct_fix)
+            assert ran[:1] == [(host, ["session", "options", "web", "--json"])], ran
+            ran = ran[1:]
+        assert ran == [(host, command) for command in commands]
         if host == "ct1":
             assert {entry["target"] for entry in web.processes.log} == {REMOTE["ssh"]}
         if path.startswith("/secrets/") and method == "POST" and "secret" in body:
@@ -827,6 +875,9 @@ def test_every_action_in_every_login_state_on_every_host(web, state, host, metho
         elif path == "/board-import":
             # the bundle: on standard input, as the command reads it (never an argument)
             assert [json.loads(entry["input"]) for entry in web.processes.log] == [body["bundle"]]
+        elif path == "/prompts" and method == "POST":
+            # a prompt's text: on standard input (--file -), never an argument
+            assert [entry["input"] for entry in web.processes.log] == [body["text"]]
         else:
             assert all(entry["input"] is None for entry in web.processes.log), "nothing on standard input"
     events = [json.loads(line) for line in (w.state_dir() / "audit.jsonl").read_text().splitlines()] \
@@ -1077,6 +1128,9 @@ TOOL_TERMINALS = [
      ["kits", "trust-hooks", "--agent=claude", "--", "team"]),
     ({"kind": "trust-hooks", "kit": "team", "revoke": "1"}, ["kits", "trust-hooks", "--revoke", "--", "team"]),
     ({"kind": "demo-device", "port": "5555"}, ["demo-device", "start", "--port=5555"]),
+    # an SSH session of a running sandbox watched live, or watched and typed into (weekly review R3-A, B13)
+    ({"kind": "ssh-watch", "run": "web-1", "session": "s0001", "type": "1"},
+     ["ssh-keys", "watch", "--type", "web-1", "s0001"]),
     ({"kind": "team-start", "team": "review", "agents": "claude,codex", "workspace": "/srv/project",
       "options": json.dumps(["--mode", "high"])},
      ["team", "start", "--agents=claude,codex", "--workspace=/srv/project", "review", "--", "--mode", "high"]),
@@ -1387,6 +1441,8 @@ def test_every_call_of_the_page_is_in_the_matrix():
                for m, p, _, _ in ACTIONS}
     covered |= {(m, re.sub(r"/ct1$", "/X", p)) for m, p, _ in SESSION_CALLS} | {("POST", "/api/login")}
     covered |= {("GET", "/api/approvals")}  # test_the_questions_of_every_host_in_every_login_state
+    covered |= {("POST", "/api/me/totp")}  # test_web_dead_end_r9: a login's TOTP app added from the page
+    covered |= {("POST", "/api/hosts/X/starts/X/services/files")}  # (an action above: "files" there is no name)
     # test_web.py: test_every_state_of_the_questions_of_every_host_and_an_answer_without_confirmation
     covered |= {("GET", "/api/approvals/all")}
     covered |= {("GET", "/api/starts")}  # the starts of every host (the Bridges page's sessions), tested below
@@ -1399,8 +1455,15 @@ def test_every_call_of_the_page_is_in_the_matrix():
     # Tested on their own in test_web.py: a host's update runs through the updater (not one command), and an MCP
     # server attached to a start (test_an_mcp_server_is_attached_to_a_start).
     covered |= {("POST", "/api/hosts/X/update"), ("POST", "/api/hosts/X/mcp/X/attach")}
+    # tests/test_web_files_stream.py (through the real service): an upload's limits, one dropped, a file put
+    covered |= {("GET", "/api/uploads"), ("POST", "/api/uploads/X/drop"), ("POST", "/api/hosts/X/folder-put")}
+    # tests/test_web_session_transfer.py (a session to another host: run by this machine's sandbox-ai, which relays)
+    covered |= {("POST", "/api/hosts/X/starts/X/transfer-plan"), ("POST", "/api/hosts/X/starts/X/transfer"),
+                ("POST", "/api/hosts/X/starts/X/transfer-folders")}
     # test_a_host_install_in_every_login_state (run by this machine's sandbox-ai, about the host)
     covered |= {("POST", "/api/hosts/X/install"), ("GET", "/api/hosts/X/install")}
+    # tests/test_web_dns_lists.py (the sync itself) and test_web_dead_ends_r2.py (the doctor's check does it)
+    covered |= {("POST", "/api/hosts/X/dns-lists/sync")}
     # test_web.py: test_the_images_page_lists_what_can_be_installed_and_starts_it_in_a_terminal (sandbox-ai install
     # --list on the host; the install itself runs in a terminal, asked first)
     covered |= {("GET", "/api/hosts/X/install-items")}
@@ -1420,6 +1483,8 @@ def test_every_call_of_the_page_is_in_the_matrix():
     covered |= {("POST", "/api/hosts/X/mcp-copy")}
     # tests/test_web_mcp_update.py: Update and Update all (mcp update [NAME...] on the host, asked first)
     covered |= {("POST", "/api/hosts/X/mcp-update")}
+    # tests/test_web_restart_questions_older_host.py: which restart answers a host takes (read only, no command)
+    covered |= {("GET", "/api/hosts/X/restart-answers")}
     # tests/test_web_mcp_targets.py: Release a target… (mcp allow NAME ... on the host, asked first)
     covered |= {("POST", "/api/hosts/X/mcp/X/allow")}
     # tests/test_web_mcp_check.py: Check and Check all (mcp check [NAME...|--all] on the host; changes nothing)
@@ -1438,6 +1503,11 @@ def test_every_call_of_the_page_is_in_the_matrix():
     covered |= {("GET", "/api/hosts/X/starts/X/kept")}
     # tests/test_web_artex_console.py: ARTEX's console of a running start (its password only on request)
     covered |= {("GET", "/api/hosts/X/starts/X/artex"), ("POST", "/api/hosts/X/starts/X/artex/password")}
+    # tests/test_web_direct_fix.py: the console behind this service's login (a proxy, nothing run there), and the
+    # page's terminals fetched (sandbox-ai web vendor, on this machine)
+    covered |= {("POST", "/api/hosts/X/starts/X/artex/open"), ("POST", "/api/vendor")}
+    # tests/test_web_direct_fix.py: a guard's question allowed in every run of its project (its own command, asked)
+    covered |= {("POST", "/api/hosts/X/approvals/X/keep")}
     assert calls and calls <= covered, sorted(calls - covered)
     assert "new WebSocket(`wss://${location.host}/api/terminal?" in script
 

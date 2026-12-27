@@ -39,7 +39,7 @@ from .files import printable, printable_text
 from .model_combo import searchable
 from .name_fields import NameField
 from .i18n import N_, tr
-from .widgets import MONO, ask_first, background, confirm, explanation, plain_label, safe_tooltip, show_text, warn
+from .widgets import MONO, ask_first, background, confirm, explanation, flow, plain_label, safe_tooltip, show_text, warn
 
 DEFAULT_MEMORY = "8g"  # the launcher's default, as a placeholder
 SECRET_EXAMPLE = "LLM_KEY"  # the same in every language
@@ -120,17 +120,23 @@ class FolderPage(Page):
         # (written and trusted here). For another host of sandbox-ai hosts the Board starts there.
         board_host = wizard.board_host
         self.where = plain_label(role="notice-warn" if board_host != LOCAL else "secondary")
+        # (the way to another host is the button below, never words - audit r8 A8-22)
         self.where.setText(tr("The Board starts on {host}, but this wizard sets up a project on this machine (its "
-                              "folder, LLM servers and project file). For a project on {host}, use the Board.",
-                              host=printable(board_host)) if board_host != LOCAL else
+                              "folder, LLM servers and project file).", host=printable(board_host))
+                           if board_host != LOCAL else
                            tr("This wizard sets up a project on this machine (its folder, LLM servers and project "
-                              "file). For a project on another host (sandbox-ai hosts), use the Board: choose the host there."))
+                              "file)."))
         self.board_button = QPushButton(tr("Use the Board for a host"))
         self.board_button.setToolTip(tr("Close the wizard and choose the host on the Board, beside Apply: its "
                                         "launcher checks and starts the board there"))
         self.board_button.clicked.connect(lambda _=False: wizard.use_board())
+        # The same wizard on that host, in a terminal there (`sandbox-ai wizard new`: its folders, model servers and
+        # project file, written and trusted there).
+        self.there_button = QPushButton(tr("Wizard on {host} (terminal)", host=printable(board_host)))
+        self.there_button.setVisible(board_host != LOCAL)
+        self.there_button.clicked.connect(lambda _=False: wizard.use_terminal())
         self.form.addRow(self.where)
-        self.form.addRow("", self.board_button)
+        self.form.addRow("", flow(self.there_button, self.board_button))
         self.recent_loaded = False
 
     def initializePage(self):  # noqa: N802
@@ -1204,9 +1210,9 @@ class StartPage(Page):
                         form.set_value(marker, value)
                     if widgets.AUTO_ANSWER is None and widgets.exec_dropped(form) != QDialog.DialogCode.Accepted:
                         return False
-                    values = form.values()
+                    values = form.values()  # (None: "Fill in later" - every placeholder stays, audit r5 S6)
                     # Kept for this preset: Back and Next again does not ask for them once more
-                    self.values, self.values_for = dict(values), preset.key
+                    self.values, self.values_for = None if values is None else dict(values), preset.key
             elif values is not None:
                 values = {**values, **given}
             board = PR.build(wizard.sai, preset, wizard.directory, agent=agent, values=values,
@@ -1429,16 +1435,13 @@ class GitPage(Page):
         self.form.addRow("", self.token_proxy)
         self.note = plain_label(role="secondary")
         self.form.addRow(self.note)
-        self.help = plain_label(role="secondary")
-        self.help.setWordWrap(True)
-        self.help.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # (the commands behind this step: an explanation - the setting, off by default; the way in place is a row's
+        # "typed here (kept as a secret)", which keeps the token as `secrets set` does)
+        self.help = widgets.explanation(selectable=True)
         self.help.setText(tr(
-            "How a token gets here: keep it once with  sandbox-ai secrets set GH_PUSH  (it reads it from standard "
-            "input; on a desktop without a keyring: SANDBOX_AI_SECRETS=file sandbox-ai secrets set GH_PUSH), then "
-            "choose \"stored secret\" and its name. Better still for every project: sandbox-ai git-logins add "
-            "https://github.com --secret GH_PUSH (the proxy adds it, no token in any sandbox). Publishing to PyPI, "
-            "npm, crates.io: sandbox-ai publish-logins add pypi --secret PYPI_TOKEN, then start with --publish pypi. "
-            "Several accounts: sandbox-ai identities, then --identity NAME."))
+            "How a token gets here: typed here, it is kept as a secret (never in the project file); a stored secret is "
+            "chosen by its name. Better still for every project: a git login on the Credentials page (the proxy adds "
+            "the token, none in any sandbox); publishing logins and identities are there too."))
         self.form.addRow(self.help)
         self.stored = []  # the names of the kept secrets (read in the background), offered as you type
 
@@ -1559,9 +1562,9 @@ class GitPage(Page):
             return
         go_on = functools.partial(self.unlocked, row, url, value)
         if "sandbox-ai secrets unlock" in error:
-            password = widgets.ask_password(self, tr("Primary password"), tr(
-                "The secrets{where} are encrypted. Type their primary password: they stay unlocked for 8 hours, or "
-                "until Lock.", where=""), tr("Unlock"))
+            from . import unlock_offer
+            password = widgets.ask_password(self, unlock_offer.title(unlock_offer.LOCAL),
+                                            unlock_offer.question(unlock_offer.LOCAL), tr("Unlock"))
             if not password:
                 self.note.setText(tr("The token was not kept: {error}", error=printable_text(error.strip())))
                 return
@@ -1738,8 +1741,15 @@ class ReviewPage(Page):
         self.form.addRow(tr("The project file and what changes"), self.diff)
         self.verdict = plain_label(role="secondary", selectable=True)
         self.form.addRow(self.verdict)
+        # A refusal that a fix lifts: its fix right here (fix_step: asked once, made on this machine, checked again) -
+        # before, the refusal's "What fixes it (copy these lines)" was all.
+        self.fix_button = QPushButton(tr("Fix…"))
+        self.fix_button.setHidden(True)
+        self.fix_button.clicked.connect(self.fix)
+        self.form.addRow(self.fix_button)
         self.token = 0
         self.verdict_ok = None
+        self.checked_start = None  # (agent, argv) of the launcher's check
 
     def initializePage(self):  # noqa: N802
         wizard = self.wizard_
@@ -1754,13 +1764,20 @@ class ReviewPage(Page):
         for badge in badges:
             self.findings.addItem({"bad": "▼ ", "warn": "▽ ", "ok": "✔ ", "info": "· "}[badge.level] + badge.text)
         self.diff.setPlainText(wizard.file_diff())
+        self.check()
+
+    def check(self):
+        """The launcher's dry run of the board's start (in the background): the verdict, and a refusal's fix."""
+        sai, board = self.wizard_.sai, self.board
         self.verdict.setText(tr("The launcher checks the options…"))
         self.verdict_ok = None
+        self.fix_button.setHidden(True)
         self.token += 1
         token = self.token
         agent, _, _ = B.values(board)
-        background(sai.dry_run, agent, B.check_argv(sai, board), timeout=90,
-                   done=lambda result, error: self.checked(token, result, error))
+        argv = B.check_argv(sai, board)
+        self.checked_start = (agent, argv)
+        background(sai.dry_run, agent, argv, timeout=90, done=lambda result, error: self.checked(token, result, error))
 
     def checked(self, token, result, error):
         if token != self.token:
@@ -1769,6 +1786,31 @@ class ReviewPage(Page):
         self.verdict_ok = plan is not None
         self.verdict.setText(tr("The launcher accepts these options.") if plan is not None else
                              tr("The launcher refuses: {message}", message=printable_text((message or "").strip()[-400:])))
+        if plan is None and error is None and self.checked_start is not None:
+            agent, argv = self.checked_start
+            background(lambda: self.wizard_.sai.host_fix_plan(LOCAL, agent, argv), owner=self, timeout=150,
+                       done=lambda found, failed: self.fixes_read(token, message, found, failed))
+
+    def fixes_read(self, token, message, found, error):
+        """The refusal's fixes read (AGENT ARGV --fix-plan): one the start needs shows Fix…, the refusal without its
+        "What fixes it (copy these lines)" part."""
+        from . import fix_step
+        if token != self.token or error is not None or not fix_step.needed(found):
+            return
+        said = (message or "").split("\n\nWhat fixes it", 1)[0].strip()
+        self.verdict.setText(tr("The launcher refuses: {message}", message=printable_text(said[-400:])))
+        self.fix_button.setHidden(False)
+
+    def fix(self):
+        from . import fix_step
+        if self.checked_start is None:
+            return
+        agent, argv = self.checked_start
+        sai = self.wizard_.sai
+        name = Path(self.wizard_.directory).name if self.wizard_.directory else agent
+        fix_step.before(self, sai, [(LOCAL, lambda: sai.host_fix_plan(LOCAL, agent, argv))], self.check,
+                        tr("the new sandbox {name}", name=printable(name)),
+                        runner=lambda *args, **kwargs: background(*args, **kwargs))
 
     def validatePage(self):  # noqa: N802
         # QWizard.accept() validates the last page again: once the file is written the wizard may close, and
@@ -1789,6 +1831,7 @@ class SandboxWizard(QWizard):
     written = Signal(object, str)
 
     board_wanted = Signal()  # "Use the Board for a host": the wizard closed for the Board's host choice
+    terminal_wanted = Signal(str)  # "Wizard on HOST (terminal)": closed for `sandbox-ai wizard new` on that host
 
     def __init__(self, sai, settings=None, parent=None, board_host=LOCAL):
         super().__init__(parent)
@@ -1832,6 +1875,12 @@ class SandboxWizard(QWizard):
         if self.write_state == "writing":
             return
         self.board_wanted.emit()
+        self.reject()
+
+    def use_terminal(self):
+        if self.write_state == "writing" or self.board_host == LOCAL:
+            return
+        self.terminal_wanted.emit(self.board_host)
         self.reject()
 
     def set_write_state(self, state):

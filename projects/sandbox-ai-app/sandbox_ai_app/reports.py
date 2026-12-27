@@ -47,16 +47,14 @@ class ReportDialog(QDialog):
         self.label = label
         layout = QVBoxLayout(self)
         layout.addWidget(plain_label(what))
-        if host not in (None, "local"):  # made there, from its logs; brought here as text
-            layout.addWidget(explanation(tr("Made on {host} by its sandbox-ai, from its logs, and saved here as HTML "
-                                            "or Markdown (a PDF does not come over the connection).",
+        if host not in (None, "local"):  # made there, from its logs; brought here (a PDF: rendered here)
+            layout.addWidget(explanation(tr("Made on {host} by its sandbox-ai, from its logs, and saved here.",
                                             host=printable(host))))
         form = QFormLayout()
         self.format = QComboBox()
         self.format.setAccessibleName(tr("Format"))
         for key, text in FORMATS:
-            if host in (None, "local") or key != "pdf":
-                self.format.addItem(tr(text), key)
+            self.format.addItem(tr(text), key)
         self.format.currentIndexChanged.connect(lambda _=0: self.format_changed())
         form.addRow(tr("Format"), self.format)
         self.path = QLineEdit()
@@ -131,10 +129,11 @@ class ReportDialog(QDialog):
 
 
 def make_report(parent, sai, label, what, names=(), log_dir=None, parts=True, owner=None, source=None,
-                notice=None, host="local"):
+                notice=None, host="local", project=None):
     """Ask (ReportDialog), then write the report of the starts NAMES (or of every run of the log folder LOG_DIR) in
     the background and open it. NOTICE(level, title, text): how a page tells that it is written (else a message).
-    HOST: the starts of a host of sandbox-ai hosts (the report is made there: SandboxAI.host_report)."""
+    HOST: the starts of a host of sandbox-ai hosts (the report is made there: SandboxAI.host_report; LOG_DIR, or
+    PROJECT - a project folder -, are that host's then)."""
     remote = host not in (None, "local")
     title = tr("Report of {name} on {host}", name=printable(label), host=printable(host)) if remote else \
         tr("Report of {name}", name=printable(label))
@@ -175,9 +174,10 @@ def make_report(parent, sai, label, what, names=(), log_dir=None, parts=True, ow
         if values["open"]:
             opener(result)
     if remote:
+        where = [log_dir, project] if log_dir or project else []  # (a log folder or a project of that host)
         return background(sai.host_report, host, path, values["kind"], list(names), values["parts"] if parts else True,
-                          values["since"], values.get("traffic", False), owner=owner, source=source, timeout=630,
-                          work=True, done=done)
+                          values["since"], values.get("traffic", False), *where, owner=owner, source=source,
+                          timeout=630, work=True, done=done)
     return background(sai.report, path, values["kind"], list(names), log_dir, values["parts"] if parts else True,
                       values["since"], values.get("traffic", False), owner=owner, source=source, timeout=630,
                       work=True, done=done)

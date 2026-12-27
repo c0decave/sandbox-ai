@@ -36,8 +36,12 @@ def test_a_stopped_session_is_listed_only_with_ended(window, env, monkeypatch, w
     assert row >= 0
     # With Ended: a stopped session is resumed and deleted from here, and the box's tooltip says so.
     page.table.selectRow(row)
-    enabled = [action for action, button in page.session_buttons.items() if button.isEnabled()]
+    # (Attach, Attach in the app and Shell offer the resume first - audit r4 P2 -: no action of their own yet)
+    enabled = [action for action, button in page.session_buttons.items()
+               if button.isEnabled() and widgets.fix_of(button) is None]
     assert enabled == ["resume", "delete"]
+    assert [action for action, button in page.session_buttons.items() if widgets.fix_of(button) is not None] == \
+        ["attach", "attach-app", "shell"]
     assert "resume or delete" in page.show_ended.toolTip()
 
 
@@ -56,7 +60,8 @@ def test_a_session_that_stops_while_selected_stays_until_another_row_is_selected
     registry["work"] = backend.Instance("session", "session:work", "work", session="work", state="stopped")
     read_now(page)  # stopped meanwhile (its Stop, or the agent ended)
     assert page.current() is not None and page.current().key == "session:work"
-    assert [a for a, b in page.session_buttons.items() if b.isEnabled()] == ["resume", "delete"]
+    assert [a for a, b in page.session_buttons.items() if b.isEnabled() and widgets.fix_of(b) is None] == \
+        ["resume", "delete"]
     page.table.selectRow(widgets.find_row(page.table, "session:other"))
     read_now(page)
     assert widgets.find_row(page.table, "session:work") < 0, "once another row is selected it goes"
@@ -96,7 +101,9 @@ def test_a_session_whose_tmux_session_ended_is_shown_without_an_agent(window, en
         assert "no agent" in state, state
         for action in ("attach", "attach-app"):
             button = page.session_buttons[action]
-            assert not button.isEnabled() and "exited with status 3" in button.toolTip()
+            # (0.2.87, ded91a763: it says why, and a click restarts the session after the one restart question -
+            # widgets.set_enabled's FIX; never plainly greyed)
+            assert "exited with status 3" in button.toolTip() and widgets.fix_of(button) is not None
         # The Terminals page's list (sandbox-ai list --json's words) says why there is nothing to attach.
         assert "tmux session has ended" in terminal.attach_why({"attachable": False, "attach_why": "ended"})
     finally:

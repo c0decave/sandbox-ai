@@ -101,8 +101,8 @@ def spend_cost(entry):
     parts, requests = [], number(entry.get("requests")) or 0
     usd, unknown = number(entry.get("usd")) or 0.0, number(entry.get("unknown")) or 0
     subscription, local = number(entry.get("subscription")) or 0, number(entry.get("local")) or 0
-    if usd or requests - subscription - local - unknown > 0:
-        parts.append(f"USD {l10n.decimal(usd, 2)}")
+    if usd or requests - subscription - local - unknown > 0:  # (below a cent with 4 places, as spend.cost_text)
+        parts.append(f"USD {l10n.decimal(usd, 4 if 0 < usd < 0.01 else 2)}")
     if unknown:
         parts.append(tr("{count} of unknown cost", count=int(unknown)))
     if subscription:
@@ -110,6 +110,21 @@ def spend_cost(entry):
     if not parts and local:
         parts.append(tr("0 (local)"))
     return " + ".join(parts) or f"USD {l10n.decimal(0, 2)}"
+
+
+def with_role(warning, row):
+    """WARNING with the role of its run (ROW: an MCP server's sandbox, a session's helper) in its values when they
+    lack it - `sandbox-ai top` keeps only the numbers of a warning's values, the run's own row says what it is."""
+    values = warning.get("values") if isinstance(warning.get("values"), dict) else {}
+    if warning.get("kind") != "idle" or values.get("role") or not isinstance(row, dict):
+        return warning
+    if row.get("kind") == "mcp" and (row.get("mcp_name") or row.get("name")):
+        role, owner = "mcp", row.get("mcp_name") or row.get("name")
+    elif row.get("helper_of"):
+        role, owner = "helper", row["helper_of"]
+    else:
+        return warning
+    return {**warning, "values": {**values, "role": role, "owner": str(owner)}}
 
 
 def warning_texts(warning, name):
@@ -144,15 +159,14 @@ def warning_texts(warning, name):
             held = {"name": name, "memory": gib(v["memory"]), "duration": duration_text(v["seconds"])}
             owner = printable(str(values.get("owner") or name))  # (v holds numbers only)
             advice = {
-                "session": lambda: tr("Stop idle session {name}: {memory} GiB for {duration}; it is kept: sandbox-ai "
-                                      "resume {name} starts it again", **held),
+                "session": lambda: tr("Stop idle session {name}: {memory} GiB for {duration}; it is kept and can be "
+                                      "resumed", **held),
                 "run": lambda: tr("Stop idle run {name}: {memory} GiB for {duration}; it is not kept: what runs in "
                                   "it ends for good", **held),
-                "mcp": lambda: tr("An MCP server waits between calls: if no running sandbox uses it any more, stop "
-                                  "it with sandbox-ai mcp stop {server} (that ends it for every sandbox that uses it)",
-                                  server=owner),
-                "helper": lambda: tr("A helper waits for its session's tasks between them: it ends with {session} "
-                                     "(sandbox-ai stop {session})", session=owner),
+                "mcp": lambda: tr("An MCP server waits between calls: if no running sandbox uses {server} any "
+                                  "more, stop it (that ends it for every sandbox that uses it)", server=owner),
+                "helper": lambda: tr("A helper waits for its session's tasks between them: it ends with {session}",
+                                     session=owner),
             }.get(values.get("role"), lambda: tr("Stop idle run {name}: {memory} GiB for {duration}", **held))
             return (tr("{name} has been idle for {duration} and holds {memory} GiB", name=name,
                        duration=duration_text(v["seconds"]), memory=gib(v["memory"])), advice())
@@ -574,8 +588,10 @@ class MonitorPage(QWidget):
         if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
             words = (err or out or "").strip()
             if "invalid choice" in words or "Unknown command" in words or "unknown command" in words:
-                self.status.setText(on_host(host, tr("The sandbox-ai there does not have the system monitor yet: "
-                                                     "update it (sandbox-ai hosts update).")))
+                self.status.setText(
+                    tr("This sandbox-ai does not have the system monitor yet: update it.") if host == LOCAL else
+                    on_host(host, tr("The sandbox-ai there does not have the system monitor yet: "
+                                     "update it.")))
             else:
                 self.status.setText(on_host(host, tr("Could not read what runs: {error}",
                                                      error=printable(words[-300:] or f"exit status {status}"))))
@@ -849,6 +865,7 @@ class MonitorPage(QWidget):
                            if isinstance(warning, dict)),
                           key=lambda entry: (number(entry[1].get("since")) or 0, str(entry[1].get("kind") or "")))
         for row, warning in entries:
+            warning = with_role(warning, row)
             name = printable(row.get("name") if row else host_label(self.host()))
             what, advice = warning_texts(warning, name)
             since = number(warning.get("since"))
@@ -1198,8 +1215,8 @@ class MonitorPage(QWidget):
         lines = [tr("{name}: {cost} so far - {count} model requests", name=name, cost=spend_cost(data),
                     count=int(number(data.get("requests")) or 0))]
         budgets = [b for b in data.get("budgets") or [] if isinstance(b, dict)]
-        if not budgets:
-            lines.append(tr("No budget: --budget USD at the start, or sandbox-ai spend limit set."))
+        if not budgets:  # (audit r4 P18: it named two commands; Set a limit… beside the line sets one from here)
+            lines.append(tr("No budget and no spend limit hold for it."))
         if data.get("refused"):
             lines.append(tr("A budget is used up: its model requests are refused until it is raised."))
         if data.get("unknown_models"):
@@ -1213,6 +1230,8 @@ class MonitorPage(QWidget):
                             price_out=l10n.decimal(number(data['fallback_price'].get('out')) or 0, 2),
                             models=", ".join(printable(m) for m in (data.get("fallback_models") or [])[:10])))
         self.spend_line.setText("\n".join(lines))
+        if not budgets:
+            self.spend_line.offer(tr("Set a limit…"), self.set_limit)
         for bar, budget in zip(self.spend_bars, budgets):
             percent = int(round((number(budget.get("share")) or 0) * 100))
             bar.setValue(min(100, max(0, percent)))
@@ -1243,6 +1262,32 @@ class MonitorPage(QWidget):
         background(lambda: self.sai.host_run(host, "spend", "raise", run, amount, timeout=60), owner=self, work=True,
                    timeout=90, source=self.raise_button, what=f"sandbox-ai spend raise {run} {amount}",
                    done=lambda result, error: self.raised(host, result, error))
+
+    def set_limit(self):
+        """Set a limit…: sandbox-ai's `spend limit set` on the host shown, for the project of the run chosen (every run
+        together where it has none) - per day or per month, the amount asked; then the spend is read again."""
+        chosen = self.chosen_run()
+        if chosen is None:
+            return
+        run, name = chosen
+        host = self.host()
+        row = next((row for row in (self.data or {}).get("runs") or [] if row.get("run") == run), {})
+        project = row.get("project") if isinstance(row.get("project"), str) and row.get("project") else None
+        scope = tr("the runs of {project}", project=printable(project)) if project else tr("every run together")
+        period = widgets.choose(self, tr("Spend limit"), on_host(host, tr(
+            "A spend limit for {scope}: its model requests are refused once it is used up, until it is raised or the "
+            "period is over.", scope=scope)), [("day", tr("Per day")), ("month", tr("Per month"))], cancel=tr("Cancel"))
+        if period is None:
+            return
+        usd, ok = QInputDialog.getDouble(self, tr("Spend limit"), tr("USD:"), 20.0, 0.01, 1000000.0, 2)
+        if not ok or usd <= 0:
+            return
+        amount = f"{usd:.2f}"
+        args = ("spend", "limit", "set", f"--project={project}" if project else "--all", f"--{period}", amount)
+        background(lambda: self.sai.host_run(host, *args, timeout=60), owner=self, work=True, timeout=90,
+                   source=self.raise_button, what="sandbox-ai " + " ".join(args),
+                   done=lambda result, error: (self.acted(host, tr("Spend limit set"), result, error),
+                                               self.load_spend()))
 
     def raised(self, host, result, error):
         self.acted(host, tr("Budget raised"), result, error)
@@ -1294,12 +1339,26 @@ class MonitorPage(QWidget):
                           lambda go=go, host=self.host(): go(host, run, name) if go is not None else None))
         return found
 
+    def suggestion(self, chosen=None):
+        """(step, why) of the warning chosen: STEP ("limits"/"stop", argv) for a command it suggests, ("mcp", server)
+        for an idle MCP server, ("helper", session) for an idle helper (it ends with its session); else None and why
+        not (nothing chosen, or a warning that suggests no step)."""
+        chosen = chosen or self.chosen_warning()
+        if chosen is None:
+            return None, tr("Choose a warning that suggests raising a limit or stopping a run.")
+        warning = chosen.get("warning") or {}
+        argv = warning.get("argv")
+        if isinstance(argv, list) and len(argv) >= 2 and argv[0] in ("limits", "stop") and chosen.get("run"):
+            return (argv[0], argv), None
+        values = warning.get("values") if isinstance(warning.get("values"), dict) else {}
+        owner = values.get("owner") or chosen.get("name")
+        if warning.get("kind") == "idle" and values.get("role") in ("mcp", "helper") and owner:
+            return (values["role"], printable(str(owner))), None
+        return None, tr("This warning suggests no step to take from here.")
+
     def update_buttons(self):
-        chosen = self.chosen_warning()
-        argv = (chosen or {}).get("warning", {}).get("argv") if chosen else None
-        doable = isinstance(argv, list) and len(argv) >= 2 and argv[0] in ("limits", "stop") and bool(chosen.get("run"))
-        set_enabled(self.apply_button, doable, None if doable else tr("Choose a warning that suggests raising a limit "
-                                                                       "or stopping a run."))
+        step, why = self.suggestion()
+        set_enabled(self.apply_button, step is not None, why)
         run = self.chosen_run()
         set_enabled(self.stop_button, run is not None, None if run else tr("Choose a run."))
         set_enabled(self.raise_button, run is not None, None if run else tr("Choose a run."))
@@ -1308,8 +1367,15 @@ class MonitorPage(QWidget):
         chosen = self.chosen_warning()
         if chosen is None:
             return
-        argv = [printable(word) for word in chosen["warning"].get("argv") or []]
         host, run, name = self.host(), chosen.get("run"), chosen.get("name") or chosen.get("run")
+        step, _why = self.suggestion(chosen)
+        if step is not None and step[0] == "mcp":
+            self.stop_server(host, step[1])
+            return
+        if step is not None and step[0] == "helper":
+            self.stop_run((step[1], step[1]), host=host)
+            return
+        argv = [printable(word) for word in chosen["warning"].get("argv") or []]
         if argv[:1] == ["stop"]:
             self.stop_run((run, name), host=host)
             return
@@ -1326,6 +1392,18 @@ class MonitorPage(QWidget):
         background(lambda: self.sai.set_limits(run, host=host, **values), owner=self, work=True, timeout=180,
                    source=self.apply_button, what=f"sandbox-ai limits {run} {option} {value}",
                    done=lambda result, error: self.acted(host, tr("Limit raised"), result, error))
+
+    def stop_server(self, host, server):
+        """Stop the MCP server SERVER on HOST (asked first: it ends for every sandbox that uses it)."""
+        if not backend.valid_run(server):  # (NAME, or NAME.HASH: that instance)
+            return
+        if not ask_first(self, "mcp-stop", tr("Stop the MCP server"),
+                         on_host(host, tr("Stop MCP server {server}? It ends for every sandbox that uses it.",
+                                          server=printable(server))), tr("Stop")):
+            return
+        background(lambda: self.sai.host_run(host, "mcp", "stop", server, timeout=300), owner=self, work=True,
+                   timeout=360, source=self.apply_button, what=f"sandbox-ai mcp stop {server}",
+                   done=lambda result, error: self.acted(host, tr("Stopped"), result, error))
 
     def stop_run(self, chosen=None, found=None, host=None):
         """Stop the chosen run, asked first with what it got during its run that its project file lacks (FOUND:

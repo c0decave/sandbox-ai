@@ -4,24 +4,25 @@
 # pinned in requirements-app.txt (pip --require-hashes).
 #
 # The pinning rule: a release is pinned only once it is at least 14 days old; its publish date (GitHub's
-# published_at, PyPI's upload_time) stands beside it. Pinned on 2026-11-06. tests/test_dist_packaging.py checks
-# that every pin has its SHA-256 and its date, and that each date lies 14 days or more before PINNED_ON.
-PINNED_ON=2026-11-06
+# published_at, PyPI's upload_time) stands beside it. Pinned on 2026-11-06, Python updated on 2026-12-21.
+# tests/test_dist_packaging.py checks that every pin has its SHA-256 and its date, and that each date lies 14 days
+# or more before PINNED_ON.
+PINNED_ON=2026-12-21
 
-# Python: astral-sh/python-build-standalone, release 20261021, published 2026-10-21T19:23:37Z.
+# Python: astral-sh/python-build-standalone, release 20261201, published 2026-12-01T17:37:37Z.
 # The SHA-256 values are the release's own SHA256SUMS (and GitHub's asset digests); both agree.
-PBS_RELEASE=20261021
-PBS_PUBLISHED=2026-10-21
-PBS_BASE=https://github.com/astral-sh/python-build-standalone/releases/download/20261021
+PBS_RELEASE=20261201
+PBS_PUBLISHED=2026-12-01
+PBS_BASE=https://github.com/astral-sh/python-build-standalone/releases/download/20261201
 PBS_PYTHON=3.13
-PBS_LINUX_X86_64=cpython-3.13.17+20261021-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
-PBS_LINUX_X86_64_SHA256=f829adc9d888e76c8801b4799ed444188d35239fcae3a9808a99ec5cb0d8d92c
-PBS_LINUX_AARCH64=cpython-3.13.17+20261021-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz
-PBS_LINUX_AARCH64_SHA256=c6857c65b996701a5da104cbb49b35249c0c026dc0664239b04f7156aa88326a
-PBS_MACOS_ARM64=cpython-3.13.17+20261021-aarch64-apple-darwin-install_only_stripped.tar.gz
-PBS_MACOS_ARM64_SHA256=8dc60610a82f1e73be7faf964383e02520f95f6e39592a5c37c3809f5a7b798e
-PBS_MACOS_X86_64=cpython-3.13.17+20261021-x86_64-apple-darwin-install_only_stripped.tar.gz
-PBS_MACOS_X86_64_SHA256=ce9c748c8f7525c0052247edb2435fdb1cac89c77e687e0e199eaf2b827668c2
+PBS_LINUX_X86_64=cpython-3.13.18+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+PBS_LINUX_X86_64_SHA256=6b9a3ca15bd1a14613d89ad374d7bd2e020e7a5ac7df2ad0159fd10d8605a182
+PBS_LINUX_AARCH64=cpython-3.13.18+20261201-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz
+PBS_LINUX_AARCH64_SHA256=13df21530cd9a7b6eb08dc9ee3d8a20ddfc68bf4ab8b06c209d026d59a893291
+PBS_MACOS_ARM64=cpython-3.13.18+20261201-aarch64-apple-darwin-install_only_stripped.tar.gz
+PBS_MACOS_ARM64_SHA256=268742d897c489ab565f7d6d00079ddf27cf5960abae4901dfb9abe51a774474
+PBS_MACOS_X86_64=cpython-3.13.18+20261201-x86_64-apple-darwin-install_only_stripped.tar.gz
+PBS_MACOS_X86_64_SHA256=da5273ffab2c8ea9dcade58c3f9fbf9df8cc43c7838b7d1e65b0a00b8c2e4e06
 
 # appimagetool: AppImage/appimagetool, release 1.9.1 (not "continuous"), published 2025-11-18T17:47:57Z.
 APPIMAGETOOL_RELEASE=1.9.1

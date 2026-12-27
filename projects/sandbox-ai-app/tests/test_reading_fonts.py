@@ -123,7 +123,11 @@ def test_settings_switch_the_reading_font_at_once_and_back(settings_env, qapp):
         assert sai.settings()["reading_font"] == "opendyslexic"
         assert qapp.font().families()[0] == "OpenDyslexic", "the whole app at once, no restart"
         assert widgets.MONO.families() == mono and log.font().families() == mono, "code keeps its font"
-        assert not dialog.font_hints["reading"].isHidden() and "dyslexia" in dialog.font_hints["reading"].text()
+        hint = dialog.font_hints["reading"]  # (what the font is for: an explanation, as its tooltip in the list)
+        assert isinstance(hint, widgets.Explanation) and "dyslexia" in hint.text() and hint.isHidden()
+        widgets.set_explanations_shown(True)
+        assert not hint.isHidden()
+        widgets.set_explanations_shown(False)
         box.setCurrentIndex(box.findData("atkinson"))
         assert qapp.font().families()[0] == R.HELP_FAMILY
         box.setCurrentIndex(0)

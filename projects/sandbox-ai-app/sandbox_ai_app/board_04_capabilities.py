@@ -282,25 +282,28 @@ def launcher_warnings(text):
 
 
 def path_warnings(warnings):
-    """The launcher's WARNINGS (launcher_warnings: English, as the launcher says them) under a line of the app's own
-    in the chosen language; "" without any."""
+    """The launcher's WARNINGS (launcher_warnings: English, as the launcher says them), one line each - each names its
+    own risk, no preamble before them (user 2026-12-21: short, the problem at a glance); "" without any."""
     if not warnings:
         return ""
-    return tr("You decide what a sandbox gets: it is given, and the launcher says what it means (read-only is the "
-              "safer choice):") + "\n" + "\n".join(f"• {printable_text(text)}" for text in warnings)
+    return "\n".join(f"• {printable_text(text)}" for text in warnings)
 
 
 SYSTEM_TOPS = ("etc", "var", "usr", "boot", "root", "proc", "sys", "dev")  # /NAME: the system's, not a project's
 
 
-def sensitive(path, launcher=None):
+def sensitive(path, launcher=None, host=None, home=None):
     """Why the agent should not see host PATH ("bad"), or a note ("warn"), or None for an ordinary folder.
     The launcher's own private_locations() (its settings, keys and program directories) count when given. A folder
-    of another machine (sshfs://...) is a note of its own: the start's host mounts it, the files are that machine's."""
+    of another machine (sshfs://...) is a note of its own: the start's host mounts it, the files are that machine's.
+    HOST (not this machine): PATH is that host's - judged by its text alone (remote_sensitive), never by this
+    machine's disk, links, modes or HOME (class review R1-8)."""
     from . import remote_source
     if remote_source.is_remote(str(path)):
         return "warn", tr("a folder of another machine, mounted with sshfs: its files are that machine's, its traffic "
                           "does not pass the sandbox's proxy")
+    if host not in (None, "local"):
+        return remote_sensitive(str(path), host, home)
     try:
         # (os.path only: the pathlib objects of every step cost more than the disk look itself - one realpath, one
         # stat; nothing is remembered between calls, so a link or a mode that changed is seen at once)
@@ -352,6 +355,33 @@ def sensitive(path, launcher=None):
     return None
 
 
+def remote_sensitive(path, host, home=None):
+    """sensitive() of PATH on HOST, from its text: ~ is that host's HOME; HOME (that host's, when known) and what holds
+    it, the whole file system, a key or settings folder by name, a system folder, a temporary folder every user
+    writes. Nothing of this machine is looked at."""
+    shown = printable(host)
+    if path == "~" or path.startswith("~/"):
+        resolved, home_there = "~" + posixpath.normpath(path[1:] or "/").rstrip("/"), "~"
+    else:
+        resolved = posixpath.normpath(path) if path.startswith("/") else path
+        home_there = posixpath.normpath(home) if isinstance(home, str) and home.startswith("/") else None
+    if resolved == "/":
+        return "bad", tr("the whole file system")
+    if home_there and home_there != "/" and (resolved == home_there or (home_there + "/").startswith(
+            resolved.rstrip("/") + "/")):
+        return "bad", tr("the HOME on {host}: keys, shell start files, every other project", host=shown)
+    parts = [part for part in resolved.split("/") if part and part != "~"]
+    hit = next((part for part in parts if part in SENSITIVE_PARTS), None)
+    if hit:
+        return "bad", tr("holds {name}: keys or settings", name=printable(hit))
+    under_home = bool(home_there) and resolved.startswith(home_there + "/")
+    if resolved.startswith("/") and parts and parts[0] in SYSTEM_TOPS and not under_home:
+        return "warn", tr("a system folder")
+    if resolved in ("/tmp", "/var/tmp", "/dev/shm"):
+        return "warn", tr("a folder every user can write")
+    return None
+
+
 def _network_level(value):
     """("bad"|"warn", why) of an address or network the agent may reach."""
     try:
@@ -379,11 +409,12 @@ class Capability:
     cost: int = 0
 
 
-def capabilities(board, launcher=None, definitions=None, bases=None):
+def capabilities(board, launcher=None, definitions=None, bases=None, host=None, home=None):
     """What the agent of BOARD can READ and WRITE on the host, REACH on the network, which SECRETS it holds and
     which CODE from outside it runs - each with a level and the points it costs the score. DEFINITIONS:
     {name: MCP server definition} for servers defined outside the board (mcp.json). BASES: {variant: your image it is
-    built on} of the image variants (when known)."""
+    built on} of the image variants (when known). HOST (another machine the board starts on) and its HOME (when
+    known): its folders are judged as that host's (sensitive)."""
     agent, values_, _ = values(board)
     found = []
 
@@ -396,7 +427,7 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
     def verdict_of(path):
         key = str(path)
         if key not in verdicts:
-            verdicts[key] = sensitive(path, launcher)
+            verdicts[key] = sensitive(path, launcher, host, home)
         return verdicts[key]
 
     def folder(area, path, writable, node, how):
@@ -745,10 +776,11 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
     return found
 
 
-def badges(board, policy=None, launcher=None, definitions=None, bases=None):
+def badges(board, policy=None, launcher=None, definitions=None, bases=None, host=None, home=None):
     """(score 0..100, [Badge]) from capabilities() (what weakens the sandbox and what keeps it tight) and the
-    administrator's policy. BASES: see capabilities()."""
-    found = [Badge(c.level, c.text, c.node, c.cost) for c in capabilities(board, launcher, definitions, bases)]
+    administrator's policy. BASES, HOST, HOME: see capabilities()."""
+    found = [Badge(c.level, c.text, c.node, c.cost) for c in capabilities(board, launcher, definitions, bases, host,
+                                                                              home)]
     _, values_, _ = values(board)
     for problem in policy_problems(board, values_, policy or {}):
         found.append(Badge("bad", problem.text, problem.node, 0))
@@ -756,10 +788,10 @@ def badges(board, policy=None, launcher=None, definitions=None, bases=None):
     return score, found
 
 
-def panels(board, launcher=None, definitions=None, bases=None):
+def panels(board, launcher=None, definitions=None, bases=None, host=None, home=None):
     """{area: [Capability]} for the panels beside the graph: READ, WRITE, REACH, SECRETS, CODE."""
     found = {area: [] for area in CAPABILITIES}
-    for item in capabilities(board, launcher, definitions, bases):
+    for item in capabilities(board, launcher, definitions, bases, host, home):
         found[item.area].append(item)
     return found
 

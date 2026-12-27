@@ -373,7 +373,7 @@ def test_an_older_host_says_it_needs_0_2_77(qapp, wait):
     try:
         assert wait(lambda: window.profiles.too_old, 20)
         assert "needs 0.2.77 or later" in window.profiles.status.text()
-        assert not window.profiles.apply_button.isEnabled() and not window.profiles.export_button.isEnabled()
+        assert widgets.fix_of(window.profiles.apply_button) and widgets.fix_of(window.profiles.export_button)
     finally:
         window.timer.stop()
         window.deleteLater()

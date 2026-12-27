@@ -17,7 +17,7 @@ servers, the rules for omp's own tools, the loop guard - is read-only code and d
 so every omp of the sandbox gets them - the agent, a helper's, one started from the agent's shell. --llm's provider is
 omp's own models.yml in the sandbox's HOME (llm.omp_models).
 
-The review behind every default here: docs/OMP_REVIEW.md (oh-my-pi 19.2.1).
+The review behind every default here: docs/OMP_REVIEW.md (oh-my-pi 19.2.1, updated to 19.4.7).
 
 Standard library only.
 """
@@ -26,18 +26,19 @@ import json
 import re
 
 # The release reviewed and built into localhost/omp-sandbox (Containerfile.omp): the newest one at least 14 days old
-# when it was taken in (published 2026-11-25; 19.3.0 came out 2026-11-29, 13 days before the review of 2026-12-12).
+# when it was taken in (19.2.1 reviewed 2026-12-12; updated 2026-12-21 to 19.4.7, published 2026-12-06: 19.4.8 came out
+# 2026-12-07, docs/OMP_REVIEW.md "Update to 19.4.7").
 # PACKAGE@VERSION from npm with its own dependencies pinned to exact versions, locked with versions published before
 # LOCK_BEFORE (scripts/agent_npm_lock.py, Containerfile.omp.lock): at least 14 days before the review. It runs on
 # Bun (EXTRA_PACKAGES: the npm package of the release 1.4.5, published 2026-11-19; its binary comes from the platform
 # package in the same lock, nothing is piped into a shell).
 PACKAGE = "@oh-my-pi/pi-coding-agent"
-VERSION = "19.2.1"
-PUBLISHED = "2026-11-25"
-COMMIT = "b55cd1bb664d8ab46ddc77f2a34eb47555dbf1ac"
-INTEGRITY = "sha512-9bDPzpbdwNhsW/PoLwdATmZltxxt50ab9uh0gTTXIlLJkajdwGhJwgdVCZE/WCRMadG0cVN2EkdOuKnhQUShRg=="
+VERSION = "19.4.7"
+PUBLISHED = "2026-12-06"
+COMMIT = "b9b6b55799bc495990d761c4c5f9cd8043e12f9d"
+INTEGRITY = "sha512-eYCPDbR9rFRKHgstKXygjjAJvCGWTb8aJL0ekh6OWAwvlD5/dVOttnSTOR2m2+TN1n9rmTMipB0j4xAH4NAXpg=="
 EXTRA_PACKAGES = {"bun": "1.4.5"}
-LOCK_BEFORE = "2026-11-28T00:00:00Z"
+LOCK_BEFORE = "2026-12-07T00:00:00Z"
 REPOSITORY = "https://github.com/can1357/oh-my-pi"
 MANAGED_DIR = "/etc/omp"
 SESSION_DIR = "omp"  # in the session directory, mounted read-only at MANAGED_DIR
@@ -145,7 +146,17 @@ LAYER = {
     # The system prompt invites the model to show <img> and <iframe> with remote addresses, which the terminal then
     # loads by itself (a request out that the model's text decides): off.
     "tui.renderEmbeds": False,
+    # omp 19.4.7 mounts MCP tools as bash commands by default (tools.commands, "Tool Commands"): the model sees only
+    # a list in the system prompt, not the tools - a small or local model never calls them (0.2.89's live check on
+    # the Mac: the demo server's tools listed, never called). Off: every MCP tool is the model's own tool.
+    "tools.commands": False,
 }
+# What --llm adds to the layer: omp's interactive start opens its setup wizard in a HOME that has not run it (19.2.1
+# and 19.4.7: main.ts, setupVersion below CURRENT_SETUP_VERSION), and its first step is "Sign in to your providers"
+# (ui/setup/scenes/sign-in.tsx) - although the models.yml of --llm names the model and the roles (0.2.88's report:
+# omp --llm melious "shows add/connect provider again"). Off with --llm only: without it the wizard is how omp's own
+# login is made.
+LLM_LAYER = {"startup.setupWizard": False}
 
 # The arguments that would undo a default. Always: omp updating itself (its install is read-only, and omp's own
 # updater runs bun install), another settings overlay (--config: it loads after sandbox-ai's and wins), the
@@ -332,7 +343,8 @@ def telemetry_rules(a=None):
 def mcp_plugin(names, bridge_args):
     """sandbox-ai's Agent Plugins package for the --mcp servers NAMES (--plugin-dir PLUGIN): plugin.json and mcp.json
     ({relative path: document}), each server a stdio server that runs the launcher's bridge (BRIDGE_ARGS(name)); its
-    tools are the model's own, mcp__sandbox_ai_NAME_TOOL (the plugin's name is the prefix; measured)."""
+    tools are the model's own, mcp__sandbox_ai_NAME_TOOL (the plugin's name is the prefix; measured), as LAYER's
+    tools.commands off keeps them (omp's default mounts them as bash commands)."""
     servers = {name: {"type": "stdio", "command": "python3", "args": list(bridge_args(name))}
                for name in dict.fromkeys(names)}
     return {"plugin.json": {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
@@ -344,10 +356,11 @@ def mcp_plugin(names, bridge_args):
 def settings_layer(a, roles=None, extra=None):
     """sandbox-ai's settings layer for this start (SETTINGS): LAYER without what the start's features drop, nested
     as config.yml has it, with --llm's model for every model role (ROLES: {role: selector}) and its EXTRA settings
-    ({dotted name: value}: the waits of a server of your own) when given."""
+    ({dotted name: value}: the waits of a server of your own) when given; with --llm (ROLES) no setup wizard
+    (LLM_LAYER)."""
     dropped = {name for feature in features(a) for name in FEATURES[feature].get("drops", [])}
     document = {}
-    for dotted, value in [*LAYER.items(), *(extra or {}).items()]:
+    for dotted, value in [*LAYER.items(), *(LLM_LAYER.items() if roles else ()), *(extra or {}).items()]:
         if dotted in dropped:
             continue
         node = document

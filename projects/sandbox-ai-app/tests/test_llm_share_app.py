@@ -300,3 +300,24 @@ def wait(qapp, condition, seconds=60):
         qapp.processEvents()
         time.sleep(0.02)
     assert condition()
+
+
+def test_a_host_whose_store_is_locked_is_unlocked_from_its_row(qapp):
+    """Dead-end audit r2, A10: "its secret store is locked" was only said - the row has Unlock…, and once unlocked OK
+    sends the key."""
+    entry = {"name": "lm", "api_key_secret": "LLM_KEY", "shared": {"key_to": [], "hosts": [
+        {"host": "ct1", "copied": True, "in_sync": True, "key": "locked"},
+        {"host": "ct2", "copied": True, "in_sync": True, "key": "sent"}]}}
+    asked = []
+    dialog = llm_share_view.ShareDialog(None, entry, "this computer", ["ct1", "ct2"],
+                                        unlock=lambda host, then: asked.append((host, then)))
+    assert list(dialog.unlock_buttons) == ["ct1"], "only the locked host's row"
+    dialog.unlock_buttons["ct1"].click()
+    assert asked[0][0] == "ct1"
+    asked[0][1]()  # (unlocked)
+    assert dialog.unlock_buttons == {} and dialog.states["ct1"].text() == "The secrets are unlocked."
+    assert dialog.wanted() == (True, ["ct1"]), "OK sends the key there"
+    dialog.deleteLater()
+    plain = llm_share_view.ShareDialog(None, entry, "box", ["ct1", "ct2"])
+    assert plain.unlock_buttons == {}, "a host's own list of hosts is not reached from here"
+    plain.deleteLater()

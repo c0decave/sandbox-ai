@@ -54,13 +54,13 @@ def test_the_monitor_says_subscription_for_a_codex_plan_run(qapp, env, pki, wait
                 for child in range(group.childCount()):
                     items[group.child(child).text(0)] = group.child(child)
             return {name: item.text(9) for name, item in items.items()}
-        assert wait(lambda: rows() == {"api": "subscription", "key": "USD 0.01"}, timeout=30), rows()
+        assert wait(lambda: rows() == {"api": "subscription", "key": "USD 0.0067"}, timeout=30), rows()
         page.tree.setCurrentItem(items["api"])
         assert wait(lambda: "so far" in page.spend_line.text(), timeout=60), page.spend_line.text()
         assert page.spend_line.text().startswith("api: subscription so far - 2 model requests"), \
             page.spend_line.text()
         page.tree.setCurrentItem(items["key"])
-        assert wait(lambda: page.spend_line.text().startswith("key: USD 0.01 so far - 1 model requests"),
+        assert wait(lambda: page.spend_line.text().startswith("key: USD 0.0067 so far - 1 model requests"),
                     timeout=60), page.spend_line.text()
     finally:
         page.close()

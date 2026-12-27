@@ -198,3 +198,74 @@ def test_the_defaults_are_the_codes_own():
     assert d.BUILTIN["keep_days"] == starts.DEFAULT_KEEP_DAYS
     approvals = load("approvals_for_defaults", "approvals.py")
     assert d.BUILTIN["desktop_notifications"] == approvals.desktop_level("/nonexistent/defaults.json")
+
+
+# What decides each key in the code while the file does not set it (class review R2-11: about 25 values of the table
+# were literals no test held against the code). Each key is checked one of three ways; a key in none fails.
+def _code_text():
+    return "\n".join(path.read_text(encoding="utf-8") for path in sorted((ROOT / "sandbox").glob("*.py")))
+
+
+def test_every_default_of_the_table_is_the_codes_own():
+    """`sandbox-ai defaults` shows BUILTIN as "(default)": each value is what the code does without the key - read
+    from the code's constant, asked of the code's own function, or (where the code writes it in place) found as the
+    fallback in the code's text. A key with none of these fails: a new key needs its check."""
+    import types
+    L = load("agent_sandbox_for_defaults", "agent_sandbox.py")
+    R = L.RUNTIME
+    starts = load("starts_for_defaults2", "starts.py")
+    session_inspect = load("session_inspect_for_defaults", "session_inspect.py")
+    egress = load("mcp_egress_for_defaults", "mcp_egress.py").settings(read=lambda: {})
+    nobody = types.SimpleNamespace()
+    constants = {
+        "again_at_resume": L.AGAIN_AT_RESUME[0], "keep_at_stop": L.KEEP_AT_STOP[0],
+        "packages_sync": L.PACKAGES_SYNC[0],
+        "images_refresh": L.IMAGES_REFRESH[0], "privacy_writes": L.PRIVACY_WRITES[0],
+        "mcp_egress_default": egress["egress"], "mcp_tls_check": egress["tls_check"],
+        "ask_timeout": L.ASK_TIMEOUT_DEFAULT, "fix_questions": L.FIXES.QUESTIONS[0],
+        "response_body_limit": R.RESPONSE_LIMIT >> 10, "tcp_capture_limit": R.CAPTURE_LIMIT >> 10,
+        "response_media": L.answer_settings(nobody)["response_media"],
+        "tls_debug": L.answer_settings(nobody)["tls_debug"],
+        "llm_traffic": L.llm_traffic_mode(types.SimpleNamespace(no_proxy=False, offline=False)), "llm_traffic_limit": R.LLM_TRAFFIC_RECORD >> 20,
+        "package_min_age_days": R.PACKAGE_DEFAULTS["min_age_days"],
+        "monitor_interval": int(load("monitor_for_defaults", "monitor.py").INTERVAL),
+        "log_days": load("statedirs_for_defaults", "statedirs.py").LOG_DAYS,
+        "name_style": starts.NAME_STYLES[0], "redact_activity": L.redact_activity(nobody),
+        "mcp_auto_update": L.mcp_auto_update_on(nobody),
+        "mcp_update_mode": load("outdated_for_defaults", "outdated.py").DEFAULT_MODE,
+        "toolchain_update_mode": load("outdated_for_defaults2", "outdated.py").DEFAULT_MODE,
+        "update_mode": load("updates_for_defaults2", "updates.py").DEFAULT_MODE,
+        "pcap_limit": load("services_for_defaults", "services.py").PCAP_LIMIT_DEFAULT,
+    }
+    # The code writes the fallback where it reads the key: that text, with BUILTIN's value in it.
+    texts = {
+        "address_by_name": 'cfg.get("address_by_name", {value})',
+        "agent_intro": '"intro_default", None) is not False' if d.BUILTIN["agent_intro"] is True else "-",
+        "file_reads": 'user_defaults.get("file_reads") or {value}',
+        "connection_bodies": 'user_defaults.get("connection_bodies") or {value}',
+        "prune_caches": 'data.get("prune_caches", {value}) is True',
+        "telemetry": 'DEFAULT_MODE, DEFAULT_TELEMETRY = "medium", {value}',
+        "hide_secrets": "data.get(HIDE_KEY) is True" if d.BUILTIN["hide_secrets"] is False else "-",
+    }
+    # Nothing set, nothing done: an empty list or table, or None with its words (WORDS).
+    empty = {"decide", "package_registries", "preset_dirs", "safeguard_mute", "upstream_ca"} | set(d.WORDS)
+    assert session_inspect.HIDE_KEY == "hide_secrets"
+    code = _code_text()
+    already = {"mode", "canaries", "keep_days", "desktop_notifications", "update_window", "update_source"} | set(
+        load("storage_for_defaults2", "storage.py").DEFAULTS) | set(
+        load("checkpoints_for_defaults2", "checkpoints.py").SETTINGS)  # (test_the_defaults_are_the_codes_own)
+    wrong, unchecked = [], []
+    for key, value in d.BUILTIN.items():
+        if key in constants:
+            if constants[key] != value:
+                wrong.append(f"{key}: the table says {value!r}, the code {constants[key]!r}")
+        elif key in texts:
+            if texts[key].replace("{value}", json.dumps(value) if isinstance(value, str) else repr(value)) not in code:
+                wrong.append(f"{key}: the code's fallback is not {value!r} ({texts[key]})")
+        elif key in empty:
+            if value not in (None, [], {}) or (value is None and key not in d.WORDS):
+                wrong.append(f"{key}: {value!r} is no empty default")
+        elif key not in already:
+            unchecked.append(key)
+    assert not wrong, wrong
+    assert not unchecked, f"keys of the table no test holds against the code: {unchecked}"

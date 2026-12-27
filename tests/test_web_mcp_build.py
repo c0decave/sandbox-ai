@@ -185,9 +185,10 @@ def test_a_resume_with_such_a_server_offers_its_build_and_resumes_again(tmp_path
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
     paths = [path for path, _ in result["sent"]]
-    assert paths == ["/api/hosts/ct1/starts/web/resume", "/api/hosts/ct1/mcp", "/api/hosts/ct1/mcp",
-                     "/api/hosts/ct1/starts/web/resume"], paths
+    plan = "/api/hosts/ct1/starts/web/fix-plan"  # (what the restart lacks there is asked first: audit 4 F11, test_web_resume_fix_plan)
+    assert paths == [plan, "/api/hosts/ct1/starts/web/resume", "/api/hosts/ct1/mcp", "/api/hosts/ct1/mcp",
+                     plan, "/api/hosts/ct1/starts/web/resume"], paths
     assert "Its folders: /work=/srv/apps:ro." in result["question"] and "1" * 40 in result["question"]
-    build = result["sent"][2][1]
+    build = result["sent"][3][1]
     assert build["entry"] == "jadx" and build["confirm_build"] is True and build["commit"] == "1" * 40
     assert build["mounts"] == [{"target": "/work", "host": "/srv/apps", "mode": "ro"}]

@@ -110,9 +110,18 @@ def connect_revoked_note(shown):
     return "its connections are refused again from now on, and a connection open now ends too"
 
 
+# A connection to the web interface's port on the host computer itself (ApprovalBroker.this_host): never asked.
+THIS_HOST_REFUSED = ("this computer itself, the port of sandbox-ai's web interface: refused without a question (the "
+                     "web interface controls every sandbox)")
+
+
+FINISHING_WAIT = 10  # seconds a try waits for a late "allow once" being finished (its grant)
+
+
 class ApprovalBroker:
     """The supervisor's side: one request per question (repeats wait for the same answer), decisions
     remembered for the run, firewall changes for what is allowed."""
+    connectors = None  # claude.ai's connectors switch (ClaudeConnectors): their MCP proxy is never asked about while off
 
     def __init__(self, directory, network, timeout=APPROVAL_SECONDS, poll=0.2, clock=time.monotonic, max_scope="always",
                  blocked=None, hosts_file=Path("/etc/hosts"), no_inspect=(), public=None, verify_seconds=VERIFY_SECONDS,
@@ -140,10 +149,20 @@ class ApprovalBroker:
         # The human's "Allow always" in this run adds to it at once (remember_push), for the run's later pushes.
         self.push_allowed = {e for e in push_allowed or () if isinstance(e, str) and PUSH_ENTRY.fullmatch(e)}
         self.lock, self.pending, self.decided, self.counter = threading.Lock(), {}, {}, 0
+        # The connections allowed by their NAME for the run (key: the connection question's): what a deny or an
+        # ask-again of that question takes back (r2 M1, r3 H2). Never consulted by ask: the address stays the name's.
+        self.named = {}
+        # The host computer itself (this_host: macOS podman machine's address of the Mac, this computer's own
+        # addresses): a question for it says so first and is allowed at most for the run; the web interface's ports
+        # there are refused without a question, as net allow --allow-host-port refuses them (r4 M4).
+        self.own_host, self.own_refused = set(), set()
         # Questions nobody answered in time ({slot: its entry}): still open, answered whenever the human gets to them
         # (late_watch); the next try of the same request waits for the same question again. GRANTED: a late "allow
         # once" ({slot: answer}), kept for that request's next try, which it is applied to and used up by.
         self.late, self.granted, self.late_thread = {}, {}, None
+        # A late "allow once" being finished ({slot: event}): a try meanwhile waits for its grant instead of filing a
+        # second question (review 2026-12-21 r2 I3).
+        self.finishing = {}
         self.late_poll = max(5 * poll, 0.05)
         self.serial, self.wildcard_asked = 0, {}  # every question's number (its ID); wildcard questions per suffix
         # The run's NameRelease (address_by_name): what a connection question offers beside its address (its NAME), and
@@ -158,10 +177,19 @@ class ApprovalBroker:
         memory_part("answers kept", lambda: len(self.decided))
         memory_part("certificates seen", lambda: len(self.verified))
 
+    def this_host(self, addresses=(), refused_ports=()):
+        """The host computer's ADDRESSES (podman machine's address of the Mac, this computer's own) and the ports there
+        that are never opened from a question (REFUSED_PORTS: the web interface's) - see own_host."""
+        for value in addresses or ():
+            with contextlib.suppress(ValueError):
+                self.own_host.add(str(ipaddress.ip_address(str(value))))
+        self.own_refused = {int(p) for p in refused_ports or () if isinstance(p, int) and not isinstance(p, bool)
+                            and 0 < p < 65536}
+
     @staticmethod
     def key(kind, details):
         if kind == "push":  # an answer covers this repository with these warnings, not later other ones
-            digest = hashlib.sha256(str(details.get("message", "")).encode("utf-8", "replace")).hexdigest()[:16]
+            digest = hashlib.sha256(str(details.get("message", "")).encode("utf-8", "replace")).hexdigest()  # (whole: r4 I1)
             return kind, f"{details.get('url', '')} {digest}"
         # The fields as a JSON list, never joined with spaces: a decoded path or the agent's Host header may hold
         # one, and "/x" with Host "y z" must not be the key of "/x y" with Host "z".
@@ -264,6 +292,12 @@ class ApprovalBroker:
     def blocked(self, kind, details):
         if kind == "dns":
             return str(details.get("name", "")).lower() in self.blocked_hosts
+        # A name blocked always is refused wherever it is named - a connection's SNI or Host, a new name on an opened
+        # address -, not only in a lookup (review 2026-12-21 r2 L5: a misclick there allowed what was blocked).
+        named = question_name(details.get("host") if kind == "connect" else details.get("name") if kind == "name"
+                              else None)
+        if named and named in self.blocked_hosts:
+            return True
         if kind == "connect":
             address, port = str(details.get("address", "")), details.get("port")
             return (f"[{address}]:{port}" if ":" in address else f"{address}:{port}") in self.blocked_tcp
@@ -276,8 +310,15 @@ class ApprovalBroker:
         refusal = getattr(self.network, "cut_refusal", lambda *_: None)(kind, details)
         if isinstance(refusal, str) and refusal:  # the kill switch holds: nothing it forbids is asked (or opened)
             return {"decision": "deny", "scope": "once", "reason": refusal}
+        named = details.get("host") if kind == "connect" else details.get("name") if kind in ("dns", "name") else None
+        refusal = self.connectors.refusal(named) if self.connectors is not None and named else None
+        if refusal:  # claude.ai's MCP proxy while the connectors are off (G-05): never a question
+            return {"decision": "deny", "scope": "once", "reason": refusal}
         if self.blocked(kind, details):
             return {"decision": "deny", "scope": "run", "reason": "blocked always for this project"}
+        own = kind == "connect" and str(details.get("address")) in self.own_host
+        if own and details.get("port") in self.own_refused:
+            return {"decision": "deny", "scope": "run", "reason": THIS_HOST_REFUSED}
         follow = getattr(self.network, "follow", None) if kind == "connect" and not self.denied_for_run(kind, details) \
             else None  # (your "deny" of this address for the run holds)
         followed = follow.claim(details) if follow is not None else None
@@ -313,12 +354,27 @@ class ApprovalBroker:
             if unnamed is not None:
                 return unnamed
             granted = self.granted.pop(slot, None)
+            finishing = self.finishing.get(slot) if granted is None else None
+        if finishing is not None:  # a late "allow once" for it is being finished: its grant, not a second question
+            finishing.wait(FINISHING_WAIT)
+            with self.lock:
+                granted = self.granted.pop(slot, None)
         if granted is not None:  # allowed once after its question had timed out: for this try, applied now
+            granted = dict(granted)
+            shown = granted.pop("shown", None)
+            # What the question showed is opened, for a try it covers - never this try's own ports (r2 L3).
+            applied = details if not isinstance(shown, dict) else \
+                {**{k: v for k, v in details.items() if k != "ports"}, **shown, "port": details.get("port")}
             try:
-                self._apply(kind, details, granted)
+                covered = not isinstance(shown, dict) or (
+                    str(details.get("address")) == str(shown.get("address")) and
+                    int(details["port"]) in self.group_ports({**shown, "port": shown.get("port")}))
+                if covered:
+                    self._apply(kind, applied, granted)
             except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as exc:
                 return {"decision": "deny", "scope": "once", "reason": f"could not be applied: {exc}"}
-            return granted
+            if covered:
+                return granted
         with self.lock:
             if key in self.decided:  # (decided meanwhile)
                 return self.remembered(self.decided[key])
@@ -357,11 +413,11 @@ class ApprovalBroker:
                 self.serial += 1
                 ident = f"{int(time.time())}-{self.run_token}-{self.serial}"
                 if kind == "connect":  # shown in the question: what "Allow always" will remember
-                    details = {**details, "remembers": self.remembers(details)}
+                    details = {**details, "remembers": self.remembers(details), **({"this_host": True} if own else {})}
                     released = self.https_only(details)
                     if released:  # another port of a released name: the question says why it asks
                         details["https_only"] = released
-                    offer = self.names.offer(details) if self.names is not None else None
+                    offer = self.names.offer(details) if self.names is not None and not own else None
                     if offer:  # "Allow NAME (every address that proves to be it)", beside the address
                         details["name_offer"] = offer
                     again = self.again(details)
@@ -644,6 +700,9 @@ class ApprovalBroker:
                     if self.late.get(waiting["slot"]) is not waiting:
                         continue  # a try waits for it again: its own wait takes the answer
                     del self.late[waiting["slot"]]
+                    if answer.get("decision") == "allow" and answer.get("scope") == "once" and \
+                            not callable(waiting.get("on_late")):
+                        waiting["finishing"] = self.finishing[waiting["slot"]] = threading.Event()
                     if answer.get("scope") != "once" and not callable(waiting.get("on_late")) and \
                             waiting["slot"] not in self.pending:
                         # Open while its answer is applied (a firewall change takes a moment): a try that comes
@@ -689,6 +748,12 @@ class ApprovalBroker:
             with contextlib.suppress(OSError):
                 self._finish(waiting["key"], waiting["kind"], waiting["details"], waiting, answer, late=True)
         finally:
+            finishing = waiting.pop("finishing", None)
+            if finishing is not None:  # (its grant is kept now, or not at all: a try that waits for it goes on)
+                with self.lock:
+                    if self.finishing.get(waiting["slot"]) is finishing:
+                        self.finishing.pop(waiting["slot"], None)
+                finishing.set()
             if not attempt["event"].is_set():
                 # (not applied: a try that waits for it meanwhile is refused now, and the question frees its place)
                 with self.lock:
@@ -750,9 +815,16 @@ class ApprovalBroker:
             if self.pending.get(waiting["slot"]) is waiting:
                 self.pending.pop(waiting["slot"], None)
             if later:
-                self.granted[waiting["slot"]] = {**told, "question": waiting["id"]}
+                # (with what the question showed: the next try gets that, never its own ports - r2 L3)
+                self.granted[waiting["slot"]] = {**told, "question": waiting["id"], **(
+                    {"shown": {k: details[k] for k in ("address", "port", "ports") if k in details}}
+                    if kind == "connect" else {})}
             elif named:
-                pass  # the name is released for the run (pinned): its connections pass by name, other names are asked
+                # the name is released for the run (pinned): its connections pass by name, other names are asked;
+                # kept apart from the run's decisions so that a deny or an ask-again takes it back
+                if answer["scope"] in ("run", "always") and len(self.named) < NAMES_COUNTED:
+                    self.named[key] = {**answer, "question": waiting["id"], "kind": kind,
+                                       "address": details.get("address"), "port": details.get("port")}
             elif answer["scope"] in ("run", "always"):
                 # The human's answer: asked once per run (a deny counts for the run unless "once").
                 self.decided[key] = {**answer, "question": waiting["id"], "kind": kind,
@@ -765,6 +837,8 @@ class ApprovalBroker:
             # every address of it for the run, each proven by its certificate (NameRelease.reachable): the questions
             # waiting for it at other addresses are covered at their next look (covered)
             self.names.allow_every_address(answer["name"])
+        if kind == "connect" and answer["decision"] == "deny" and answer["scope"] in ("run", "always"):
+            self.close_by_name(details)  # (nothing passes there by a released name any more: r2 L2)
         proof = bool(remember) and remember.get("verified") == "on connection"
         if proof:
             # The proxy goes on first: the approved connection is what proves (or not) the name. Answered after the
@@ -785,6 +859,24 @@ class ApprovalBroker:
             except Exception as exc:  # noqa: BLE001 - the answer stands; the asker sees it at its next try
                 print(f"agent-sandbox: a late answer to question {waiting['id']} was not applied: "
                       f"{printable_text(str(exc), 300)}", file=sys.stderr)
+
+    def close_by_name(self, details):
+        """Close what passed by a released name at the connection's ADDRESS:PORT (DETAILS): the human denied it for the
+        run or blocked it - nothing passes there by name any more (review 2026-12-21 r2 L2). True if something was."""
+        by_name, lock = getattr(self.network, "by_name", None), getattr(self.network, "lock", None)
+        if not isinstance(by_name, dict):
+            return False
+        try:
+            target = (str(ipaddress.ip_address(str(details.get("address")))), int(details.get("port")))
+        except (ValueError, TypeError):
+            return False
+        with lock if lock is not None else contextlib.nullcontext():
+            names = sorted(by_name.get(target) or ())
+        closed = False
+        for name in names:
+            with contextlib.suppress(ValueError, TypeError, OSError, subprocess.CalledProcessError):
+                closed = bool(self.network.drop_by_name(target[0], target[1], name)) or closed
+        return closed
 
     def answer_kind(self, category, decision, held=None):
         """Answer every open question (waiting, or timed out and still open) of CATEGORY with DECISION for the run, as
@@ -938,12 +1030,23 @@ class ApprovalBroker:
             was = self.decided.get(key) or next((entry for slot, entry in self.granted.items() if slot[:2] == key),
                                                 None)
             late = [entry for slot, entry in self.late.items() if slot[:2] == key]
-        was = {k: was.get(k) for k in ("decision", "scope", "reason")} if was else None
+            named = self.named.get(key) if action in ("deny", "forget") else None
+            if named is not None:
+                self.named.pop(key, None)
+            shown_name = self.name_with(kind, details, {"decision": "allow"}, ident)
+            if action in ("deny", "forget") and shown_name is not None:
+                self.decided.pop(shown_name[0], None)  # (the name the question showed, allowed with it: r2 M2)
         notes = []
-        every = question_name(details.get("host")) if kind == "connect" else None
-        if action in ("deny", "forget") and every and self.names is not None and \
-                self.names.allow_every_address(every, False):
-            notes.append(f"{every} is no longer allowed at every other address: they are asked about again")
+        if named is not None:
+            # "Allow the name": this address was opened for the name - closed for it again (the name's pin and its
+            # other addresses are the host's: net revoke --allow-host NAME, approvals.take_name_back).
+            with contextlib.suppress(ValueError, TypeError, OSError, subprocess.CalledProcessError):
+                self.network.drop_by_name(named["address"], int(named["port"]), named["name"])
+            notes.append(f"{named['name']} is no longer allowed at {details.get('destination')}")
+            if named.get("every_address") and self.names is not None and \
+                    self.names.allow_every_address(named["name"], False):
+                notes.append(f"nor at every other address: they are asked about again")
+        was = {k: was.get(k) for k in ("decision", "scope", "reason") if k in was} if was else None
         if action in ("deny", "forget") and was and was.get("decision") == "allow" and was.get("scope") != "once":
             # The allow opened the firewall and the proxy's allow-list for the run (_apply), and the proxy asks only
             # about what they do not allow: taken back there too, or the destination stayed open.
@@ -953,6 +1056,10 @@ class ApprovalBroker:
             elif kind == "dns":
                 notes.append("the name stays pinned and its addresses open: sandbox-ai net revoke RUN --allow-host "
                              "NAME takes them back")
+        if named is not None and was is None:  # (what was taken back is said: the name's answer)
+            was = {k: named.get(k) for k in ("decision", "scope", "reason", "name")}
+        if action == "deny" and kind == "connect" and self.close_by_name(details):
+            notes.append(f"what passed by a released name at {details.get('destination')} is closed too")
         if action == "forget":
             with self.lock:
                 self.decided.pop(key, None)
@@ -985,6 +1092,10 @@ class ApprovalBroker:
                 notes.append(f"recorded, but the kill switch holds: {cut}")
         with self.lock:
             self.decided[key] = entry
+            if action == "allow" and shown_name is not None:
+                # The name the question showed is allowed with its address, as an answer allows it (_finish): the
+                # proxy's name_gate does not ask about it again (r2 M2).
+                self.decided.setdefault(*shown_name)
             for slot in [slot for slot in self.granted if slot[:2] == key]:  # (a tool call's: key + arguments)
                 self.granted.pop(slot, None)
             late = [self.late.pop(slot) for slot in [slot for slot in self.late if slot[:2] == key]]
@@ -1308,6 +1419,9 @@ class NameRelease:
         if hasattr(network, "released_names"):
             network.released_names = self.names_for
         self.looked_up = set()  # names below a wildcard the host's resolver was asked about (BY_NAME_LOOKUPS)
+        # The run's ApprovalBroker (set by its start): an address the human denied for the run or blocked always is
+        # never passed by name - as following honours them (NameFollow.denies; review 2026-12-21 r2 L2).
+        self.broker = None
         # The names the human allowed at every address for the run (the question's offer "every_address": a name that
         # kept asking at a CDN's new addresses): reachable anywhere public, each connection proven by its certificate.
         self.everywhere = set()
@@ -1523,6 +1637,9 @@ class NameRelease:
         cut = getattr(self.network, "cut_refusal", lambda *_: None)("connect", details)
         if isinstance(cut, str) and cut:
             return {"pass": False, "why": cut}
+        if self.denied(details):
+            return {"pass": False, "why": f"you denied {printable_text(str(details.get('address')), 60)}:"
+                                          f"{int(details['port'])} for this run (or blocked it always)"}
         released = self.released(name, int(details["port"]))
         if released is None:
             return {"pass": False, "why": f"{name} is not released for this run"}
@@ -1535,6 +1652,18 @@ class NameRelease:
         except (ValueError, OSError, subprocess.CalledProcessError) as exc:
             return {"pass": False, "why": f"not opened: {printable_text(str(exc), 300)}"}
         return {"pass": True, "name": name, "proof": proof, "released": released, "checked": checked}
+
+    def denied(self, details):
+        """Whether the human denied the connection's ADDRESS:PORT for the run or blocked it always (the broker's)."""
+        if self.broker is None:
+            return False
+        address, port = str(details.get("address", "")), details.get("port")
+        asked = {"destination": f"[{address}]:{port}" if ":" in address else f"{address}:{port}", "address": address,
+                 "port": port, "protocol": "tcp"}
+        try:
+            return bool(self.broker.denied_for_run("connect", asked) or self.broker.blocked("connect", asked))
+        except Exception:  # noqa: BLE001 - a broker that cannot say denies nothing it did not record
+            return False
 
     def failed(self, details):
         """The proxy found the certificate of a connection that passed by name invalid for its name: closed again."""

@@ -200,19 +200,32 @@ KEYS = {"format", "version", "id", "title", "description", "category", "agents",
 # ..., "description": ...}}): the app shows them in its language. Options, values and notes stay English.
 TRANSLATED = ("de",)
 TRANSLATED_KEYS = ("title", "description")
+def hidden_options():
+    """hidden_options.py (the launcher's own options of one start: INTERNAL_OPTIONS), loaded once in this process."""
+    loaded = sys.modules.get("sandbox_ai_hidden_options")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_hidden_options", HERE / "hidden_options.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_hidden_options", loaded)
+    return loaded
+
+
 # What a preset may not set: what copies a login in (a preset is meant to be passed on), what only a start decides,
 # and what is chosen another way (the security mode: --mode on the command line or the project's "mode").
 REFUSED = ("--copy-auth", "--auth-file", "--auth-from-session", "--import-codex-auth", "--git-credentials", "--git-token-file",
-           "--workspace", "--config", "--no-config", "--session", "--dry-run", "--tmux-socket-dir", "--pod-name",
-           "--mcp-socket-dir", "--mcp-approvals-dir", "--helper-of", "--start-id", "--name", "--rules", "--preset",
+           "--workspace", "--config", "--no-config", "--session", "--dry-run", "--name", "--rules", "--preset",
            # (what a start lacks is fixed unasked only where the human said so: never by a preset passed on)
            "--fix", "--fix-only", "--fix-plan",
-           # (the launcher's own word to an MCP server's sandbox: the run whose tunnel it borrows - vpn.validate_lent)
-           "--vpn-lent-by", "--team-member",
-           "--preset-value", "--")
+           # (folders of this machine by name, as --workspace: only in your own)
+           "--workspace-name",
+           "--preset-value", "--") + tuple(
+    # the launcher's own options of one start (hidden_options: --dns-lists-allow lifts the DNS blocklists for names
+    # it chose, --vpn-lent-by borrows another run's tunnel ...): never in a preset, yours neither (R1-3)
+    hidden_options().INTERNAL_OPTIONS)
 # Your own presets (~/.config/sandbox-ai/presets, outside every workspace) are yours alone and never passed on: in them
 # you may also name the folders a start gets. Built-in presets and those of an extra directory may not.
-OWN_ALLOWED = ("--workspace",)
+OWN_ALLOWED = ("--workspace", "--workspace-name")
 # Values that only you choose (as in a project's file): the cloud provider's whole conversations recorded after TLS
 # inspection. A preset of yours may set them; one passed on (built-in, an extra directory's - a team's checkout) may
 # not. (The agents' telemetry is always off: an old --telemetry on in any preset is ignored by the launcher.)
@@ -1249,6 +1262,9 @@ def prompt_args(preset, agent, values=None):
         # DSH has no prompt for its web UI: the task runs headless (one task, its answer in the window); a text that
         # starts with "-" gets a space first, so DSH never reads it as an option.
         return ["headless", " " + text if text.startswith("-") else text]
+    # Claude Code, Codex (an argument) and OpenCode (--prompt's value): a text that starts with "-" gets a space first,
+    # so their CLI never reads it as options ("-v is wrong ..." was Claude Code's -v).
+    text = " " + text if text.startswith("-") else text
     return ["--prompt", text] if agent in ("opencode", "opencode2") else [text]
 
 
@@ -1483,17 +1499,32 @@ def registered_mcp():
         return set()
 
 
+def machine_module():
+    """mcp_machine.py (what of the catalog's images does not run on this Mac yet)."""
+    spec = importlib.util.spec_from_file_location("sandbox_ai_mcp_machine_for_presets", HERE / "mcp_machine.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def machine_arch():
+    """This Mac's architecture (its podman machine's): arm64 or amd64."""
+    return machine_module().arch()
+
+
 def macos_missing(preset, values, platform=None):
-    """What of PRESET (with VALUES) a start on macOS refuses, said before it is tried: a catalog's container image as
-    MCP server (its bridge would run on the Mac, out of reach of podman machine's VM), and devices of a Linux host
+    """What of PRESET (with VALUES) a start on macOS refuses, said before it is tried: a catalog's container image that
+    does not run on this Mac's architecture yet (mcp_machine.EMULATION_FAILS), and devices of a Linux host
     (--device, --gpu dri|rocm). [] on Linux. (Integration review 2026-12-02: such presets failed on a Mac with no
     word in the gallery or in `presets check`.)"""
     if (platform or sys.platform) != "darwin":
         return []
-    found = [f"not on macOS yet: the MCP server {server} is a catalog's container image (its bridge would run on the "
-             "Mac, out of reach of podman machine's VM); a server defined with a command works"
+    # Catalog images run in podman machine's VM (mcp_machine.py); one that does not run on this Mac's architecture yet
+    # is named (0.2.89: before, every catalog image server was).
+    machine = machine_module()
+    found = [f"not on this Mac yet: the MCP server {server}: {problem.split(': ', 1)[1]}"
              for server in preset.get("mcp", []) if not PLACEHOLDER.search(server)
-             and server.split(":", 1)[0] in ("mcp", "hub")]
+             for problem in [machine.entry_problem(server, machine_arch())] if problem]
     for option in ("--device", "--gpu"):
         for value, _ in option_values(preset, values, option):
             if value and (option == "--device" or value in ("dri", "rocm")):
@@ -1892,7 +1923,7 @@ def host_presets(host, run=None):
     with "host". ValueError: not answered, or not a list."""
     if host == LOCAL:
         return [{**public(preset), "host": LOCAL} for preset in catalog().values()]
-    run = run or _module("hosts").run
+    run = run or _module("hosts").run_reached  # (one host, named: its connection's fix offered - audit r4, Q5)
     status, text, err = run(host, ["presets", "list", "--json"], timeout=HOST_WAIT)
     if status != 0:
         raise ValueError(f"{host}: {(err or text).strip()[-300:] or f'exit status {status}'}")
@@ -1920,7 +1951,8 @@ def all_hosts(names=None, run=None):
         names = [entry["name"] for entry in _module("hosts").entries()]
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(names)))) as pool:
-        futures = [(name, pool.submit(host_presets, name, run)) for name in names]
+        # (a listing over many hosts asks about none of them: hosts.run, never run_reached)
+        futures = [(name, pool.submit(host_presets, name, run or _module("hosts").run)) for name in names]
     merged, problems_ = {}, []
     for name, future in futures:
         try:
@@ -2147,13 +2179,18 @@ def main(argv, out=print):
         found = missing(preset, parse_values(args.value, "--value"), args.agent, notes=notes)
         for line in notes:
             out(printable(f"note: {line}"))
+        agent = args.agent or preset.get("agents", AGENTS)[0]
+        start = ["sandbox-ai", agent, "--preset", preset["id"], *(word for v in args.value for word in ("--preset-value", v))]
         if found:
             for line in found:
                 out(printable(f"missing: {line}"))
-            return 1
-        out(f"{preset['id']}: ready; start with: sandbox-ai {args.agent or preset.get('agents', AGENTS)[0]} --preset "
-            f"{preset['id']}" + "".join(f" --preset-value {shlex.quote(v)}" for v in args.value))
-        return 0
+            # (what it lacks - an MCP server, a value, an image - its start offers itself, in one question: asked
+            # here once on a terminal, not a dead end)
+            started = _module("fixes").next_offered("start it (it offers what it lacks)", start)
+            return 1 if started is None else started
+        out(f"{preset['id']}: ready; start with: " + " ".join(shlex.quote(word) for word in start))
+        # (the start it names, asked once on a terminal and run here: a command that does it, not a line to copy)
+        return _module("fixes").next_offered("start it", start) or 0
     except ValueError as exc:
         print(f"sandbox-ai presets: {printable(exc)}", file=sys.stderr)
         return 1

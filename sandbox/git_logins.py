@@ -361,7 +361,8 @@ def edit(args, logins, out):
     out(f"{entry['url']}: login {entry['user']} with the secret {entry['secret']}"
         + (f" (was {before['url']})" if entry["url"] != before["url"] else "")
         + "; every sandbox's proxy started from now on uses it")
-    if launcher().load_secret_store_module().get(entry["secret"]) is None:
+    if launcher().load_secret_store_module().get(entry["secret"]) is None and not \
+            launcher().FIXES.secret_offered(entry["secret"]):  # (asked on a terminal: kept right there)
         out(f"note: the secret {entry['secret']} is not kept yet: sandbox-ai secrets set {entry['secret']}")
     if entry["url"] != before["url"]:
         try:
@@ -386,7 +387,8 @@ def run_command(args, out):
             logins.append({"url": credential["url"], "user": args.user, "secret": args.secret})
             save(logins)
             out(f"{credential['url']}: login {args.user} with the secret {args.secret}; every sandbox's proxy uses it")
-            if launcher().load_secret_store_module().get(args.secret) is None:
+            if launcher().load_secret_store_module().get(args.secret) is None and not \
+                    launcher().FIXES.secret_offered(args.secret):  # (asked on a terminal: kept right there)
                 out(f"note: the secret {args.secret} is not kept yet: sandbox-ai secrets set {args.secret}")
             return 0
         if args.command == "edit":

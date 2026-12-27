@@ -9,6 +9,7 @@ import shlex
 import pytest
 
 from sandbox_ai_app import backend
+from host_help import same_version_options  # noqa: E402
 
 needs_sai = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -257,7 +258,8 @@ def test_the_start_page_starts_on_a_host_with_its_launchers_options(ui, sai, mon
     assert not memory.isEnabled() and "does not know --memory" in memory.toolTip()
     workspace = page.form.widgets["--workspace"]
     assert workspace.add_button.isEnabled() and workspace.host == "ct1", "that host's paths: its folders listed"
-    assert not page.write_button.isEnabled() and "ct1" in page.host_note.text()
+    # (0.2.87, a775a24f5 P8: Save as project configuration… writes and trusts that host's project file there)
+    assert page.write_button.isEnabled() and "ct1" in page.host_note.text()
     page.form.widgets["--workspace"].set_value(["/srv/work"])
     memory.setText("8g")
     assert "--memory" not in page.argv() and page.argv()[:2] == ["--workspace", "/srv/work"]
@@ -265,6 +267,8 @@ def test_the_start_page_starts_on_a_host_with_its_launchers_options(ui, sai, mon
     page.start_in_app()
     assert not started and "does not know these options: --memory" in widgets.SHOWN[-1][1], \
         "an option that host does not know is refused by name, never left out without a word"
+    assert backend.too_old_said(widgets.SHOWN[-1][1]) == ("ct1", False), \
+        "the warning has Update sandbox-ai on ct1 beside OK (update_offer), then the start again"
     memory.setText("")
     page.start_in_app()
     assert started[-1] == (["ssh", "-tt", "ct1", "claude --workspace /srv/work"], "ct1: claude", None)
@@ -434,7 +438,8 @@ def test_the_board_starts_on_a_host_and_the_gallery_starts_the_emulated_device(u
     monkeypatch.setattr(sai, "host_dry_run", lambda host, agent, argv: ({"on": host}, ""))
     chosen(page.host_choice, "ct1")
     page.check()
-    assert not page.apply_button.isEnabled() and "ct1" in page.host_note.text()
+    # (0.2.87, a775a24f5 P8: Apply writes and trusts that host's project file there - apply_on_host)
+    assert page.apply_button.isEnabled() and "ct1" in page.host_note.text()
     page.start(embedded=True)
     assert any("Add a workspace first" in text for _, text, *_ in widgets.SHOWN), "no workspace: HOME there (M3)"
     widgets.SHOWN.clear()
@@ -444,8 +449,7 @@ def test_the_board_starts_on_a_host_and_the_gallery_starts_the_emulated_device(u
         assert started[-1][0][:3] == ["ssh", "-tt", "ct1"] and started[-1][2] is None
     else:  # an option that host's launcher does not know: said, not started
         assert any("does not know these options" in text for _, text, *_ in widgets.SHOWN)
-    monkeypatch.setattr(sai, "host_launch_options", lambda name, agent: backend.help_options(HELP) | {
-        option for action in sai.parser_actions() for option in action.option_strings})
+    monkeypatch.setattr(sai, "host_launch_options", lambda name, agent: same_version_options(agent))
     page.host_known.clear()
     page.check()
     page.start(embedded=True)
@@ -593,7 +597,7 @@ def test_the_board_asks_a_host_again_before_it_refuses_an_option_read_before_its
     started = []
     page = BoardPage(sai, lambda argv, title, embedded=None, cwd=None: started.append((argv, title, cwd)),
                      lambda: {"board_grid": 20})
-    every = backend.help_options(HELP) | {option for action in sai.parser_actions() for option in action.option_strings}
+    every = same_version_options()  # (a host of this version: its --help, never the hidden options)
     old = {"--mode", "--no-config", "--session"}  # (before its update: no --workspace among them)
     answers = [old]
     monkeypatch.setattr(sai, "host_launch_options", lambda name, agent: answers[-1])

@@ -123,6 +123,27 @@ def test_mount_host_rw_sandbox_path_that_cannot_be_created(monkeypatch, tmp_path
     assert "bright-swallow-paddle: --mount /work=/home/u/fw:ro" in text, text
 
 
+def test_a_missing_folder_in_this_machines_own_tree_below_a_sandbox_place_is_no_sandbox_view(monkeypatch, tmp_path):
+    """A machine with a /work of its own (a server's data disk; sandbox-ai run inside a sandbox, whose project is
+    /work): a missing folder whose parent folder below /work is there is a folder of this machine, made as any other
+    (fix_all's preset folder below a test folder on /work was refused as "an agent's own view"). Only one whose nearest
+    folder that is there is the place itself still reads like a sandbox's view."""
+    mcp = load("mcp_for_mount_hint_own_tree", "mcp.py")
+    place = tmp_path / "work"
+    (place / "projects").mkdir(parents=True)
+    monkeypatch.setattr(mcp, "SANDBOX_PLACES", (str(place),))
+    monkeypatch.setattr(mcp, "running_workspaces", lambda: [])
+    own = place / "projects" / "apk-analysis"
+    assert mcp.sandbox_path_hint(f"/work={own}:ro", own) == ""
+    assert mcp.sandbox_path_hint(f"/work={own / 'a' / 'b'}:ro", own / "a" / "b") == ""
+    with pytest.raises(ValueError) as caught:  # (the fix of the plan: the folder offered and made, never refused)
+        mcp.mount_host(f"/work={own}:ro", str(own), "ro")
+    assert "inside a sandbox" not in str(caught.value)
+    assert [item["commands"] for item in caught.value.fixes] == [[["sandbox-ai", "folder", "create", "--", str(own)]]]
+    for view in (place / "firmware", place / "src" / "firmware", place):
+        assert "inside a sandbox" in mcp.sandbox_path_hint(f"/work={view}:ro", view), view
+
+
 def test_app_does_not_pass_a_sandbox_path_as_the_host_folder(monkeypatch):
     """The app's Board/Start (prerequisites): a start's --mcp-mount whose folder is a sandbox's /work that this machine
     does not have is not handed to `mcp add` (asked for instead); one that is there is."""

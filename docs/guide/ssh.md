@@ -22,6 +22,7 @@ An SSH key kept with `sandbox-ai ssh-keys` stays in a container's memory, never 
 | `agent` | an SSH agent socket ([key container](mcp.md#ssh-keys-mode-agent-a-key-container-with-an-agent-socket-opt-in)) | each signature; not the session (it is encrypted) |
 
 - A key kept before 0.2.78 keeps its mode; a record without one takes `proxy`. Change it with `ssh-keys add ... --replace --mode ...`.
+- `ssh-keys add NAME --secret SECRET --for TARGET --key-file FILE` keeps the key's file as that secret itself (no `base64 … | secrets set` first); a secret of that name that is kept already is refused.
 - A key's mode is one choice per key; one start can use keys of different modes.
 
 ## Quick start
@@ -52,7 +53,7 @@ sandbox-ai claude --ssh-key deploy                                      # inside
 ## Watch, type, end: live
 
 ```bash
-sandbox-ai ssh-keys sessions brisk-otter-lantern                  # live and ended sessions (also of an ended run)
+sandbox-ai ssh-keys sessions brisk-otter-lantern                  # live and ended sessions (also of an ended run; no name: every running sandbox)
 sandbox-ai ssh-keys watch brisk-otter-lantern s0001               # what the session shows, from its start, then live
 sandbox-ai ssh-keys watch brisk-otter-lantern s0001 --type        # ... and what you type goes into it (Ctrl-] leaves)
 sandbox-ai ssh-keys inject brisk-otter-lantern s0001 "ls -l" --enter
@@ -61,7 +62,7 @@ sandbox-ai ssh-keys replay brisk-otter-lantern s0001 --speed 2    # or --text: a
 ```
 
 - What you type is **marked as yours** in the recording (a marker before it; `replay --text` says "human typed").
-- The app's Sessions page has an **SSH sessions** box (shown while a running sandbox has an SSH proxy with sessions): Watch, Watch and type and Replay open a terminal tab of the app each, Type… puts one line into the session, End session… ends it; the right-click menu has the same commands. The web interface has an **SSH sessions** page: it lists the sessions and replays a recording (as text, without control sequences); typing and ending are not there.
+- The app's Sessions page has an **SSH sessions** box (shown while a running sandbox has an SSH proxy with sessions): Watch, Watch and type and Replay open a terminal tab of the app each, Type… puts one line into the session, End session… ends it; the right-click menu has the same commands. The web interface has an **SSH sessions** page: it lists the sessions and replays a recording (as text, without control sequences); Watch and Watch and type open a terminal tab of the page, Type… and End… are there too.
 - A replay writes the recorded text to your terminal without the sequences that make a terminal do things (titles, clipboard); `--raw` writes it as it is.
 - Ending a session closes the agent's ssh (it sees a closed connection); ending nothing leaves everything as it was.
 

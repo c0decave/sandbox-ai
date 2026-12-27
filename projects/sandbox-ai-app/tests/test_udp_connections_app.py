@@ -54,7 +54,7 @@ def test_a_udp_flow_is_its_datagrams_parsed_on_request_and_copied_as_a_python_sc
     qapp.processEvents()
     shown = page.detail.toPlainText()
     assert "client -> target" in shown and "70 75 62 6c 69 63" in shown  # (the wire: hex and ASCII)
-    assert "port unreachable" in page.request_notes.text()
+    assert "port unreachable" in page.request_facts.text() and not page.request_facts.isHidden()  # (what happened)
     entries = dict((text, enabled) for text, enabled in widgets.menu_entries(widgets.menu_of(page.table)))
     assert entries.get("Copy as Python script") is True and entries.get("Copy as hex dump") is True
     assert entries.get("Copy as curl command") is False and entries.get("Copy as Ruby script") is False

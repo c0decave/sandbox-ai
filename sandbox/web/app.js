@@ -24,7 +24,7 @@ const state = {
 const AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"];
 const PAGES = [
   ["starts", N_("Sessions")], ["approvals", N_("Approvals")], ["terminals", N_("Terminals")],
-  ["doctor", N_("Doctor")], ["logs", N_("Logs")], ["llm", N_("LLM servers")], ["vpn", N_("VPN profiles")], ["bridges", N_("Bridges")], ["ssh", N_("SSH sessions")], ["kits", N_("Kits")], ["canaries", N_("Canaries")], ["safeguards", N_("Safeguards")], ["dns-lists", N_("DNS blocklists")], ["reviews", N_("Workspace review")], ["pins", N_("MCP tool pins")], ["secrets", N_("Secrets")], ["logins", N_("Logins")], ["projects", N_("Projects")], ["mcp", N_("MCP servers")],
+  ["doctor", N_("Doctor")], ["logs", N_("Logs")], ["llm", N_("LLM servers")], ["vpn", N_("VPN profiles")], ["bridges", N_("Bridges")], ["ssh", N_("SSH sessions")], ["kits", N_("Kits")], ["canaries", N_("Canaries")], ["safeguards", N_("Safeguards")], ["dns-lists", N_("DNS blocklists")], ["packages", N_("Package guard")], ["prompts", N_("Prompts")], ["reviews", N_("Workspace review")], ["pins", N_("MCP tool pins")], ["secrets", N_("Secrets")], ["logins", N_("Logins")], ["projects", N_("Projects")], ["mcp", N_("MCP servers")],
   ["presets", N_("Presets")], ["teams", N_("Teams")], ["images", N_("Images and tools")], ["activity", N_("Activity")], ["monitor", N_("System monitor")], ["settings", N_("Defaults")], ["hosts", N_("Hosts")],
   ["help", N_("Help")],
 ];
@@ -38,7 +38,7 @@ function el(tag, attrs, ...children) {
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value === undefined || value === null || value === false) continue;
     if (key === "class") node.className = value;
-    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), TRACKED_EVENTS.includes(key) && typeof value === "function" ? tracked(value) : value);
     else if (key === "value") node.value = value;
     else node.setAttribute(key, value === true ? "" : String(value));
   }
@@ -50,6 +50,43 @@ function el(tag, attrs, ...children) {
 }
 
 function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); return node; }
+
+// What the human asked for last (a click, a change, a form sent), kept while it runs: a refusal that has a fix (Unlock,
+// Update, the host's key, a primary password ...) does exactly that again once the fix is done - no "do it again"
+// (dead-end round 2, W10). An action lives from its handler's start to the end of what it returned and of every
+// busy() begun in it; `acting` is the one whose handler runs right now (its synchronous part).
+const TRACKED_EVENTS = ["onclick", "onchange", "onsubmit"];
+const ACTIONS = new Set();
+let acting = null;
+function tracked(handler) {
+  return function run(event) {
+    const node = this;
+    const action = { again: () => run.call(node, event), token: typeof state === "undefined" ? 0 : state.renderToken, open: 1 };
+    action.hold = (promise) => { action.open++; const done = () => { if (--action.open <= 0) ACTIONS.delete(action); }; Promise.resolve(promise).then(done, done); };
+    ACTIONS.add(action);
+    const before = acting;
+    acting = action;
+    let result;
+    try { result = handler.call(node, event); } finally { acting = before; action.hold(result); action.open--; }
+    return result;
+  };
+}
+
+// What a refused request does again by itself after its fix, when its caller named nothing (errorNotice's and failed's
+// AGAIN): the action it belongs to (the handler running now, else the only one running - never for a page's own GET
+// after the page was drawn anew), else a page's GET draws the page again, else the same request is sent once more and
+// the page drawn again. A poll of the page's own (background): nothing.
+function againFor(mine, method, path, body, options) {
+  if (options && options.background) return null;
+  const action = mine || (ACTIONS.size === 1 ? [...ACTIONS][0] : null);
+  if (action && !(method === "GET" && action.token !== state.renderToken)) return action.again;
+  if (method === "GET") return () => { show(state.page); };
+  return async () => {
+    try { await api(method, path, body, options); } catch (e) { failed(t("Could not do it again"))(e); return; }
+    toast("success", t("Done"), "");
+    show(state.page);
+  };
+}
 
 // CONFIRM: the confirmation a refusal names (the service's NEEDS_CONFIRM action), else null; CODE and PARAMS: which
 // common refusal it is (the service's ERROR_CODES), for the page's own words (errorText).
@@ -73,18 +110,72 @@ const ERROR_TEXTS = {
   "unknown-preset-value": N_("The preset {preset} has no value {value}."),
   "no-preset": N_("There is no preset {preset}."),
   "login-needed": N_("Log in again."),
-  "page-outdated": N_("The page is out of date: reload it."),
+  "page-outdated": N_("The page is out of date."),
   "too-many-logins": N_("Too many failed logins: try again in {seconds} seconds."),
   "busy": N_("Something runs on {host} already: wait for its end."),
-  "changed-meanwhile": N_("{host} was changed meanwhile: nothing was done. Look again, then ask again."),
+  "changed-meanwhile": N_("{host} was changed meanwhile: nothing was done."),
   "nothing-checked": N_("Nothing was checked on {host}: there is no all-clear."),
-  "host-too-old": N_("sandbox-ai {version} on {host} does not know {what} yet: update it on the page Hosts (Update, or Update from this machine's copy)."),
-  "secrets-locked": N_("The secrets on {host} are locked (encrypted with the primary password): unlock them, then do it again."),
+  "host-too-old": N_("sandbox-ai {version} on {host} does not know {what} yet."),
+  "secrets-locked": N_("The secrets on {host} are locked (encrypted with the primary password)."),
+  "session-taken": N_("{host} has a session {name} already: replace it, or give this one another name there."),
+  "secrets-missing": N_("{host} keeps no secret {names} that this needs: nothing was done."),
   "mcp-unsigned-catalog": N_("{entry} was not added on {host}: its catalog is not signed by a trusted key."),
   "mcp-unpublished": N_("{entry} was not added on {host}: its catalog has no signed image of it yet."),
   "mcp-build-asked": N_("{entry} would be built on {host} from {repository} at the commit {commit} ({path}; source archive SHA-256 {archive_sha256}) and added unsigned."),
   "mcp-unpublished-start": N_("{names}: the catalog on {host} has no signed image of it yet, so the start does not go on."),
+  "vendor-failed": N_("xterm.js could not be fetched: {error}"),
+  "doctor-again": N_("Check the doctor of this host again first."),
+  "doctor-no-fix": N_("This check has no fix to run here."),
+  "no-server": N_("There is no such server (any more): look at the list again."),
+  "which-logs": N_("Which logs? Choose a start, a log folder or a project."),
+  "nothing-to-change": N_("Nothing to change: choose what changes first."),
+  "no-action": N_("The service does not know this action: the page is older than it."),
+  "question-gone": N_("That question is not open any more."),
+  "project-unknown": N_("The project of {run} is not known on {host}: allow it for this run instead."),
+  "bad-url": N_("The address is http(s)://HOST[:PORT][/PREFIX]."),
+  "bad-version": N_("A version is X.Y.Z (for example 0.2.87)."),
+  "bad-plugin": N_("A plugin is NAME@MARKETPLACE."),
+  "bad-prefix": N_("The folder is an absolute path of letters, digits, . _ - and /, without empty parts."),
+  "bad-secret-name": N_("A secret's name is letters, digits and _ (up to 64), not starting with a digit."),
+  "users-unreadable": N_("The service cannot read its logins (users.json is readable by others or broken)."),
+  "answer-unreadable": N_("{command} on {host} answered in a form this page cannot read."),
+  "hosts-unreadable": N_("The list of hosts (hosts.json) cannot be read: {error}"),
+  "too-many-passwords": N_("Too many wrong primary passwords for {host}: try again in {seconds} seconds."),
+  "wrong-password": N_("Wrong primary password for the secrets of {host}."),
+  "no-console": N_("{name} has no ARTEX console right now."),
+  "console-service-only": N_("The console opens through a running web service only (sandbox-ai web serve)."),
+  "console-failed": N_("The console of {name} could not be opened here: {error}"),
+  "bundle-too-large": N_("The bundle is too large for a request: give its path on that host instead."),
+  "not-this-page": N_("A change must come from this page."),
+  "login-wrong": N_("Wrong user, password or code."),
+  "too-many-terminals": N_("At most {count} terminals at once."),
+  "host-key-changed": N_("The SSH host key of {host} changed: nothing was sent there."),
+  "key-refused": N_("{host} refused this machine's SSH key."),
+  "not-installed": N_("sandbox-ai is not installed on {host}."),
+  "ssh-secret-wrong": N_("Wrong password or passphrase for {host}."),
+  "no-primary-password": N_("{host} has no primary password yet: its private files would hold the secret unencrypted."),
+  "image-missing": N_("The image {target} is not built on {host} yet."),
+  "no-vpn-profile": N_("{host} has no VPN profile {profile}."),
+  "fix-there": N_("{command} on {host} needs something that is not there yet."),
+  "bad-package": N_("A package is ECOSYSTEM:NAME or ECOSYSTEM:NAME@VERSION (npm:left-pad@1.3.0, pypi:requests)."),
+  "package-malicious": N_("{spec} is on the list of known malicious packages ({advisories}): an allow-list never covers it."),
+  "upload-too-large": N_("The file is too large: {size}, an upload takes {limit} at most."),
+  "no-space": N_("The service's disk has room for {free}, the file has {size}."),
+  "upload-gone": N_("The uploaded file is not kept any more: choose the file again."),
+  "file-there": N_("{name} is in {root} on {host} already."),
+  "prompt-there": N_("{host} keeps a prompt {name} already."),
+  "folders-overlap": N_("{name} on {host} does not start: its folders {first} and {second} overlap."),
+  "start-stopped": N_("{name} on {host} is stopped."),
+  "start-paused": N_("{name} on {host} is paused."),
+  "start-starting": N_("{name} on {host} is still starting: try again in a moment."),
+  "preset-there": N_("{id} is a preset of yours on {host} already."),
+  "restart-needed": N_("{name} on {host} takes it only with a restart."),
+  "canary-paused": N_("{name} on {host} is paused by a canary: a planted credential was read or sent."),
+  "folder-not-there": N_("Its workspace {path} is not on {host}: say where that folder lies there."),
   "shared-wildcard": N_("{wildcards} lies below {suffix}, a shared service where anyone can rent a name: the agent could open any server anyone rents below {suffix}, and send data there."),
+  "bad-filter": N_("The marked filter is not one the log can read."),
+  "totp-there": N_("{user} has a TOTP app already: log in with its code."),
+  "totp-secret-gone": N_("The secret shown is not kept any more: show it again and add the new one to your TOTP app."),
 };
 
 // E's text in the page's language: the page's own words for a known code, else its message.
@@ -103,68 +194,491 @@ function errorDetail(e) {
   return e instanceof ApiError && e.code && Object.prototype.hasOwnProperty.call(ERROR_TEXTS, e.code) && e.message ? e.message : "";
 }
 
-// An error as a notice: the page's words, and below them what the service said (English, as it came).
-function errorNotice(e, prefix) {
+// An error as a notice: the page's words, and below them what the service said (English, as it came). AGAIN: what
+// was refused, sent once more by itself after an Unlock here (secrets-locked).
+function errorNotice(e, prefix, again) {
   const detail = errorDetail(e);
   const box = notice(`${prefix ? `${prefix}: ` : ""}${errorText(e)}`, "error");
   if (detail) box.append(el("div", { class: "hint mono error-detail", lang: "en" }, detail));
-  const offer = updateOffer(e);
+  // (a changed host key that was looked at and trusted, a key that was set up: the refusal is over - its words go,
+  // the fix's own line stays, and what was refused is done again; live round 7, low 4)
+  // Every other fix that goes on with the action does the same (weekly review R2-A, B19.36 for every fix): the
+  // refusal is answered, and what the action does then says itself.
+  const over = e instanceof ApiError && (e.code === "host-key-changed" || e.code === "key-refused");
+  const real = typeof again === "function" ? again : e instanceof ApiError && typeof e.again === "function" ? e.again : null;
+  const settled = async () => {
+    for (const node of [...box.childNodes]) if (node !== offer) node.remove();
+    box.classList.remove("error");
+    if (real) await real();
+  };
+  // (Try again alone keeps the words: nothing is over until the same action is answered anew - live round 7)
+  let offer = over || real ? fixOffer(e, settled) : fixOffer(e, again);
+  if (offer && !over && /(^| )retry-offer( |$)/.test(offer.className || "")) offer = fixOffer(e, again);
   if (offer) box.append(offer);
-  const unlock = unlockOffer(e);
-  if (unlock) box.append(unlock);
   return box;
+}
+
+// The fix of refusal E, offered where it is shown (a notice, a toast): the first of these that fits, then AGAIN - what
+// the caller named, else what the request itself knows to do again (againFor). One place for every refusal with a fix:
+// a host too old (Update), locked secrets (Unlock), secrets a start lacks (their fields), a changed host key or a
+// refused key (sshOffer), no sandbox-ai there (Install), no primary password yet (set one), an image not built (Build
+// it), a page out of date (Reload), a host that did not answer (Try again).
+function fixOffer(e, again) {
+  if (!(e instanceof ApiError)) return retryOffer(e, again);
+  const then = typeof again === "function" ? again : typeof e.again === "function" ? e.again : null;
+  return updateOffer(e, then) || unlockOffer(e, then) || secretsOffer(e, then) || sshOffer(e, then) || installOffer(e, then)
+    || passwordOffer(e, then) || buildOffer(e, then) || thereOffer(e, then) || overlapOffer(e, then) || canaryOffer(e, then)
+    || stoppedOffer(e, then) || pausedOffer(e, then) || restartOffer(e) || vpnOffer(e) || noHostOffer(e)
+    || reloadOffer(e) || readAgainOffer(e) || retryOffer(e, then);
+}
+
+// A refusal about what the page showed (no-server: that server is gone; doctor-again: the doctor's result is old):
+// the page read again, where it says how it is now (r5 U6: their words only).
+function readAgainOffer(e) {
+  if (!(e instanceof ApiError) || !["no-server", "doctor-again"].includes(e.code)) return null;
+  const page = state.page;
+  return el("div", { class: "read-again-offer" }, el("button", { class: "primary", onclick: () => show(page) }, e.code === "doctor-again" ? t("Check again") : t("Read the list again")));
+}
+
+// A VPN profile a start names that its host does not have (any more; no-vpn-profile): the page VPN of that host with
+// the profile's name filled in, to add it there (r9: the service said "see: sandbox-ai vpn list").
+function vpnOffer(e) {
+  if (!(e instanceof ApiError) || e.code !== "no-vpn-profile" || !e.params || !e.params.profile) return null;
+  const host = String(e.params.host || state.host || "local"), profile = String(e.params.profile);
+  return el("div", {}, el("button", { class: "primary", onclick: () => { chooseHost(host); state.vpnName = profile; show("vpn"); } },
+    t("Add the VPN profile {profile} on {host}…", { profile, host })));
+}
+
+// A host the page named that is not in the list (any more; no-host): the page Hosts, where one is added (r9).
+function noHostOffer(e) {
+  if (!(e instanceof ApiError) || e.code !== "no-host") return null;
+  return el("div", {}, el("button", { onclick: () => show("hosts") }, t("Open Hosts")));
+}
+
+// A resume refused because a folder kept for the start overlaps another of its folders (folders-overlap; audit r4,
+// V5): Resume without it - the added one (the second: never the start's own workspace) is taken out of what is kept
+// for it (workspace remove, which works on a stopped start), then AGAIN - the same resume.
+function overlapOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "folders-overlap" || !e.params || !e.params.name || !e.params.second) return null;
+  const host = String(e.params.host || state.host || "local"), name = String(e.params.name), folder = String(e.params.second);
+  const out = el("div", { class: "overlap-offer" });
+  out.append(el("button", { class: "primary", title: `sandbox-ai workspace remove ${name} ${folder}`, onclick: (ev) => busy(ev.target, async () => {
+    try { await api("POST", hostPath(`/workspaces/${encodeURIComponent(name)}/remove`, host), { workspace: folder }); }
+    catch (err) { out.append(errorNotice(err)); return; }
+    clear(out).append(notice(t("{folder} is no longer kept for {name}.", { folder, name }), "ok"));
+    if (typeof again === "function") await again();
+  }) }, typeof again === "function" ? t("Resume without {folder}", { folder }) : t("Drop {folder}", { folder })));
+  return out;
+}
+
+// A change for a running sandbox whose start is stopped (start-stopped; audit r4, V7): Resume it - what it lacks
+// asked about first, as any resume - and go on: AGAIN, the same change.
+function stoppedOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "start-stopped" || !e.params || !e.params.name) return null;
+  const host = String(e.params.host || state.host || "local"), name = String(e.params.name);
+  const out = el("div", { class: "stopped-offer" });
+  out.append(el("button", { class: "primary", title: `sandbox-ai resume ${name}`, onclick: (ev) => busy(ev.target, async () => {
+    let r;
+    try { r = await resumeStart(host, name, {}); } catch (err) { out.append(errorNotice(err)); return; }
+    if (r === null) return;  // (cancelled at what it lacks)
+    clear(out).append(notice(t("{name} runs again.", { name }), "ok"));
+    if (typeof again === "function") await again();
+  }) }, typeof again === "function" ? t("Resume {name} and go on", { name }) : t("Resume {name}", { name })));
+  return out;
+}
+
+// A sandbox a canary paused (a planted credential was read or sent) runs on only by the human's explicit answer: the
+// one question of the page for it, in HOLDER - the canary and WHAT it met named (list --json "canary", the refusal's
+// "what") - and the one request that answers, POST .../canaries/NAME/resume {"canary": true} (never the usual
+// {"confirm": true} of a resume or a restart: the host's sandbox-ai refuses those, canary-paused). THEN: what goes
+// on after it (the same request again, the list read again).
+function canaryAsk(holder, host, name, what, then, trigger) {
+  const text = what ? t("A canary paused {name} on {host}: {what}. Let it go on? What read or sent the planted credential runs on with it; Stop ends it instead.", { name, host, what })
+    : t("A canary paused {name} on {host}: a planted credential was read or sent. Let it go on? What did that runs on with it; Stop ends it instead.", { name, host });
+  confirmIn(holder, text, t("Yes, let it go on"), async () => {
+    try { await api("POST", hostPath(`/canaries/${encodeURIComponent(name)}/resume`, host), { canary: true }); }
+    catch (err) { holder.append(errorNotice(err)); return; }
+    if (typeof then === "function") await then();
+  }, { trigger });
+}
+
+// A request refused because a canary paused its start (canary-paused; audit r5, U1, U2): Answer the canary - asked
+// with the canary named (canaryAsk) - then AGAIN, the same request.
+function canaryOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "canary-paused" || !e.params || !e.params.name) return null;
+  const host = String(e.params.host || state.host || "local"), name = String(e.params.name);
+  const out = el("div", { class: "canary-offer" });
+  const button = el("button", { class: "danger", title: `sandbox-ai canaries resume ${name}`, onclick: () => canaryAsk(out, host, name, String(e.params.what || ""), again, button) }, t("Answer the canary…"));
+  out.append(button);
+  return out;
+}
+
+// A change for a running sandbox whose start is paused (start-paused; audit r5, U4): Resume it and go on - AGAIN,
+// the same change; one a canary paused answers with canary-paused, whose question is asked right there.
+function pausedOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "start-paused" || !e.params || !e.params.name) return null;
+  const host = String(e.params.host || state.host || "local"), name = String(e.params.name);
+  const out = el("div", { class: "paused-offer" });
+  const go = async () => {
+    try { if ((await resumeStart(host, name, {})) === null) return; }
+    catch (err) { out.append(errorNotice(err, null, go)); return; }
+    clear(out).append(notice(t("{name} runs again.", { name }), "ok"));
+    if (typeof again === "function") await again();
+  };
+  out.append(el("button", { class: "primary", title: `sandbox-ai resume ${name}`, onclick: (ev) => busy(ev.target, go) }, typeof again === "function" ? t("Resume {name} and go on", { name }) : t("Resume {name}", { name })));
+  return out;
+}
+
+// The restart a host named as words (a live refusal's "restart": the words after sandbox-ai, launcher.live_refusal),
+// as the one request of the page that does it - { name, path, body }, null for words that are no restart:
+// resume NAME --restart [OPTION VALUE]... -> POST .../starts/NAME/resume { restart, restart_with: [[OPTION, VALUE]] }
+// mcp attach SERVER NAME --restart       -> POST .../mcp/SERVER/attach { start: NAME, restart }
+// The one place the page turns such words into a request (live round 7, H1: the page sent what the service refused);
+// tests/test_web_restart_words.py sends every form the launcher names through it and the service's real route.
+function restartRequest(host, words) {
+  const w = Array.isArray(words) ? words.map(String) : [];
+  if (w[0] === "resume" && w[1] && w[2] === "--restart" && w.length % 2 === 1) {
+    const pairs = [];
+    for (let i = 3; i + 1 < w.length; i += 2) pairs.push([w[i], w[i + 1]]);
+    return { name: w[1], path: hostPath(`/starts/${encodeURIComponent(w[1])}/resume`, host), body: { restart: true, restart_with: pairs, confirm: true } };
+  }
+  if (w.length === 5 && w[0] === "mcp" && w[1] === "attach" && w[4] === "--restart")
+    return { name: w[3], path: hostPath(`/mcp/${encodeURIComponent(w[2])}/attach`, host), body: { start: w[3], restart: true, confirm: true } };
+  return null;
+}
+
+// The restart REQUEST (restartRequest's) sent: a resume as every resume of the page (what it lacks asked about
+// first: resumeStart; null when that was cancelled).
+function sendRestart(host, request) {
+  return request.path.endsWith("/resume") ? resumeStart(host, request.name, request.body) : api("POST", request.path, request.body);
+}
+
+// The question before a restart that gives a running sandbox what it cannot take while it runs, in the page's words;
+// a folder comes writable with it (resume --workspace), said there; one named read-only too (--workspace-read-only:
+// workspace add --ro, r8 W8-1) is said as read-only.
+function restartQuestion(where, request) {
+  const pairs = request.body.restart_with || [];
+  const folder = (pairs.find(pair => pair[0] === "--workspace") || [])[1];
+  const readOnly = folder !== undefined && pairs.some(pair => pair[0] === "--workspace-read-only" && pair[1] === folder);
+  return t("Restart {where} with it? What runs in it now ends; the agent continues its conversation.", { where })
+    + (folder ? " " + (readOnly ? t("The agent can then read {folder}, not change it.", { folder }) : t("The agent can then change {folder}.", { folder })) : "");
+}
+
+// A change a running sandbox cannot take (restart-needed: macOS takes no MCP server while it runs, a kit for a start
+// without any; live round 7, H2): Restart with it - asked once, done on that host, never a line to copy. E.then:
+// what the caller reads again after it.
+function restartOffer(e) {
+  if (!(e instanceof ApiError) || e.code !== "restart-needed" || !e.params || !e.params.restart) return null;
+  const host = String(e.params.host || state.host || "local");
+  let words = null;
+  try { words = JSON.parse(String(e.params.restart)); } catch (_) { words = null; }
+  const request = restartRequest(host, words);
+  if (!request) return null;
+  const where = t("{name} on {host}", { name: request.name, host });
+  // (the question in a row of its own: what it leaves after Yes is not taken back with the question)
+  const out = el("div", { class: "restart-offer" }), row = el("div", { class: "row" }), said = el("div");
+  const button = el("button", { class: "primary", title: `sandbox-ai ${words.join(" ")}`, onclick: () => confirmIn(row, restartQuestion(where, request), t("Yes, restart it"), async () => {
+    let done;
+    clear(said);
+    try { done = await sendRestart(host, request); }
+    catch (err) { said.append(errorNotice(err, t("Could not restart {name}", { name: request.name }))); return; }
+    if (done === null) return;  // (cancelled at what it lacks)
+    button.hidden = true;
+    // The refusal is answered. In a notice of its own (a toast) it goes, and the page says what happened instead -
+    // "Error: Could not add ..." stayed above a restart that worked (live on the Mac, round 7's check).
+    const text = t("{name} on {host} was started again.", { name: request.name, host });
+    let answered = null;
+    for (let node = out; node && !answered; node = node.parentNode) if (/(^| )toast( |$)/.test(node.className || "")) answered = node;
+    if (answered) { answered.remove(); toast("success", text, (done && (done.output || done.message)) || ""); }
+    else said.append(notice(text, "ok"));
+    if (typeof e.then === "function") await e.then();
+  }, { kind: "primary", trigger: button }) }, t("Restart with it"));
+  row.append(button);
+  out.append(row, said);
+  return out;
+}
+
+// A command refused because its host lacks what only a terminal there makes (fix-there: a host package, the user's
+// systemd session - root's commands, where sudo asks for the password - or commands of sandbox-ai's own): Fix it, in
+// a terminal of that host (kind fix-root, or plan-fix a step each: the service takes the commands from what that host
+// said, never from here), then AGAIN - also when the service keeps the fix no longer (the refusal names it anew).
+function thereOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "fix-there" || !e.params || !e.params.fix) return null;
+  const host = String(e.params.host || state.host || "local"), id = String(e.params.fix), steps = Number(e.params.steps) || 0;
+  const title = String(e.params.commands || "");
+  const then = () => { if (typeof again === "function") again(); };
+  return el("div", { class: "there-offer" }, el("button", { class: "primary", title, onclick: () => {
+    if (steps > 0) runPlanFixes(host, [{ id, steps, title }], then, then);
+    else openTerminal({ host, kind: "fix-root", id }, title, then, then);
+  } }, t("Fix it")));
+}
+
+// Whether refusal E is one whose fix is offered where it is shown and then does the same again: what was typed for it
+// (a secret's value) stays in its field until then.
+function hasFix(e) {
+  return e instanceof ApiError && ["no-primary-password", "secrets-locked", "host-too-old", "host-key-changed", "key-refused", "not-installed", "host-unreachable", "timeout"].includes(e.code);
+}
+
+// A host whose key changed (host-key-changed) or that refuses this machine's key (key-refused), fixed here: the key
+// known and the key it shows now side by side, "Trust this key" (for that host only, in sandbox-ai's own known_hosts;
+// it can be an attack: said) - or the key's passphrase (into the ssh-agent), else the user's password there (this
+// machine's key is put into its authorized_keys, as ssh-copy-id does; used for that one login, never kept) - then
+// AGAIN.
+let sshOffers = 0;
+function sshOffer(e, again, problem) {
+  const code = problem || (e instanceof ApiError ? e.code : null);
+  if (code !== "host-key-changed" && code !== "key-refused") return null;
+  const host = String((e && e.params && e.params.host) || "");
+  if (!host || host === "local") return null;
+  const out = el("div", { class: "ssh-offer" });
+  const base = `/api/hosts/${encodeURIComponent(host)}`;
+  const done = async (text) => {
+    clear(out).append(notice(text, "ok"));
+    if (typeof again === "function") await again();
+  };
+  const secretStep = (label, path, key, extra, doneText) => {
+    const id = `ssh-offer-${++sshOffers}`;
+    const [input, field] = secretInput({ id, class: "mono", "aria-label": label, autocomplete: "off" }, { shown: false, remember: false });
+    const note = el("div");
+    const send = el("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+      clear(note);
+      if (!input.value) { note.append(notice(t("Type it first."), "warn")); return; }
+      const typed = input.value; input.value = "";
+      try { await api("POST", base + path, Object.assign({ [key]: typed }, extra || {})); }
+      catch (err) { note.append(notice(errorText(err), "error")); return; }
+      await done(doneText);
+    }) }, t("Go on"));
+    clear(out).append(el("div", { class: "row" }, el("label", { for: id }, label), field, send), note);
+    if (typeof input.focus === "function") input.focus();
+  };
+  const keyLogin = async () => {
+    let found;
+    try { found = await api("GET", base + "/ssh-key"); } catch (err) { out.append(notice(errorText(err), "error")); return; }
+    if (found && found.locked) secretStep(t("Passphrase of the key {key}", { key: found.identity }), "/ssh-key/unlock", "passphrase", null, t("The key is unlocked for {host}.", { host }));
+    else secretStep(t("Password of the SSH user on {host} (used once to set the key up there, never kept)", { host }), "/ssh-key", "password",
+      found && !found.identity ? { create: true } : null, t("The key is set up on {host}.", { host }));
+  };
+  const review = async () => {
+    let found;
+    try { found = await api("GET", base + "/host-key"); } catch (err) { out.append(notice(errorText(err), "error")); return; }
+    const lines = (keys) => (keys || []).map(k => `${k.type || ""} ${k.fingerprint || ""}`.trim()).join("\n") || t("none");
+    const seen = (found.new || []).map(k => String(k.fingerprint));
+    if (found.known) { await done(t("{host} shows a key that is known already.", { host })); return; }
+    clear(out).append(el("p", {}, t("The key known for {host}:", { host })), el("pre", { class: "mono" }, lines(found.old)),
+      el("p", {}, t("The key it shows now:")), el("pre", { class: "mono" }, lines(found.new)),
+      el("p", { class: "status-bad" }, t("A changed key can be an attack (someone between this machine and the host). Trust it only when you know why it changed.")),
+      el("div", { class: "row" }, el("button", { onclick: (ev) => busy(ev.target, async () => {
+        try { await api("POST", base + "/host-key", { seen }); } catch (err) { out.append(notice(errorText(err), "error")); return; }
+        await done(t("The new key of {host} is trusted.", { host }));
+      }) }, t("Trust this key")), el("button", { class: "primary", onclick: () => clear(out) }, t("Cancel"))));
+  };
+  out.append(code === "host-key-changed"
+    ? el("button", { class: "primary", onclick: (ev) => busy(ev.target, review) }, t("Look at the new key…"))
+    : el("button", { class: "primary", onclick: (ev) => busy(ev.target, keyLogin) }, t("Set up the key login…")));
+  return out;
+}
+
+// A host that answers over SSH but has no sandbox-ai (not-installed): installed from this machine's copy for the SSH
+// user with one button (sandbox-ai hosts install HOST; sudo is not needed for that), then AGAIN.
+function installOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "not-installed") return null;
+  const host = String((e.params && e.params.host) || "");
+  if (!host || host === "local") return null;
+  const out = el("div", { class: "install-offer" });
+  out.append(el("button", { class: "primary", title: `sandbox-ai hosts install ${host} --user`, onclick: (ev) => busy(ev.target, async () => {
+    out.append(notice(t("Installing sandbox-ai on {host}… (this can take minutes)", { host })));
+    let r;
+    try { r = await api("POST", `/api/hosts/${encodeURIComponent(host)}/install`, { mode: "user", source: "here", confirm: true }); }
+    catch (err) { out.append(notice(errorText(err), "error")); return; }
+    if (r && r.error && !r.after) { out.append(notice(t("{host}: not installed: {error}", { host, error: r.error }), "error")); return; }
+    clear(out).append(notice(t("sandbox-ai {version} is installed on {host}.", { version: (r && r.after) || "", host }), "ok"));
+    if (typeof again === "function") await again();
+  }) }, t("Install sandbox-ai on {host}", { host })));
+  return out;
+}
+
+// A secret refused because the host has no primary password yet (no-primary-password: its private files would hold it
+// unencrypted): the two fields of the Secrets page right here (POST /vault/new: it encrypts what is there, and
+// unlocks), then AGAIN - what was refused, with the value that was typed (the request is sent once more).
+let passwordOffers = 0;
+function passwordOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "no-primary-password") return null;
+  const host = String((e.params && e.params.host) || state.host || "local");
+  const n = ++passwordOffers;
+  const [first, firstField] = secretInput({ id: `password-offer-new-${n}`, class: "mono", autocomplete: "new-password" }, { shown: false, remember: false });
+  const [second, secondField] = secretInput({ id: `password-offer-again-${n}`, class: "mono", autocomplete: "new-password" }, { shown: false, remember: false });
+  const note = el("div");
+  const out = el("div", { class: "password-offer" });
+  out.append(el("div", { class: "row" }, el("label", { for: `password-offer-new-${n}` }, t("New primary password (8 characters or more)")), firstField,
+    el("label", { for: `password-offer-again-${n}` }, t("The same again")), secondField,
+    el("button", { class: "primary", title: "sandbox-ai secrets password set", onclick: (ev) => busy(ev.target, async () => {
+      clear(note);
+      if (first.value.length < 8) { note.append(notice(t("A primary password has 8 characters or more."), "warn")); return; }
+      if (first.value !== second.value) { note.append(notice(t("The two passwords do not match."), "warn")); return; }
+      const password = first.value; first.value = ""; second.value = "";
+      try { await api("POST", hostPath("/vault/new", host), { password }); }
+      catch (err) { note.append(notice(errorText(err), "error")); return; }
+      clear(out).append(notice(t("Primary password set on {host}", { host }), "ok"));
+      if (typeof again === "function") await again();
+    }) }, typeof again === "function" ? t("Set it and go on") : t("Set the primary password"))), note);
+  return out;
+}
+
+// A command refused because an image is not built on its host (image-missing): Build it in a terminal tab, then AGAIN.
+function buildOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "image-missing" || !e.params || !e.params.target) return null;
+  const host = String(e.params.host || state.host || "local"), target = String(e.params.target);
+  return el("div", { class: "build-offer" }, el("button", { class: "primary", title: `sandbox-ai build ${target}`,
+    onclick: () => openTerminal({ kind: "build", host, target }, t("build {target}", { target }), () => { if (typeof again === "function") again(); }) }, t("Build it")));
+}
+
+// A page older than its service (page-outdated, no-action, not-this-page): Reload, right there.
+function reloadOffer(e) {
+  if (!(e instanceof ApiError) || !["page-outdated", "no-action", "not-this-page"].includes(e.code)) return null;
+  return el("div", { class: "reload-offer" }, el("button", { class: "primary", onclick: () => { if (typeof location !== "undefined" && typeof location.reload === "function") location.reload(); } }, t("Reload the page")));
+}
+
+// A host that did not answer (host-unreachable, timeout), was busy or changed meanwhile, xterm.js not fetched: Try
+// again, the same action.
+// Also an answer the page could not read, a check that checked nothing, a full disk, a console that did not open, a
+// list of hosts not read, a refusal without a code (a service's own failure) - and no answer at all (the service or
+// the network down: a fetch that failed); r5 U6: these were their words only.
+function retryOffer(e, again) {
+  const codes = ["host-unreachable", "timeout", "busy", "vendor-failed", "changed-meanwhile", "command-failed", "answer-unreadable",
+    "nothing-checked", "no-space", "no-console", "console-failed", "hosts-unreadable", "start-starting"];
+  if (typeof again !== "function") return null;
+  if (e instanceof ApiError ? !(codes.includes(e.code) || (!e.code && e.status >= 500)) : !(e && e.name === "TypeError")) return null;
+  const out = el("div", { class: "retry-offer" });
+  out.append(el("button", { onclick: (ev) => busy(ev.target, async () => { clear(out); await again(); }) }, t("Try again")));
+  return out;
+}
+
+// The fix a command's own words name (a check's report shown as it is: an LLM server's, audit r3 W10), offered where
+// they are shown: locked secrets -> the password field; a secret not kept -> its value field; an image not built ->
+// Build it; then AGAIN. Null: they name none of these.
+function saidOffer(text, host, again) {
+  const said = String(text || "");
+  if (/the secrets are locked|sandbox-ai secrets unlock/.test(said)) return unlockOffer(new ApiError(0, "", null, "secrets-locked", { host }), again);
+  const names = [...new Set([...said.matchAll(/sandbox-ai secrets set ([A-Za-z_][A-Za-z0-9_]{0,63})\b/g)].map(m => m[1]))];
+  if (names.length) return secretsOffer(new ApiError(0, "", null, "secrets-missing", { host, names: names.join(","), here: "" }), again);
+  const image = /sandbox-ai build ((?:--[a-z-]+ )*)([a-z0-9][a-z0-9_.-]{0,29}(?:@[a-z]{1,20})?)/.exec(said);
+  if (image) return buildOffer(new ApiError(0, "", null, "image-missing", { host, target: image[2] }), again);
+  return null;
+}
+
+// A resume refused because the host keeps no secret the start names (secrets-missing): the ones this machine keeps,
+// sent there with one button (secrets send: the value over SSH on standard input, never through this page; whoever
+// controls that host can use them - the button's title says what runs), then AGAIN - the same resume. One this
+// machine lacks too (or this machine's own start): a value field each, kept on that host (secrets set there, the value
+// in the request's body only, the field cleared), then AGAIN.
+let secretOffers = 0;
+function secretsOffer(e, again) {
+  if (!(e instanceof ApiError) || e.code !== "secrets-missing" || !e.params) return null;
+  const host = String(e.params.host || "");
+  const valid = (name) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name);
+  const names = String(e.params.names || "").split(",").map(x => x.trim()).filter(valid);
+  // (from: the host that keeps them - a session of that host copied to HOST; sent from there, never through this page)
+  const from = String(e.params.from || "");
+  const here = host === "local" && !from ? [] : String(e.params.here || "").split(",").filter(valid);
+  const typed = names.filter(name => !here.includes(name));
+  if (!host || (!here.length && !typed.length)) return null;
+  const out = el("div", { class: "secrets-offer" });
+  const fields = typed.map((name) => {
+    const id = `secret-offer-${++secretOffers}`;
+    const [input, field] = secretInput({ id, class: "mono", "aria-label": name, autocomplete: "off" }, { shown: false, remember: false });
+    out.append(el("div", { class: "row" }, el("label", { for: id, class: "mono" }, name), field));
+    return [name, input];
+  });
+  out.append(el("button", { class: "primary", title: [...here.map(name => `sandbox-ai secrets send ${name} ${host}${from ? ` --from ${from}` : ""}`), ...typed.map(name => `sandbox-ai secrets set ${name}`)].join("\n"),
+    onclick: (ev) => busy(ev.target, async () => {
+      if (fields.some(([, input]) => !input.value)) { out.append(notice(t("Type a value for each."), "warn")); return; }
+      for (const name of here) {
+        try { await api("POST", hostPath(`/secrets/${encodeURIComponent(name)}/send`, "local"), Object.assign({ host, confirm: true }, from ? { from } : {})); }
+        catch (err) { out.append(errorNotice(err, t("The secret was not sent"))); return; }
+      }
+      for (const [name, input] of fields) {
+        const value = input.value; input.value = "";
+        try { await api("POST", hostPath(`/secrets/${encodeURIComponent(name)}`, host), { secret: value }); }
+        catch (err) { if (hasFix(err)) input.value = value; out.append(errorNotice(err, t("The secret was not kept"))); return; }
+      }
+      clear(out).append(notice(here.length && !typed.length ? t("Sent to {host}: {names}.", { host, names: here.join(", ") }) : t("Kept on {host}: {names}.", { host, names: names.join(", ") }), "ok"));
+      if (typeof again === "function") await again();
+    }) }, typed.length ? t("Keep on {host} and go on", { host }) : from ? t("Send from {host}", { host: from }) : t("Send from this machine")));
+  return out;
 }
 
 // A refusal because the host's encrypted secrets are locked (secrets-locked: a command there needed a secret and nobody
 // had typed the primary password): Unlock… right here, as the Secrets page has it - a hidden field, the password sent
-// once in the body of POST /vault/unlock (never in a URL, never kept or logged), the field cleared - then said to do
-// it again. A wrong password is said in the same place, and tried again.
+// once in the body of POST /vault/unlock (never in a URL, never kept or logged), the field cleared - then AGAIN (what
+// was refused, sent once more: no "do it again", review 2026-12-21), or said to do it again where nothing is known to
+// send. A wrong password is said in the same place, and tried again.
 let unlockOffers = 0;  // (each offer's field has an id of its own: two refusals on one page are two hosts' fields)
-function unlockOffer(e) {
+function unlockOffer(e, again) {
   if (!(e instanceof ApiError) || e.code !== "secrets-locked") return null;
   const host = String((e.params && e.params.host) || state.host || "local");
   const id = `unlock-offer-password-${++unlockOffers}`;
   const out = el("div", { class: "unlock-offer" });
-  const form = el("div", { class: "row" });
-  const button = el("button", { class: "primary", title: "sandbox-ai secrets unlock", onclick: () => {
-    const [password, field] = secretInput({ id, class: "mono", "aria-label": t("Primary password") }, { shown: false, remember: false });
-    const note = el("div", { class: "unlock-note" });
-    const send = el("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
-      clear(note);
-      if (!password.value) { note.append(notice(t("Type the primary password."), "warn")); return; }
-      const typed = password.value; password.value = "";
-      try { await api("POST", hostPath("/vault/unlock", host), { password: typed, for: "8h" }); }
-      catch (err) { note.append(errorNotice(err)); return; }
-      clear(out).append(notice(t("Secrets unlocked on {host}: do it again.", { host }), "ok"));
-    }) }, t("Unlock"));
-    clear(form).append(el("label", { for: id }, t("Primary password")), field, send);
-    out.append(note);
-    password.focus();
-  } }, t("Unlock…"));
-  form.append(button);
-  out.append(form);
+  const [password, field] = secretInput({ id, class: "mono", "aria-label": t("Primary password") }, { shown: false, remember: false });
+  const note = el("div", { class: "unlock-note" });
+  const send = el("button", { class: "primary", title: "sandbox-ai secrets unlock", onclick: (ev) => busy(ev.target, async () => {
+    clear(note);
+    if (!password.value) { note.append(notice(t("Type the primary password."), "warn")); return; }
+    const typed = password.value; password.value = "";
+    try { await api("POST", hostPath("/vault/unlock", host), { password: typed, for: "8h" }); }
+    catch (err) { note.append(notice(errorText(err), "error")); return; }
+    if (typeof again !== "function") { clear(out).append(notice(t("Secrets unlocked on {host}: do it again.", { host }), "ok")); return; }
+    clear(out).append(notice(t("Secrets unlocked on {host}.", { host }), "ok"));
+    await again();
+  }) }, typeof again === "function" ? t("Unlock and go on") : t("Unlock"));
+  out.append(el("div", { class: "row" }, el("label", { for: id }, t("Primary password")), field, send), note);
   return out;
 }
 
 // A refusal because a host's sandbox-ai is too old for what was asked (host-too-old): its update offered right here
-// (sandbox-ai hosts update HOST: its own signed update, as the page Hosts' Update), the outcome below it - then the
-// same action again. Not for this machine (it updates itself with sandbox-ai update).
-function updateOffer(e) {
+// (updateButton), then AGAIN - the same action once more.
+function updateOffer(e, again) {
   const host = e instanceof ApiError && e.code === "host-too-old" && e.params ? String(e.params.host || "") : "";
-  if (!host || host === "local") return null;
+  return host ? updateButton(host, again) : null;
+}
+
+// HOST's sandbox-ai updated with one button - another host with its own signed update (sandbox-ai hosts update HOST,
+// as the page Hosts' Update), this machine with sandbox-ai update (the service runs the new version once it is
+// started again) - the outcome below it, then AGAIN (what needed the newer version) by itself.
+function updateButton(host, again) {
   const out = el("div", { class: "update-offer" });
-  out.append(el("button", { class: "primary", title: `sandbox-ai hosts update ${host}`,
+  out.append(el("button", { class: "primary", title: host === "local" ? "sandbox-ai update" : `sandbox-ai hosts update ${host}`,
     onclick: (ev) => busy(ev.target, async () => {
       out.append(notice(t("Updating {host}…", { host })));
-      try { await updateHost(host, out, undefined, "", false); } catch (err) { out.append(errorNotice(err)); return; }
-      out.append(notice(t("Then do it again: the host knows it now."), "ok"));
-    }) }, t("Update {host} now", { host })));
+      let r;
+      try { r = await updateHost(host, out, undefined, "", false, undefined, again); } catch (err) { out.append(errorNotice(err)); return; }
+      if (r && r.error && !r.after) return;  // (said by updateHost, with what helps: sudo, a terminal, this machine's copy)
+      if (typeof again === "function") await again();
+      else out.append(notice(t("Then do it again: the host knows it now."), "ok"));
+    }) }, host === "local" ? t("Update this machine now") : t("Update {host} now", { host })));
   return out;
+}
+
+// A host whose sandbox-ai is older than what a view needs (it answered without it, or a command failed there): what
+// failed, then its update with one button (another host only: this machine runs this service's own version).
+function olderNotice(text, host, again, kind) {
+  const box = notice(text, kind || "warn");
+  if (host && host !== "local") box.append(updateButton(host, again));
+  return box;
+}
+
+// A view's command failed on HOST: its error as it is (errorNotice: Update, Unlock... where the code says so); a failed
+// command of another host may be one its older sandbox-ai does not know, so its update is offered with it.
+function olderFailed(e, host, again) {
+  const box = errorNotice(e, null, again);
+  const guessed = e instanceof ApiError && e.status === 502 && (!e.code || e.code === "command-failed" || e.code === "answer-unreadable");
+  if (guessed && host && host !== "local") box.append(el("p", { class: "hint" }, t("An older sandbox-ai there may not have it yet.")), updateButton(host, again));
+  return box;
 }
 
 // OPTIONS.background: a request of the page's own polls (X-Background: 1), which does not count as the user's
 // activity: an open tab that nobody uses reaches its session's idle limit all the same.
 async function api(method, path, body, options) {
+  const mine = acting;  // (the action this request belongs to, known while its handler still runs)
   const headers = {};
   if (options && options.background) headers["X-Background"] = "1";
   if (method !== "GET") {
@@ -179,8 +693,12 @@ async function api(method, path, body, options) {
   try { data = await response.json(); } catch (e) { data = null; }
   noteSession(response);
   if (response.status === 401 && path !== "/api/login" && state.me) sessionEnded();
-  if (!response.ok) throw new ApiError(response.status, (data && data.error) || response.statusText, data && typeof data.confirm === "string" ? data.confirm : null,
-    data && typeof data.code === "string" ? data.code : null, data && data.params);
+  if (!response.ok) {
+    const error = new ApiError(response.status, (data && data.error) || response.statusText, data && typeof data.confirm === "string" ? data.confirm : null,
+      data && typeof data.code === "string" ? data.code : null, data && data.params);
+    error.again = againFor(mine, method, path, body, options);
+    throw error;
+  }
   return data;
 }
 
@@ -314,10 +832,25 @@ function confirmable(e) {
 // One fix of a start's plan in words: what is missing, what is done (its command, how long), UNSIGNED and what is
 // security-relevant always named; for one that is not offered, why.
 function fixLine(fix) {
+  // (one a terminal of this page runs - root's commands, sandbox-ai's own: its button is beside it)
+  if (fix.verdict !== "offered" && (fix.steps > 0 || /^(?:sudo|podman|brew) /.test(String(fix.command || "")))) return [fix.missing, fix.why].filter(Boolean).join(" — ");
   if (fix.verdict !== "offered") return t("{missing} — not done for you: {why}", { missing: fix.missing, why: [fix.why, fix.command].filter(Boolean).join(" — ") });
   if (fix.choice) return t("{missing} → one way: {title}{marks} — {command}", { missing: fix.missing, title: fix.title, marks: fix.security ? t("; security: {text}", { text: fix.security }) : "", command: fix.start || fix.command });
   const marks = (fix.unsigned ? t(", UNSIGNED") : "") + (fix.security ? t("; security: {text}", { text: fix.security }) : "");
   return t("{missing} → {title}{marks}: {command}", { missing: fix.missing, title: fix.title, marks, command: fix.command }) + (fix.duration ? ` (${fix.duration})` : "");
+}
+
+// FIXES of a start's plan (their "steps": commands of sandbox-ai's own) run on HOST, each step in a terminal tab (kind
+// plan-fix: the server takes the command from its plan), one after the other; THEN once the last one ended; REFUSED:
+// the service keeps that plan no longer (doctor-again) - what reads it again.
+function runPlanFixes(host, fixes, then, refused) {
+  const steps = fixes.flatMap(fix => Array.from({ length: Math.max(1, Number(fix.steps) || 0) }, (_, step) => [fix, step]));
+  const next = (i) => {
+    if (i >= steps.length) { if (typeof then === "function") then(); return; }
+    const [fix, step] = steps[i];
+    openTerminal({ host, kind: "plan-fix", id: fix.id, step: String(step) }, fix.title || fix.missing, () => next(i + 1), refused);
+  };
+  next(0);
 }
 
 // What a new start (QUERY: the terminal's) lacks on HOST and what would fix each (POST .../fix-plan), asked in
@@ -325,13 +858,29 @@ function fixLine(fix) {
 // wrong), or null when the human cancelled. With the host's default "all": everything listed, then Fix all, Choose…
 // (a tick per fix) or Cancel; with "each": a tick per fix at once. What is unsigned or security-relevant is marked;
 // what the start goes on without (a login) is not ticked; what is not offered is listed with its command.
-async function askFixPlan(container, host, query) {
+// FROM ({ path, body }): another plan asked the same way - a kept start's resume or restart (fixBeforeResume).
+async function askFixPlan(container, host, query, again, from) {
   let plan = null;
-  try { plan = await api("POST", hostPath("/fix-plan", host), { agent: query.agent, name: query.name, workspace: query.workspace, options: JSON.parse(query.options) }); }
-  catch (e) { return []; }
+  const team = !from && query.kind === "team-start";
+  try {
+    plan = await api("POST", hostPath(from ? from.path : "/fix-plan", host), from ? from.body
+      : team ? { team: Object.fromEntries(Object.entries(query).filter(([key]) => key !== "kind" && key !== "host")) }
+      : { agent: query.agent, name: query.name, workspace: query.workspace, options: JSON.parse(query.options) });
+  } catch (e) {
+    // a refusal with a fix of its own (the host too old for the plan, its key, locked secrets, no answer): offered
+    // right here, then AGAIN (the start once more) - it was swallowed, and the terminal said it as text (W12);
+    // another one: the start's terminal says what is wrong
+    if (typeof again === "function" && e.code !== "command-failed" && fixOffer(e, again)) { container.append(errorNotice(e, t("What the start lacks was not read"), again)); return null; }
+    return [];
+  }
   const fixes = plan && Array.isArray(plan.fixes) ? plan.fixes : [];
-  const offered = fixes.filter(f => f.verdict === "offered" && !(f.terminal && !f.needed));
-  if (!offered.some(f => f.needed)) return [];
+  // (a start that takes no --fix-only - a team's - is offered what a terminal of this page can run: its "steps")
+  const offered = fixes.filter(f => f.verdict === "offered" && !(f.terminal && !f.needed) && (!plan.before || f.steps > 0));
+  // a needed fix that is not done for the start (a host package, the user's ID ranges: root's) is shown all the same,
+  // its commands run in a terminal where sudo asks (kind fix-root: the server takes them from its plan)
+  const others = fixes.filter(f => f.needed && !offered.includes(f));
+  if (!offered.some(f => f.needed) && !others.length) return [];
+  const rooted = (fix) => /^(?:sudo|podman|brew) /.test(String(fix.command || ""));
   return new Promise((resolve) => {
     const boxes = new Map();
     // a choice between ways to start (the answers share "choice"): one of them ticked at most, none beforehand -
@@ -345,24 +894,64 @@ async function askFixPlan(container, host, query) {
       if (can && fix.choice) box.addEventListener("change", () => {
         if (box.checked) for (const other of offered) if (other.choice === fix.choice && other.id !== fix.id) boxes.get(other.id).checked = false;
       });
-      return el("li", { class: fix.unsigned || fix.security ? "fix marked" : "fix" }, el("label", {}, box, " ", fixLine(fix)));
+      // (what the start does not do itself - root's commands, or one of sandbox-ai's own it cannot be asked for -
+      // runs in a terminal from here; once it ends the plan is read again and the start goes on: AGAIN, W13)
+      const after = () => { if (typeof again === "function") { close(null, true); again(); } };
+      const inTerminal = !can && fix.needed && (rooted(fix) || fix.steps > 0) ? el("button", { class: "small", title: fix.command,
+        onclick: () => (rooted(fix) ? openTerminal({ host, kind: "fix-root", id: fix.id }, fix.missing, after, after) : runPlanFixes(host, [fix], after, after)) }, t("Run it in a terminal")) : null;
+      return el("li", { class: fix.unsigned || fix.security ? "fix marked" : "fix" }, el("label", {}, box, " ", fixLine(fix)), ...(inTerminal ? [" ", inTerminal] : []));
     });
     const list = el("ul", { class: "fix-plan" }, rows);
     const each = plan.questions === "each" || choices;
     const panel = el("div", { class: "confirm", role: "group", "aria-label": t("What the start lacks") });
-    const close = (answer) => { if (panel.parentNode) panel.parentNode.removeChild(panel); resolve(answer); };
+    // (QUIET: closed because the start is asked again by itself - nothing to say)
+    const close = (answer, quiet) => { if (panel.parentNode) panel.parentNode.removeChild(panel); resolve(quiet ? undefined : answer); };
+    // a start that takes no --fix-only (a team's: "before"): what was chosen runs in terminals first, one after the
+    // other, then the answer is "nothing left for the start to do" (a plan too old for the service by then: asked again)
+    const chosenThen = (list) => {
+      if (!plan.before || !list.length) { close(list); return; }
+      if (panel.parentNode) panel.parentNode.removeChild(panel);
+      runPlanFixes(host, fixes.filter(f => list.includes(f.id)), () => resolve([]), () => { resolve(undefined); if (typeof again === "function") again(); });
+    };
     const ticked = () => [...boxes].filter(([, box]) => box.checked).map(([id]) => id);
-    const all = el("button", { class: "primary", onclick: () => close(offered.filter(f => f.needed).map(f => f.id)) }, t("Fix all and start"));
-    const chosen = el("button", { onclick: () => close(ticked()) }, t("Do the ticked ones and start"));
+    const all = el("button", { class: "primary", onclick: () => chosenThen(offered.filter(f => f.needed).map(f => f.id)) }, t("Fix all and start"));
+    const chosen = el("button", { onclick: () => chosenThen(ticked()) }, t("Do the ticked ones and start"));
     const choose = el("button", { onclick: () => { for (const box of boxes.values()) box.hidden = false; choose.hidden = true; chosen.hidden = false; } }, t("Choose…"));
     const cancel = el("button", { onclick: () => close(null) }, t("Cancel"));
     if (!each) { for (const box of boxes.values()) box.hidden = true; chosen.hidden = true; } else { all.hidden = true; choose.hidden = true; }
+    // nothing the start's terminal does itself: what is yours (above, in a terminal), then the start
+    const anyway = el("button", { class: "primary", onclick: () => close([]) }, t("Start"));
+    if (offered.some(f => f.needed)) anyway.hidden = true; else { all.hidden = true; choose.hidden = true; chosen.hidden = true; }
     panel.append(el("p", {}, t("This start needs what is not there yet on {host}. Its terminal does what you choose, then starts:", { host })), list,
-      el("div", { class: "row" }, all, choose, chosen, cancel));
+      el("div", { class: "row" }, all, choose, chosen, anyway, cancel));
     container.append(panel);
     say(t("What the start lacks"));
     if (typeof cancel.focus === "function") cancel.focus();
   });
+}
+
+// What a resume or restart of the kept start NAME lacks on HOST (POST .../starts/NAME/fix-plan: sandbox-ai resume
+// NAME ... --fix-plan; BODY: the resume's own), asked as a new start's is (askFixPlan) and done in a terminal on that
+// host (kind "fix": the plan's own commands), then read again: true - go on with the resume (nothing is missing, or
+// the host has no plan: its resume says what is wrong itself), false - cancelled, nothing is resumed.
+const FIX_ROUNDS = 3;  // plans read and fixed before the resume goes on (a fix can bring the next need to light)
+async function fixBeforeResume(host, name, body, round = 0) {
+  const asked = Object.assign({}, body);
+  for (const key of ["confirm", "again", "take_kept"]) delete asked[key];  // (the resume's own answers: no part of a plan)
+  const fixes = await askFixPlan(document.getElementById("main") || document.body, host, null, null, { path: `/starts/${encodeURIComponent(name)}/fix-plan`, body: asked });
+  if (fixes === null) return false;
+  if (!fixes.length || round + 1 >= FIX_ROUNDS) return true;
+  const params = { kind: "fix", host, name, ids: fixes.join(",") }, title = t("what {name} lacks", { name });
+  if (!window.Terminal) { openTerminal(params, title); return false; }  // (said there, with xterm.js offered)
+  await new Promise((resolve) => openTerminal(params, title, resolve));
+  return fixBeforeResume(host, name, body, round + 1);
+}
+
+// POST .../starts/NAME/resume with BODY, after what it lacks there was asked about and made (fixBeforeResume): the
+// route's answer, or null when the human cancelled the question (nothing was resumed).
+async function resumeStart(host, name, body) {
+  if (!(await fixBeforeResume(host, name, body))) return null;
+  return api("POST", hostPath(`/starts/${encodeURIComponent(name)}/resume`, host), body);
 }
 
 // The Stop question with what the start got during its run that its project file lacks (GET .../keep: sandbox-ai
@@ -388,8 +977,15 @@ async function confirmStop(container, name, host, text, go, options) {
   const nodes = confirmIn(container, text, t("Yes, stop it"), () => go({ confirm: true }), opts);
   const plain = asking.get(container);
   let answer = null;
-  try { answer = await api("GET", hostPath(opts.team ? `/teams/${encodeURIComponent(name)}/keep` : `/starts/${encodeURIComponent(name)}/keep`, host)); } catch (_) { answer = null; }
+  try { answer = await api("GET", hostPath(opts.team ? `/teams/${encodeURIComponent(name)}/keep` : `/starts/${encodeURIComponent(name)}/keep`, host)); } catch (e) { answer = e; }
   if (asking.get(container) !== plain) return null;  // answered or cancelled meanwhile
+  // (what it could keep that could not be read: said in the question with Try again - the stop never goes on as if
+  // nothing were there to keep; an older host has no list: the plain question; R2-A, B21)
+  if (answer instanceof Error) {
+    if (readNotReached(answer))
+      nodes[0].append(errorNotice(answer, t("What it could keep could not be read"), () => confirmStop(container, name, host, text, go, options)));
+    return nodes;
+  }
   const asks = answer && answer.setting === "ask";
   const lists = !asks ? [] : opts.team ? (Array.isArray(answer.members) ? answer.members : []) : [answer];
   const offeredOf = (l) => (Array.isArray(l.items) ? l.items : []).filter(i => i && i.offered);
@@ -474,8 +1070,19 @@ function useAddressHost(where) {
   if (!where.host || !HOST_PAGES.includes(where.page)) return;
   if (where.page === "starts" && where.host === "all") { state.startsHost = "all"; return; }
   if (!state.hosts.some(h => h.name === where.host)) return;
-  state.host = where.host;
+  chooseHost(where.host);
   if (where.page === "starts") state.startsHost = where.host;
+}
+
+// The one chosen host (state.host), set here alone: by the header's select, the Sessions page's Host filter, an
+// address that names a host, a button that leads to a host's page - kept for the next visit, and the header's select
+// shows it (live round 7, H6: the filter changed the host and the header kept showing the old one; the Images page
+// then asked another host than the one shown).
+function chooseHost(name) {
+  state.host = name;
+  try { localStorage.setItem("sandbox-ai-host", name); } catch (e) { /* this page only */ }
+  const select = typeof document !== "undefined" ? document.getElementById("header-host") : null;
+  if (select && select.value !== name) select.value = name;
 }
 
 function addressFor(page) {
@@ -521,6 +1128,18 @@ function readableSize(bytes) {
   return `${bytes} B`;
 }
 
+// The notice of a request that takes long: its words and the time it has taken so far (counted while it is shown).
+function waitingNotice(text) {
+  const started = Date.now(), line = notice(text), time = el("span", { class: "mono" });
+  line.append(" ", time);
+  const timer = setInterval(() => {
+    if (!line.isConnected) { clearInterval(timer); return; }
+    time.textContent = durationWords(Math.round((Date.now() - started) / 1000));
+  }, 1000);
+  return line;
+}
+function durationWords(seconds) { return seconds < 60 ? t("{seconds} s", { seconds: String(seconds) }) : t("{minutes} min {seconds} s", { minutes: String(Math.floor(seconds / 60)), seconds: String(seconds % 60) }); }
+
 // A notice in the page: no live region of its own (the page has one: say()); an error or a result ("ok") is told to
 // screen readers there when it is shown, and the same one drawn again by a poll is not told again within a minute.
 const SAID = new Map();
@@ -551,6 +1170,17 @@ function showButtonTexts(on) {
   try { localStorage.setItem(BUTTON_TEXTS_STORE, on ? "1" : ""); } catch (e) { /* this page only */ }
   document.body.classList.toggle("button-texts", Boolean(on));
 }
+// Show explanations (as the desktop app's setting explanations, off by default; kept in this browser): a purely
+// explanatory line - a page's intro, a hint below a form or a table - is drawn with explain() and shown only while it
+// is on; a warning, an error, a status or a list's empty line is never one (r3 M7, R5-3).
+const EXPLANATIONS_STORE = "sandbox-ai-explanations";
+const EXPLANATIONS_HELP = N_("Show explanations (the info texts below forms and tables, the pages' intro lines)");
+function explanationsShown() { try { return localStorage.getItem(EXPLANATIONS_STORE) === "1"; } catch (e) { return false; } }
+function showExplanations(on) {
+  try { localStorage.setItem(EXPLANATIONS_STORE, on ? "1" : ""); } catch (e) { /* this page only */ }
+  document.body.classList.toggle("explanations", Boolean(on));
+}
+function explain(tag, text) { return el(tag, { class: "hint explain" }, text); }
 function svgIcon(key) {
   const svg = document.createElementNS(SVG_NS, "svg");
   for (const [k, v] of [["viewBox", "0 0 24 24"], ["width", "18"], ["height", "18"], ["aria-hidden", "true"], ["focusable", "false"], ["class", "button-icon"]]) svg.setAttribute(k, v);
@@ -652,7 +1282,8 @@ function toast(level, title, text, options) {
       el("strong", { class: "title" }, String(title ?? "")),
       body ? el("div", { class: "text" }, body.length > 2000 ? `${body.slice(0, 1999)}…` : body) : null,
       opts.action ? el("div", { class: "actions" },
-        el("button", { onclick: () => { closed(); opts.action[1](); } }, opts.action[0])) : null),
+        el("button", { onclick: () => { closed(); opts.action[1](); } }, opts.action[0])) : null,
+      opts.extra || null),  // (OPTIONS.extra: an element of its own in it - an unlock right there)
     el("button", { class: "close", "aria-label": t("Close"), title: t("Close"), onclick: () => closed() }, "×"));
   for (const type of ["mouseenter", "focusin"]) item.addEventListener(type, () => clearTimeout(timer));
   for (const type of ["mouseleave", "focusout"]) item.addEventListener(type, start);
@@ -664,15 +1295,20 @@ function toast(level, title, text, options) {
   return item;
 }
 
-// What failed, as an error toast: catch (e) { failed(t("Could not …", values))(e); }. A known code in the page's
+// What failed, as an error toast: catch (e) { failed(t("Could not …", values), again)(e); }. A known code in the page's
 // words, the service's own below them.
-// The secrets locked (secrets-locked): Unlock… leads to that host's Secrets page, where the password is typed.
-function failed(title) {
+// The secrets locked (secrets-locked): Unlock… right in the toast (it led to the Secrets page, away from what was
+// done); unlocked, AGAIN (what was refused, sent once more) goes on by itself. A host too old for it (host-too-old):
+// Update HOST now in the toast, then AGAIN.
+// Its fix gone on with the action (Unlock and go on, Update, Try again...): the toast goes - what the action does
+// then says itself, a new refusal included (it stayed as an error above what then worked: weekly review R2-A).
+function failed(title, again) {
   return (e) => {
-    const locked = e instanceof ApiError && e.code === "secrets-locked";
-    const host = locked ? String((e.params && e.params.host) || state.host || "local") : null;
-    return toast("error", title, [errorText(e), errorDetail(e)].filter(Boolean).join("\n"),
-      locked ? { action: [t("Unlock…"), () => { state.host = host; show("secrets"); }] } : undefined);
+    const real = typeof again === "function" ? again : e instanceof ApiError && typeof e.again === "function" ? e.again : null;
+    let item = null;
+    const extra = real ? fixOffer(e, async () => { if (item) item.dismiss(); await real(); }) : fixOffer(e, again);
+    item = toast("error", title, [errorText(e), errorDetail(e)].filter(Boolean).join("\n"), extra ? { extra } : undefined);
+    return item;
   };
 }
 
@@ -698,7 +1334,7 @@ function endedCell(s) {
   const cell = statusCell(s.state);
   if (s.state !== "stopped" || !ENDED_BY[s.ended_by]) return cell;
   clear(cell).append(t("{state}: {why}", { state: stateText(s.state), why: t(ENDED_BY[s.ended_by]) }));
-  if (s.ended_evidence) cell.setAttribute("title", t("Why it ended: {evidence}. More: sandbox-ai why {name}", { evidence: String(s.ended_evidence).slice(0, 300), name: s.name }));
+  if (s.ended_evidence) cell.setAttribute("title", t("Why it ended: {evidence}", { evidence: String(s.ended_evidence).slice(0, 300) }));
   return cell;
 }
 
@@ -707,19 +1343,43 @@ async function whyCard(main, s) {
   const old = document.getElementById("why-card");
   if (old) dropCard(old);
   const body = el("pre", { class: "mono" }, t("Loading…"));
-  const card = el("div", { class: "card", id: "why-card" }, el("h2", {}, t("Why {name} ended ({host})", { name: s.name, host: s.host })), body,
+  const actions = el("div", { class: "row" });
+  const card = el("div", { class: "card", id: "why-card" }, el("h2", {}, t("Why {name} ended ({host})", { name: s.name, host: s.host })), body, actions,
     el("button", { onclick: () => dropCard(card) }, t("Close")));
   openCard(main, card, s);
   try {
     const found = await api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/why`, s.host));
     clear(body).append(String((found && found.output) || ""));
-  } catch (e) { clear(body).append(errorNotice(e)); }
+  } catch (e) { clear(body).append(errorNotice(e, null, () => whyCard(main, s))); }
+  if (s.state !== "stopped") return;
+  // what its help names, done from here (dead-end round 2, W4): Resume; ended for lack of memory: with more of it
+  // (resume --memory SIZE); ended with your user session: that kept running first (the doctor's own fix, in a
+  // terminal where sudo asks), then the resume
+  const resumed = (r) => { doneToast(t("{name} on {host} resumed", { name: s.name, host: s.host }), r); dropCard(card); if (state.page === "starts") refreshStarts(main, true); };
+  const fail = (e) => failed(t("Could not resume {name} on {host}", { name: s.name, host: s.host }))(e);
+  if (s.ended_by === "oom" || s.ended_by === "memory-guard") {
+    const memory = el("input", { id: "why-memory", class: "mono", size: 6, value: "16g", pattern: "[1-9][0-9]{0,5}(\\.[0-9])?[mgt]", "aria-label": t("Memory for the resume") });
+    actions.append(el("label", { for: "why-memory" }, t("Memory")), memory, el("button", { class: "primary", title: `sandbox-ai resume ${s.name} --memory SIZE`, onclick: (ev) => {
+      const size = memory.value.trim().toLowerCase();
+      if (!/^[1-9][0-9]{0,5}(\.[0-9])?[mgt]$/.test(size)) { toast("warning", t("Which memory?"), t("A size such as 16g or 12000m.")); return undefined; }
+      return reviewThenResume(main, s, ev.target, { body: { memory: size, confirm: true }, done: resumed, fail });
+    } }, t("Resume with more memory")));
+  } else if (s.ended_by === "user-session-ended" && state.me && state.me.terminals) {
+    actions.append(el("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+      let checks = [];
+      try { checks = await api("GET", hostPath("/doctor", s.host)); } catch (e) { fail(e); return; }
+      const check = (Array.isArray(checks) ? checks : []).find(c => c && c.check === "systemd user session" && c.fix && Array.isArray(c.fix.commands) && c.fix.commands.length);
+      const go = () => reviewThenResume(main, s, ev.target, { body: {}, done: resumed, fail });
+      if (check) openTerminal({ host: s.host, kind: "doctor-fix", check: check.check }, check.check, go); else await go();
+    }) }, t("Keep your session running, then resume")));
+  }
+  actions.append(el("button", { class: actions.children.length ? "" : "primary", onclick: (ev) => reviewThenResume(main, s, ev.target, { body: {}, done: resumed, fail }) }, t("Resume")));
 }
 
 // ARTEX's console of running start S (--artex; sandbox-ai artex console NAME --json on its host): its address and
 // user; its password only when asked for (Show password: a POST of its own), hidden again on request and gone with the
-// card. The console is on that host's 127.0.0.1: from another computer through an SSH tunnel.
-async function artexCard(main, s) {
+// card. Open console opens it through this service, whatever host it is on (artex_web_proxy).
+async function artexCard(main, s, tries) {
   const old = document.getElementById("artex-card");
   if (old) dropCard(old);
   const body = el("div", {}, el("p", { class: "hint" }, t("Loading…")));
@@ -728,15 +1388,36 @@ async function artexCard(main, s) {
   openCard(main, card, s);
   let found;
   try { found = await api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/artex`, s.host)); }
-  catch (e) { clear(body).append(errorNotice(e)); return; }
+  catch (e) { clear(body).append(errorNotice(e, null, () => artexCard(main, s))); return; }
   const c = found && found.console;
   if (!c) {
     // (ARTEX ended, or its console not forwarded: the host's error, shown as one; starting: a warning)
     const said = String((found && found.said) || t("No console of ARTEX for this start."));
     clear(body).append(el("div", { class: /\berror:/.test(said) ? "notice error" : "notice warn" }, said));
+    // what it names, done from the card (dead-end round 2, W14): ARTEX still starting - asked again by itself;
+    // ended, or its console not forwarded - the session restarted for a new ARTEX (on a free port of your choice)
+    if (/\bis starting\b|ask again in a moment/.test(said) && (tries || 0) < 40) {
+      setTimeout(() => { if (document.getElementById("artex-card") === card) artexCard(main, s, (tries || 0) + 1); }, 3000);
+      return;
+    }
+    const ended = /ARTEX ended|restart the session/.test(said), unforwarded = /not forwarded|--artex-port/.test(said);
+    if (!ended && !unforwarded) return;
+    const row = el("div", { class: "row" });
+    const port = unforwarded ? el("input", { id: "artex-port", class: "mono", size: 6, inputmode: "numeric", pattern: "[0-9]{4,5}", placeholder: "8443", "aria-label": t("Port for ARTEX's console") }) : null;
+    const restart = el("button", { class: "primary", title: `sandbox-ai resume ${s.name} --restart${unforwarded ? " --artex-port PORT" : ""}`, onclick: () => {
+      const chosen = port ? port.value.trim() : "";
+      if (port && !(/^[0-9]{4,5}$/.test(chosen) && Number(chosen) >= 1024 && Number(chosen) <= 65535)) { toast("warning", t("Which port?"), t("A free port from 1024 to 65535.")); return; }
+      confirmIn(row, t("Restart {name} on {host}? What runs in it now ends; its conversation goes on.", { name: s.name, host: s.host }), t("Yes, restart it"), async () => {
+        try {
+          await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/resume`, s.host), Object.assign({ restart: true, confirm: true }, port ? { restart_with: [["--artex-port", chosen]] } : {}));
+          artexCard(main, s);
+        } catch (e) { failed(t("Could not restart {name}", { name: s.name }))(e); }
+      }, { trigger: restart });
+    } }, t("Restart for a new ARTEX…"));
+    row.append(...(port ? [el("label", { for: "artex-port" }, t("Port")), port] : []), restart);
+    body.append(row);
     return;
   }
-  const port = String(c.url || "").split(":").pop();
   const secret = el("code", { class: "mono" }, "••••••••");
   let shown = false;
   const reveal = el("button", { onclick: async () => {
@@ -749,13 +1430,26 @@ async function artexCard(main, s) {
       reveal.textContent = t("Hide password");
     } catch (e) { failed(t("ARTEX's console"))(e); }
   } }, t("Show password"));
+  // Open console: the console through this service (a port of its own beside this page's, behind this login; another
+  // host's through an SSH forward the service holds), in a new tab - and its link, should the browser hold the tab back
+  const opened = el("div");
+  const open = el("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+    clear(opened);
+    let r;
+    try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/artex/open`, s.host), {}); }
+    catch (e) { opened.append(errorNotice(e, t("ARTEX's console"))); return; }
+    const host = String(location.hostname || "");
+    const url = `https://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${Number(r && r.port)}/`;
+    if (!card.isConnected) return;
+    opened.append(el("p", {}, t("The console:"), " ", webLink(url)));
+    try { window.open(url, "_blank", "noopener"); } catch (e) { /* the link is there */ }
+  }) }, t("Open console"));
   clear(body).append(
-    el("p", {}, t("Address: {url}", { url: String(c.url || "") })),
+    el("div", { class: "row" }, open), opened,
     el("p", {}, t("User: {user}", { user: String(c.user || "") })),
     el("p", {}, t("Password:"), " ", secret, " ", reveal),
     c.volume ? el("p", { class: "hint" }, t("Its data (findings, database, skills) is kept with the session in the Podman volume {volume}.", { volume: String(c.volume) })) : null,
-    s.host === "local" ? el("p", { class: "hint" }, t("The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on: open the address above there. From another computer: an SSH tunnel to that computer (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.", { port })) :
-    el("p", { class: "hint" }, t("The console is on {host}'s 127.0.0.1. From another computer: an SSH tunnel to {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above; or sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}.", { host: s.host, port, name: s.name })));
+    el("p", { class: "hint" }, t("Address on {host}: {url}", { host: s.host, url: String(c.url || "") })));
 }
 
 // What runs for running start S now (sandbox-ai session parts NAME --json on its host): each part - its agent's
@@ -773,15 +1467,74 @@ async function partsCard(main, s) {
   try { found = await api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/parts`, s.host)); }
   catch (e) { clear(body).append(errorNotice(e)); return; }
   if (!found || !Array.isArray(found.components)) {
-    clear(body).append(el("p", { class: "hint" }, t("Its sandbox-ai does not report the parts that run (an older version).")));
+    clear(body).append(olderNotice(t("Its sandbox-ai does not report the parts that run (an older version)."), s.host, () => partsCard(main, s)));
     return;
   }
   const rows = found.components.filter(c => c && typeof c === "object").map(c => el("tr", c.expected === false ? { class: "status-warn" } : {},
     el("td", {}, String(c.kind || "")), el("td", {}, String(c.name || "")), statusCell(c.state === "not running" ? "stopped" : c.state),
     el("td", {}, String(c.fact || "") + (c.why ? ` (${String(c.why)})` : "")),
-    el("td", { class: "mono" }, Array.isArray(c.option) && c.option.length ? c.option.map(String).join(" ") : t("no option names it"))));
-  clear(body).append(table([t("Kind"), t("Name"), t("State"), t("Fact"), t("Named by")], rows, t("Nothing runs beyond its sandbox."), title),
+    el("td", { class: "mono" }, Array.isArray(c.option) && c.option.length ? c.option.map(String).join(" ") : t("no option names it")),
+    el("td", {}, ...(c.kind === "service" ? serviceButtons(main, s, c) : []))));
+  clear(body).append(table([t("Kind"), t("Name"), t("State"), t("Fact"), t("Named by"), t("Actions")], rows, t("Nothing runs beyond its sandbox."), title),
     ...(Array.isArray(found.notes) ? found.notes : []).map(n => el("p", { class: "hint" }, String(n))));
+}
+
+// A service's row in What runs (sandbox-ai session parts): its output (Logs…), Restart, and the files it wrote
+// (Captures…: the pcap service's, files=) - each through that host's sandbox-ai.
+function serviceButtons(main, s, c) {
+  const name = String(c.name || ""), detail = c.detail && typeof c.detail === "object" ? c.detail : {};
+  const restart = rowButton(t("Restart"), name, s.host, { onclick: (ev) => busy(ev.target, async () => {
+    try { await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/services/restart`, s.host), { name }); toast("success", t("The service {name} was restarted", { name }), ""); partsCard(main, s); }
+    catch (e) { failed(t("Could not restart the service {name}", { name }), () => restart.click())(e); }  // (with its fix: r9)
+  }) });
+  return [rowButton(t("Logs…"), name, s.host, { onclick: () => serviceLogsCard(main, s, name) }), restart,
+    detail.files ? rowButton(t("Captures…"), name, s.host, { onclick: () => serviceFilesCard(main, s) }) : null].filter(Boolean);
+}
+
+// What a service's container wrote (sandbox-ai logs START --service NAME), read again every few seconds with Follow.
+function serviceLogsCard(main, s, name) {
+  const old = document.getElementById("service-logs-card");
+  if (old) dropCard(old);
+  const text = el("pre", { class: "mono", id: "service-logs-text" }), said = el("div", {});
+  const follow = el("input", { type: "checkbox", id: "service-logs-follow" });
+  let timer = null;
+  const card = el("div", { class: "card", id: "service-logs-card" }, el("h2", {}, t("Logs of the service {name} ({start})", { name, start: s.name })), said, text,
+    el("label", {}, follow, " ", t("Follow")), el("button", { onclick: () => { clearInterval(timer); dropCard(card); } }, t("Close")));
+  const load = async () => {
+    let r;
+    try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/services/logs`, s.host), { name, lines: 500 }); }
+    catch (e) { clear(said).append(errorNotice(e, t("Could not read the logs of {name}", { name }), load)); return; }
+    clear(said);
+    if (r.state === "exited") said.append(notice(t("It ended (exit {code}).", { code: String(r.exit) }), "error"));
+    text.textContent = (Array.isArray(r.lines) ? r.lines.map(String) : []).join("\n");
+    if (follow.checked) text.scrollTop = text.scrollHeight;
+  };
+  follow.onchange = () => { clearInterval(timer); timer = follow.checked ? setInterval(() => { if (!document.body.contains(card)) clearInterval(timer); else load(); }, 3000) : null; };
+  openCard(main, card, s);
+  load();
+}
+
+// The files a start's services wrote (sandbox-ai service files): each saved to this computer (sandbox-ai service get).
+async function serviceFilesCard(main, s) {
+  const old = document.getElementById("service-files-card");
+  if (old) dropCard(old);
+  const list = el("div", {}), said = el("div", {});
+  const card = el("div", { class: "card", id: "service-files-card" }, el("h2", {}, t("Captures of {name} ({host})", { name: s.name, host: s.host })), said, list,
+    el("button", { onclick: () => dropCard(card) }, t("Close")));
+  openCard(main, card, s);
+  let found;
+  try { found = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/services/files`, s.host), {}); }
+  catch (e) { clear(list).append(errorNotice(e, null, () => serviceFilesCard(main, s))); return; }
+  const rows = (Array.isArray(found.files) ? found.files : []).map(f => {
+    const file = String(f.name);
+    const get = rowButton(t("Download"), file, s.host, { onclick: (ev) => busy(ev.target, async () => {
+      const url = `${hostPath(`/starts/${encodeURIComponent(s.name)}/service-file`, s.host)}?name=${encodeURIComponent(file)}`;
+      clear(said);
+      try { await downloadFrom(url, file.split("/").pop()); } catch (e) { clear(said).append(errorNotice(e, t("Could not download {name} from {host}", { name: file, host: s.host }))); }
+    }) });
+    return el("tr", {}, el("td", { class: "mono" }, file), el("td", {}, sizeText(f.size)), el("td", {}, String(f.modified || "")), el("td", {}, get));
+  });
+  clear(list).append(table([t("File"), t("Size"), t("Changed"), t("Actions")], rows, t("Its services wrote no files yet.")));
 }
 
 // What its start opened, in the Network card: a name that did not resolve at its start is marked as net show and the
@@ -807,7 +1560,17 @@ function table(columns, rows, empty, caption) {
 
 async function busy(button, work) {
   button.disabled = true;
-  try { return await work(); } finally { button.disabled = false; }
+  const promise = (async () => { try { return await work(); } finally { button.disabled = false; } })();
+  // (begun in a handler that does not wait for it: the action lasts as long as this work; begun on its own: an
+  // action of its own, done again as it was)
+  if (acting) acting.hold(promise);
+  else if (!ACTIONS.size) {
+    const action = { again: () => busy(button, work), token: state.renderToken };
+    ACTIONS.add(action);
+    const done = () => ACTIONS.delete(action);
+    promise.then(done, done);
+  }
+  return promise;
 }
 
 // --- safeguards: what refused or ended something in a sandbox (sandbox-ai safeguards on that host) ------------
@@ -856,6 +1619,64 @@ const SAFEGUARD_GROUPED = {
 function safeguardTitle(kind) { return SAFEGUARD_TITLES[kind] ? t(SAFEGUARD_TITLES[kind]) : String(kind); }
 
 function safeguardFix(r) { return r.fix ? (r.stays ? t("Stays refused: {fix}", { fix: r.fix }) : t("To allow it: {fix}", { fix: r.fix })) : null; }
+
+// What a safeguard's fix asks for, as the page's own request to the route that checks it (asked first, once): the
+// run's net allow of a host, an address or IP:PORT, its untaint or resume-writes, a name past the DNS lists in every
+// project, a registry inspected again (net revoke --no-inspect), the guard's question answered (approvals allow ID);
+// a RUN in the fix is the record's own run; null for a fix in words or one that stays refused.
+function safeguardAction(r, host) {
+  if (!r || !r.fix || r.stays) return null;
+  const text = String(r.fix);
+  const word = (v) => String(v).replace(/^'(.*)'$/, "$1").replace(/[),;]+$/, "").replace(/\.$/, "");
+  const run = (v) => { const name = word(v) === "RUN" && r.run ? String(r.run) : word(v); return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(name) && name !== "RUN" ? name : null; };
+  let m = /sandbox-ai net revoke (\S+) --no-inspect (\S+)/.exec(text);
+  if (m && run(m[1]) && /^(\*\.)?[A-Za-z0-9.-]{1,253}$/.test(word(m[2]))) {
+    const name = run(m[1]), registry = word(m[2]).toLowerCase();
+    return { path: hostPath(`/net/${encodeURIComponent(name)}`, host), body: { op: "revoke", no_inspect: [registry] },
+      label: t("Inspect it again…"), yes: t("Yes, inspect it"),
+      question: t("Inspect the TLS of {registry} for {run} on {host} again, so the package guard sees its downloads (new connections)?", { registry, run: name, host }),
+      done: t("{registry} is inspected again for {run}", { registry, run: name }) };
+  }
+  m = /sandbox-ai approvals allow ([0-9-]{1,40})(?: --scope (once|run|always))?/.exec(text);
+  if (m) {
+    const ident = m[1], what = r.what ? String(r.what) : ident;
+    return { path: hostPath(`/approvals/${encodeURIComponent(ident)}`, host), body: Object.assign({ decision: "allow" }, m[2] ? { scope: m[2] } : {}),
+      question: t("Allow it on {host}? {what}", { host, what }), done: t("Allowed: {what}", { what }) };
+  }
+  m = /sandbox-ai net allow (\S+) --allow(-host|-tcp)? (\S+)/.exec(text);
+  if (m && run(m[1])) {
+    const name = run(m[1]), value = word(m[3]), key = { "-host": "allow_host", "-tcp": "allow_tcp" }[m[2] || ""] || "allow";
+    return { path: hostPath(`/net/${encodeURIComponent(name)}`, host), body: { op: "allow", [key]: [value] },
+      question: t("Allow {value} for {run} on {host}, at once?", { value, run: name, host }), done: t("Allowed for {run}: {value}", { run: name, value }) };
+  }
+  m = /sandbox-ai net (untaint|resume-writes) (\S+)/.exec(text);
+  if (m && run(m[2])) {
+    const name = run(m[2]);
+    return { path: hostPath(`/net/${encodeURIComponent(name)}/${m[1]}`, host), body: {},
+      question: m[1] === "untaint" ? t("Take back the taint of {name} on {host}? The rules for tainted runs no longer apply to it: only when what entered it is trusted.", { name, host }) : t("Let {run} on {host} write again?", { run: name, host }),
+      done: m[1] === "untaint" ? t("{name} on {host} is no longer tainted", { name, host }) : t("{run} writes again", { run: name }) };
+  }
+  m = /sandbox-ai dns-lists allow (\S+)/.exec(text);
+  if (m && /^[A-Za-z0-9.-]{1,253}$/.test(word(m[1]))) {
+    const name = word(m[1]).toLowerCase();
+    return { path: hostPath("/dns-lists/allow", host), body: { names: [name], everywhere: true },
+      question: t("Let {name} pass the DNS blocklists in every project on {host}?", { name, host }), done: t("{name} passes the DNS blocklists", { name }) };
+  }
+  return null;
+}
+
+// The button that runs a safeguard's fix (safeguardAction) after one question in CELL; AGAIN: what shows it after.
+function safeguardButton(r, host, again) {
+  const action = safeguardAction(r, host);
+  if (!action) return null;
+  const cell = el("span");
+  const button = el("button", { class: "small", onclick: (event) => confirmIn(cell, action.question, action.yes || t("Yes, allow it"), async () => {
+    try { const out = await api("POST", action.path, Object.assign({}, action.body, { confirm: true })); doneToast(action.done, out); if (typeof again === "function") again(); }
+    catch (e) { failed(action.done)(e); }
+  }, { trigger: event.target }) }, action.label || t("Allow…"));
+  cell.append(button);
+  return cell;
+}
 
 class SafeguardNotifier {
   constructor(send, clock) {
@@ -931,15 +1752,28 @@ async function pollSafeguards() {
     catch (e) { state.safeguardMuted[host] = new Set(); }
   }
   notifier.muted = state.safeguardMuted[host] || new Set();
+  const listed = new Set();
   for (const r of records) {
     const key = `${host} ${r.id}`;
+    listed.add(key);
     if (state.safeguardsSeen.has(key)) continue;
     state.safeguardsSeen.add(key);
     if (primed && state.page !== "safeguards") notifier.add(r);
   }
+  // (what was seen: the records the host lists now - one it no longer lists never comes back)
+  for (const key of [...state.safeguardsSeen]) if (key.startsWith(`${host} `) && !listed.has(key)) state.safeguardsSeen.delete(key);
   notifier.flush();
-  if (state.page === "safeguards" && primed) pages.safeguards(clear(document.getElementById("main")), records);
+  if (state.page !== "safeguards" || !primed) return;
+  // The page shown is updated in place (its table only, when the records changed): never drawn anew under the
+  // human's pointer - the Kind list stays open, the focus and a selection stay (class review round 2, R2A-6).
+  const main = document.getElementById("main"), view = safeguardsView;
+  if (view.update && view.main === main && view.host === host && view.live() && main.contains(view.body)) view.update(records);
+  else pages.safeguards(clear(main), records);
 }
+
+// The Safeguards page drawn now: its MAIN and HOST, whether it is still the page drawn (LIVE), UPDATE(records).
+const safeguardsView = { main: null, host: null, body: null, live: () => false, update: null };
+function safeguardsDigest(records) { return records.map(r => `${r.id} ${r.count || 1}`).join("\n"); }
 
 // --- themes: the desktop app's ---------------------------------------------------------------------------
 
@@ -1133,7 +1967,7 @@ function loginView(message) {
         password.value = "";
         render();
         // A login made without TOTP (your choice): said at each login.
-        if (answer && answer.second_factor === false) toast("warning", t("Login without a second factor"), t("This login has no TOTP: whoever learns its password can do everything here. Add one on the server: {command}", { command: `sandbox-ai web user reset ${user.value}` }));
+        if (answer && answer.second_factor === false) toast("warning", t("Login without a second factor"), t("This login has no TOTP: whoever learns its password can do everything here."), { seconds: 0, extra: el("button", { class: "primary", onclick: () => totpCard(document.getElementById("main") || document.body) }, t("Add a TOTP app…")) });
       } catch (e) {
         password.value = ""; code.value = "";
         status.append(errorNotice(e));
@@ -1150,6 +1984,56 @@ function loginView(message) {
     el("button", { class: "primary", type: "submit" }, t("Log in"))),
   el("p", { class: "hint" }, t("A login is made on the server: {command}", { command: "sandbox-ai web user add NAME" })));
   return form;
+}
+
+// A TOTP app for the login of this session, made without one (web user add --no-totp): its password again, then its
+// secret shown once (the otpauth URI for the app), then the app's code - saved on the server (POST /api/me/totp), the
+// session ends there and the login page asks again, now with the code (r9: the toast named web user reset NAME).
+function totpCard(main) {
+  const old = document.getElementById("totp-card");
+  if (old) old.remove();
+  const [password, passwordField] = secretInput({ id: "totp-password", autocomplete: "current-password" }, { shown: false, remember: false, hiddenAutocomplete: "current-password" });
+  const code = el("input", { id: "totp-code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6 });
+  const shown = el("div"), status = el("div"), add = el("div", { class: "row" });
+  add.hidden = true;
+  // What it is refused for, with its fix right there: a login that has a TOTP app already - the card goes, there is
+  // nothing to add; the secret shown is not kept any more - Show its secret again (a new one) in the notice.
+  const refused = (e) => {
+    if (e instanceof ApiError && e.code === "totp-there") { card.remove(); toast("info", t("TOTP app"), errorText(e)); return; }
+    const box = errorNotice(e);
+    if (e instanceof ApiError && e.code === "totp-secret-gone") {
+      add.hidden = true;
+      clear(shown);
+      box.append(el("button", { class: "primary", onclick: (ev) => busy(ev.target, showSecret) }, t("Show its secret again")));
+    }
+    status.append(box);
+  };
+  const showSecret = async () => {
+    clear(status);
+    try {
+      const r = await api("POST", "/api/me/totp", { password: password.value });
+      clear(shown).append(el("p", {}, t("Add this to your TOTP app (it is shown only now):")), el("p", { class: "mono" }, String(r.uri || "")),
+        el("p", { class: "mono" }, t("or the secret {secret} (SHA1, 6 digits, 30 seconds)", { secret: String(r.secret || "") })));
+      add.hidden = false;
+    } catch (e) { refused(e); }
+  };
+  const card = el("div", { class: "card", id: "totp-card" }, el("h2", {}, t("A TOTP app for {user}", { user: (state.me && state.me.user) || "" })),
+    el("div", { class: "form" }, el("label", { for: "totp-password" }, t("Password")), passwordField, el("span"),
+      el("div", { class: "row" }, el("button", { class: "primary", onclick: (ev) => busy(ev.target, showSecret) }, t("Show its secret")))),
+    shown,
+    el("div", { class: "form" }, el("label", { for: "totp-code" }, t("Code from the app")), code, el("span"), add),
+    status);
+  add.append(el("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+    clear(status);
+    try { await api("POST", "/api/me/totp", { password: password.value, code: code.value.trim() }); }
+    catch (e) { refused(e); return; }
+    password.value = "";
+    state.me = null;
+    toast("success", t("TOTP added"), t("Log in again, with the code of your TOTP app."));
+    render();
+  }) }, t("Add it")), el("button", { onclick: () => card.remove() }, t("Cancel")));
+  main.prepend(card);
+  return card;
 }
 
 // The page's language (English, German, Polish or Finnish, i18n.js): chosen here, remembered in this browser; the
@@ -1171,18 +2055,28 @@ async function render() {
   if (run !== state.renders) return;
   if (!state.me) { const root = clear(document.getElementById("app")); document.title = state.loginMessage ? endedTitle() : "sandbox-ai"; removeSessionBanner(); root.append(loginView(state.loginMessage)); return; }
   state.loginMessage = null;
-  try { state.hosts = await api("GET", "/api/hosts"); } catch (e) { state.hosts = [{ name: "local", kind: "local" }]; }
+  // A list of hosts that could not be read is said (with Try again) and the one read before stays - never "this machine
+  // only" with the chosen host given up for it (weekly review R2-A, B21/B5); the chosen one stays chosen.
+  let hostsUnread = null;
+  try { state.hosts = await api("GET", "/api/hosts"); }
+  catch (e) {
+    hostsUnread = e;
+    if (!Array.isArray(state.hosts) || !state.hosts.length) state.hosts = [{ name: "local", kind: "local" }];
+    if (!state.hosts.some(h => h.name === state.host)) state.hosts = [...state.hosts, { name: state.host, kind: "ssh", ssh: "?" }];
+  }
   try { state.policy = await api("GET", "/api/policy"); } catch (e) { state.policy = null; }  // without it: every prompt is asked
   if (run !== state.renders || !state.me) return;
   const root = clear(document.getElementById("app"));
   document.body.classList.toggle("button-texts", buttonTextsShown());  // (the icon buttons' texts, as chosen here)
-  if (!state.hosts.some(h => h.name === state.host)) state.host = "local";
+  document.body.classList.toggle("explanations", explanationsShown());  // (Show explanations, as chosen here)
+  if (!state.hosts.some(h => h.name === state.host)) chooseHost("local");
   const where = addressOf();
   state.page = where.page || state.page;
   useAddressHost(where);
   if (state.startsHost !== "all" && !state.hosts.some(h => h.name === state.startsHost)) state.startsHost = state.host;
-  const hostSelect = el("select", { "aria-label": t("Host"), onchange: (e) => { state.host = e.target.value; state.startsHost = state.host; state.formHost = null; localStorage.setItem("sandbox-ai-host", state.host); show(state.page); } },
+  const hostSelect = el("select", { id: "header-host", "aria-label": t("Host"), onchange: (e) => { chooseHost(e.target.value); state.startsHost = state.host; state.formHost = null; show(state.page); } },
     state.hosts.map(h => el("option", { value: h.name, selected: h.name === state.host }, h.kind === "local" ? t("{name} (this machine)", { name: h.name }) : `${h.name} (${h.ssh})`)));
+  hostSelect.value = state.host;
   // the themes' own names, as the desktop app shows them (light and dark in the page's language)
   const themeSelect = el("select", { "aria-label": t("Theme"), onchange: (e) => applyTheme(e.target.value) },
     el("option", { value: "system", selected: state.theme === "system" }, t("as the system")),
@@ -1197,6 +2091,7 @@ async function render() {
       languageSelect("header-language"),
       themeSelect,
       fontPicker(),
+      el("label", { title: t(EXPLANATIONS_HELP) }, el("input", { type: "checkbox", id: "explanations", checked: explanationsShown(), onchange: (event) => showExplanations(event.target.checked) }), " ", t("Show explanations")),
       el("span", { class: "hint" }, state.me.user),
       el("button", { onclick: logout }, t("Log out"))),
     nav, el("main", { id: "main" })));
@@ -1204,9 +2099,11 @@ async function render() {
   state.timer = setInterval(poll, 5000);
   clearInterval(state.tick);
   state.tick = setInterval(() => { tickApprovals(); tickSession(); }, 1000);
+  if (hostsUnread) failed(t("The list of hosts could not be read"), () => render())(hostsUnread);
   // the poll first: the approvals page drawn now takes its answer instead of asking the same once more
   poll();
   show(state.page);
+  openPendingTerminal();
 }
 
 async function logout() {
@@ -1281,6 +2178,7 @@ async function poll() {
   if (state.page === "approvals") pages.approvals(main, open).catch(() => {});
   if (state.page === "terminals") refreshTerminalStarts(main, true);
   if (state.page === "starts") refreshStarts(main);
+  tickImages();
   pollSafeguards().catch(() => {});
   if (state.pollAgain) { state.pollAgain = false; poll(); }
 }
@@ -1447,6 +2345,7 @@ function show(page) {
   if (page !== "terminals") clear(main);
   // a drawing still waiting for an answer is out of date from now on: it never draws over this one (pageLive)
   const token = ++state.renderToken;
+  ACTIONS.clear();   // (an action still open - a question nobody answered - is not "the one running" on the new drawing)
   pages[page](main).then(() => {
     if (token !== state.renderToken) return;
     addHelpLink(main, page);
@@ -1455,7 +2354,14 @@ function show(page) {
     state.rowFocused = false;
     if (moved && page !== "terminals" && state.page === page && !kept) focusHeading(main);
   },
-    e => { if (token !== state.renderToken) return; clear(main); main.append(errorNotice(e)); if (moved) focusHeading(main); });
+    e => {
+      if (token !== state.renderToken) return;
+      // (the page's heading stays, so it is clear what did not load; its fix - Unlock, Update, the host's key, Try
+      // again - draws this page again)
+      const label = PAGES.find(([key]) => key === page);
+      clear(main).append(el("h1", {}, label ? t(label[1]) : page), errorNotice(e, null, () => show(page)));
+      if (moved) focusHeading(main);
+    });
 }
 
 // Whether the page drawing that asks is still the one shown: false once another page (or this one again) is drawn.
@@ -1500,13 +2406,19 @@ function attachControls(s, starts, main) {
       const body = { start, restart: again, confirm: true };
       const target = targets.find(other => other.name === start);
       if (again && target && (target.state === "running" || target.state === "paused")) {  // it is restarted: what its run released is asked about
-        const released = await askAgain(main || document.getElementById("main"), { name: start, host }, attach, true);
+        const released = await askAgain(main || document.getElementById("main"), { name: start, host }, attach, true, "mcp");
         if (released === null) return;
         if (released !== undefined) body.again = released;
+        const kept = await askKept(main || document.getElementById("main"), { name: start, host }, attach, true, "mcp");  // (what you kept 'always' that its new start does not read)
+        if (kept === null) return;
+        if (kept !== undefined) body.take_kept = kept;
       }
+      // (it starts again with the server: what that start lacks is asked about and made first, as Resume does)
+      if (again && target && (target.state === "running" || target.state === "paused") && !(await fixBeforeResume(host, start, { restart: true, mcp: [server] }))) return;
       try {
         const r = await api("POST", hostPath(`/mcp/${encodeURIComponent(server)}/attach`, host), body);
         toast(r.attached === "after a restart" ? "warning" : "success", `${server} → ${r.start}`, r.message);
+        olderSaid(r, host);
         show("starts");
       } catch (e) { failed(t("Could not attach {server}", { server }))(e); }
     }, { kind: "primary", trigger: attach });
@@ -1551,6 +2463,26 @@ function askLabel(value) { return value === "allow" ? `⚠ ${t(ASK_LABELS.allow)
 const RUN_FAILED = { pause: N_("Could not pause {name} on {host}"), resume: N_("Could not resume {name} on {host}"),
   stop: N_("Could not stop {name} on {host}"), delete: N_("Could not delete {name} on {host}") };
 
+// A running session on an older image than its name has now (list --json "older_image": built anew since it started,
+// never restarted unasked): "newer image" by its state, and Restart with it - asked first; one a canary paused is the
+// canary's question first (canaryAsk); what the restart lacks is made first (resumeStart: fixBeforeResume). AGAIN:
+// the list read again.
+function newerImage(s) { return s.older_image === true && s.kind !== "mcp" && ["running", "paused"].includes(s.state); }
+function newerImageBadge(s) {
+  return newerImage(s) ? el("span", { class: "badge newer-image", title: t("a newer image of it is there: a restart takes it; until then it runs on the one it started with") }, t("newer image")) : null;
+}
+function newerImageButton(s, host, holder, again) {
+  if (!newerImage(s) || !s.keep) return null;
+  const restart = () => confirmIn(holder, t("Restart {name} on {host} with the newer image? What runs in it now ends; its conversation goes on.", { name: s.name, host }), t("Yes, restart it"), async () => {
+    try { if ((await resumeStart(host, s.name, { restart: true, confirm: true })) === null) return; }
+    catch (e) { const offer = canaryOffer(e, restart); if (offer) { holder.append(offer); return; } failed(t("Could not restart {name} on {host}", { name: s.name, host }))(e); return; }
+    if (typeof again === "function") again();
+  }, { trigger: button });
+  const button = rowButton(t("Restart with it"), s.name, host, { title: t("a newer image of it is there: a restart takes it; its state is kept, the agent continues (sandbox-ai resume NAME --restart)"),
+    onclick: () => s.paused_by === "canary" ? canaryAsk(holder, host, s.name, String(s.canary || ""), restart, button) : restart() });
+  return button;
+}
+
 function startRow(s, starts, main, all) {
   const host = s.host;
   const actions = el("td", { class: "actions" });
@@ -1576,11 +2508,14 @@ function startRow(s, starts, main, all) {
     iconRowButton("limits", t("Resources…"), s.name, host, { title: t("workspaces, devices and resource limits while it runs"), onclick: () => resourcesCard(main, s) }),
     rowButton(t("Security mode…"), s.name, host, { title: t("its security mode now; change it while it runs, or with a restart (sandbox-ai mode)"), onclick: () => modeCard(main, s) }));
   else if (s.state === "running" || (s.state === "paused" && mcp)) actions.append(stop);
-  if (s.state === "paused" && !mcp) actions.append(act(t("Resume"), "resume", { title: t("thaw it (sandbox-ai resume)") }), stop);
+  // (one a canary paused: its Resume asks with the canary named and sends the explicit answer - canaryAsk)
+  if (s.state === "paused" && !mcp && s.paused_by === "canary") actions.append(iconRowButton("resume", t("Resume…"), s.name, host, { class: "danger", title: t("a canary paused it: asked first (sandbox-ai canaries resume)"),
+    onclick: (event) => canaryAsk(actions, host, s.name, String(s.canary || ""), () => { if (state.page === "starts") refreshStarts(main, true); }, event.currentTarget || event.target) }), stop);
+  else if (s.state === "paused" && !mcp) actions.append(act(t("Resume"), "resume", { title: t("thaw it (sandbox-ai resume)") }), stop);
   if (s.state === "stopped" && s.keep) {
-    const resume = iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => reviewThenResume(main, s, resume) });
+    const resume = iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => s.paused_by === "canary" ? canaryAsk(actions, host, s.name, String(s.canary || ""), () => reviewThenResume(main, s, resume), resume) : reviewThenResume(main, s, resume) });
     const remove = iconRowButton("delete", t("Delete"), s.name, host, { class: "danger", title: t("remove it with its kept HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, t("Delete {name} on {host} with its kept HOME? What is in that HOME is gone for good.", { name: s.name, host })
-      + (s.artex ? " " + t("ARTEX's data (its findings) is kept: sandbox-ai artex data lists it.") : ""),
+      + (s.artex ? " " + t("ARTEX's data (its findings) is kept: Delete with ARTEX's data… removes both.") : ""),
       t("Yes, delete it"), () => run(remove, "delete", { confirm: true }), { trigger: remove }) });
     actions.append(resume, remove);
     // ARTEX's data of it (its findings) goes only when asked for: a button of its own, asked first too.
@@ -1590,6 +2525,14 @@ function startRow(s, starts, main, all) {
       actions.append(purge);
     }
   }
+  // A damaged start (no readable session.json): deleted from here, asked first (sandbox-ai delete NAME --yes)
+  if (s.state === "damaged") {
+    const removeDamaged = iconRowButton("delete", t("Delete…"), s.name, host, { class: "danger", title: t("remove the damaged start and its HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, t("{name} on {host} is damaged (its session.json cannot be read). Delete it with its HOME? What is in that HOME is gone for good.", { name: s.name, host }),
+      t("Yes, delete it"), () => run(removeDamaged, "delete", { confirm: true }), { trigger: removeDamaged }) });
+    actions.append(removeDamaged);
+  }
+  const newer = newerImageButton(s, host, actions, () => { if (state.page === "starts") refreshStarts(main, true); });
+  if (newer) actions.prepend(newer);
   if (mcp) actions.append(...attachControls(s, starts, main));
   if (!mcp && s.state !== "damaged") {
     const rename = rowButton(t("Rename…"), s.name, host, { onclick: () => askRename(actions, s, main, rename) });
@@ -1604,6 +2547,21 @@ function startRow(s, starts, main, all) {
   // A second session there from its state (sandbox-ai session duplicate): its own HOME with the agent's conversation
   if (!mcp && s.keep && ["running", "paused", "stopped"].includes(s.state))
     actions.append(iconRowButton("copy", t("Duplicate…"), s.name, host, { title: t("a second session from its state: its own HOME (the agent's conversation continued on its own), memory and checkpoints; the workspace shared or copied (sandbox-ai session duplicate)"), onclick: () => duplicateCard(main, s) }));
+  // A new sandbox with its settings, its own HOME and conversation, or a preset of yours made of them (sandbox-ai
+  // session new-from, session preset on its host) - the app's New from this sandbox (weekly review R3-A, B13)
+  if (!mcp && s.kind === "session" && ["running", "paused", "stopped"].includes(s.state))
+    actions.append(rowButton(t("New from…"), s.name, host, { title: t("a new sandbox with its settings - its own HOME and conversation - or a preset of yours made of them (sandbox-ai session new-from, session preset)"), onclick: () => newFromCard(main, s) }));
+  // Its saved options, one taken out for its later starts without starting it (sandbox-ai session options there) -
+  // the app's Allowances revoke of what a session keeps (weekly review R3-A, B13)
+  if (!mcp && s.kind === "session" && s.keep && ["running", "paused", "stopped"].includes(s.state))
+    actions.append(rowButton(t("Saved options…"), s.name, host, { title: t("what its next start takes: one taken out for its later starts, without starting it (sandbox-ai session options --drop-option)"), onclick: () => savedOptionsCard(main, s) }));
+  // To another host (sandbox-ai session copy|move, relayed by the service's machine): where its folders go is asked of
+  // that host first and shown, changeable, before anything is sent
+  if (!mcp && s.keep && ["running", "paused", "stopped"].includes(s.state) && (state.hosts || []).some(h => h.name !== host))
+    actions.append(iconRowButton("export", t("To host…"), s.name, host, { title: t("copy or move this session with its state to another host and continue it there (sandbox-ai session copy, session move)"), onclick: () => transferCard(main, s) }));
+  // Its workspace's files on its host (sandbox-ai folder list|get|put|own there): down to this computer, up from it
+  if (!mcp && String(s.workspace || "").startsWith("/"))
+    actions.append(rowButton(t("Workspace files…"), s.name, host, { onclick: () => filesCard(main, s) }));
   // More… starts it again with more only when it keeps its start (a run without one has nothing to start again
   // with: the CLI refuses); a running or paused one without it still gets the longer stop
   if (!mcp && (s.keep ? ["running", "paused", "stopped"].includes(s.state) : ["running", "paused"].includes(s.state)))
@@ -1640,7 +2598,13 @@ function startRow(s, starts, main, all) {
   const allowsAll = s.ask === "allow" && ["running", "paused"].includes(s.state)
     ? el("span", { class: "badge allows-all", title: t(ASK_ALLOW_HELP) }, `⚠ ${t("asks nothing, allows every question")}`) : null;
   const status = endedCell(s);
+  if (s.paused_by === "canary" && s.state !== "running") {  // (who paused it: list --json "paused_by", "canary"; a stopped one keeps it until it is answered)
+    clear(status).append(s.state === "paused" ? t("paused by a canary") : t("stopped; a canary had paused it"));
+    status.setAttribute("class", "status-fail");
+    if (s.canary) status.setAttribute("title", String(s.canary).slice(0, 300));
+  }
   if (allowsAll) status.append(" ", allowsAll);
+  if (newerImage(s)) status.append(" ", newerImageBadge(s));
   return el("tr", { "data-name": s.name, "data-host": host }, hostMarkerCell(host),
     el("td", { class: "mono start-name" }, el("span", { class: "tree-slot" }), s.name, asks ? " " : null, asks, el("span", { class: "stale-note hint" })), el("td", {}, s.agent || s.kind || ""), status,
     el("td", { class: "mono" }, s.workspace || "", mcpNote ? el("div", { class: "hint" }, mcpNote) : null), el("td", {}, s.home || ""), el("td", {}, (s.started || "").replace("T", " ").replace("Z", "")), actions);
@@ -1697,18 +2661,38 @@ async function exportSession(s, button) {
   });
 }
 
+
+// The secrets a board's start names that HOST keeps none of: a value field each, kept there (secrets set: POST
+// .../secrets/NAME, the value only in that request), then AGAIN (the plan checked again).
+function boardSecrets(host, names, again) {
+  const fields = names.map((name, n) => { const [input, field] = secretInput({ id: `import-secret-${n}`, size: 30 }); return [name, input, field]; });
+  const keep = el("button", { class: "primary", onclick: (event) => busy(event.target, async () => {
+    for (const [name, input] of fields) {
+      if (!input.value) continue;
+      try { await api("POST", hostPath(`/secrets/${encodeURIComponent(name)}`, host), { secret: input.value }); input.value = ""; }
+      catch (e) { failed(t("Could not keep {name} on {host}", { name, host }))(e); return; }
+    }
+    again();
+  }) }, t("Keep on {host} and check again", { host }));
+  return el("div", { class: "notice warn" }, el("p", {}, t("{host} keeps none of these secrets the board's start names:", { host })),
+    ...fields.map(([name, , field], n) => el("div", { class: "row" }, el("label", { for: `import-secret-${n}`, class: "mono" }, name), field)), keep);
+}
+
 // A bundle taken in on HOST (sandbox-ai board import): Check shows its plan (nothing written) - each folder with the
 // bundle's path as its default, the values it withheld, what is created, reused, replaced and missing -, Import (asked
 // first: board-import) writes its parts and keeps the board (never started).
+const BUNDLE_IN_REQUEST = 900 << 10;  // (a request takes 1 MiB: a bundle file larger than this goes as an upload)
 function importCard(main, host) {
   const old = document.getElementById("import-card");
   if (old) dropCard(old);
   const file = el("input", { id: "import-file", type: "file", accept: ".json,application/json" });
+  const where = el("input", { id: "import-path", class: "mono", size: 40, placeholder: "/home/you/board.tar.gz", autocomplete: "off", spellcheck: "false" });
   const name = el("input", { id: "import-as", class: "mono", size: 20, placeholder: t("the name in the bundle") });
   const replace = el("input", { type: "checkbox", id: "import-replace" });
   const unsigned = el("input", { type: "checkbox", id: "import-unsigned" });
   const inputs = el("div"), result = el("div"), actions = el("div", { class: "row" });
-  let bundle = null, plan = null;
+  let bundle = null, plan = null, sent = null;  // (SENT: {file, id} - a bundle too large for a request, uploaded first)
+  const wherePath = () => String(where.value || "").trim();
   const folders = new Map(), values = new Map();
   const body = (check) => {
     const map = {}, given = {};
@@ -1716,7 +2700,7 @@ function importCard(main, host) {
     for (const [key, input] of values) if (input.value) given[key] = input.value;
     const replaced = [];
     if (replace.checked && plan) for (const p of plan.problems || []) for (const m of String(p.fix || "").matchAll(/--replace ([a-z]+:[A-Za-z0-9][A-Za-z0-9_.@-]{0,63})/g)) replaced.push(m[1].split("@")[0]);
-    return { bundle, check, map, values: given, as: name.value.trim() || null, replace: [...new Set(replaced)], unsigned: unsigned.checked, ...(check ? {} : { confirm: true }) };
+    return { ...(bundle ? { bundle } : sent ? { upload: sent.id } : { path: wherePath() }), check, map, values: given, as: name.value.trim() || null, replace: [...new Set(replaced)], unsigned: unsigned.checked, ...(check ? {} : { confirm: true }) };
   };
   const draw = (r) => {
     plan = r;
@@ -1737,34 +2721,60 @@ function importCard(main, host) {
     const items = [];
     for (const [title, key] of [[t("Created"), "create"], [t("Reused (the same is here)"), "reuse"], [t("Replaced"), "replace"]])
       if ((r[key] || []).length) items.push(`${title}: ${r[key].map(x => `${x.kind} ${x.name}`).join(", ")}`);
-    for (const [kind, list] of Object.entries(r.missing || {})) for (const m of list || []) items.push(t("Missing here ({kind}): {name} - {fix}", { kind, name: m.name, fix: m.fix }));
+    const secretsMissing = [];
+    for (const [kind, list] of Object.entries(r.missing || {})) for (const m of list || []) {
+      if (kind === "secrets" && m && typeof m.name === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(m.name)) secretsMissing.push(m.name);
+      else items.push(t("Missing here ({kind}): {name} - {fix}", { kind, name: m.name, fix: m.fix }));
+    }
     for (const w of r.withheld || []) items.push(t("Not in the bundle: {what}", { what: w }));
     for (const n of r.notes || []) items.push(t("Note: {text}", { text: n }));
     for (const w of r.warnings || []) items.push(t("Warning: {text}", { text: w }));
     if (r.command) items.push(t("Starts as: {command}", { command: r.command }));
     clear(result).append(el("ul", {}, items.map(line => el("li", {}, line))));
+    if (secretsMissing.length) result.append(boardSecrets(host, secretsMissing, () => check({ target: result })));
     if ((r.problems || []).length) result.append(notice(t("Not importable as it is: {problems}", { problems: r.problems.map(p => p.text + (p.fix ? ` (${p.fix})` : "")).join("; ") }), "warn"));
   };
   const check = async (event) => busy(event.target, async () => {
     clear(actions);
     const chosen = file.files && file.files[0];
-    if (!chosen) { toast("warning", t("Which bundle?"), t("Choose the bundle's file first.")); return; }
-    try { bundle = JSON.parse(await chosen.text()); } catch (e) { clear(result).append(notice(t("Not a bundle: its JSON cannot be read (an archive with images is imported with sandbox-ai board import)."), "warn")); return; }
+    bundle = null;
+    if (!chosen || wherePath() || (sent && sent.file !== chosen)) sent = null;
+    // a file of this machine (its JSON), or a bundle file on that host by its path (an archive with images, a large one)
+    if (!chosen && !wherePath()) { toast("warning", t("Which bundle?"), t("Choose the bundle's file, or give its path on {host}.", { host })); return; }
+    // (one larger than a request takes: sent as an upload first, read by that host as the document would be - it was
+    // bundle-too-large, "give its path on that host instead"; R2-A)
+    if (chosen && !wherePath() && (Number(chosen.size) || 0) > BUNDLE_IN_REQUEST) {
+      if (!sent) {
+        try { sent = { file: chosen, id: await uploadFile(chosen) }; }
+        catch (e) { clear(result).append(errorNotice(e, t("The bundle was not sent to the service"), () => check(event))); return; }
+      }
+    } else if (chosen && !wherePath()) {
+      try { bundle = JSON.parse(await chosen.text()); }
+      catch (e) { clear(result).append(notice(t("Not a bundle: its JSON cannot be read. An archive with images is taken from its path on {host}: give it below.", { host }), "warn")); if (typeof where.focus === "function") where.focus(); return; }
+    }
     let r;
-    try { r = await api("POST", hostPath("/board-import", host), body(true)); } catch (e) { clear(result).append(errorNotice(e)); return; }
+    try { r = await api("POST", hostPath("/board-import", host), body(true)); }
+    catch (e) {
+      if (e instanceof ApiError && e.code === "upload-gone" && sent) { sent = null; return check(event); }  // (kept too long: sent again)
+      clear(result).append(errorNotice(e)); return;
+    }
     draw(r || {});
     if ((r.problems || []).length) return;
     actions.append(el("button", { class: "primary", onclick: (go) => confirmIn(actions, t("Import the board on {host}: write its parts there (MCP and LLM servers, kits, presets, rulesets, image recipes) and keep the board? It is not started.", { host }), t("Yes, import it"), async () => {
       try {
         const done = await api("POST", hostPath("/board-import", host), body(false));
         draw(done || {});
-        toast("success", t("Imported as {name} on {host}", { name: (done && done.board) || "", host }), t("Not started: start it with the desktop app's Board, or: {command}", { command: (done && done.command) || "" }));
+        const begin = done && done.start && typeof done.start.agent === "string" ? done.start : null;
+        const startIt = begin ? el("button", { class: "primary", title: String(done.command || ""), onclick: () => openTerminal({ host, kind: "start", agent: begin.agent,
+          options: JSON.stringify(["--no-config", ...(begin.options || []).map(String), ...((begin.agent_args || []).length ? ["--", ...begin.agent_args.map(String)] : [])]) }, `${begin.agent} (${done.board || ""})`) }, t("Start it now")) : null;
+        toast("success", t("Imported as {name} on {host}", { name: (done && done.board) || "", host }), t("Not started yet."), startIt ? { extra: startIt, seconds: 0 } : undefined);
       } catch (e) { clear(result).append(errorNotice(e)); }
     }, { trigger: go.target }) }, t("Import")));
   });
   const card = el("div", { class: "card", id: "import-card" }, el("h2", {}, t("Import a board on {host}", { host })),
     el("p", { class: "hint" }, t("A bundle from elsewhere is passed on, not yours: what a passed-on preset may not carry is refused, and nothing is written before you see its plan and confirm it.")),
     el("div", { class: "row" }, el("label", { for: "import-file" }, t("Bundle file")), file),
+    el("div", { class: "row" }, el("label", { for: "import-path" }, t("Or its path on {host} (an archive with images)", { host })), where),
     el("div", { class: "row" }, el("label", { for: "import-as" }, t("Board's name")), name),
     el("label", {}, replace, " ", t("Replace the parts of the same name here")),
     el("label", {}, unsigned, " ", t("Take MCP servers of an unsigned catalog")), inputs,
@@ -1790,6 +2800,116 @@ function sessionImportLines(r) {
     : t("Memory: {count} files added to the project's memory there", { count: r.memory.added || 0 }));
   if (r.checkpoints) lines.push(t("Checkpoints: {count}", { count: (r.checkpoints.ids || []).length }));
   return lines;
+}
+
+// To host…: S copied or moved to another host (or a host's session to this machine). The target is asked where each
+// of its folders goes (transfer-plan: nothing is sent); a folder that cannot lie at its path there has a proposed
+// place in its field, which can be changed and is checked on that host again; Copy/Move is asked once, then runs
+// (what the target lacks for the start is made there).
+function transferCard(main, s) {
+  const host = s.host, old = document.getElementById("transfer-card");
+  if (old) dropCard(old);
+  const targets = (state.hosts || []).filter(h => h.name !== host);
+  const target = el("select", { id: "transfer-target" }, targets.map(h => el("option", { value: h.name }, h.kind === "local" ? t("{name} (this machine)", { name: h.name }) : h.name)));
+  const name = el("input", { id: "transfer-name", class: "mono", size: 20, value: s.name });
+  const box = id => el("input", { type: "checkbox", id });
+  const move = box("transfer-move"), files = box("transfer-workspace"), replace = box("transfer-replace"), drop = box("transfer-delete");
+  drop.disabled = true;
+  const folders = el("div", { id: "transfer-folders" }), actions = el("div", { class: "row" }), result = el("div");
+  const fields = new Map(), typed = new Set(), lists = new Map();
+  let asked = 0;
+  const maps = only => [...fields].filter(([path, input]) => input.value.trim() && input.value.trim() !== path && (!only || typed.has(path))).map(([path, input]) => [path, input.value.trim()]);
+  // (replace goes with the plan too: the target then answers with the place an earlier run of this copy made)
+  const body = only => Object.assign({ to: target.value, with_workspace: Boolean(files.checked), map: maps(only) }, name.value.trim() && name.value.trim() !== s.name ? { as: name.value.trim() } : {}, replace.checked ? { replace: true } : {});
+  async function plan() {
+    const mine = ++asked;
+    clear(folders).append(el("p", { class: "hint" }, t("Asking {host} where its folders go…", { host: target.value })));
+    let r;
+    try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/transfer-plan`, host), body(true)); }
+    catch (e) { if (mine === asked) clear(folders).append(errorNotice(e, null, plan)); return; }  // (its fix, then the plan again)
+    if (mine !== asked) return;
+    clear(folders);
+    for (const f of (r && r.folders) || []) {
+      const path = String(f.path || ""), there = String(f.there || path);
+      let input = fields.get(path);
+      if (!input) {
+        input = el("input", { class: "mono", size: 60, value: there, "aria-label": t("{path} on the target", { path }) });
+        input.addEventListener("input", () => typed.add(path));
+        input.addEventListener("change", plan);
+        fields.set(path, input);
+      } else if (!typed.has(path)) input.value = there;
+      if (!lists.has(path)) lists.set(path, el("div", { class: "transfer-browse" }));
+      const list = lists.get(path), field = input;
+      folders.append(el("div", { class: "row" }, el("label", {}, el("span", { class: "mono" }, path), " → ", input),
+        el("button", { title: t("the folders of {host}: choose one of them as this folder's place", { host: target.value }), "aria-label": t("Choose the place of {path} on {host}", { path, host: target.value }),
+          onclick: () => browse(path, field, list, field.value.trim()) }, t("Choose…"))), list,
+        f.why ? el("p", { class: "hint" }, String(f.why)) : "");
+    }
+    if (!fields.size) folders.append(el("p", { class: "hint" }, t("It names no folder of its host.")));
+  }
+  // Choose…: the folders of the target at the field's place (transfer-folders: asked of that host, names only; a
+  // place not made yet shows the nearest folder that is there). A folder opens it, Up its parent; Take this folder
+  // puts it into the field (a new folder below it: typed behind it there) and the target looks at the plan again.
+  async function browse(path, input, list, at) {
+    const to = target.value;
+    clear(list).append(el("p", { class: "hint" }, t("Asking {host} for its folders…", { host: to })));
+    let r;
+    try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/transfer-folders`, host), Object.assign({ to }, at.startsWith("/") ? { path: at } : {})); }
+    catch (e) { clear(list).append(errorNotice(e, null, () => browse(path, input, list, at))); return; }
+    if (to !== target.value || !lists.has(path)) return;
+    const here = String((r && r.path) || "/"), below = name => `${here === "/" ? "" : here}/${name}`;
+    const take = () => { input.value = here; typed.add(path); clear(list); plan(); };
+    clear(list).append(el("div", { class: "row" }, el("span", { class: "mono" }, here),
+        el("button", { class: "primary", onclick: take }, t("Take this folder")),
+        r && r.parent ? el("button", { onclick: () => browse(path, input, list, String(r.parent)) }, t("Up")) : "",
+        el("button", { onclick: () => clear(list) }, t("Cancel"))),
+      r && r.problem ? notice(t("{host} cannot read {path}: {why}", { host: to, path: here, why: String(r.problem) }), "error") : "",
+      el("div", { class: "transfer-browse-names" }, ((r && r.folders) || []).map(name => el("button", { class: "mono", onclick: () => browse(path, input, list, below(String(name))) }, String(name)))),
+      r && r.more ? el("p", { class: "hint" }, t("More folders than shown here: type the path into the field.")) : "");
+  }
+  target.addEventListener("change", () => { fields.clear(); typed.clear(); lists.clear(); plan(); });
+  files.addEventListener("change", plan);
+  replace.addEventListener("change", plan);
+  name.addEventListener("change", plan);
+  move.addEventListener("change", () => { drop.disabled = !move.checked; if (!move.checked) drop.checked = false; go.textContent = move.checked ? t("Move") : t("Copy"); });
+  const go = el("button", { class: "primary", onclick: () => {
+    const value = name.value.trim();
+    if (!NEW_START_NAME.test(value) || value.length > 40) { toast("warning", t("Which name?"), t("1-40 letters, digits, '_', '.' or '-', starting with a letter or digit.")); return; }
+    const to = target.value, moving = Boolean(move.checked);
+    const asks = [moving ? (drop.checked ? t("it is stopped and deleted on {host} once it runs there", { host }) : t("it is stopped on {host} once it runs there", { host })) : null,
+      replace.checked ? t("a session {name} there is deleted first", { name: value }) : null,
+      t("what {host} lacks for its start is made there", { host: to })].filter(Boolean);
+    const run = () => busy(go, async () => {
+      let r;
+      // (xfer review 3, O2) one request that can take minutes: what happens and for how long by now, until it answers
+      clear(result).append(waitingNotice(moving ? t("Moving {name} to {host}…", { name: s.name, host: to }) : t("Copying {name} to {host}…", { name: s.name, host: to })));
+      try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/transfer`, host), Object.assign(body(false), { move: moving, replace: Boolean(replace.checked), delete_source: Boolean(drop.checked), confirm: true })); }
+      catch (e) {  // (its fix right there, then the same again)
+        const refused = errorNotice(e, null, run);
+        // A session of that name there (session-taken): replaced after this one click - the box is ticked, the
+        // target plans again (the place the first run made), and the same copy or move runs; the name's field
+        // above takes another name instead.
+        if (e instanceof ApiError && e.code === "session-taken" && !replace.checked) refused.append(el("div", {}, el("button", { class: "primary", onclick: async () => { replace.checked = true; await plan(); run(); } }, t("Replace it on {host}", { host: to }))));
+        clear(result).append(refused); return;
+      }
+      clear(result).append(el("pre", {}, String((r && r.output) || "")));
+      toast("success", moving ? t("{name} moved to {host}", { name: s.name, host: to }) : t("{name} copied to {host}", { name: s.name, host: to }), "");
+      if (state.page === "starts") refreshStarts(main, true);
+    });
+    confirmIn(actions, (moving ? t("Move {name} from {host} to {to}? {asks}.", { name: s.name, host, to, asks: asks.join("; ") }) : t("Copy {name} from {host} to {to}? {asks}.", { name: s.name, host, to, asks: asks.join("; ") })), moving ? t("Yes, move") : t("Yes, copy"), run, { trigger: go });
+  } }, t("Copy"));
+  const card = el("div", { class: "card", id: "transfer-card" }, el("h2", {}, t("{name} of {host} to another host", { name: s.name, host })),
+    el("div", { class: "row" }, el("label", { for: "transfer-target" }, t("Target host")), target),
+    el("div", { class: "row" }, el("label", { for: "transfer-name" }, t("Name there")), name),
+    el("label", {}, move, " ", t("Move: stop it here once it runs there")),
+    el("label", {}, drop, " ", t("Delete it here after the move (its state arrived complete)")),
+    el("label", {}, files, " ", t("Its workspace's files too")),
+    el("label", {}, replace, " ", t("Replace a session of that name there")),
+    el("p", {}, t("Where its folders go on the target (change a field to choose another place):")), folders,
+    el("div", { class: "row" }, go, el("button", { onclick: () => dropCard(card) }, t("Close"))), actions, result);
+  openCard(main, card, s);
+  plan();
+  return card;
 }
 
 // Duplicate…: a second session of its host from the state of S (sandbox-ai session duplicate), not started. Its
@@ -1854,6 +2974,133 @@ function duplicateCard(main, s) {
   return card;
 }
 
+// New from…: a new sandbox on the host of S with the settings S started with (sandbox-ai session new-from there):
+// its plan read first and its command line shown, then started under the name given (its own HOME and conversation),
+// with the workspaces of S or one folder chosen there; or those settings saved as a preset of yours there (sandbox-ai
+// session preset). A session a canary paused is the canary's question (errorNotice), never a plain start.
+function newFromCard(main, s) {
+  const host = s.host, old = document.getElementById("new-from-card");
+  if (old) dropCard(old);
+  const name = el("input", { id: "new-from-name", class: "mono", size: 20, placeholder: `${s.name}-2`.slice(0, 40), "aria-label": t("Name of the new session") });
+  const radio = (id) => el("input", { type: "radio", name: "new-from-folder", id });
+  const own = radio("new-from-folder-own"), other = radio("new-from-folder-other");
+  own.checked = true;
+  const folder = el("input", { id: "new-from-folder-path", class: "mono", size: 50, "aria-label": t("Its folder there"), oninput: () => { other.checked = true; } });
+  const line = el("pre", { class: "mono", id: "new-from-line" }), said = el("div", { id: "new-from-said" });
+  const presetId = el("input", { id: "new-from-preset-id", class: "mono", size: 20, "aria-label": t("The preset's id") });
+  const presetNoWs = el("input", { type: "checkbox", id: "new-from-preset-no-workspaces" });
+  const shown = (r) => {
+    line.textContent = String((r && r.line) || "");
+    clear(said);
+    for (const problem of (r && Array.isArray(r.problems) ? r.problems : [])) said.append(notice(String(problem), "error"));
+    const dropped = r && Array.isArray(r.dropped) ? r.dropped.map(String) : [];
+    if (dropped.length) said.append(el("p", { class: "hint" }, t("Left out (they belong to its run): {list}", { list: dropped.join(" ") })));
+  };
+  const plan = async () => {
+    let r;
+    try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/new-from`, host), {}); }
+    catch (e) { clear(said).append(errorNotice(e, t("Could not read the settings of {name} on {host}", { name: s.name, host }), plan)); return; }
+    shown(r);
+  };
+  const go = el("button", { class: "primary", onclick: () => busy(go, async () => {
+    const value = name.value.trim(), there = folder.value.trim();
+    if (value && (!NEW_START_NAME.test(value) || value.length > 40)) { toast("warning", t("Which name?"), t("1-40 letters, digits, '_', '.' or '-', starting with a letter or digit.")); return; }
+    if (other.checked && !there.startsWith("/")) { toast("warning", t("Which folder?"), t("Choose the folder the new session works in (an absolute path).")); return; }
+    const start = async () => {
+      let r;
+      try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/new-from`, host), Object.assign(value ? { as: value } : {}, other.checked ? { workspaces: [there] } : {}, { start: true })); }
+      catch (e) { clear(said).append(errorNotice(e, t("Could not start a new sandbox from {name} on {host}", { name: s.name, host }), start)); return; }
+      shown(r);
+      if (r && r.started) {
+        toast("success", t("{name} started on {host}", { name: String(r.name || value), host }), "");
+        if (state.page === "starts") refreshStarts(main, true);
+      }
+    };
+    await start();
+  }) }, t("Start it"));
+  const save = el("button", { onclick: () => busy(save, async () => {
+    const id = presetId.value.trim();
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) { toast("warning", t("Which id?"), t("Lower-case letters, digits and '-' (64 at most).")); return; }
+    const keep = async (replace = false) => {
+      let r;
+      try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/preset`, host), Object.assign({ id, title: s.name }, presetNoWs.checked ? { without_workspaces: true } : {}, replace ? { replace: true } : {})); }
+      catch (e) {
+        clear(said).append(errorNotice(e, t("Could not save {name} as a preset on {host}", { name: s.name, host }), () => keep(replace)));
+        // (an id taken there: replaced right here, after this one click - never a flag to type; weekly review R4, B11)
+        if (e instanceof ApiError && e.code === "preset-there")
+          said.append(el("div", {}, el("button", { class: "danger", onclick: () => keep(true) }, t("Replace {name}", { name: id }))));
+        return;
+      }
+      const left = r && Array.isArray(r.left_out) ? r.left_out.map(String) : [];
+      toast("success", t("Saved as your preset {id} on {host}", { id: String((r && r.id) || id), host }), left.length ? t("Left out: {list}", { list: left.join(", ") }) : "");
+    };
+    await keep();
+  }) }, t("Save as preset"));
+  const card = el("div", { class: "card", id: "new-from-card" }, el("h2", {}, t("New from {name} on {host}", { name: s.name, host })),
+    explain("p", t("A new sandbox with the settings {name} started with - its agent, options, MCP servers, kits and limits - with a HOME and a conversation of its own; {name} itself stays as it is.", { name: s.name })),
+    line, said,
+    el("div", { class: "row" }, el("label", { for: "new-from-name" }, t("Name of the new session")), name),
+    el("label", {}, own, " ", t("Its workspaces")),
+    el("label", {}, other, " ", t("This folder there:"), " ", folder),
+    el("div", { class: "row" }, go, el("button", { onclick: () => dropCard(card) }, t("Close"))),
+    el("div", { class: "row" }, el("label", { for: "new-from-preset-id" }, t("The preset's id")), presetId,
+      el("label", {}, presetNoWs, " ", t("Without its workspaces")), save));
+  openCard(main, card, s);
+  plan();
+  return card;
+}
+
+// Saved options…: what the next start of S takes (sandbox-ai session options NAME there, long forms), each with Take
+// out (--drop-option NAME[=VALUE]: kept for its later starts; a running one runs on with what it has). The words after
+// "--" are its agent's, not options of its own.
+function savedOptionItems(options) {
+  const words = Array.isArray(options) ? options.map(String) : [], items = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    if (word === "--") break;
+    if (!word.startsWith("--")) continue;
+    const at = word.indexOf("=");
+    if (at > 0) { items.push({ shown: word, spec: word.slice(2) }); continue; }
+    const value = words[i + 1];
+    if (value !== undefined && !value.startsWith("--")) { items.push({ shown: `${word} ${value}`, spec: `${word.slice(2)}=${value}` }); i += 1; }
+    else items.push({ shown: word, spec: word.slice(2) });
+  }
+  return items;
+}
+function savedOptionsCard(main, s) {
+  const host = s.host, old = document.getElementById("saved-options-card");
+  if (old) dropCard(old);
+  const list = el("div", { id: "saved-options-list" }, el("p", { class: "hint" }, t("Loading…")));
+  const draw = (found) => {
+    const items = savedOptionItems(found && found.options);
+    clear(list).append(items.length ? el("ul", {}, items.map(item => {
+      const out = el("button", { onclick: () => busy(out, async () => {
+        const take = async () => {
+          let r;
+          try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/options`, host), { drop: [item.spec] }); }
+          catch (e) { clear(list).append(errorNotice(e, t("Could not take {option} out of {name} on {host}", { option: item.shown, name: s.name, host }), take)); return; }
+          draw(r);
+          toast("success", t("{option} is taken out of {name} on {host}", { option: item.shown, name: s.name, host }), (r && Array.isArray(r.changes) ? r.changes.map(String) : []).join("; "));
+        };
+        await take();
+      }) }, t("Take out"));
+      return el("li", {}, el("span", { class: "mono" }, item.shown), " ", out);
+    })) : el("p", {}, t("No saved options.")));
+  };
+  const load = async () => {
+    let found;
+    try { found = await api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/options`, host)); }
+    catch (e) { clear(list).append(errorNotice(e, t("Could not read the saved options of {name} on {host}", { name: s.name, host }), load)); return; }
+    draw(found);
+  };
+  const card = el("div", { class: "card", id: "saved-options-card" }, el("h2", {}, t("Saved options of {name} on {host}", { name: s.name, host })),
+    explain("p", t("What its next start takes. Taken out here, it is gone for its later starts; a running one runs on with what it has.")),
+    list, el("div", { class: "row" }, el("button", { onclick: () => dropCard(card) }, t("Close"))));
+  openCard(main, card, s);
+  load();
+  return card;
+}
+
 // Import a session…: an archive of sandbox-ai session export on HOST (its path there) as a session to resume -
 // checked first (--check: its files against its manifest, its configuration with the launcher's dry run, what it
 // asks), then imported after a question in place (session-import; its network approvals: session-grant-approvals).
@@ -1867,6 +3114,9 @@ function sessionImportCard(main, host) {
   const replace = el("input", { type: "checkbox", id: "session-import-replace" });
   const grant = el("input", { type: "checkbox", id: "session-import-grant" });
   const actions = el("div", { class: "row" }), result = el("div");
+  // (W4) the archive as a file of this computer: sent to the service once (uploadFile), read by that host from there
+  const file = el("input", { id: "session-import-file", type: "file", accept: ".gz,.tgz,application/gzip", "aria-label": t("An archive of this computer") });
+  let kept = null;
   const body = (check) => {
     const pairs = [];
     for (const line of maps.value.split("\n")) {
@@ -1881,7 +3131,36 @@ function sessionImportCard(main, host) {
   const check = (event) => busy(event.target, async () => {
     clear(actions);
     let r, sent, granting;
-    try { sent = body(true); granting = Boolean(grant.checked); r = await api("POST", hostPath("/session-import", host), sent); } catch (e) { clear(result).append(errorNotice(e)); return; }
+    try {
+      sent = body(true); granting = Boolean(grant.checked);
+      const chosen = file.files && file.files[0];
+      if (chosen) {
+        if (!kept || kept.file !== chosen) {
+          dropUpload(kept && kept.id); kept = null;
+          clear(result).append(notice(t("Sending {name} to {host}…", { name: String(chosen.name), host })));
+          kept = { file: chosen, id: await uploadFile(chosen) };
+        }
+        delete sent.path; sent.upload = kept.id;
+      }
+      r = await api("POST", hostPath("/session-import", host), sent);
+    }
+    catch (e) {
+      if (e instanceof ApiError && e.code === "upload-gone" && kept) { kept = null; return check(event); }  // (kept too long: sent again)
+      const refused = errorNotice(e, null, () => check(event));
+      // (audit r4, V6) a name that is taken: Replace ticks the box and checks again (another name: its field above);
+      // a workspace that is not on that host: its place there, typed here, goes into the mapped folders - then again
+      if (e instanceof ApiError && e.code === "session-taken" && !replace.checked) refused.append(el("div", {}, el("button", { class: "primary", onclick: () => { replace.checked = true; check(event); } }, t("Replace it on {host}", { host }))));
+      if (e instanceof ApiError && e.code === "folder-not-there" && e.params && e.params.path) {
+        const there = String(e.params.path), place = el("input", { id: "session-import-place", class: "mono", size: 40, "aria-label": t("{path} on {host}", { path: there, host }) });
+        refused.append(el("div", { class: "row" }, place, el("button", { class: "primary", onclick: () => {
+          if (!place.value.trim().startsWith("/")) { toast("warning", t("Which folder?"), t("An absolute path on {host}.", { host })); return; }
+          maps.value = [...maps.value.split("\n").filter(line => line.trim() && !line.startsWith(`${there}=`)), `${there}=${place.value.trim()}`].join("\n");
+          check(event);
+        } }, t("Use this folder"))),
+        el("div", {}, el("button", { onclick: () => { noFiles.checked = true; check(event); } }, t("Import it without its workspace's files"))));
+      }
+      clear(result).append(refused); return;
+    }
     clear(result).append(el("ul", {}, sessionImportLines(r || {}).map(line => el("li", {}, line))));
     const asked = (r.asked || []).map(String);
     const question = t("Import it as {name} on {host}? It is not started.", { name: String(r.name || ""), host })
@@ -1894,6 +3173,7 @@ function sessionImportCard(main, host) {
       try {
         const done = await api("POST", hostPath("/session-import", host), Object.assign({}, sent, { check: false, grant_approvals: granting, confirm: true }, digest));
         clear(result).append(el("ul", {}, sessionImportLines(done || {}).map(line => el("li", {}, line))));
+        kept = null;  // (the import removed the upload)
         toast("success", t("Imported as {name} on {host}", { name: String((done && done.name) || ""), host }), t("Not started: Resume starts it."));
         if (state.page === "starts") refreshStarts(main, true);
       } catch (e) { clear(result).append(errorNotice(e)); }
@@ -1902,14 +3182,119 @@ function sessionImportCard(main, host) {
   const card = el("div", { class: "card", id: "session-import-card" }, el("h2", {}, t("Import a session on {host}", { host })),
     el("p", { class: "hint" }, t("Makes an archive of sandbox-ai session export (a file on that host) a session that Resume continues, conversation and all. The archive is untrusted: its files are checked against its manifest, its configuration by a dry run, and nothing is kept before you see what it starts with and confirm it.")),
     el("div", { class: "row" }, el("label", { for: "session-import-path" }, t("Archive")), path),
+    el("div", { class: "row" }, el("label", { for: "session-import-file" }, t("or a file of this computer")), file),
     el("div", { class: "row" }, el("label", { for: "session-import-as" }, t("Name there")), name),
     el("div", { class: "row" }, el("label", { for: "session-import-maps" }, t("Folders mapped")), maps),
     el("label", {}, noFiles, " ", t("Leave the archive's workspace files out")),
     el("label", {}, replace, " ", t("Replace a stopped session of that name")),
     el("label", {}, grant, " ", t("Grant its network approvals again")),
-    el("div", { class: "row" }, el("button", { onclick: check }, t("Check")), el("button", { onclick: () => dropCard(card) }, t("Close"))),
+    el("div", { class: "row" }, el("button", { onclick: check }, t("Check")), el("button", { onclick: () => { dropUpload(kept && kept.id); dropCard(card); } }, t("Close"))),
     actions, result);
   openCard(main, card);
+  return card;
+}
+
+// -- files between this computer and a host (audit r3 W4 and R11): a file goes up as one stream (PUT /api/uploads -
+// the service keeps it as a private file until a route takes its id) and comes down as one (the command's output on
+// that host, sent as it comes). Before a byte is sent the page compares the file with what the service takes.
+function uploadRefusal(e) {
+  if (e instanceof ApiError && ["upload-too-large", "no-space"].includes(e.code))
+    for (const key of ["size", "limit", "free"]) if (/^\d+$/.test(String(e.params[key] ?? ""))) e.params[key] = bytesText(Number(e.params[key]));
+  return e;
+}
+async function uploadFile(file) {
+  const room = await api("GET", "/api/uploads");
+  const size = Number(file.size) || 0;
+  if (size > Number(room.limit)) throw uploadRefusal(new ApiError(413, "", null, "upload-too-large", { size, limit: room.limit }));
+  if (size > Number(room.free)) throw uploadRefusal(new ApiError(507, "", null, "no-space", { size, free: room.free }));
+  const headers = { "Content-Type": "application/octet-stream" };
+  if (state.me) headers["X-CSRF-Token"] = state.me.csrf;
+  const response = await fetch("/api/uploads", { method: "PUT", headers, credentials: "same-origin", cache: "no-store", body: file });
+  let data = null;
+  try { data = await response.json(); } catch (e) { data = null; }
+  noteSession(response);
+  if (!response.ok) throw uploadRefusal(new ApiError(response.status, (data && data.error) || response.statusText, null, data && typeof data.code === "string" ? data.code : null, data && data.params));
+  return String(data.upload);
+}
+function dropUpload(id) { if (id) api("POST", `/api/uploads/${encodeURIComponent(id)}/drop`, {}, { background: true }).catch(() => {}); }
+// A download: prepared on the service first (prepare=1: its command started there, a refusal heard here as one, with
+// its fix), then its id handed to the browser as a link of this page - the same run of the command, saved as it
+// comes; nothing of it is kept in the page.
+async function downloadFrom(url, name) {
+  const asked = `${url}${url.includes("?") ? "&" : "?"}prepare=1`;  // (tests/test_web_files_stream.py: the real service)
+  const ready = await api("GET", asked);
+  const link = el("a", { href: `/api/downloads/${encodeURIComponent(String(ready.download))}`, download: String(ready.name || name) });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+// The files of a start's workspace on its host (sandbox-ai folder list|get|put|own there): looked through, a file
+// saved to this computer, one of this computer put there, and what a sandbox wrote as another user made yours again.
+function filesCard(main, s) {
+  const host = s.host, root = String(s.workspace || ""), old = document.getElementById("files-card");
+  if (old) dropCard(old);
+  const list = el("div", { id: "files-card-list" }), said = el("div", { id: "files-card-said" }), where = el("div", { class: "mono", id: "files-card-where" });
+  const file = el("input", { id: "files-card-file", type: "file", "aria-label": t("A file of this computer") });
+  let at = "", kept = null;
+  const below = (name) => (at ? `${at}/${name}` : name);
+  const load = async () => {
+    let found;
+    try { found = await api("POST", hostPath("/folder-list", host), Object.assign({ root }, at ? { at } : {})); }
+    catch (e) { clear(list).append(errorNotice(e, null, load)); return; }
+    where.textContent = at ? `${root.replace(/\/+$/, "")}/${at}` : root;
+    const rows = (found.entries || []).map(entry => {
+      const name = String(entry.name), path = below(name), actions = el("td", {});
+      if (entry.kind === "file") actions.append(rowButton(t("Download"), path, host, { onclick: (ev) => busy(ev.target, async () => {
+        const url = `${hostPath("/folder-file", host)}?root=${encodeURIComponent(root)}&name=${encodeURIComponent(path)}`;
+        const go = async () => { clear(said); try { await downloadFrom(url, name); } catch (e) { clear(said).append(errorNotice(e, t("Could not download {name} from {host}", { name: path, host }), go)); } };
+        await go();
+      }) }));
+      if (entry.kind === "file" || entry.kind === "dir") actions.append(rowButton(t("Take ownership"), path, host, { title: t("what a sandbox wrote there as another user is yours again (sandbox-ai folder own)"), onclick: (ev) => busy(ev.target, async () => {
+        const go = async () => {
+          clear(said);
+          let r;
+          try { r = await api("POST", hostPath("/folder-own", host), { root, names: [path] }); }
+          catch (e) { clear(said).append(errorNotice(e, t("Could not take {name} on {host}", { name: path, host }), go)); return; }
+          const problems = (r.problems || []).map(String), skipped = r.skipped || [];
+          if (problems.length) said.append(notice(problems.join("\n"), "error"));
+          if (skipped.length) said.append(notice(t("Not changed: {list}", { list: skipped.slice(0, 20).map(item => `${String(item[0])} (${String(item[1])})`).join("; ") }), "warn"));
+          toast(problems.length ? "warning" : "success", t("{count} files and folders in {name} are yours again on {host}", { count: String(r.changed || 0), name: path, host }), "");
+        };
+        await go();
+      }) }));
+      return el("tr", {}, el("td", { class: "mono" }, entry.kind === "dir" ? el("button", { class: "link", onclick: () => { at = path; load(); } }, `${name}/`) : name),
+        el("td", {}, entry.kind === "file" ? sizeText(entry.size) : entry.kind === "link" ? t("link") : ""), actions);
+    });
+    clear(list).append(table([t("Name"), t("Size"), t("Actions")], rows, t("Nothing in this folder.")));
+    if (found.more) list.append(notice(t("More than is shown here."), "warn"));
+  };
+  const put = (button, replace) => busy(button, async () => {
+    const chosen = file.files && file.files[0];
+    if (!chosen) { toast("warning", t("Which file?"), ""); return; }
+    const name = below(String(chosen.name)), again = () => put(button, replace);
+    clear(said).append(notice(t("Sending {name} to {host}…", { name, host })));
+    try {
+      if (!kept || kept.file !== chosen) kept = { file: chosen, id: await uploadFile(chosen) };
+      await api("POST", hostPath("/folder-put", host), Object.assign({ root, name, upload: kept.id }, replace ? { replace: true, confirm: true } : {}));
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "upload-gone" && kept) { kept = null; return again(); }
+      if (e instanceof ApiError && !e.code) { dropUpload(kept && kept.id); kept = null; }
+      const refused = errorNotice(e, t("Could not put {name} on {host}", { name, host }), again);
+      if (e instanceof ApiError && e.code === "file-there") refused.append(el("div", {}, el("button", { class: "danger", onclick: () => put(button, true) }, t("Replace {name}", { name }))));
+      clear(said).append(refused); return;
+    }
+    kept = null; file.value = "";
+    clear(said);
+    toast("success", t("{name} is on {host}", { name, host }), "");
+    load();
+  });
+  const send = el("button", { id: "files-card-put", onclick: () => put(send, false) }, t("Upload here"));
+  const card = el("div", { class: "card", id: "files-card" }, el("h2", {}, t("Workspace files of {name} on {host}", { name: s.name, host })),
+    el("div", { class: "row" }, where, el("button", { id: "files-card-up", onclick: () => { at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : ""; load(); } }, t("Up")), el("button", { onclick: () => load() }, t("Refresh"))),
+    list, el("div", { class: "row" }, file, send, el("button", { onclick: () => { dropUpload(kept && kept.id); dropCard(card); } }, t("Close"))), said);
+  openCard(main, card, s);
+  load();
   return card;
 }
 
@@ -2021,12 +3406,16 @@ function checkpointsCard(main, s) {
     const counts = preview.counts || {};
     clear(detail).append(el("h3", {}, t("What restoring {id} changes", { id: c.id })), changesView(preview));
     if (!(counts.changed || counts.added || counts.deleted)) { detail.append(notice(t("Nothing to restore: the folders are as they were."), "info")); return; }
-    const running = ["running", "paused"].includes(s.state) ? " " + t("{name} runs: its agent may write while the restore runs (pause it first).", { name: s.name }) : "";
+    // (a running start is paused for the restore and goes on after it: its agent writes nothing meanwhile)
+    const pausing = s.state === "running";
+    const running = pausing ? " " + t("{name} runs: it is paused while the restore runs and goes on after it.", { name: s.name }) : "";
     confirmIn(actions, t("Put the workspaces of {name} on {host} back as they were at {time}? {changed} changed files get their content of then back, {added} files added since are removed and {deleted} deleted files are put back; a checkpoint of the state now is taken first.", { name: s.name, host, time: String(c.created || "").replace("T", " ").replace("Z", ""), changed: counts.changed || 0, added: counts.added || 0, deleted: counts.deleted || 0 }) + running,
       t("Yes, restore"), async () => {
         let done;
+        if (pausing) { try { await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/pause`, host), {}); } catch (e) { failed(t(RUN_FAILED.pause, { name: s.name, host }))(e); return; } }
         try { done = await api("POST", hostPath(`/checkpoints/${encodeURIComponent(c.id)}/restore`, host), { confirm: true }); }
         catch (e) { failed(t("Could not restore {id} on {host}", { id: c.id, host }))(e); return; }
+        finally { if (pausing) { try { await resumeStart(host, s.name, {}); } catch (e) { failed(t(RUN_FAILED.resume, { name: s.name, host }))(e); } } }
         toast("success", t("{id} restored on {host}", { id: c.id, host }), t("Undo it by restoring {id}.", { id: done && done.before ? done.before : "?" }));
         clear(detail);
         load();
@@ -2126,9 +3515,18 @@ function inspectCard(main, s, kind) {
         notes.append(...others.slice(0, 200).map(item => el("div", { class: "mono" }, `${t("left out")}: ${String(item.path)} (${String(item.why)})`)));
       }), { trigger: exported });
   } }, t("Export…"));
+  // (W4) the same archive to this computer: asked the same way, then streamed from that host (logins and keys are
+  // never in a download: With logins and keys is for an archive that stays on that host)
+  const saved = el("button", { id: `${id}-download`, onclick: () => confirmIn(exportRow,
+    t("Download the folder of {name} on {host} - its records and its HOME as its agent left it (transcripts, memory, what it kept) - to this computer? Logins and keys are left out.", { name: s.name, host }),
+    t("Yes, download"), () => busy(saved, async () => {
+      const url = `${hostPath(`/starts/${encodeURIComponent(s.name)}/session-archive`, host)}?confirm=1${withFiles.checked ? "&with_workspace=1" : ""}`;
+      const go = async () => { clear(notes); try { await downloadFrom(url, `${s.name}.tar.gz`); } catch (e) { clear(notes).append(errorNotice(e, t("Could not export {name} on {host}", { name: s.name, host }), go)); } };
+      await go();
+    }), { trigger: saved }) }, t("Download…"));
   exportRow.append(el("label", { for: `${id}-path` }, t("Archive"), " "), path,
     el("label", { title: t("Take the logins, keys and secrets of its HOME into the archive too (asked first; --include-secrets)") }, withSecrets, " ", t("With logins and keys")),
-    el("label", { title: t("Take the workspace's files into the archive too (--with-workspace); without, the import maps the folder") }, withFiles, " ", t("With its workspace's files")), exported);
+    el("label", { title: t("Take the workspace's files into the archive too (--with-workspace); without, the import maps the folder") }, withFiles, " ", t("With its workspace's files")), exported, saved);
   // A search in the session files (sandbox-ai session files --search on the start's host), as the desktop app's file
   // manager searches: the names by a pattern (* ? [abc], ** for any folders, a part of the name without a wildcard),
   // and the files whose text holds what is typed - each with its line; bounded there, a login or key never looked into
@@ -2395,19 +3793,19 @@ function moreCard(main, s) {
     confirmIn(row, t("Resume {name} on {host} with {what}? What is added is kept for its later starts.", { name, host, what: what.join(t(" and ")) }), t("Yes, resume it"), async () => {
       Object.assign(body, { confirm: true });
       if (live && body.restart) {  // a restart ends this run: what it released for the run is asked about first
-        const released = await askAgain(main, Object.assign({}, s, { name }), trigger, true);
+        const released = await askAgain(main, Object.assign({}, s, { name }), trigger, true, "resume");
         if (released === null) return;
         if (released !== undefined) body.again = released;
       }
       if (live && body.restart) {  // what you kept 'always' that its new start does not read: asked too
-        const kept = await askKept(main, Object.assign({}, s, { name }), trigger, true);
+        const kept = await askKept(main, Object.assign({}, s, { name }), trigger, true, "resume");
         if (kept === null) return;
         if (kept !== undefined) body.take_kept = kept;
       }
       // (again after a server was built: its HOME was reviewed already)
       const again = async () => {
-        try { done(await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/resume`, host), body)); }
-        catch (e) { if (!offerBuilds(e, again)) status.append(errorNotice(e)); }
+        try { const r = await resumeStart(host, name, body); if (r !== null) done(r); }
+        catch (e) { if (!offerBuilds(e, again)) status.append(errorNotice(e, undefined, again)); }
       };
       if (s.state === "stopped") {  // its kept HOME is reviewed first, as Resume does
         await reviewThenResume(main, Object.assign({}, s, { name }), trigger, { body, done,
@@ -2519,11 +3917,46 @@ function buildMcpServer(container, host, body, done, fail) {
 // the same question about what its run released for the run (the list is what its restart would offer), its buttons
 // saying Restart; the answer goes with that restart as "again" (mcp attach|start --restart, mode --restart: --again,
 // --again-only, --no-again, as Resume's). BUTTON: the one that was pressed (off while the list is read), or none.
-async function askAgain(main, s, button, restart) {
+// Which questions of a restart HOST's sandbox-ai takes the answers of, for COMMAND (resume, mode, mcp, agents): an older
+// host would drop them, so they are not asked there (review 2026-12-21 r5 L3, as the app). Not known: asked.
+async function restartTakes(host, command, kind) {
+  if (!command) return true;
+  try {
+    const takes = await api("GET", hostPath("/restart-answers", host));
+    const entry = takes && typeof takes === "object" && !Array.isArray(takes) ? takes[command] : null;
+    return !(entry && typeof entry === "object" && entry[kind] === false);
+  } catch (e) { return true; }
+}
+
+// Whether E means the host or the service was not reached (or the answer not read) - not a command an older host
+// lacks (host-too-old, its failed command, a refusal without a code): such a host has no list, as before.
+function readNotReached(e) {
+  if (!(e instanceof ApiError)) return Boolean(e && e.name === "TypeError");
+  return Boolean(e.code) && !["host-too-old", "command-failed"].includes(e.code) && e.status !== 404;
+}
+
+// A list of what to ask about that could not be read (not an older host's: it has none): said in a card of its own
+// (ID) with its fix or Try again - the list read again and asked -, Go on without asking (the host's own default
+// decides, as before), or Cancel (null). It was a resume as if nothing were there (R2-A, B21/B5).
+function askUnread(main, s, id, title, e, retry) {
+  if (!readNotReached(e)) return undefined;
+  return new Promise((resolve) => {
+    const old = document.getElementById(id);
+    if (old) dropCard(old);
+    const close = (value) => { const card = document.getElementById(id); if (card) dropCard(card); resolve(value); };
+    openCard(main, el("div", { class: "card", id }, el("h2", {}, title),
+      errorNotice(e, null, () => close(retry())),
+      el("div", { class: "row" }, el("button", { onclick: () => close(undefined) }, t("Go on without asking")),
+        el("button", { onclick: () => close(null) }, t("Cancel")))), s);
+  });
+}
+
+async function askAgain(main, s, button, restart, command) {
+  if (restart && !(await restartTakes(s.host, command, "again"))) return undefined;
   let found;
   const read = () => api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/again`, s.host));
   try { found = await (button ? busy(button, read) : read()); }
-  catch (e) { return undefined; }
+  catch (e) { return askUnread(main, s, "again-card", t("{name} on {host}: what its last run released for the run could not be read", { name: s.name, host: s.host }), e, () => askAgain(main, s, button, restart, command)); }
   const items = found && Array.isArray(found.items) ? found.items.filter(i => i && typeof i === "object" && typeof i.id === "string") : [];
   const offered = items.filter(i => i.offered === true);
   if (!offered.length || found.setting === "off") return undefined;
@@ -2534,8 +3967,10 @@ async function askAgain(main, s, button, restart) {
     const boxes = offered.map(i => { const box = el("input", { type: "checkbox", checked: true, "aria-label": `${String(i.kind)} ${String(i.value)}` }); box.checked = true; box.item = i; return box; });
     const close = (value) => { const card = document.getElementById("again-card"); if (card) dropCard(card); resolve(value); };
     const yes = el("button", { class: "primary", onclick: () => {
+      // Exactly the ids shown and ticked (--again-only), never a bare --again: what an end of the run added after this
+      // list was read is not released unseen (review 2026-12-21 r5 M1).
       const ids = boxes.filter(b => b.checked).map(b => b.item.id);
-      close(ids.length === offered.length ? true : ids.length ? ids : false);
+      close(ids.length ? ids : false);
     } }, restart ? t("Restart and release the ticked again") : t("Release the ticked again for this run"));
     openCard(main, el("div", { class: "card", id: "again-card" },
       el("h2", {}, t("{name} on {host}: its last run released these for the run", { name: s.name, host: s.host })),
@@ -2552,11 +3987,18 @@ async function askAgain(main, s, button, restart) {
 // project file kept), asked once before a resume or restart: "These N allowances you chose 'always' for are not part of
 // this start (why): take them in now?" - Take them in, Start without, Cancel. Resolves with the resume's "take_kept"
 // (true or false), undefined when nothing is lacking (or an older host), null on Cancel.
-async function askKept(main, s, button, restart) {
+// A restart on a host whose sandbox-ai is older than the answers of its questions ran without them: the answer's
+// "older" says so (bug class B2), as a warning after the restart's own message.
+function olderSaid(r, host) {
+  if (r && typeof r.older === "string" && r.older) toast("warning", t("{host} is older", { host }), r.older, host && host !== "local" ? { extra: updateButton(host, null) } : undefined);
+}
+
+async function askKept(main, s, button, restart, command) {
+  if (restart && !(await restartTakes(s.host, command, "kept"))) return undefined;
   let found;
   const read = () => api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/kept`, s.host));
   try { found = await (button ? busy(button, read) : read()); }
-  catch (e) { return undefined; }
+  catch (e) { return askUnread(main, s, "kept-card", t("{name} on {host}: what you kept always could not be read", { name: s.name, host: s.host }), e, () => askKept(main, s, button, restart, command)); }
   const items = found && Array.isArray(found.items) ? found.items.filter(i => i && typeof i === "object" && i.offered === true && i.applied !== true) : [];
   if (!items.length) return undefined;
   const why = String((items.find(i => i.why) || {}).why || t("it does not read the project file"));
@@ -2569,7 +4011,7 @@ async function askKept(main, s, button, restart) {
       el("p", {}, items.length === 1 ? t("This allowance you chose 'always' for is not part of this start ({why}): take it in now?", { why })
         : t("These {count} allowances you chose 'always' for are not part of this start ({why}): take them in now?", { count: items.length, why })),
       el("ul", {}, items.map(i => el("li", { class: "mono" }, `${String(i.kind)} ${String(i.value)}`))),
-      el("p", { class: "hint" }, t("Taken in, they hold for this start only; the project file is not changed. sandbox-ai net show lists what was kept.")),
+      el("p", { class: "hint" }, t("Taken in, they hold for this start only; the project file is not changed.")),
       el("div", { class: "row" }, el("button", { class: "primary", onclick: () => close(true) }, t("Take them in")),
         el("button", { onclick: () => close(false) }, restart ? t("Restart without them") : t("Start without")),
         el("button", { onclick: () => close(null) }, t("Cancel")))), s);
@@ -2588,13 +4030,24 @@ async function reviewThenResume(main, s, button, withMore) {
       if (kept === null) return;
       const body = Object.assign({}, withMore ? withMore.body : {}, again === undefined ? {} : { again, confirm: true },
         kept === undefined ? {} : { take_kept: kept, confirm: true });
-      const r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/resume`, host), body);
-      const card = document.getElementById("review-card");
-      if (card) dropCard(card);
-      if (withMore) { withMore.done(r); return; }
-      doneToast(t("{name} on {host} resumed", { name: s.name, host }), r);
-      if (state.page === "starts") refreshStarts(main, true);
+      await send(body);
     } catch (e) { if (withMore) withMore.fail(e); else failed(t("Could not resume {name} on {host}", { name: s.name, host }))(e); }
+  };
+  // (refused because its secrets are locked: unlocked in the toast, the same resume goes on - not asked again)
+  const send = async (body) => {
+    let r;
+    try { r = await resumeStart(host, s.name, body); }
+    catch (e) {
+      if (withMore || !(e instanceof ApiError) || !["secrets-locked", "secrets-missing"].includes(e.code)) throw e;
+      failed(t("Could not resume {name} on {host}", { name: s.name, host }), () => send(body).catch(err => failed(t("Could not resume {name} on {host}", { name: s.name, host }))(err)))(e);
+      return;
+    }
+    if (r === null) return;  // (what it lacks was asked about and cancelled: nothing resumed)
+    const card = document.getElementById("review-card");
+    if (card) dropCard(card);
+    if (withMore) { withMore.done(r); return; }
+    doneToast(t("{name} on {host} resumed", { name: s.name, host }), r);
+    if (state.page === "starts") refreshStarts(main, true);
   };
   let found;
   try { found = await busy(button, () => api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/review`, host))); }
@@ -2938,7 +4391,20 @@ function foldAll(view, main, open) {
 
 // What a listing found (an Error, a host's list, or {starts, errors, seen} of every host) into the kept table.
 function applyStarts(view, found, main) {
-  clear(view.status);
+  // What could not be listed, each with its refusal's fix (a changed host key looked at and trusted, a key set up, an
+  // update: errorNotice) and then the list again. A notice that says the same as before stays as it is: the page's
+  // poll never closes what the human opened in it (live audit r6, G6).
+  const kept = view.notices instanceof Map ? view.notices : new Map(), notices = new Map();
+  const again = () => (typeof view.formStale === "function" && view.formStale() ? show(state.page) : refreshStarts(main, true));
+  const say = (key, make) => {
+    const box = kept.has(key) && kept.get(key).isConnected ? kept.get(key) : make();
+    notices.set(key, box);
+  };
+  const said = () => {
+    for (const [key, box] of kept) if (notices.get(key) !== box) box.remove();
+    for (const box of notices.values()) if (!box.isConnected) view.status.append(box);
+    view.notices = notices;
+  };
   const now = Date.now();
   let starts = null, errors = {};
   if (view.host === "all" && found && !(found instanceof Error) && Array.isArray(found.starts)) {
@@ -2953,7 +4419,10 @@ function applyStarts(view, found, main) {
   }
   if (starts === null) {
     const why = found && found.message ? found.message : t("not a list of starts");
-    view.status.append(notice(t("Could not list the starts: {error}", { error: why }), "error"));
+    say(`${view.host}\n${(found && found.code) || ""}\n${why}`, () => found instanceof ApiError && found.code
+      ? errorNotice(found, t("Could not list the starts"), again)
+      : notice(t("Could not list the starts: {error}", { error: why }), "error"));
+    said();
     view.errors = {};
     for (const entry of view.rows.values()) { markRowStale(view, entry); view.errors[entry.start.host] = why; }
     if (view.host !== "all") view.errors[view.host] = why;
@@ -2961,7 +4430,14 @@ function applyStarts(view, found, main) {
     return;
   }
   view.errors = errors;
-  for (const [host, why] of Object.entries(errors)) view.status.append(notice(t("Could not list the starts of {host}: {error}", { host, error: why }), "error"));
+  const problems = found && found.problems && typeof found.problems === "object" ? found.problems : {};
+  for (const [host, why] of Object.entries(errors)) {
+    const code = typeof problems[host] === "string" ? problems[host] : "";
+    say(`${host}\n${code}\n${why}`, () => code
+      ? errorNotice(new ApiError(502, String(why), null, code, { host }), t("Could not list the starts of {host}", { host }), again)
+      : notice(t("Could not list the starts of {host}: {error}", { host, error: why }), "error"));
+  }
+  said();
   const stale = (host) => notAsked(errors, host);
   updateStartRows(view, starts, main, stale);
   retireCards(starts, stale);
@@ -3001,7 +4477,7 @@ function firstRunCard() {
   return el("div", { class: "card first-run" }, el("h2", {}, t("First steps")),
     el("ol", {},
       step(t("The doctor of this machine:"), doctor, " ", el("button", { onclick: () => show("doctor") }, t("Open the doctor"))),
-      step(t("Terminals:"), state.me && state.me.terminals ? t("available in this page") : t("they need xterm.js on the server: {command}", { command: "sandbox-ai web vendor" })),
+      step(t("Terminals:"), state.me && state.me.terminals ? t("available in this page") : vendorButton(null)),
       step(t("Other machines:"), el("button", { onclick: () => show("hosts") }, t("Add a host"))),
       step(t("Your first agent:"), el("button", { onclick: () => { const agent = document.getElementById("agent"); if (agent) agent.focus(); } }, t("Start one below"))),
       step(t("Questions from the sandboxes:"), notificationsButton() || el("span", { class: "hint" }, t("this browser has no desktop notifications")))));
@@ -3031,7 +4507,7 @@ pages.starts = async (main) => {
     : el("p", { class: "hint" }, all ? t("Nothing runs or is kept on any host.") : t("Nothing runs or is kept on this host."));
   const chooser = el("select", { id: "starts-host", onchange: (event) => {
     state.startsHost = event.target.value; state.formHost = null;
-    if (state.startsHost !== "all") { state.host = state.startsHost; try { localStorage.setItem("sandbox-ai-host", state.host); } catch (e) { /* this page only */ } }
+    if (state.startsHost !== "all") chooseHost(state.startsHost);
     show("starts");
   } }, el("option", { value: "all", selected: all }, t("all hosts")), state.hosts.map(h => el("option", { value: h.name, selected: h.name === host }, h.name)));
   const every = el("input", { type: "checkbox", id: "starts-every", checked: Boolean(state.startsEvery), onchange: (event) => {
@@ -3327,8 +4803,16 @@ async function drawStartForm(card, heading, host) {
   const useCasePairs = el("ul", { class: "use-case-pairs", id: "start-use-case-pairs", "aria-label": t("Recommended pairs") });
   let recommended = null;
   const servers = [], profiles = [], mcpNames = new Set();
+  // (what of that host could not be read - its LLM servers, VPN profiles, MCP servers, cloud models: said above the
+  // form with its fix or Try again, never an empty choice or "not added" for a server that may be there; R2-A)
+  const unread = [], readNote = el("div", { id: "start-unread" });
+  const unreadAs = (what) => (e) => { if (!(e && e.code === "host-too-old" && what === "models")) unread.push([what, e]); };
+  const mcpUnread = () => unread.some(([what]) => what === "mcp");
   let presets = [], presetCategories = [], chosen = null, fields = [];
   const presetsLoaded = { done: false, error: null };
+  // (the form met a refusal with a fix - a changed host key: fixed from the list's notice above, the page is drawn
+  // again, so the form never keeps saying what is over)
+  startsView.formStale = () => Boolean(presetsLoaded.error && hasFix(presetsLoaded.error));
   const cloudOf = () => { const value = String(model.value || ""); return value.startsWith(CLOUD_MARK) ? value.slice(CLOUD_MARK.length) : ""; };
   const syncOnly = () => {
     const server = Boolean(model.value) && !cloudOf();
@@ -3406,14 +4890,18 @@ async function drawStartForm(card, heading, host) {
     const still = usable.some(p => p.id === was);
     preset.value = still ? was : "";
     if (!still && was) choosePreset();
-    if (presetsLoaded.error) presetHint.textContent = t("this host's sandbox-ai has no presets yet");
+    // (another host's older sandbox-ai: its update right beside the words, then the form again - S24)
+    // A host that was not reached, or refused (its key changed, this machine's key refused, no sandbox-ai there): that
+    // refusal with its own fix, never "no presets yet / Update now" (live audit r6, G6).
+    if (presetsLoaded.error && hasFix(presetsLoaded.error)) clear(presetHint).append(errorNotice(presetsLoaded.error, null, () => show(state.page)));
+    else if (presetsLoaded.error) clear(presetHint).append(t("this host's sandbox-ai has no presets yet"), ...(host !== "local" ? [" ", updateButton(host, () => show(state.page))] : []));
   };
   // one field per value of the chosen preset (presets show NAME --json of that host), and its MCP servers
   const valueField = (key, spec) => {
     const id = `preset-value-${key}`, kind = spec.kind || "text";
     const label = el("label", { for: id }, String(spec.label || key), spec.optional ? ` ${t("(optional)")}` : "");
     let input;
-    const f = { key, spec, label, redraw: () => {} };
+    const f = { key, spec, label, redraw: () => {}, extra: el("span", { class: "field-extra" }) };
     if (kind === "llm" || kind === "vpn") {
       input = el("select", { id });
       f.redraw = () => {
@@ -3429,8 +4917,12 @@ async function drawStartForm(card, heading, host) {
         } else for (const p of profiles.filter(x => !torValue(key, spec) || x.type === "tor")) input.append(el("option", { value: p.profile }, `${p.profile} (${p.type || "?"})`));
         const still = [...input.children].find(o => o.value === was && !o.disabled);
         input.value = still ? was : "";
-        if (input.children.length === 1) input.append(el("option", { value: "", disabled: true }, kind === "llm" ? t("no LLM server on {host} yet: add one on the page LLM servers", { host })
-          : torValue(key, spec) ? t("no Tor profile on {host} yet: add one on the page VPN profiles", { host }) : t("no VPN profile on {host} yet: add one on the page VPN profiles", { host })));
+        // (none there yet: said, and its page one click away - "Add one…" beside the list; audit r3, W9)
+        const none = input.children.length === 1;
+        if (none) input.append(el("option", { value: "", disabled: true }, kind === "llm" ? t("no LLM server on {host} yet", { host })
+          : torValue(key, spec) ? t("no Tor profile on {host} yet", { host }) : t("no VPN profile on {host} yet", { host })));
+        clear(f.extra);
+        if (none) f.extra.append(el("button", { class: "small", onclick: () => show(kind === "llm" ? "llm" : "vpn") }, t("Add one…")));
       };
       f.redraw();
     } else if (kind === "choice") {  // one of a few (the pentest presets' mode: fine-grained or all), never typed
@@ -3466,13 +4958,19 @@ async function drawStartForm(card, heading, host) {
     presetHint.textContent = `${chosen.description || listed.description || ""}`;
     const values = chosen.values && typeof chosen.values === "object" ? chosen.values : {};
     fields = Object.entries(values).filter(([, spec]) => spec && typeof spec === "object").map(([key, spec]) => valueField(key, spec));
-    for (const f of fields) presetValues.append(f.label, el("div", {}, f.input, " ", specHint(f.spec)));
+    for (const f of fields) presetValues.append(f.label, el("div", {}, f.input, " ", f.extra, " ", specHint(f.spec)));
     const servers_ = (Array.isArray(chosen.mcp) ? chosen.mcp : []).filter(x => typeof x === "string" && !x.includes("{"));
     if (servers_.length) presetMcp.append(el("span", {}, t("MCP servers")), el("ul", {}, servers_.map(server => {
       const name = server.split(":").pop(), there = mcpNames.has(name) || mcpNames.has(server);
       return el("li", { class: there ? "status-ok" : "status-warn" }, el("span", { class: "mono" }, server), " ",
-        there ? t("added on {host}", { host }) : t("not added on {host} yet: {command}", { host, command: `sandbox-ai mcp add ${server}` }),
-        there ? null : el("button", { class: "small", onclick: () => { state.host = host; show("mcp"); } }, t("Open MCP servers")));
+        there ? t("added on {host}", { host }) : mcpUnread() ? t("not known: the MCP servers of {host} could not be read", { host }) : t("not added on {host} yet", { host }),
+        // added right here (install mcp:NAME in a terminal tab: unsigned, terms and a build asked there), the list read again
+        there || mcpUnread() ? null : el("button", { class: "small", title: `sandbox-ai install mcp:${server}`, onclick: () => openTerminal({ kind: "install-items", host, items: `mcp:${server}` },
+          t("add {server} on {host}", { server: name, host }), async () => {
+            try { for (const x of await api("GET", hostPath("/mcp", host))) if (x && typeof x.name === "string") mcpNames.add(x.name); }
+            catch (e) { unreadAs("mcp")(e); readNote.append(errorNotice(e, t("The MCP servers of {host} could not be read", { host }), () => drawStartForm(card, heading, host))); }
+            if (card.isConnected && preset.value === id) choosePreset();
+          }) }, t("Add it here")));
     })));
     const proposed = presetBridgeText(chosen.bridge);
     if (proposed) presetMcp.append(el("p", { class: "hint status-warn", id: "preset-bridge" }, proposed));
@@ -3578,18 +5076,18 @@ async function drawStartForm(card, heading, host) {
           server.models = listed.map(m => m.name);  // every one of them, however many
           server.about = Object.fromEntries(listed.map(m => [m.name, { size: m.size, loaded: m.loaded, support: m.support }]));
           if (card.isConnected) drawModels();
-        }).catch(() => {});
+        }).catch((e) => { if (card.isConnected) readNote.append(errorNotice(e, t("The models of {server} could not be read", { server: server.name }), () => drawStartForm(card, heading, host))); });
       }
-    }).catch(() => {}),
+    }).catch(unreadAs("llm")),
     api("GET", hostPath("/presets", host)).then((list) => { presets = (Array.isArray(list) ? list : []).filter(p => p && typeof p.id === "string"); })
       .catch((e) => { presetsLoaded.error = e; }),
     // its categories (an older sandbox-ai has none: the page's own list)
     api("GET", hostPath("/preset-categories", host)).then((list) => { presetCategories = (Array.isArray(list) ? list : []).filter(c => c && typeof c.id === "string"); })
       .catch(() => {}),
-    api("GET", hostPath("/vpn", host)).then((list) => { for (const p of (Array.isArray(list) ? list : []).filter(x => x && typeof x.profile === "string")) profiles.push(p); }).catch(() => {}),
-    api("GET", hostPath("/mcp", host)).then((list) => { for (const x of (Array.isArray(list) ? list : []).filter(x => x && typeof x.name === "string")) mcpNames.add(x.name); }).catch(() => {}),
+    api("GET", hostPath("/vpn", host)).then((list) => { for (const p of (Array.isArray(list) ? list : []).filter(x => x && typeof x.profile === "string")) profiles.push(p); }).catch(unreadAs("vpn")),
+    api("GET", hostPath("/mcp", host)).then((list) => { for (const x of (Array.isArray(list) ? list : []).filter(x => x && typeof x.name === "string")) mcpNames.add(x.name); }).catch(unreadAs("mcp")),
     // its table of cloud models (an older sandbox-ai has none: the agent's provider only, --model in the options)
-    api("GET", hostPath("/models", host)).then((found) => { cloud = found && typeof found === "object" && found.agents && typeof found.agents === "object" ? found : null; }).catch(() => {}),
+    api("GET", hostPath("/models", host)).then((found) => { cloud = found && typeof found === "object" && found.agents && typeof found.agents === "object" ? found : null; }).catch(unreadAs("models")),
   ];
   // (not awaited with the rest: it asks every server of that host, a few seconds each)
   useCaseHint.textContent = t("Asking the LLM servers what they have (sandbox-ai llm recommend)…");
@@ -3598,7 +5096,11 @@ async function drawStartForm(card, heading, host) {
     if (!card.isConnected) return;
     useCaseHint.textContent = "";
     drawUseCases(); chooseUseCase();
-  }).catch(() => { if (card.isConnected) useCaseHint.textContent = t("This host's sandbox-ai has no use cases yet (sandbox-ai llm recommend): update it."); });
+  }).catch((e) => {
+    if (!card.isConnected) return;
+    clear(useCaseHint);
+    if (e && e.code === "host-too-old") useCaseHint.append(t("This host's sandbox-ai has no use cases yet."), " ", updateButton(host, () => drawStartForm(card, heading, host)));
+  });
   const name = el("input", { id: "name", placeholder: t("empty: a codename like brisk-otter-lantern"), pattern: NEW_START_NAME.source.slice(1, -1) });
   const workspace = el("input", { id: "workspace", placeholder: "/home/you/src/project", class: "mono", required: true, "aria-describedby": "workspace-hint" });
   const options = el("textarea", { id: "options", rows: 3, class: "mono", placeholder: "--mode high\n--allow-pypi\n-mm sonnet", "aria-describedby": "options-hint" });
@@ -3610,7 +5112,8 @@ async function drawStartForm(card, heading, host) {
     askHint.className = ask.value === "allow" ? "hint status-warn" : "hint";
   });
   const startStatus = el("div", { class: "wide", id: "start-status" });
-  const start = el("button", { class: "primary", onclick: () => busy(start, async () => {
+  // CHECKED: the preset's check is left to the start itself (its fix plan offers what is missing)
+  const go = (checked) => busy(start, async () => {
     clear(startStatus);
     let list;
     try { list = shellWords(options.value); }
@@ -3619,17 +5122,24 @@ async function drawStartForm(card, heading, host) {
     const id = preset.value, values = {};
     for (const f of fields) if (f.value()) values[f.key] = f.value();
     let presetArgs = [];
-    if (id) {
+    if (id && !checked) {
       let r;
       try { r = await api("POST", hostPath(`/presets/${encodeURIComponent(id)}/check`, host), { values, agent: agentOf() }); }
-      catch (e) { startStatus.append(errorNotice(e, t("The preset {preset} could not be checked on {host}", { preset: id, host }))); return; }
+      catch (e) { startStatus.append(errorNotice(e, t("The preset {preset} could not be checked on {host}", { preset: id, host }), () => go(false))); return; }
       if (!r || !r.ok) {
-        startStatus.append(notice(t("The preset {preset} is not ready on {host}: nothing was started.", { preset: id, host }), "error"),
-          el("ul", { class: "preset-problems" }, presetProblems(r).map(line => el("li", {}, line))));
+        // what it needs installed right here (install preset:ID in a terminal tab: images, MCP servers, toolchains),
+        // then the start goes on - or the start itself, whose fix plan offers what it lacks
+        const box = notice(t("The preset {preset} is not ready on {host}.", { preset: id, host }), "error");
+        box.append(el("ul", { class: "preset-problems", lang: "en" }, presetProblems(r).map(line => el("li", {}, line))),
+          el("div", { class: "row" },
+            el("button", { class: "primary", title: `sandbox-ai install preset:${id}`, onclick: () => openTerminal({ kind: "install-items", host, items: `preset:${id}` },
+              t("install for {preset} on {host}", { preset: id, host }), () => { if (start.isConnected) go(false); }) }, t("Install what it needs and start")),
+            el("button", { onclick: () => go(true) }, t("Start, fixing what is missing"))));
+        startStatus.append(box);
         return;
       }
-      presetArgs = ["--preset", id, ...Object.entries(values).flatMap(([key, value]) => ["--preset-value", `${key}=${value}`])];
     }
+    if (id) presetArgs = ["--preset", id, ...Object.entries(values).flatMap(([key, value]) => ["--preset-value", `${key}=${value}`])];
     if (textOf(name) && !NEW_START_NAME.test(textOf(name))) { startStatus.append(notice(t("Which name? 1-40 letters, digits, '_', '.' or '-', starting with a letter or digit."), "error")); return; }
     // the folder the agent works on is named (the field, or --workspace in the options): with neither, the
     // launcher would take the directory it runs in (this service's own, or the SSH login's HOME)
@@ -3653,16 +5163,18 @@ async function drawStartForm(card, heading, host) {
     const title = textOf(name) || t("new {agent}", { agent: agentOf() });
     // what the start lacks on that host (its image, an MCP server, a toolchain ...): asked here first, all at once or
     // each (the host's default fix_questions); its terminal then does what was chosen before it starts
-    const fixes = await askFixPlan(startStatus, host, query);
+    const fixes = await askFixPlan(startStatus, host, query, () => go(false));
+    if (fixes === undefined) return;  // (asked again by itself: after a fix in a terminal)
     if (fixes === null) { startStatus.append(notice(t("Nothing was started."), "info")); return; }
     openTerminal(fixes.length ? { ...query, fix: JSON.stringify(fixes) } : query, title);
-  }) }, t("Start in a terminal"));
-  card.append(el("div", { class: "form" },
+  });
+  const start = el("button", { class: "primary", onclick: () => go(false) }, t("Start in a terminal"));
+  card.append(readNote, el("div", { class: "form" },
     el("label", { for: "start-host" }, t("Host")), hostChoice,
     el("label", { for: "start-use-case" }, t("Use case")), el("div", {}, useCase, useCaseHint, useCaseKnown, useCasePairs),
     el("label", { for: "agent" }, t("Agent")), agent,
     el("label", { for: "start-model" }, t("Model")), el("div", { class: "row" }, model,
-      modelFilter, el("label", {}, onlyServer, " ", t("only this server")), claudeToolsRow, el("button", { class: "small", onclick: () => { state.host = host; show("llm"); } }, t("Add an LLM server…")), modelHint),
+      modelFilter, el("label", {}, onlyServer, " ", t("only this server")), claudeToolsRow, el("button", { class: "small", onclick: () => { chooseHost(host); show("llm"); } }, t("Add an LLM server…")), modelHint),
     el("label", { for: "start-effort" }, t("Effort")), el("div", { class: "row" }, effort, effortHint),
     el("label", { for: "name" }, t("Name")), name,
     el("label", { for: "workspace" }, t("Workspace")), el("div", {}, workspace,
@@ -3678,6 +5190,9 @@ async function drawStartForm(card, heading, host) {
       el("span", { class: "hint" }, t("Detach with Ctrl-b d: the start runs on.")))));
   await Promise.all(asked);
   if (!live() || !card.isConnected) return;
+  const UNREAD = { llm: N_("The LLM servers of {host} could not be read"), vpn: N_("The VPN profiles of {host} could not be read"),
+    mcp: N_("The MCP servers of {host} could not be read"), models: N_("The cloud models of {host} could not be read") };
+  for (const [what, e] of unread) readNote.append(errorNotice(e, t(UNREAD[what], { host }), () => drawStartForm(card, heading, host)));
   drawModels(); drawPresets();
 }
 
@@ -3817,7 +5332,19 @@ function gcCard(main, host) {
     if ((r.histories || []).length) items.push(t("the history of {names}", { names: r.histories.join(", ") }));
     for (const e of r.servers || []) items.push(t("the MCP server {name}: {why}", { name: e.instance, why: e.why }));
     for (const e of r.skipped || []) items.push(t("left alone: {name}: {why}", { name: e.name, why: e.reason }));
-    for (const d of r.damaged || []) items.push(t("left alone: {path} is damaged (no readable session.json); remove it by hand", { path: d }));
+    // (a damaged start: its Delete… right in the line, asked as on its row - it was "remove it by hand"; W21)
+    for (const d of r.damaged || []) {
+      const name = String(d).replace(/\/+$/, "").split("/").pop();
+      const line = el("span", {}, t("left alone: {path} is damaged (no readable session.json)", { path: d }), " ");
+      if (/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name)) {
+        const remove = el("button", { class: "small danger", onclick: () => confirmIn(line, t("{name} on {host} is damaged (its session.json cannot be read). Delete it with its HOME? What is in that HOME is gone for good.", { name, host }), t("Yes, delete it"), async () => {
+          try { await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/delete`, host), { confirm: true }); clear(line).append(t("{name} deleted on {host}", { name, host })); if (state.page === "starts") refreshStarts(main, true); }
+          catch (e) { failed(t("{name} on {host}", { name, host }))(e); }
+        }, { trigger: remove }) }, t("Delete…"));
+        line.append(remove);
+      }
+      items.push(line);
+    }
     return items;
   };
   const preview = async (event) => busy(event.target, async () => {
@@ -3993,7 +5520,8 @@ function cardDraft(key, inputs) {
 // What a start opened, by the source sandbox-ai names (net show --json "started": agent_sandbox.reach), and its kind.
 const REACH_SOURCES = { provider: N_("the agent's provider"), frontier: "--frontier", profile: N_("the profile"), project: N_("the project file"),
   option: N_("the start's own options"), approved: N_("approved always"), toolchain: N_("a toolchain's registries"), "git-login": N_("a Git login"),
-  "api-key": N_("an API key"), publish: N_("a publish login"), llm: "--llm", feature: N_("an agent feature"), policy: N_("the administrator's policy") };
+  "api-key": N_("an API key"), publish: N_("a publish login"), llm: "--llm", feature: N_("an agent feature"), policy: N_("the administrator's policy"),
+  again: N_("released again at its resume (this run only)") };
 // What a refusal of the Blocked list is (approvals blocked: its "kind"); the URL guard's kinds say what was refused.
 const BLOCKED_KIND_LABELS = { network: N_("network"), rule: N_("rule"), unanswered: N_("unanswered"), denied: N_("denied"), mode: N_("security mode"),
   policy: N_("policy"), cut: N_("kill switch"), blocked: N_("blocked always"), taint: N_("tainted run"), "proxy-request": N_("proxy request"),
@@ -4060,7 +5588,9 @@ function networkCard(main, s, prefill) {
     for (const w of list(d.host_wildcards)) add(t("Host wildcard"), String(w), t("every name below it, as it is looked up"), { allow_host: [String(w)] });
     for (const h of list(d.https)) {
       const names = list(h && h.names).map(String);
-      add("HTTPS (TCP/443)", names.join(", ") || String(h && h.address), names.length ? String(h.address) : t("an address without a name"), names.length ? { allow_host: names } : null);
+      add("HTTPS (TCP/443)", names.join(", ") || String(h && h.address), names.length ? String(h.address) : t("an address without a name"),
+        // (an address without a name: net revoke --allow ADDRESS, as the app does - what a question kept goes too)
+        names.length ? { allow_host: names } : h && h.address ? { allow: [String(h.address)] } : null);
     }
     for (const c of list(d.tcp)) {
       const address = String(c && c.address), target = `${address.includes(":") ? `[${address}]` : address}:${c && c.port}`;
@@ -4233,7 +5763,7 @@ function networkCard(main, s, prefill) {
       el("span"), actions),
     // A Git login or an API key for it: given on the page Logins (one place for them, 2026-11-24), this start chosen.
     el("p", { class: "hint" }, t("A Git login or an API key for this sandbox: on the page Logins, under Give to a running sandbox."), " ",
-      el("button", { onclick: () => { state.giveTo = { host, name }; state.host = host; show("logins"); } }, t("Git login or API key…"))),
+      el("button", { onclick: () => { state.giveTo = { host, name }; chooseHost(host); show("logins"); } }, t("Git login or API key…"))),
     el("h3", {}, t("Keep for the project")), keepRow, el("div", { class: "row" }, el("button", { onclick: () => dropCard(card) }, t("Close"))));
   openCard(main, card, s);
   registerCard(card, notes, cardRef(s, () => name, (fresh) => { name = fresh; }, heading, title));
@@ -4305,7 +5835,7 @@ function modeCard(main, s) {
   };
   const refresh = async () => {
     try { draw(await api("GET", path())); }
-    catch (e) { clear(shown).append(errorNotice(e)); }
+    catch (e) { clear(shown).append(errorNotice(e, null, refresh)); }
   };
   const done = (r, restart) => {
     const applied = (r && r.applied) || {};
@@ -4314,6 +5844,7 @@ function modeCard(main, s) {
       applied.restart ? t("{name} on {host} was started again in the mode {mode}.", { name, host, mode: String(r.mode) }) : null,
       r && r.restart_error ? t("Not restarted: {why}", { why: String(r.restart_error) }) : null, ...list(r && r.notes).map(String)].filter(Boolean);
     toast(r && r.restart_error ? "warning" : "success", t("Security mode of {name} on {host}", { name, host }), said.join(" ") || t("Nothing was changed."));
+    olderSaid(r, host);
     plan = null; clear(planned); clear(actions);
     refresh();
     if (state.page === "starts") refreshStarts(main, true);
@@ -4321,21 +5852,26 @@ function modeCard(main, s) {
   const send = async (restart, confirm) => {
     const body = Object.assign({ mode: choice.value }, restart ? { restart: true, drop: list(plan && plan.drop).map(String) } : {}, confirm ? { confirm: true } : {});
     if (restart) {  // it is started again: what this run released for the run is asked about first (the list is what the restart offers)
-      const released = await askAgain(main, { name, host }, null, true);
+      const released = await askAgain(main, { name, host }, null, true, "mode");
       if (released === null) return;
       if (released !== undefined) body.again = released;
+      const kept = await askKept(main, { name, host }, null, true, "mode");  // (what you kept 'always' that its new start does not read)
+      if (kept === null) return;
+      if (kept !== undefined) body.take_kept = kept;
     }
+    // (a restart: what its start lacks in the new mode is asked about and made first, as Resume does)
+    if (restart && confirm && !(await fixBeforeResume(host, name, { restart: true, mode: choice.value }))) return;
     try { done(await api("POST", path(), body), restart); }
     catch (e) {
       if (!confirm && confirmable(e)) { askRefused(actions, e, () => send(restart, true)); return; }
-      failed(t("Could not change the security mode of {name} on {host}", { name, host }))(e);
+      failed(t("Could not change the security mode of {name} on {host}", { name, host }), () => send(restart, confirm))(e);
     }
   };
   const preview = async () => {
     clear(planned); clear(actions); plan = null;
     let r;
     try { r = await api("POST", path(), { mode: choice.value, dry_run: true }); }
-    catch (e) { planned.append(errorNotice(e)); return; }
+    catch (e) { planned.append(errorNotice(e, null, preview)); return; }
     plan = r && typeof r === "object" ? r : {};
     if (plan.refused) { planned.append(el("div", { class: "notice warn" }, t("Not possible: {why}", { why: String(plan.refused) }))); return; }
     const mode = String(plan.mode), was = String(plan.was);
@@ -4477,6 +6013,8 @@ function resourcesCard(main, s) {
     const sent = Object.assign({ path, read_only: ro }, as ? { name: as } : {}, ro ? {} : { confirm: true });
     try {
       const r = await api("POST", hostPath(`/workspaces/${encodeURIComponent(name)}`, host), sent);
+      // (what the running sandbox cannot take: its restart or resume offered right here, then the same again - G5)
+      if (r && r.ok === false) { toast("error", t("Could not add {what} to {where}", { what: path, where }), String(r.error || ""), { extra: el("div", { class: "row" }, ...liveFixes(r, () => addWorkspace(path, as, ro)(event))) }); wsButtons(); return; }
       doneToast(t("Added {what} to {where}", { what: path, where }), r);
       directory.value = ""; wsName.value = ""; wsDraft.drop(); loadWorkspaces();
     } catch (e) { failed(t("Could not add {what} to {where}", { what: path, where }))(e); }
@@ -4518,16 +6056,22 @@ function resourcesCard(main, s) {
     const again = el("button", { class: "primary", onclick: () => confirmIn(holder, t("Restart the agent of {name} on {host} now? What runs in it ends; the agent continues its conversation.", { name, host }), t("Yes, restart it"), async () => {
       try {
         const body = { restart: true, confirm: true };
-        const released = await askAgain(main, { name, host }, again, true);  // (this run's releases for the run, asked first)
+        const released = await askAgain(main, { name, host }, again, true, "resume");  // (this run's releases for the run, asked first)
         if (released === null) return;
         if (released !== undefined) body.again = released;
-        const kept = await askKept(main, { name, host }, again, true);  // (what you kept 'always' that its new start does not read)
+        const kept = await askKept(main, { name, host }, again, true, "resume");  // (what you kept 'always' that its new start does not read)
         if (kept === null) return;
         if (kept !== undefined) body.take_kept = kept;
-        const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/resume`, host), body);
-        toast("success", t("{name} on {host} restarted", { name, host }), (r && r.output) || "");
-        holder.hidden = true;  // done: what the question put back stays out of sight
-        if (state.page === "starts") refreshStarts(main, true);
+        const send = async () => {  // (again after an unlock in the toast: the same restart, not asked again)
+          try {
+            const r = await resumeStart(host, name, body);
+            if (r === null) return;
+            toast("success", t("{name} on {host} restarted", { name, host }), (r && r.output) || "");
+            holder.hidden = true;  // done: what the question put back stays out of sight
+            if (state.page === "starts") refreshStarts(main, true);
+          } catch (e) { failed(t("Could not restart {name} on {host}", { name, host }), send)(e); }
+        };
+        await send();
       } catch (e) { failed(t("Could not restart {name} on {host}", { name, host }))(e); }
     }, { kind: "primary", trigger: again }) }, t("Restart the agent now (the conversation goes on)"));
     holder.append(again);
@@ -4587,7 +6131,7 @@ function resourcesCard(main, s) {
           mcpResult.append(!s.keep ? el("p", { class: "hint" }, t("{name} keeps nothing to start again with: the agent sees it after a new start.", { name }))
             : r.restart_in_place === true ? restartInside() : restartAgent());
         loadMcp();
-      } catch (e) { failed(t("Could not add {server} to {where}", { server: shownServer(body), where }))(e); }
+      } catch (e) { if (e instanceof ApiError) e.then = loadMcp; failed(t("Could not add {server} to {where}", { server: shownServer(body), where }))(e); }
     }, { kind: "primary", trigger: addMcp });
   } }, t("Add now…"));
   mcpActions.append(addMcp);
@@ -4690,7 +6234,13 @@ function resourcesCard(main, s) {
   const memberActions = el("div", { class: "row" }), goneChoice = el("select", { id: "agents-gone" }), goneActions = el("div", { class: "row" });
   const teamBox = el("div", { hidden: true });
   let agListed = null;
-  const agSaid = (r) => { clear(agResult).append(el("p", { class: "hint" }, String((r && (r.message || r.error)) || ""))); };
+  // (what it refused with, done right here as a live browser's refusal is: its image built, then AGAIN - liveFixes;
+  // a refusal that only names the build in its words gets the same button)
+  const agSaid = (r, again) => {
+    const said = String((r && (r.message || r.error)) || "");
+    const named = r && !r.build ? /\bnot built (?:yet|here)[^\n]{0,120}?sandbox-ai build ([a-z0-9][a-z0-9_.-]{0,63})/.exec(said) : null;
+    clear(agResult).append(el("p", { class: "hint" }, said), ...liveFixes(named ? Object.assign({}, r, { build: ["build", named[1]] }) : r, again));
+  };
   const agRow = (row) => {
     const actions = el("td", { class: "actions" });
     if (row.kind === "helper" || (row.kind === "companion" && row.how === "live")) {
@@ -4730,20 +6280,30 @@ function resourcesCard(main, s) {
       clear(goneChoice).append(...members.filter(a => (team.sessions || {})[a] !== name).map(a => el("option", { value: a }, a)));
     }
   };
-  const agentAdd = (body, text) => confirmIn(agActions, text, t("Yes, add it now"), async () => {
+  const agentAdd = (body, text) => confirmIn(agActions, text, t("Yes, add it now"), async function addIt() {
     try {
+      body = Object.assign({}, body);
+      if (body.restart) {  // a restart, as every other: this run's releases for the run and what you kept 'always', asked first
+        const released = await askAgain(main, { name, host }, null, true, "agents");
+        if (released === null) return;
+        if (released !== undefined) body.again = released;
+        const kept = await askKept(main, { name, host }, null, true, "agents");
+        if (kept === null) return;
+        if (kept !== undefined) body.take_kept = kept;
+      }
       const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/agents`, host), Object.assign({}, body, { confirm: true }));
       toast(r && r.ok ? "success" : "warning", t("{agent} → {where}", { agent: body.agent, where }), (r && (r.message || r.error)) || "");
-      agSaid(r);
+      olderSaid(r, host);
+      agSaid(r, addIt);
       loadAgents();
-    } catch (e) { failed(t("Could not add {agent} to {where}", { agent: body.agent, where }))(e); }
+    } catch (e) { failed(t("Could not add {agent} to {where}", { agent: body.agent, where }), addIt)(e); }
   }, { kind: "primary" });
   const addAgent = el("button", { class: "primary", onclick: (event) => busy(event.target, async () => {
     const agent = agChoice.value;
     const offer = agListed && agListed.can && typeof agListed.can.llm === "object" ? agListed.can.llm : null;
     // Not offered what sandbox-ai refuses after the yes: an agent that cannot help now is said with sandbox-ai's why.
     const notHelper = agListed && agListed.can && agListed.can.why_helper && typeof agListed.can.why_helper === "object" && Array.isArray(agListed.can.helper) && !agListed.can.helper.includes(agent) ? agListed.can.why_helper[agent] : null;
-    if (agWhere.value.startsWith("helper") && notHelper) { toast("warning", t("{agent} → {where}", { agent, where }), String(notHelper)); return; }
+    if (agWhere.value.startsWith("helper") && notHelper) { toast("warning", t("{agent} → {where}", { agent, where }), String(notHelper)); agSaid({ error: String(notHelper) }, () => loadAgents().then(() => addAgent.click())); return; }
     if (agWhere.value === "helper-provider" && offer) {
       const tor = offer.vpn ? " " + t("Behind {vpn} the provider is reached with your account's login: the account names you to that provider, whatever the exit (no longer anonymous towards it).", { vpn: String(offer.vpn) }) : "";
       agentAdd({ agent, helper: true, provider: true, yes: true }, t("{agent} would use its own provider: what it reads of this workspace and what you tell it goes to that provider, although this run uses the local LLM server {server}.", { agent, server: String(offer.server || "") }) + tor);
@@ -4771,7 +6331,7 @@ function resourcesCard(main, s) {
       agentAdd({ agent, restart: true }, t("{agent} joins {name} on {host} only with a restart: the session is stopped and started again with {agent} beside its agent (its conversation continues). Restart it now?", { agent, name, host }));
       return;
     }
-    if (!plan || plan.ok !== true) { toast("warning", t("{agent} → {where}", { agent, where }), String((plan && plan.error) || "")); return; }
+    if (!plan || plan.ok !== true) { toast("warning", t("{agent} → {where}", { agent, where }), String((plan && plan.error) || "")); agSaid(plan, () => addAgent.click()); return; }
     const opened = Array.isArray(plan.opened) ? plan.opened.join(", ") : "";
     agentAdd({ agent }, opened
       ? t("Add {agent} to {name} on {host} now, in its sandbox? The same rules, network, approvals and workspace; for it, the run may reach {hosts}.", { agent, name, host, hosts: opened })
@@ -4827,7 +6387,7 @@ function resourcesCard(main, s) {
   // from its catalog there, never copied raw), what changes, and what this host cannot take as it is: each folder of
   // the other host gets a folder of this one or is left out, a missing secret is named (set it on the Secrets page
   // of this host), an image is pulled here or sent. Copy and add now… is asked first and attaches them to this start.
-  const copyChoice = el("select", { id: "mcp-copy-server" });
+  const copyChoice = el("select", { id: "mcp-copy-server" }), copySourceNote = el("div");
   const copyAs = el("input", { id: "mcp-copy-as", placeholder: t("the same name"), autocomplete: "off", spellcheck: "false" });
   const copyImage = el("select", { id: "mcp-copy-image" },
     el("option", { value: "" }, t("as needed (a catalog's is pulled here)")),
@@ -4848,15 +6408,17 @@ function resourcesCard(main, s) {
   const loadCopySources = async () => {
     clear(copyChoice).append(el("option", { value: "" }, t("Reading the servers of the other hosts…")));
     const others = (Array.isArray(state.hosts) ? state.hosts : []).map(h => h && h.name).filter(n => typeof n === "string" && n !== host);
+    const unread = [];  // (a host whose servers could not be read: said with its fix or Try again, never "none")
     const found = await Promise.all(others.map(async (other) => {
       try {
         const servers = await api("GET", hostPath("/mcp", other), undefined, { background: true });
         return (Array.isArray(servers) ? servers : []).filter(d => d && typeof d === "object" && MCP_SERVER_NAME.test(String(d.name)) && d.own !== false && d.catalog !== "built-in")
           .map(d => ({ from: other, name: String(d.name), kind: String(d.kind || "") }));
-      } catch (e) { return []; }
+      } catch (e) { unread.push([other, e]); return []; }
     }));
     const options = found.flat().map(o => el("option", { value: JSON.stringify({ from: o.from, name: o.name }) }, `${o.name} (${o.from})`));
-    clear(copyChoice).append(...(options.length ? options : [el("option", { value: "" }, t("No other host has a server of its own."))]));
+    clear(copyChoice).append(...(options.length ? options : [el("option", { value: "" }, unread.length ? t("None could be read.") : t("No other host has a server of its own."))]));
+    clear(copySourceNote).append(...unread.map(([other, e]) => errorNotice(e, t("The servers of {host} could not be read", { host: other }), loadCopySources)));
   };
   const copyBody = (dryRun) => {
     const chosen = copySource();
@@ -4886,8 +6448,19 @@ function resourcesCard(main, s) {
         lines.push(el("p", { class: "hint", lang: "en" }, String(text)));
       for (const text of plan.warnings || []) lines.push(notice(String(text), "warn"));
       const secrets = plan.secrets && Array.isArray(plan.secrets.missing) ? plan.secrets.missing : [];
-      if (secrets.length) lines.push(notice(t("{host} has no secret {names}: keep it on the page Secrets of {host} (its value is typed there, never copied), or copy it anyway.", { host, names: secrets.join(", ") }), "warn"));
-      for (const problem of plan.problems || []) lines.push(notice(`${problem.text}${problem.fix ? ` — ${problem.fix}` : ""}`, "error"));
+      if (secrets.length) {
+        // its value typed right here and kept on that host (never copied from the other one), then the check again;
+        // or copied without it (dead-end round 2, W18)
+        const lacking = notice(t("{host} has no secret {names} yet: type its value here, or copy the server without it.", { host, names: secrets.join(", ") }), "warn");
+        const offer = secretsOffer(new ApiError(0, "", null, "secrets-missing", { host, names: secrets.join(","), here: "" }), () => checkCopy.click());
+        if (offer) lacking.append(offer);
+        lines.push(lacking);
+      }
+      for (const problem of plan.problems || []) {
+        const said = notice(String(problem.text || ""), "error");
+        said.append(...mcpFix(problem.fix, host, () => checkCopy.click()));
+        lines.push(said);
+      }
       copyPlan.append(...lines);
       for (const path of plan.paths || []) {
         const old = String(path.path || "");
@@ -4970,14 +6543,14 @@ function resourcesCard(main, s) {
     devHeld = list;
     showDetected();
   };
-  // build toolchains: given at the start (they stay) or attached (Remove); attaching asks first. Only what that
-  // host's store has is offered (sandbox-ai toolchain add NAME there adds one from the signed catalog), every
+  // build toolchains: given at the start (they stay) or attached (Remove); attaching asks first. What that host's
+  // store has is offered, and what its signed catalog has besides (added first, in a terminal tab), every
   // version of a toolchain not attached (one version per sandbox), by what `toolchain attach` takes for it: its
   // "toolchain" (jdk the newest, jdk@17 an older line); from a sandbox-ai before versions NAME or NAME@VERSION.
   const tcBody = el("tbody"), tcStatus = el("div"), tcNote = el("p", { class: "hint" }), tcActions = el("div", { class: "row" });
   const tcTable = el("table", {}, el("caption", { class: "sr-only" }, t("Toolchains of {where}", { where })), head([t("Toolchain"), t("Version"), t("Given"), t("Commands"), ""]), tcBody);
   const tcChoice = el("select", { id: "tc-choice" });
-  let tcHeld = [], tcStore = null;
+  let tcHeld = [], tcStore = null, tcCatalog = null, tcCatalogError = null;  // (tcCatalog: the signed catalog's toolchains not added on that host yet)
   const detachToolchain = (tc, force) => async (event) => busy(event.target, async () => {
     try {
       const r = await api("POST", hostPath(`/toolchains/${encodeURIComponent(name)}/remove`, host), force ? { toolchain: tc, force: true, confirm: true } : { toolchain: tc });
@@ -5003,14 +6576,30 @@ function resourcesCard(main, s) {
     const newest = (tcStore || []).filter(o => o.name === d.name).map(o => o.version).sort(tcNewer).pop();
     return d.version === newest ? d.name : `${d.name}@${d.version}`;
   };
+  // what the store lacks, from that host's signed catalog (install --list there): added first (install-items in a
+  // terminal tab, its terms asked there), then mounted
+  const tcBase = (spec) => String(spec).split("@")[0];
   const showStore = () => {
     clear(tcChoice);
-    const held = new Set(tcHeld.map(d => d.name));
+    const held = new Set(tcHeld.map(d => d.name)), stored = new Set((tcStore || []).map(d => d.name));
     const offered = (tcStore || []).filter(d => !held.has(d.name)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : tcNewer(b.version, a.version));
-    tcChoice.append(el("option", { value: "" }, t("Choose a toolchain…")), ...offered.map(d => el("option", { value: tcValue(d), title: (d.hosts || []).join(", ") }, `${d.name} ${d.version} (${(d.commands || []).slice(0, 6).join(", ")})`)));
-    tcChoice.hidden = !offered.length;
-    tcNote.textContent = tcStore === null ? "" : offered.length ? "" : (tcStore.length ? t("Every toolchain of the store is attached to it already.")
-      : t("No toolchain is in the store of {host}. In a terminal there: sandbox-ai toolchain catalog, then sandbox-ai toolchain add NAME.", { host }));
+    const catalog = (tcCatalog || []).filter(r => !held.has(tcBase(r.name)) && !stored.has(tcBase(r.name)));
+    tcChoice.append(el("option", { value: "" }, t("Choose a toolchain…")), ...offered.map(d => el("option", { value: tcValue(d), title: (d.hosts || []).join(", ") }, `${d.name} ${d.version} (${(d.commands || []).slice(0, 6).join(", ")})`)),
+      ...(catalog.length ? [el("optgroup", { label: t("From the catalog (added first)") }, ...catalog.map(r => el("option", { value: `catalog:${r.id}` }, String(r.title || r.name))))] : []));
+    tcChoice.hidden = !offered.length && !catalog.length;
+    tcNote.textContent = tcStore === null || offered.length || catalog.length ? ""
+      : tcCatalog === null ? t("No toolchain is in the store of {host} yet: reading its catalog…", { host })
+      : tcStore.length ? t("Every toolchain of the store is attached to it already.") : tcCatalogError ? "" : t("No toolchain is in the store of {host}, and its catalog offers none.", { host });
+    // (its catalog could not be read: said with Try again, never "offers none")
+    if (tcCatalogError) tcNote.append(errorNotice(tcCatalogError, t("The toolchain catalog of {host} could not be read", { host }), async () => { tcCatalog = null; tcCatalogError = null; await loadCatalog(); }));
+  };
+  const loadCatalog = async () => {
+    if (tcCatalog !== null) return;
+    try {
+      const found = await api("GET", hostPath("/install-items", host), undefined, { background: true });
+      tcCatalog = (found && Array.isArray(found.items) ? found.items : []).filter(r => r && r.kind === "toolchains" && typeof r.id === "string" && typeof r.name === "string" && r.installed !== true);
+    } catch (e) { tcCatalog = []; tcCatalogError = e; }
+    showStore();
   };
   const loadToolchains = async () => {
     let list;
@@ -5028,18 +6617,41 @@ function resourcesCard(main, s) {
       tcStore = (Array.isArray(r) ? r : []).filter(d => d && typeof d === "object" && typeof d.name === "string");
     } catch (e) { tcStore = null; tcNote.textContent = t("The toolchains of {host} could not be read: {error}", { host, error: errorText(e) }); return; }
     showStore();
+    loadCatalog();
   };
-  const attachToolchain = (tc) => async (event) => busy(event.target, async () => {
+  const attachNow = async (tc) => {
     try {
       const r = await api("POST", hostPath(`/toolchains/${encodeURIComponent(name)}`, host), { toolchain: tc, confirm: true });
+      // (refused with what gives it - a restart on a macOS host, a resume, a fix there: done from the toast, then again)
+      if (r && r.ok === false) { toast("error", t("Could not give {what} to {where}", { what: tc, where }), String(r.error || ""), { extra: el("div", { class: "row" }, ...liveFixes(r, () => attachNow(tc))) }); tcButtons(); return; }
       toast("success", t("Gave {what} to {where}", { what: tc, where }), (r && r.output) || "");
       loadToolchains();
-    } catch (e) { failed(t("Could not give {what} to {where}", { what: tc, where }))(e); }
+    } catch (e) { failed(t("Could not give {what} to {where}", { what: tc, where }), () => attachNow(tc))(e); }
     tcButtons();
-  });
+  };
+  const attachToolchain = (tc) => async (event) => busy(event.target, () => attachNow(tc));
+  // one of the catalog: added on that host in a terminal tab, then (in the store now) mounted - one question for both
+  const addThenAttach = (row) => () => {
+    const spec = String(row.name);
+    openTerminal({ kind: "install-items", host, items: row.id }, t("add {toolchain} on {host}", { toolchain: spec, host }), async () => {
+      tcCatalog = null;
+      await loadStore();
+      if ((tcStore || []).some(d => d.name === tcBase(spec))) await attachNow(spec);
+      else toast("warning", t("{toolchain} was not added on {host}", { toolchain: spec, host }), t("See its terminal tab."));
+    });
+    tcButtons();
+  };
   const tcButtons = () => clear(tcActions).append(el("button", { class: "primary", onclick: () => {
-    const tc = tcChoice.value, entry = (tcStore || []).find(d => tcValue(d) === tc);
-    if (!tc || !entry) { toast("warning", t("Which toolchain?"), t("Choose one of the store of {host}.", { host })); return; }
+    const tc = String(tcChoice.value || "");
+    const row = tc.startsWith("catalog:") ? (tcCatalog || []).find(r => `catalog:${r.id}` === tc) : null;
+    if (row) {
+      clear(tcActions).append(...ask(t("Add {toolchain} from the signed catalog to {host} (in a terminal tab, its terms are asked there), then mount it read-only into {name}?", { toolchain: String(row.title || row.name), host, name }),
+        t("Yes, add and mount it"), addThenAttach(row), () => { tcButtons(); focusFirst(tcActions); }));
+      focusCancel(tcActions);
+      return;
+    }
+    const entry = (tcStore || []).find(d => tcValue(d) === tc);
+    if (!tc || !entry) { toast("warning", t("Which toolchain?"), t("Choose one of the list.")); return; }
     const opens = [...(entry.hosts || []), ...(entry.allow || []).map(p => `--allow-${p}`)].join(", ");
     clear(tcActions).append(...ask(t("Mount {toolchain} {version} read-only into {name} at /opt/toolchains/{toolchain}? Its commands are on the agent's PATH from then on.", { toolchain: entry.name, version: entry.version, name })
       + (opens ? " " + t("Its registries are opened for the run: {hosts} (not in the security modes high and paranoid).", { hosts: opens }) : ""),
@@ -5070,7 +6682,7 @@ function resourcesCard(main, s) {
       const group = offered.filter(d => d.kind === kind);
       if (!group.length) continue;
       detected.append(el("optgroup", { label: t(title) }, ...group.map(d => d.option === "--gpu"
-        ? el("option", { value: "", disabled: true, title: t("--gpu cannot change while it runs: set it on the part and start again") }, `${d.label} (${t("restart needed")})`)
+        ? el("option", { value: `--gpu=${d.value}`, title: t("--gpu is set when the sandbox starts: it is restarted with it") }, `${d.label} (${t("restart needed")})`)
         : el("option", { value: d.value, title: d.note || d.value }, d.label))));
     }
     detected.hidden = !offered.length;
@@ -5100,6 +6712,19 @@ function resourcesCard(main, s) {
   });
   const devButtons = () => clear(devActions).append(el("button", { class: "primary", onclick: () => {
     const value = device.value.trim();
+    // a GPU is the sandbox's from its start: the restart with it, asked once (audit r3, W9)
+    const gpu = /^--gpu=([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$/.exec(value);
+    if (gpu) {
+      confirmIn(devActions, t("Restart {where} with it? What runs in it now ends; the agent continues its conversation.", { where }), t("Yes, restart it"), async () => {
+        try {
+          const done = await resumeStart(host, name, { restart: true, restart_with: [["--gpu", gpu[1]]], confirm: true });
+          if (done === null) return;
+          toast("success", t("{name} on {host} was started again.", { name, host }), (done && done.output) || "");
+          device.value = "";
+        } catch (e) { failed(t("Could not restart {name}", { name }))(e); }
+      }, { kind: "primary" });
+      return;
+    }
     if (!value.startsWith("/dev/") && !value.startsWith("usb:")) { toast("warning", t("Which device?"), t("A path under /dev or usb:VENDOR:PRODUCT[:SERIAL] of {host}.", { host })); return; }
     clear(devActions).append(...ask(t("Hand {device} of {host} to {name}? The agent can use that hardware until the sandbox ends or you remove it. A device rule may ask first (Approvals, within a minute).", { device: value, host, name }),
       t("Yes, hand it over"), addDevice(value), () => { devButtons(); focusFirst(devActions); }));
@@ -5187,6 +6812,54 @@ function resourcesCard(main, s) {
     brOwn ? t("Its own: {who}", { who: brWho[brOwn] }) : t("Its own (else you only)")),
     el("option", { value: "human" }, t("You only")), el("option", { value: "agent" }, t("The agent")),
     el("option", { value: "both" }, t("You and the agent")));
+  // What a live browser or service refused with, done right here: its image built (a terminal tab, then AGAIN), or
+  // the start restarted with it (resume --restart and the host's own words for it, asked once).
+  const liveFixes = (r, again) => {
+    const out = [];
+    if (r && Array.isArray(r.build) && r.build[0] === "build" && r.build.length > 1) {
+      const target = String(r.build[r.build.length - 1]);
+      out.push(el("button", { class: "primary", title: `sandbox-ai ${r.build.join(" ")}`, onclick: () => openTerminal({ kind: "build", host, target },
+        t("build {target}", { target }), () => { if (typeof again === "function") again(); }) }, t("Build it")));
+    }
+    // (what only a terminal there makes - commands of sandbox-ai's own the refusal named: the server keeps them -
+    // then AGAIN; a paused sandbox: resumed, then AGAIN)
+    if (r && typeof r.fix === "string" && Number(r.steps) > 0) out.push(el("button", { class: "primary", onclick: () => {
+      const then = () => { if (typeof again === "function") again(); };
+      runPlanFixes(host, [{ id: r.fix, steps: Number(r.steps), title: String(r.error || "") }], then, then);
+    } }, t("Fix it")));
+    // (a host package it lacks - sshfs: root's command, in a terminal of that host where sudo asks - then AGAIN; r8 W8-4)
+    if (r && typeof r.fix === "string" && r.root === true) out.push(el("button", { class: "primary", onclick: () => {
+      const then = () => { if (typeof again === "function") again(); };
+      openTerminal({ host, kind: "fix-root", id: r.fix }, String(r.error || ""), then, then);
+    } }, t("Fix it")));
+    if (r && r.code === "paused") out.push(el("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+      try { await resumeStart(host, name, {}); }
+      catch (e) {
+        // (a canary paused it: asked right here with the canary named, then the same change again)
+        if (e instanceof ApiError && e.code === "canary-paused") { canaryAsk(ev.target.parentNode || ev.target, host, name, String((e.params && e.params.what) || ""), again, ev.target); return; }
+        failed(t("Could not resume {name}", { name }))(e); return;
+      }
+      if (typeof again === "function") await again();
+    }) }, t("Resume and go on")));
+    const request = r ? restartRequest(host, r.restart) : null;
+    if (request && (r.code === "restart" || (request.body.restart_with || []).length)) {
+      const row = el("div", { class: "row" });
+      row.append(el("button", { class: "primary", title: `sandbox-ai ${r.restart.join(" ")}`, onclick: (event) => confirmIn(row,
+        restartQuestion(where, request), t("Yes, restart it"), async () => {
+          try {
+            const done = await sendRestart(host, request);
+            if (done === null) return;
+            toast("success", t("{name} on {host} was started again.", { name, host }), (done && (done.output || done.message)) || "");
+            // (the refusal is answered: its notice goes - its button would restart the session once more - and
+            // the card reads again what the session has now; seen live on the Mac, round 7's check)
+            for (let node = row; node; node = node.parentNode) if (/(^| )toast( |$)/.test(node.className || "")) { node.remove(); break; }
+            loadWorkspaces(); loadMcp();
+          } catch (e) { failed(t("Could not restart {name}", { name }))(e); }
+        }, { kind: "primary", trigger: event.target }) }, t("Restart with it")));
+      out.push(row);
+    }
+    return out;
+  };
   const brResult = el("div"), brActions = el("div", { class: "row" });
   const brStart = el("button", { class: "primary", onclick: () => !brKind.value && !brPreset
     ? clear(brResult).append(el("p", { class: "hint status-bad" }, t("Choose which browser opens now.")))
@@ -5202,14 +6875,22 @@ function resourcesCard(main, s) {
     if (brKind.value) body.kind = brKind.value;
     if (brControl.value) body.control = brControl.value;
     else if (!brKind.value && brOwn) body.control = brOwn;  // (said in the confirmation: the server's says it too)
-    try {
-      const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/browser`, host), body);
-      const helps = r && Array.isArray(r.restart) ? "sandbox-ai " + r.restart.join(" ")
-        : r && Array.isArray(r.build) ? "sandbox-ai " + r.build.join(" ") : "";
-      toast(r && r.ok ? "success" : "warning", t("Browser of {where}", { where }), (r && (r.message || r.error)) || "");
-      clear(brResult).append(el("p", { class: "hint" }, String((r && (r.message || r.error)) || "")),
-        ...(helps ? [el("p", { class: "hint" }, t("What helps, on {host}: {command}", { host, command: helps }))] : []));
-    } catch (e) { failed(t("Could not start the browser of {where}", { where }))(e); }
+    const startIt = async () => {
+      try {
+        const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/browser`, host), body);
+        toast(r && r.ok ? "success" : "warning", t("Browser of {where}", { where }), (r && (r.message || r.error)) || "");
+        // (another browser runs: stopped, then this one started - r8 W8-5, it was "stop it first (sandbox-ai browser
+        // stop ...)" with no Stop anywhere in the page)
+        const stopFirst = r && r.ok === false && (r.code === "browser-running" || /has a browser already/.test(String(r.error || ""))) ? el("div", { class: "row" }) : null;
+        if (stopFirst) stopFirst.append(el("button", { class: "primary", onclick: (ev) => confirmIn(stopFirst, t("Stop the browser {where} has now and start this one?", { where }), t("Yes, stop it"), async () => {
+          try { await api("DELETE", hostPath(`/starts/${encodeURIComponent(name)}/browser`, host), { confirm: true }); }
+          catch (e) { failed(t("Could not stop the browser of {where}", { where }))(e); return; }
+          await startIt();
+        }, { kind: "primary", trigger: ev.target }) }, t("Stop it and start this one")));
+        clear(brResult).append(el("p", { class: "hint", lang: "en" }, String((r && (r.message || r.error)) || "")), ...(stopFirst ? [stopFirst] : []), ...liveFixes(r, startIt));
+      } catch (e) { failed(t("Could not start the browser of {where}", { where }), startIt)(e); }
+    };
+    await startIt();
   }, { trigger: brStart }) }, t("Start its browser now"));
   brActions.append(brStart);
 
@@ -5218,24 +6899,31 @@ function resourcesCard(main, s) {
   const svSpec = el("input", { id: "service-live-spec", placeholder: t("NAME:image=IMAGE,port=PORT"), autocomplete: "off", spellcheck: "false" });
   const svGone = el("input", { id: "service-live-remove", placeholder: t("a service added while it runs"), autocomplete: "off", spellcheck: "false" });
   const svResult = el("div"), svActions = el("div", { class: "row" }), svGoneActions = el("div", { class: "row" });
-  const svSaid = (r) => {
-    const helps = r && Array.isArray(r.restart) ? "sandbox-ai " + r.restart.join(" ") : "";
-    clear(svResult).append(el("p", { class: "hint" }, String((r && (r.message || r.error)) || "")),
-      ...(helps ? [el("p", { class: "hint" }, t("What helps, on {host}: {command}", { host, command: helps }))] : []));
+  const svSaid = (r, again) => {
+    clear(svResult).append(el("p", { class: "hint", lang: "en" }, String((r && (r.message || r.error)) || "")), ...liveFixes(r, again));
   };
   const svAdd = el("button", { class: "primary", onclick: () => {
     const spec = svSpec.value.trim();
     if (!spec) { toast("warning", t("Which service?"), t("NAME:image=IMAGE,port=PORT, as --service takes it.")); return; }
-    confirmIn(svActions, t("Add the service {service} beside {where} now? Its container runs on the agent's network, and the agent reaches it by its name.", { service: spec.split(":")[0], where }),
-      t("Yes, add it"), async () => {
+    // (capabilities, cap=A+B: what each allows is said once, here - the agent gets none of them)
+    const caps = [...new Set((spec.split(":").slice(1).join(":").split(",").filter(item => item.startsWith("cap="))
+      .flatMap(item => item.slice(4).split("+")).map(cap => cap.trim().toUpperCase().replace(/^CAP_/, "")).filter(Boolean)))];
+    const meanings = (state.policy && state.policy.capabilities) || {};
+    const capsText = caps.length ? "\n" + t("Capabilities for this service alone (the agent gets none): {list}",
+      { list: caps.map(cap => meanings[cap] ? `${cap}: ${meanings[cap]}` : cap).join("; ") }) : "";
+    confirmIn(svActions, t("Add the service {service} beside {where} now? Its container runs on the agent's network, and the agent reaches it by its name.", { service: spec.split(":")[0], where }) + capsText,
+      t("Yes, add it"), async function addIt() {
       try {
         const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/services`, host), { spec, confirm: true });
         toast(r && r.ok ? "success" : "warning", t("Service of {where}", { where }), (r && (r.message || r.error)) || "");
-        svSaid(r);
-      } catch (e) { failed(t("Could not add the service to {where}", { where }))(e); }
+        svSaid(r, addIt);
+      } catch (e) { failed(t("Could not add the service to {where}", { where }), addIt)(e); }
     }, { trigger: svAdd });
   } }, t("Add a service"));
-  svActions.append(svAdd);
+  // The built-in workbench (service-images/bench) in one click: the same question, its image built on first use (the
+  // fix offered with the answer).
+  const svBench = el("button", { title: t("A Debian workbench the agent reaches with ssh bench: it installs anything there (apt, pip, npm, cargo), on the agent's network"), onclick: () => { svSpec.value = "bench"; svAdd.click(); } }, t("Add the workbench"));
+  svActions.append(svAdd, svBench);
   svGoneActions.append(el("button", { onclick: (event) => busy(event.target, async () => {
     const gone = svGone.value.trim();
     if (!gone) return;
@@ -5280,7 +6968,7 @@ function resourcesCard(main, s) {
       el("label", { for: "mcp-copy-as" }, t("Name here (optional)")), copyAs,
       el("label", { for: "mcp-copy-image" }, t("Its image")), copyImage,
       ...Object.values(copyFlags).flatMap(f => [f.label, f.box])),
-    copyPaths, copyPlan, copyActions,
+    copySourceNote, copyPaths, copyPlan, copyActions,
     el("h3", {}, t("Services")),
     el("p", { class: "hint" }, t("A service beside the agent, now: the same as a start with --service (sandbox-ai service add on that host); the agent learns of it from its intro.")),
     el("div", { class: "form" }, el("label", { for: "service-live-spec" }, t("Service")), svSpec, el("span"), svActions,
@@ -5348,6 +7036,9 @@ const NAME_BUTTONS = [["once", N_("Allow the name once"), N_("The name allowed o
 const NAME_PROOFS = { certificate: N_("its certificate, checked on this connection"), resolver: N_("this host's resolver, asked when you answer") };
 // The NAME at every address for this run (approvals list --json "name_offer"."every_address"; approvals allow ID
 // --every-address): offered where the name keeps asking at new addresses (a CDN's) - the one answer that ends that.
+// The package mirrors for this run (approvals list --json "mirrors"; approvals allow ID --mirrors): offered in a run
+// with a workbench (--service bench) on a question about one of them - one answer instead of one per mirror.
+const MIRRORS = [N_("Allow the package mirrors for this run"), N_("every package mirror until this sandbox stops: {sets}"), N_("The package mirrors allowed for this run")];
 const EVERY_ADDRESS = [N_("Allow the name at every address"), N_("{name} at any address until this sandbox stops: the agent picks the address (not checked before the connection); each connection must show the name's certificate"), N_("The name allowed at every address for this run")];
 
 // Why question Q (still open, or answered: PAST) cannot be allowed with SCOPE, or null - as sandbox-ai caps it: a
@@ -5368,17 +7059,37 @@ function scopeRefused(q, scope, past) {
 function packageNote(q) {
   const p = q.package;
   if (!p || typeof p !== "object" || !p.name) return null;
+  if (p.malicious && p.source === "datadog") return el("div", { class: "hint status-bad" }, t("Package guard: this version is listed as malicious in Datadog's malicious-software-packages-dataset. Deny it unless you know why you need it; an allow covers this one download only."));
   if (p.malicious) return el("div", { class: "hint status-bad" }, t("Package guard: this version is on the list of known malicious packages (advisory {advisory}). Deny it unless you know why you need it; an allow covers this one download only.", { advisory: String(p.malicious) }));
-  return el("div", { class: "hint" }, t("Package guard: a version this young, or a package this new, may be malware nobody has reported yet, or a made-up name somebody registered.") +
-    (typeof p.allow === "string" && p.allow ? " " + t("To allow the package in every run of the project: {command}", { command: p.allow }) : ""));
+  return el("div", { class: "hint" }, t("Package guard: a version this young, or a package this new, may be malware nobody has reported yet, or a made-up name somebody registered."),
+    ...(p.malicious_checked === false ? [" ", el("span", { class: "status-bad" }, t("This download was not looked up in the known malicious packages: this run has no usable list of them."))] : []),
+    ...(typeof p.allow === "string" && p.allow ? [" ", guardKeepButton(q, p.allow)] : []));
+}
+// "Allow in every run of this project" for a guard's question Q (its "allow", COMMAND: the title): asked once, then
+// the host runs the command its question names for the project of the run that asked (POST .../approvals/ID/keep).
+function guardKeepButton(q, command) {
+  const cell = el("span");
+  const label = t("Allow in every run of this project");
+  cell.append(el("button", { class: "small", title: command, onclick: (event) => confirmIn(cell, t("Allow it in every run of the project of {run} on {host}? It is not asked about again.", { run: String(q.run || ""), host: String(q.host) }), t("Yes, allow it"), async () => {
+    try { doneToast(label, await api("POST", hostPath(`/approvals/${encodeURIComponent(q.id)}/keep`, q.host), { run: String(q.run || ""), confirm: true })); }
+    catch (e) {
+      // (project-unknown: the run's project is not known there - it is allowed for this run instead, one button; r9)
+      const once = e instanceof ApiError && e.code === "project-unknown" ? el("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+        try { doneToast(t("Allowed for this run"), await approvalSend(q, "allow", "run")); } catch (err) { failed(t("Allow for this run"))(err); }
+      }) }, t("Allow for this run")) : null;
+      if (once) toast("error", label, [errorText(e), errorDetail(e)].filter(Boolean).join("\n"), { extra: once });
+      else failed(label)(e);
+    }
+  }, { trigger: event.target }) }, label));
+  return cell;
 }
 // The secret guard's question (approvals list --json "secret": host, found [{id, kind, label, where, encoding}],
 // allow): what it means, under the question's own line - as text, never markup; no value is in it.
 function secretNote(q) {
   const s = q.secret;
   if (!s || typeof s !== "object" || !Array.isArray(s.found) || !s.found.length) return null;
-  return el("div", { class: "hint status-warn" }, t("Secret guard: this request carries a secret to a host it was not given for. The value is never shown, only what kind it is. Deny it unless you know that it belongs there (a test fixture, a token of that host).") +
-    (typeof s.allow === "string" && s.allow ? " " + t("To allow that kind of value for that host in every run of the project: {command}", { command: s.allow }) : ""));
+  return el("div", { class: "hint status-warn" }, t("Secret guard: this request carries a secret to a host it was not given for. The value is never shown, only what kind it is. Deny it unless you know that it belongs there (a test fixture, a token of that host)."),
+    ...(typeof s.allow === "string" && s.allow ? [" ", guardKeepButton(q, s.allow)] : []));
 }
 const APPROVAL_TABS = [["open", N_("tab|Open")], ["allowed", N_("tab|Allowed")], ["refused", N_("tab|Refused")], ["timeout", N_("tab|Timed out")], ["all", N_("tab|All")]];
 const APPROVAL_STATES = { open: N_("open"), timeout: N_("timed out"), allowed: N_("allowed"), refused: N_("refused") };
@@ -5417,6 +7128,10 @@ function tickApprovals() {
 function approvalState(q) { return APPROVAL_STATES[q.state] ? q.state : "open"; }
 
 // Q still waits for its answer (open, or timed out and still answerable): answered as a question, not changed after.
+// How sandbox-ai refuses an answer to a question that is no longer open (approvals.NO_OPEN_QUESTION), and the line
+// the page says then (the app's GONE_TEXT).
+const NO_OPEN_QUESTION = /no open question /;
+const GONE_TEXT = N_("No longer open: it was answered elsewhere, withdrawn or its sandbox ended. Nothing to answer.");
 function stillOpen(q) { return q.answerable !== false && ["open", "timeout"].includes(approvalState(q)); }
 
 // How long an error notice stays: at least a second and a half (the user: "about a second"), longer for a long text.
@@ -5446,7 +7161,9 @@ function approvalDone(view, text, undo) {
 // Send ACTION (allow, deny, ask-again) for question Q with SCOPE; the command's output, or an Error.
 async function approvalSend(q, action, scope, extra) {
   const path = hostPath(`/approvals/${encodeURIComponent(q.id)}${action === "ask-again" ? "/ask-again" : ""}`, String(q.host));
-  const body = action === "ask-again" ? {} : Object.assign({ decision: action }, scope ? { scope } : {}, extra || {});
+  // (a row shown open: answered elsewhere meanwhile, it is not changed from here - "no open question", r3 M6)
+  const body = action === "ask-again" ? {} : Object.assign({ decision: action }, scope ? { scope } : {},
+    stillOpen(q) ? { open_only: true } : {}, extra || {});
   return api("POST", path, body);
 }
 
@@ -5460,23 +7177,46 @@ function approvalUndo(q, action) {
 }
 
 // Do ACTION (with SCOPE) on every question of ITEMS ([q]) at once; one note with Undo for what was done.
+// A login opened in the browser of another machine than the web interface: it ends on the sandbox's own loopback
+// (URL), which that browser cannot reach - the address it ended on goes in here and is handed to the sandbox of HOST
+// (question ID), so the login goes on (audit r3 W11: no other login, no command).
+function callbackPaste(host, id, url) {
+  const field = el("input", { type: "text", size: 48, placeholder: `${url}?code=…`, "aria-label": t("The address your browser ended on") });
+  const note = el("span", {});
+  const send = el("button", { class: "primary", onclick: (event) => busy(event.target, async () => {
+    const value = String(field.value || "").trim();
+    if (!value) { field.focus(); return; }
+    try {
+      const result = await api("POST", hostPath(`/approvals/${encodeURIComponent(id)}/callback`, String(host)), { url: value });
+      clear(note).append(el("span", { class: result && result.ok ? "status-ok" : "status-bad" },
+        result && result.ok ? t("The login's answer is handed to the sandbox.") : t("The agent refused the login's answer (status {status}).", { status: String(result && result.status) })));
+    }
+    catch (e) { clear(note).append(el("span", { class: "status-bad" }, [errorText(e), errorDetail(e)].filter(Boolean).join(" "))); }
+  }) }, t("Go on"));
+  return el("div", {}, el("span", {}, t("After the login your browser ends on {url}, which it cannot open. Paste that address here:", { url })), " ", field, " ", send, " ", note);
+}
+
 async function approvalAct(view, items, action, scope, extra, label) {
-  const done = [], failures = [], closed = [];
+  const done = [], failures = [], closed = [], gone = [], pastes = [];
   for (const q of items) {
     try {
       const result = await approvalSend(q, action, scope, extra);
+      if (result && result.callback && result.callback.paste === true) pastes.push(callbackPaste(q.host, q.id, String(result.callback.url || "")));
       // allowed, but its name does not exist: the question is closed (denied for the run), said in one line
       if (result && typeof result.closed === "string" && result.closed) closed.push(result.closed); else done.push(q);
       answered(q);
     }
-    catch (e) { failures.push([q, e]); }
+    catch (e) { if (NO_OPEN_QUESTION.test(`${errorText(e)} ${errorDetail(e)}`)) { gone.push(q); answered(q); } else failures.push([q, e]); }
   }
+  // answered elsewhere, withdrawn or its sandbox ended (sandbox-ai: "no open question"): no error, nothing to answer
+  if (gone.length && !failures.length && !done.length && view.note) clear(view.note).append(el("span", {}, t(GONE_TEXT)));
+  if (gone.length) refreshApprovals(view);
   for (const [q, e] of failures) approvalError(view, t("Not done: {question} ({sandbox} on {host})", { question: questionText(q) || q.kind || q.id, sandbox: q.sandbox || q.run || t("a sandbox"), host: q.host }), e);
+  if (done.length && scope === "always" && typeof state.rememberedAgain === "function") state.rememberedAgain();
   if (done.length) {
     const what = done.length === 1 ? (questionText(done[0]) || done[0].kind || done[0].id) : t("{count} questions", { count: done.length });
-    const always = scope === "always" && done.some(q => q.always) ? ` ${done.find(q => q.always).always}` : "";
-    // (a page opened has no Undo: the run decides nothing about it)
-    approvalDone(view, `${label}: ${what}${always}`, done.every(q => q.kind === "browser") || (extra && extra.keep) ? null : async () => {
+    // (a page opened has no Undo: the run decides nothing about it; what an always keeps is its button's tooltip)
+    approvalDone(view, `${label}: ${what}`, done.every(q => q.kind === "browser") || (extra && extra.keep) ? null : async () => {
       const undone = [];
       for (const q of done) {
         const [back, backScope] = approvalUndo(q, action);
@@ -5495,6 +7235,7 @@ async function approvalAct(view, items, action, scope, extra, label) {
     toast("info", t("Question closed"), text, { seconds: noticeSeconds(text) });
     say(text);
   }
+  if (pastes.length && view.note) view.note.append(...pastes);
   for (const q of items) if (!failures.some(([f]) => f === q)) view.selected.delete(questionKey(q));
   refreshApprovals(view);
 }
@@ -5520,22 +7261,24 @@ function approvalRow(q, view) {
   const destination = browser && q.url_host ? el("div", { class: "hint" }, t("opens {host}", { host: String(q.url_host) })) : null;
   const refused = browser && !url ? el("div", { class: "hint status-bad" }, t("not opened anywhere: {why}", { why: String(q.url_refused || t("not an http(s) link without a user part")) })) : null;
   // a host whose sandbox-ai cannot allow it without opening a browser there (before 0.1.78): nothing is opened here
+  // - its update right in the row (the question stays open meanwhile), then the list is read again
   const tooOld = browser && url && typeof q.host_too_old === "string" ? el("div", { class: "hint status-bad" },
-    t("sandbox-ai {version} on {host} cannot allow this without opening a browser there: update it on the page Hosts (Update, or Update from this machine's copy).", { version: q.host_too_old, host })) : null;
+    t("sandbox-ai {version} on {host} cannot allow this without opening a browser there.", { version: q.host_too_old, host }),
+    updateButton(host, () => poll())) : null;
   // A tool call's arguments in full, as the call will send them (approvals list --json "details"): open by itself
   // where the question's line shortens them, scrollable, as text (never markup).
   const details = typeof q.details === "string" && q.details ? el("details", { class: "call-arguments", open: q.details_whole === false },
     el("summary", {}, t("The call's arguments in full")),
-    el("div", { class: "hint" }, t("As the call will send them (pretty-printed JSON; credentials redacted).")),
+    explain("div", t("As the call will send them (pretty-printed JSON; credentials redacted).")),
     el("pre", { class: "mono", tabindex: 0, "aria-label": t("The call's arguments in full") }, q.details)) : null;
   const question = el("td", fieldsText(q) !== null ? { title: String(q.question || "") } : {}, questionText(q), details, link ? el("div", {}, link) : null, destination, refused, tooOld,
     packageNote(q), secretNote(q),
+    q.this_host === true ? el("div", { class: "status-bad" }, t("This computer itself: its own services, such as sandbox-ai web or a local model server. Allowed at most for the run.")) : null,
     q.url_truncated ? el("div", { class: "hint" }, t("the URL was cut")) : null,
-    q.always ? el("div", { class: "hint" }, q.always) : null,
-    approvalState(q) === "timeout" ? el("div", { class: "hint" }, t("Nobody answered in time: the request failed, the question stays open. Allowed now, its next try goes through.")) : null,
+    approvalState(q) === "timeout" ? explain("div", t("Nobody answered in time: the request failed, the question stays open. Allowed now, its next try goes through.")) : null,
     !allowable && q.allow_refused ? el("div", { class: "hint" }, t("cannot be allowed: {why}", { why: String(q.allow_refused) })) : null);
   const select = selectCell(q, view);
-  const row = el("tr", { "data-id": id, "data-host": host, "data-state": approvalState(q), tabindex: 0, "aria-keyshortcuts": "a r p d", title: t("a: allow once, r: allow for this run, p: allow always, d: deny for this run") },
+  const row = el("tr", { "data-id": id, "data-host": host, "data-state": approvalState(q), tabindex: 0, "aria-keyshortcuts": "Enter a r p d Escape", title: t("Enter: the highlighted answer, a: allow once, r: allow for this run, p: allow always, d: deny for this run, Esc: clear the selection") },
     select, el("td", { class: "mono" }, host), question, el("td", { class: "mono" }, where), left, actions);
   row.box = select.box;
   const entry = { row, q, deadline: null, said: null };
@@ -5563,9 +7306,9 @@ function approvalRow(q, view) {
     const { scope: chosenScope, ...extra } = body;
     await approvalAct(view, [entry.q], decision, chosenScope, extra, label);
   });
-  // Deny for this run and Deny once; where the question allows only once, the one Deny is once (all it allows).
-  // Block always is a deny remembered for the project.
-  const denyOnly = allowable && widest < 1;
+  // Deny for this run and Deny once, always both: a deny is no allow cap - "once" alone let the agent ask again and
+  // again (review 2026-12-21 r3 L1; the app and the notification offer both). Block always is a deny remembered for
+  // the project.
   const denyWith = (scope) => (event) => answer("deny", { scope }, t("Denied {scope}", { scope: t(SCOPES[scope]) }))(event);
   const lookup = q.kind === "dns";
   const allowWith = (scope) => (event) => answer("allow", Object.assign({ scope }, browser ? { no_open: true } : {}), t(ALLOWED_NOTES[scope]) + (lookup ? ` ${t(HTTPS_ONLY)}` : ""))(event);
@@ -5576,7 +7319,8 @@ function approvalRow(q, view) {
   const allowButtons = browser && (!url || tooOld) ? [] : ALLOW_BUTTONS.map(([scope, label, what, key]) => {
     const why = scopeRefused(q, scope, false);
     const text = browser && scope === "once" ? t("Open here and allow") : t(label);
-    const title = why || (browser && scope === "once" ? t("opens the link in this browser, then allows it on {host} without opening a browser there", { host }) : `${t(what)}${lookup ? ` ${t(HTTPS_ONLY)}` : ""} (${key})`);
+    // (what an always keeps - the question's "always" - in its tooltip, not as a line of the row: r3 M5)
+    const title = why || (browser && scope === "once" ? t("opens the link in this browser, then allows it on {host} without opening a browser there", { host }) : `${t(what)}${lookup ? ` ${t(HTTPS_ONLY)}` : ""}${scope === "always" && alwaysText(q) ? `. ${alwaysText(q)}` : ""} (${key})`);
     return el("button", { class: scope === main ? "primary" : "", disabled: Boolean(why), title, "data-scope": scope, onclick: allowWith(scope) }, text);
   });
   const shownButtons = allowButtons.length ? (main === "run" ? [1, 0, 2] : [0, 1, 2]).map(i => allowButtons[i]) : [];
@@ -5591,6 +7335,13 @@ function approvalRow(q, view) {
     const why = scopeRefused(q, "run", false);
     nameButtons.unshift(el("button", { disabled: Boolean(why), title: why || t(EVERY_ADDRESS[1], { name: offer.name }), "data-name-scope": "every",
       onclick: (event) => answer("allow", { scope: "run", name: true, every_address: true }, t(EVERY_ADDRESS[2]))(event) }, t(EVERY_ADDRESS[0])));
+  }
+  // Every package mirror for this run in one step (approvals list --json "mirrors"; approvals allow ID --mirrors): a
+  // question about one of them in a run with a workbench (--service bench), where the agent installs packages.
+  if (q.mirrors && Array.isArray(q.mirrors.hosts) && q.mirrors.hosts.length) {
+    const why = scopeRefused(q, "run", false);
+    nameButtons.push(el("button", { disabled: Boolean(why), title: why || t(MIRRORS[1], { sets: String(q.mirrors.sets || q.mirrors.hosts.join(", ")) }), "data-mirrors": "run",
+      onclick: (event) => answer("allow", { scope: "run", mirrors: true }, t(MIRRORS[2]))(event) }, t(MIRRORS[0])));
   }
   // All of this kind in this run (approvals allow|deny ID --all-of-kind): a young package version, a brand-new package,
   // a push with warnings - the buttons the list gives (kind_choices); none for a known malicious package.
@@ -5617,8 +7368,8 @@ function approvalRow(q, view) {
       onclick: (event) => answer(c.decision, { scope: "run", all_of_kind: true }, c.decision === "allow" ? t("Allowed all of this kind for this run") : t("Denied all of this kind for this run"))(event) },
     c.decision === "allow" ? t("Allow all of this kind in this run") : t("Deny all of this kind in this run"));
   });
-  const deny = el("button", { class: "danger", onclick: denyWith(denyOnly ? "once" : "run") }, denyOnly ? t("Deny once") : t("Deny for this run"));
-  const denyOnce = denyOnly ? null : el("button", { title: t("Refused this time only: the sandbox may ask again"), onclick: denyWith("once") }, t("Deny once"));
+  const deny = el("button", { class: "danger", onclick: denyWith("run") }, t("Deny for this run"));
+  const denyOnce = el("button", { title: t("Refused this time only: the sandbox may ask again"), onclick: denyWith("once") }, t("Deny once"));
   clear(actions).append(...[...shownButtons, ...nameButtons, deny, denyOnce, ...kindButtons,
     widest >= 2 && ["connect", "dns"].includes(q.kind) ? el("button", { class: "danger", title: t("Refused now and at every later start of this project, without a question"), onclick: (event) => answer("deny", { scope: "always" }, t("Blocked always"))(event) }, t("Block always")) : null,
     q.kind === "connect" ? releaseMenu(q, view, Boolean(offer)) : null].filter(Boolean));
@@ -5629,7 +7380,16 @@ function approvalRow(q, view) {
       event.preventDefault();
       const scope = ALLOW_BUTTONS[index][0];
       if (!scopeRefused(q, scope, false)) allowWith(scope)({ target: allowButtons[index] });
-    } else if (event.key === "d") { event.preventDefault(); denyWith(denyOnly ? "once" : "run")({ target: deny }); }
+    } else if (event.key === "d") { event.preventDefault(); denyWith("run")({ target: deny }); }
+    else if (event.key === "Enter") {  // the highlighted answer, as the app's Enter (r3 L4)
+      const primary = allowButtons[ALLOW_BUTTONS.findIndex(([scope]) => scope === main)];
+      if (primary && !scopeRefused(q, main, false)) { event.preventDefault(); allowWith(main)({ target: primary }); }
+    } else if (event.key === "Escape" && row.box && row.box.checked) {  // clears the selection
+      event.preventDefault();
+      row.box.checked = false;
+      view.selected.delete(questionKey(q));
+      drawBulk(view);
+    }
   });
   entry.update(q, 0);
   return entry;
@@ -5640,6 +7400,18 @@ function approvalRow(q, view) {
 // connection only claims (OFFERED: the row's Allow the name buttons release it), its domain and every name below it
 // (each level approvals list --json "domains" names; asked first, below a shared service its risk too), Add a
 // release… (the network card of its start, filled in). A bare address: the first two off, saying why.
+// What Allow always of connection Q keeps, in the page's language: from the list's fields ("remembers": the address,
+// the name and how it is proven - review 2026-12-21 r3 L6); an older host's English sentence ("always") as before.
+function alwaysText(q) {
+  const r = q && q.remembers && typeof q.remembers === "object" ? q.remembers : null;
+  if (!r || typeof r.tcp !== "string") return typeof q.always === "string" ? q.always : "";
+  const name = typeof r.host === "string" ? r.host : null;
+  if (name && r.verified === "certificate") return t("Allow always: {name} (verified by its certificate)", { name });
+  if (name && r.verified === "pinned") return t("Allow always: {name} (verified: sandbox-ai pinned it to this address)", { name });
+  if (name && r.verified === "on connection") return t("Allow always: {name} if its certificate proves it on this connection, else {address} (address only)", { name, address: r.tcp });
+  return t("Allow always: {address} (address only)", { address: r.tcp });
+}
+
 function releaseMenu(q, view, offered) {
   const host = String(q.host), run = String(q.run || ""), id = String(q.id);
   const name = typeof q.claimed === "string" && q.claimed ? q.claimed : null;
@@ -5723,7 +7495,9 @@ function selectCell(q, view) {
 function pastRow(q, view) {
   const host = String(q.host), where = q.sandbox || q.run || t("a sandbox");
   const result = q.result && typeof q.result === "object" ? q.result : {};
-  const said = t(APPROVAL_STATES[approvalState(q)]) + (result.scope ? ` (${t(SCOPES[result.scope] || result.scope)})` : "") + (q.asked_again ? ` · ${t("asked again")}` : "");
+  // (an answer the project keeps - Allow always, Block always - is "always", though the run holds it for the run: r3 L2)
+  const heldScope = result.kept === "always" ? "always" : result.scope;
+  const said = t(APPROVAL_STATES[approvalState(q)]) + (heldScope ? ` (${t(SCOPES[heldScope] || heldScope)})` : "") + (q.asked_again ? ` · ${t("asked again")}` : "");
   const actions = el("td", { class: "actions" });
   const offered = Array.isArray(q.actions) ? q.actions : [];
   const widest = SCOPE_ORDER.indexOf(q.max_scope);
@@ -5795,11 +7569,11 @@ function approvalsRecords() {
     const rows = [];
     for (const [project, entry] of Object.entries(found && typeof found === "object" ? found : {})) {
       if (!entry || typeof entry !== "object") continue;
-      for (const [field, verb] of [["hosts", N_("allowed")], ["tcp", N_("allowed")], ["mcp_requests", N_("allowed")], ["privacy_warnings", N_("allowed")], ["push_warnings", N_("allowed")], ["kept_domains", N_("allowed")], ["blocked_hosts", N_("blocked")], ["blocked_tcp", N_("blocked")]]) {
+      for (const [field, verb] of [["hosts", N_("allowed")], ["tcp", N_("allowed")], ["mcp_requests", N_("allowed")], ["privacy_warnings", N_("allowed")], ["push_warnings", N_("allowed")], ["kept_domains", N_("allowed")], ["mcp_egress", N_("allowed")], ["blocked_hosts", N_("blocked")], ["blocked_tcp", N_("blocked")]]) {
         for (const value of Array.isArray(entry[field]) ? entry[field] : []) {
           const cell = el("td", { class: "actions" });
           const forget = el("button", { class: "danger", onclick: () => confirmIn(cell, verb === "blocked"
-            ? t("Forget the block of {entry} for {project} on {host}? Its later starts ask again (or allow what the options allow).", { entry: value, project, host })
+            ? t("Forget the block of {entry} for {project} on {host}? Its later starts ask again (or allow what the options allow); a running one keeps refusing it until it ends.", { entry: value, project, host })
             : t("Forget that {entry} is allowed always for {project} on {host}? Its later starts ask again; a running one keeps it until it ends.", { entry: value, project, host }),
           t("Yes, forget it"), async () => {
             try {
@@ -5818,11 +7592,14 @@ function approvalsRecords() {
     }
     output.append(el("h3", {}, t("Remembered answers on {host}", { host })),
       table([t("Project"), t("Answer"), t("What"), ""], rows, t("Nothing is allowed or blocked always on this host."), t("Remembered answers on {host}", { host })));
+    // shown: read again after an Allow always or Block always of the page (review 2026-12-21 r3 L3)
+    state.rememberedAgain = () => showRemembered({ target: showButton });
   });
+  const showButton = el("button", { onclick: showRemembered }, t("Remembered answers"));
+  state.rememberedAgain = null;  // (a page drawn anew: nothing shown yet)
   return el("div", { class: "card" }, el("h2", {}, t("Remembered for the projects")),
-    el("p", { class: "hint" }, t("What was allowed or blocked always: every later start of the project keeps to it.")),
-    el("div", { class: "row" }, el("label", { for: "records-host" }, t("Host")), hostChoice,
-      el("button", { onclick: showRemembered }, t("Remembered answers"))), output);
+    explain("p", t("What was allowed or blocked always: every later start of the project keeps to it.")),
+    el("div", { class: "row" }, el("label", { for: "records-host" }, t("Host")), hostChoice, showButton), output);
 }
 
 // The page's frame: the tabs with their counts, the bulk answers, the note line (what was done, with Undo; what
@@ -5852,14 +7629,38 @@ function approvalsFrame(view, main) {
     el("thead", {}, el("tr", {}, el("th", {}, all), ...[t("Host"), t("Question"), t("Sandbox"), t("State"), ""].map(c => el("th", {}, c)))), view.body);
   view.empty = el("p", { class: "hint" }, t("No open questions."));
   clear(main).append(el("h1", {}, t("Approvals")),
-    el("p", { class: "hint" }, t("What the sandboxes of every host ask, and what was answered. A click answers at once (Undo takes it back for a few seconds). A question nobody answered in time stays open under Timed out: allowed later, the request's next try goes through. In a row: a allows, d denies.")),
+    explain("p", t("What the sandboxes of every host ask, and what was answered. A click answers at once (Undo takes it back for a few seconds). A question nobody answered in time stays open under Timed out: allowed later, the request's next try goes through. In a row: a allows, d denies.")),
     el("div", { class: "row" }, notificationsButton()),
     view.tabs, view.status, view.note, view.bulk, view.table, view.empty, approvalsRecords());
   view.table.hidden = true; view.empty.hidden = true;
 }
 
 // The tabs' counts and which rows the chosen tab shows.
+// The order of the rows, the app's (pages_01_helpers.listed_order, backend.asked_order/answer_order): open questions
+// the oldest first, this machine's first, then the other hosts by name; when asked, the id's numbers ("10" after "9"),
+// the run, the id. The other tabs: the newest answer first. Never the order the hosts' lists came in, nor where a row
+// first came (user 2026-12-26: "die einträge ... schwanken in ihrer position").
+function idNumbers(q) { return String(q.id).split("-").filter(p => /^[0-9]+$/.test(p)).map(Number); }
+function compareNumbers(a, b) {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  return a.length - b.length;
+}
+function compareText(a, b) { a = String(a || ""); b = String(b || ""); return a < b ? -1 : a > b ? 1 : 0; }
+function listedOrder(a, b) {
+  return (a.host !== "local") - (b.host !== "local") || compareText(a.host, b.host) || compareText(a.time, b.time)
+    || compareNumbers(idNumbers(a), idNumbers(b)) || compareText(a.run, b.run) || compareText(a.id, b.id);
+}
+function answerOrder(a, b) {
+  const when = q => q.answered || q.timed_out || q.time;
+  return compareText(when(b), when(a)) || compareText(b.time, a.time) || compareNumbers(idNumbers(b), idNumbers(a))
+    || listedOrder(a, b);
+}
+
 function drawApprovalTabs(view) {
+  const order = [...view.rows.values()].sort((a, b) => view.tab === "open" ? listedOrder(a.q, b.q) : answerOrder(a.q, b.q))
+    .map(entry => entry.row);
+  // (moved only when the order differs: a row being clicked or read stays where it is)
+  if (order.some((row, i) => view.body.children[i] !== row) || view.body.children.length !== order.length) view.body.append(...order);
   const counts = { open: 0, allowed: 0, refused: 0, timeout: 0, all: 0 };
   for (const entry of view.rows.values()) { counts[approvalState(entry.q)] += 1; counts.all += 1; }
   for (const tab of view.tabs.children) {
@@ -5904,7 +7705,8 @@ pages.approvals = async (main, known) => {
     try {
       const all = await api("GET", "/api/approvals/all", undefined, { background: true });
       view.all = all && Array.isArray(all.questions) ? all : null;
-    } catch (e) { view.all = null; } finally { view.reading = false; }
+      view.allError = null;
+    } catch (e) { view.allError = e; } finally { view.reading = false; }  // (the rows read before stay: R2-A, B21)
   }
   if (state.page !== "approvals" || view.main !== main) return;
   clear(view.status);
@@ -5915,6 +7717,7 @@ pages.approvals = async (main, known) => {
   }
   const errors = found.errors && typeof found.errors === "object" ? found.errors : {};
   for (const [host, why] of Object.entries(errors)) view.status.append(notice(host === "hosts.json" ? t("The list of hosts could not be read: {error}", { error: why }) : t("Could not check {host}: {error}", { host, error: why }), "error"));
+  if (view.allError) view.status.append(errorNotice(view.allError, t("The answered questions could not be read"), () => refreshApprovals(view)));
   const ages = found.age && typeof found.age === "object" ? found.age : {};
   // The open questions (the poll's, freshest), then every other state (answered here: never back with live buttons).
   const questions = openQuestions(found);
@@ -5986,7 +7789,8 @@ function doctorChecks(results) {
   return (Array.isArray(results) ? results : []).filter(r => r && typeof r === "object").map(r => {
     const status = DOCTOR_STATUSES.includes(r.status) ? r.status : "skip";
     const [check, detail, hint] = [r.check, r.detail, r.hint].map(v => (v === undefined || v === null ? "" : String(v)));
-    return { status, check, detail, hint, group: groups.includes(r.group) ? r.group : doctorGroupOf(check), command: doctorCommand(hint) };
+    const fix = r.fix && typeof r.fix === "object" && Array.isArray(r.fix.commands) ? r.fix : null;
+    return { status, check, detail, hint, group: groups.includes(r.group) ? r.group : doctorGroupOf(check), command: doctorCommand(hint), fix };
   });
 }
 
@@ -6053,8 +7857,28 @@ function doctorVersionLine(results, host, known) {
   return t("sandbox-ai {version} on {host}", { version, host: host || state.host }) + (where ? ` — ${where}` : "") + (source ? ` ${source}` : "");
 }
 
-// One check: its status (icon and word), its name, what was found, and for a problem or warning how to fix it.
-function doctorItem(c) {
+// The terminal that fixes check C on HOST, or null: an image is built, a login and the plugin installer talk to the
+// human there; what needs root runs the commands that host's own doctor gave (the server takes them from its list,
+// never from here) where sudo asks for the password.
+function doctorFixTerminal(c, host) {
+  const fix = c.fix;
+  if (!fix || !fix.commands.length || fix.verdict === "refused") return null;
+  const word = /^[A-Za-z0-9@._-]+$/;
+  const name = String(fix.name || "");
+  if (fix.kind === "image" && word.test(name)) return { host, kind: "build", target: name };
+  if (fix.kind === "login" && word.test(name)) return { host, kind: "login", agent: name };
+  if (fix.kind === "plugin" && word.test(name)) return { host, kind: "plugins", agent: name };
+  if (fix.commands.every(command => Array.isArray(command) && ["sudo", "podman", "brew"].includes(command[0]))) return { host, kind: "doctor-fix", check: c.check };
+  // (commands of sandbox-ai's own - a hint's "sandbox-ai packages update" - and a checkout's own install.sh run there
+  // as well: the server takes them from that host's doctor, audit r3 W6)
+  if (fix.commands.every(command => Array.isArray(command) && command[0] === "sandbox-ai" && command.length > 1)) return { host, kind: "doctor-fix", check: c.check };
+  if (fix.kind === "install") return { host, kind: "doctor-fix", check: c.check };
+  return null;
+}
+
+// One check: its status (icon and word), its name, what was found, and for a problem or warning how to fix it - with
+// a Fix button where the doctor gave a fix (HOST: whose doctor; AGAIN: what checks again after the fix's terminal).
+function doctorItem(c, host, again) {
   const item = el("li", { class: "doctor-check", "data-status": c.status },
     el("div", { class: "doctor-head" }, el("span", { class: DOCTOR_STATE_CLASS[c.status] }, el("span", { "aria-hidden": "true" }, DOCTOR_SYMBOLS[c.status]), " ", t(DOCTOR_WORDS[c.status])),
       el("strong", { class: "doctor-name" }, c.check)),
@@ -6063,9 +7887,61 @@ function doctorItem(c) {
     // advice in words; a hint that is only the command is the command alone
     const bare = c.hint.trim().replace(/^(?:run|try|then run)\s*:\s+/i, "").replace(/\.+$/, "");
     if (!c.command || bare !== c.command) item.append(el("p", { class: "doctor-hint" }, el("span", { class: "doctor-label" }, t("What to do:")), " ", c.hint));
-    if (c.command) item.append(commandBlock(c.command));
+    // (the page's own action for it first - a password field, a value field, one request - else its terminal)
+    const own = doctorOwnFix(c, host || state.host, again);
+    const terminal = own ? null : doctorFixTerminal(c, host || state.host);
+    const shown = c.fix && c.fix.commands.length ? c.fix.commands.map(command => (Array.isArray(command) ? command.join(" ") : "")).join(" && ") : c.command;
+    // (with its fix right here the command is an explanation: shown with Show explanations only)
+    if (shown) item.append(terminal || own ? el("div", { class: "explain" }, commandBlock(shown)) : commandBlock(shown));
+    if (terminal) item.append(el("div", { class: "row" }, el("button", { class: "primary", title: shown, onclick: () => openTerminal(terminal, c.check, () => { if (typeof again === "function") again(); }) }, t("Fix it"))));
+    if (own) item.append(own);
   }
   return item;
+}
+
+// A check whose hint is a sandbox-ai command this page has its own action for (dead-end round 2, W9): that action
+// right in the check - the locked secrets' password field, a missing token's value field, the DNS lists loaded, the
+// update timer made again, a project file reviewed and trusted - then AGAIN (the doctor once more). Null: none.
+let identityOffers = 0;
+function doctorOwnFix(c, host, again) {
+  const hint = String(c.hint || "").trim();
+  const then = () => { if (typeof again === "function") return again(); return undefined; };
+  if (/^sandbox-ai secrets unlock$/.test(hint)) return unlockOffer(new ApiError(0, "", null, "secrets-locked", { host }), then);
+  const tokens = [...hint.matchAll(/sandbox-ai secrets set ([A-Za-z_][A-Za-z0-9_]{0,63})\b/g)].map(m => m[1]);
+  if (tokens.length) return secretsOffer(new ApiError(0, "", null, "secrets-missing", { host, names: [...new Set(tokens)].join(","), here: "" }), then);
+  if (c.fix && c.fix.kind === "git-identity") {
+    // the Git identity: its two values asked right here, then set on that host (git config --global, in a terminal
+    // of that host: the server's own two commands with these values), then AGAIN
+    const n = ++identityOffers;
+    const name = el("input", { id: `doctor-identity-name-${n}`, type: "text", autocomplete: "name", maxlength: "200" });
+    const email = el("input", { id: `doctor-identity-email-${n}`, type: "email", autocomplete: "email", maxlength: "200" });
+    const note = el("div");
+    return el("div", { class: "doctor-own-fix" }, el("div", { class: "row" },
+      el("label", { for: `doctor-identity-name-${n}` }, t("Your name for Git commits")), name,
+      el("label", { for: `doctor-identity-email-${n}` }, t("Your e-mail address for Git commits")), email,
+      el("button", { class: "primary", title: c.fix.commands.map(command => (Array.isArray(command) ? command.join(" ") : "")).join(" && "), onclick: () => {
+        clear(note);
+        const values = [String(name.value || "").trim(), String(email.value || "").trim()];
+        if (!values[0] || !values[1] || values.some(v => /^-|[\u0000-\u001f\u007f]/.test(v))) { note.append(notice(t("Type your name and your e-mail address."), "warn")); return; }
+        openTerminal({ host, kind: "doctor-fix", check: c.check, name: values[0], email: values[1] }, c.check, then, then);
+      } }, t("Set it"))), note);
+  }
+  const out = el("div", { class: "row" });
+  const run = (label, title, work) => { out.append(el("button", { class: "primary", title, onclick: (ev) => busy(ev.target, async () => {
+    try { await work(); } catch (e) { out.append(errorNotice(e)); return; }
+    await then();
+  }) }, label)); return out; };
+  if (/^sandbox-ai dns-lists sync$/.test(hint)) return run(t("Load the ticked lists"), hint, () => api("POST", hostPath("/dns-lists/sync", host), {}));
+  const mode = /sandbox-ai update mode ([a-z-]{1,20})\b/.exec(hint);
+  if (mode) return run(t("Fix it"), `sandbox-ai update mode ${mode[1]}`, () => api("POST", hostPath("/update-mode", host), { mode: mode[1], confirm: true }));
+  const trust = /^sandbox-ai wizard trust (.+)$/.exec(hint);
+  if (trust) {
+    const path = trust[1].replace(/^'(.*)'$/, "$1");
+    const box = el("div", { class: "doctor-own-fix" });
+    box.append(el("button", { class: "primary", title: hint, onclick: () => projectReview(box, host, path, then) }, t("Review and trust…")));
+    return box;
+  }
+  return null;
 }
 
 // The doctor's RESULTS (--json: a list of checks; an older sandbox-ai: its text) as one readable view. OPTIONS.level:
@@ -6076,7 +7952,7 @@ function doctorView(results, options) {
   const line = doctorVersionLine(results, opts.host, opts.known);
   const versionLine = line ? el("p", { class: "doctor-version" }, el("strong", {}, line)) : null;
   if (typeof results === "string") {
-    return el("div", { class: "doctor" }, versionLine, notice(t("The sandbox-ai of {host} answered with text (an older version without the doctor's list): shown as it is. An update gives the readable list.", { host: opts.host || state.host }), "warn"),
+    return el("div", { class: "doctor" }, versionLine, olderNotice(t("The sandbox-ai of {host} answered with text (an older version without the doctor's list): shown as it is. An update gives the readable list.", { host: opts.host || state.host }), opts.host || state.host, () => show("doctor")),
       el("pre", { class: "doctor-text" }, results));
   }
   const checks = doctorChecks(results);
@@ -6095,7 +7971,7 @@ function doctorView(results, options) {
     const failedHere = open.filter(c => c.status === "fail").length, warnedHere = open.length - failedHere;
     view.append(el("section", { class: "doctor-group", "data-group": key }, el(heading, {}, t(title), " ",
       el("span", { class: "hint" }, t("problems: {problems}, warnings: {warnings}", { problems: failedHere, warnings: warnedHere }))),
-    el("ul", { class: "doctor-checks" }, open.map(doctorItem))));
+    el("ul", { class: "doctor-checks" }, open.map(c => doctorItem(c, opts.host, opts.again)))));
   }
   // the fine ones, and those not checked here, folded away, by area
   const folded = (status, summary) => {
@@ -6103,7 +7979,7 @@ function doctorView(results, options) {
     if (!rest.length) return null;
     return el("details", { class: "doctor-folded", "data-status": status }, el("summary", {}, summary),
       DOCTOR_GROUPS.filter(([key]) => rest.some(c => c.group === key)).map(([key, title]) => el("section", { class: "doctor-group", "data-group": key },
-        el(sub, {}, t(title)), el("ul", { class: "doctor-checks compact" }, rest.filter(c => c.group === key).map(doctorItem)))));
+        el(sub, {}, t(title)), el("ul", { class: "doctor-checks compact" }, rest.filter(c => c.group === key).map(c => doctorItem(c, opts.host, opts.again))))));
   };
   for (const part of [folded("ok", fine === 1 ? t("1 check is fine") : t("{count} checks are fine", { count: fine })),
     folded("skip", skipped === 1 ? t("1 check was not made here") : t("{count} checks were not made here", { count: skipped }))]) if (part) view.append(part);
@@ -6121,8 +7997,7 @@ pages.doctor = async (main) => {
     [["", N_("as the host has it")], ["podman", "Podman"], ["bwrap", "Bubblewrap"], ["both", N_("both")]].map(([v, label]) => el("option", { value: v, selected: v === backend }, v === "podman" || v === "bwrap" ? label : t(label))));
   clear(main).append(el("h1", {}, t("Doctor on {host}", { host })),
     el("div", { class: "row" }, el("label", { for: "doctor-backend" }, t("Backend")), choice),
-    el("p", { class: "hint" }, t("Each command is only shown to copy: run it yourself in a terminal on {host}.", { host })),
-    doctorView(results, { level: 2, host, known: (state.hostVersions || {})[host] }));
+    doctorView(results, { level: 2, host, known: (state.hostVersions || {})[host], again: () => { if (state.page === "doctor") show("doctor"); } }));
   if (live()) await updatesSection(main, host, live);
 };
 
@@ -6156,6 +8031,25 @@ function newerVersion(a, b) {
   return false;
 }
 
+// The images in use rebuilt by the update timer when outdated (the default images_refresh: update mode --json
+// "images"): a background build that failed first (error first), then the setting, set here (asked first). An older
+// sandbox-ai there (no "images"): nothing.
+const IMAGES_REFRESH = [["daily", N_("daily - rebuilt in the background when outdated (the default)")], ["off", N_("off - rebuilt only when you say")]];
+const IMAGES_REFRESH_TEXT = { daily: N_("The update timer builds the images your sessions use again when they are outdated, at most once a day each; a running session takes the new one at its next restart."),
+  off: N_("The images are built only when you say (Update all…, sandbox-ai outdated --update).") };
+function imagesRefreshRow(host, images) {
+  if (!images || typeof images !== "object" || !IMAGES_REFRESH.some(([value]) => value === images.setting)) return [];
+  const failedBuilds = Object.entries(images.failed && typeof images.failed === "object" ? images.failed : {});
+  const choice = el("select", { id: "images-refresh" }, IMAGES_REFRESH.map(([value, label]) => el("option", { value, selected: value === images.setting }, t(label))));
+  const row = el("div", { class: "row" });
+  const set = el("button", { onclick: (event) => confirmIn(row, t("Set the images in use on {host} to {value}?", { host, value: choice.value }) + " " + t(IMAGES_REFRESH_TEXT[choice.value]), t("Yes, set it"), async () => {
+    try { await api("POST", hostPath("/defaults", host), { key: "images_refresh", value: choice.value, confirm: true }); doneToast(t("Images in use"), { output: choice.value }); show("doctor"); }
+    catch (e) { failed(t("Images in use"))(e); }
+  }, { trigger: event.target }) }, t("Set…"));
+  row.append(el("label", { for: "images-refresh" }, t("Images in use")), choice, set);
+  return [...failedBuilds.map(([image, last]) => notice(t("{image} could not be built in the background: {error} (the old one is kept)", { image, error: String((last && last.error) || "?").slice(0, 200) }), "error")), row];
+}
+
 async function updatesSection(main, host, live) {
   const box = el("div", { class: "card", id: "updates" });
   main.append(el("h2", {}, t("Updates on {host}", { host })), box);
@@ -6170,6 +8064,7 @@ async function updatesSection(main, host, live) {
     [t("Next check"), data.mode === "off" ? t("none") : when(data.next_check)]];
   if (data.mode === "auto") lines.push([t("Update window"), String(data.window || "")]);
   if (data.downloaded) lines.push([t("Downloaded"), String(data.downloaded)]);
+  const install = (result && result.newer) || data.downloaded ? updateButton(host, () => show("doctor")) : null;
   if (data.waiting && data.waiting.text) lines.push([t("Waiting"), String(data.waiting.text)]);
   if (data.manual) lines.push([t("This copy"), String(data.manual)]);
   const mode = el("select", { id: "update-mode" }, UPDATE_MODES.map(([value, label]) => el("option", {
@@ -6184,16 +8079,65 @@ async function updatesSection(main, host, live) {
     }, { trigger: event.target });
   } }, t("Set…"));
   row.append(el("label", { for: "update-mode" }, t("Update mode")), mode, el("label", { for: "update-window" }, t("Window (auto)")), windowField, save);
-  box.append(el("dl", { class: "details" }, ...lines.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])), row);
+  box.append(el("dl", { class: "details" }, ...lines.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])), ...(install ? [install] : []), row, ...imagesRefreshRow(host, data.images));
   if (live()) await outdatedSection(main, host, live);
 }
 
 // What runs on a host and has an update (sandbox-ai outdated): MCP servers, older instances, toolchains, images, the
-// Burp jar - as the catalogs were read last there; Check now reads them again, Update all… takes what can be taken
-// (asked first), and the modes mcp_update_mode / toolchain_update_mode are set here (asked first).
+// Burp jar - as the catalogs were read last there; Check now reads them again, Update all… takes them all (asked
+// first; the images built again), and the modes mcp_update_mode / toolchain_update_mode are set here (asked first).
 const OUTDATED_MODES = [["off", N_("off - nothing by itself")], ["notify", N_("notify - a notice (the default)")],
   ["ask", N_("ask - also the question: update now?")], ["auto", N_("auto - taken in the update window when nothing uses it")]];
 const OUTDATED_KINDS = { mcp: N_("MCP server"), "mcp-instance": N_("older instance"), toolchain: N_("toolchain"), image: N_("kind|image"), burp: N_("Burp extension") };
+
+// What an outdated item says, in the page's language: worded from its code and parameters (outdated.py WHAT_CODES);
+// an item of an older sandbox-ai there (no code) in the words it came with.
+const OUTDATED_WHAT = {
+  "mcp-older-instance": N_("{instances} run {runs}, the definition names {defined}"),
+  "burp-jar": N_("the jar written for your Burp is of {written}, the server's image now {source}"),
+  "toolchain-rebuilt": N_("{version} rebuilt in the catalog"),
+  "image-rebuild": N_("built from other files of sandbox-ai than this version's (its base, pinned tools or guards changed)"),
+  "image-base-changed": N_("its base image was rebuilt since"),
+  "image-outdated": N_("its extension changed since it was built"),
+  "artex-rebuild": N_("built from other files than this version's (ARTEX's security patches or its pinned build changed): --artex refuses it until it is built again"),
+};
+function outdatedWhat(i) {
+  const p = i.params && typeof i.params === "object" ? i.params : {};
+  const list = (value) => (Array.isArray(value) ? value : []).map(String);
+  const word = (key) => String(p[key] || "");
+  let text;
+  if (i.code === "mcp-newer" && list(p.parts).length) text = list(p.parts).join("; ");
+  else if (i.code === "toolchain-newer" && p.version && p.to) text = `${word("version")} -> ${word("to")}`;
+  else if (Object.prototype.hasOwnProperty.call(OUTDATED_WHAT, i.code)) text = t(OUTDATED_WHAT[i.code], { instances: list(p.instances).join(", "), runs: word("runs"), defined: word("defined"), written: word("written"), source: word("source"), version: word("version") });
+  else return null;
+  // (the update timer's build of it failed: said with it, error included)
+  if (typeof i.build_failed === "string" && i.build_failed) text += "; " + t("its background build failed: {error}", { error: i.build_failed.slice(0, 200) });
+  return i.signed === false ? `${text} ${t("(UNSIGNED catalog)")}` : text;
+}
+
+// The update of one outdated item I on HOST right in its row (its command as the title): an MCP server's newer image
+// and its older instances' restart asked once; a toolchain's line and an image in a terminal (their own questions,
+// the build's output); then the doctor page again.
+function outdatedButton(i, host) {
+  const command = String(i.command || "");
+  const name = String(i.name);
+  const again = () => { if (state.page === "doctor") show("doctor"); };
+  const cell = el("span");
+  const asked = (question, path, body) => el("button", { class: "small", title: command, onclick: (event) => confirmIn(cell, question, t("Yes, update it"), async () => {
+    try { doneToast(t("{name} on {host}", { name, host }), await api("POST", hostPath(path, host), Object.assign({}, body, { confirm: true }))); again(); }
+    catch (e) { failed(t("Could not update {name} on {host}", { name, host }))(e); }
+  }, { trigger: event.target }) }, t("Update…"));
+  if (i.kind === "mcp") cell.append(asked(t("Give the MCP server {name} on {host} the newer image its catalog pins? A running instance keeps its old image until it is restarted.", { name, host }), "/mcp-update", { names: [name], unsigned: /\s--unsigned\b/.test(command) }));
+  else if (i.kind === "mcp-instance") cell.append(asked(t("Restart the older instances of {name} on {host} with the newer image? What they do now ends.", { name, host }), `/mcp/${encodeURIComponent(name)}/restart`, { older: true }));
+  else if (i.kind === "toolchain") {
+    const line = (/toolchain update (\S+)/.exec(command) || [])[1] || name;
+    cell.append(el("button", { class: "small", title: command, onclick: () => openTerminal({ host, kind: "toolchain-update", line, unsigned: /\s--unsigned\b/.test(command) ? "1" : "" }, command || line, again) }, t("Update…")));
+  } else if (i.kind === "image") cell.append(el("button", { class: "small", title: command, onclick: () => openTerminal({ host, kind: "build", target: name }, t("build {target}", { target: name }), again) }, t("Build it")));
+  // (a Burp extension written for your Burp from the server's newer image: its own command, in a terminal)
+  else if (i.kind === "burp" && /^[A-Za-z0-9_-]{1,32}$/.test(name)) cell.append(el("button", { class: "small", title: command, onclick: () => openTerminal({ host, kind: "burp-extension", name }, command || name, again) }, t("Update…")));
+  else return command ? el("span", { class: "mono" }, command) : null;
+  return cell;
+}
 
 async function outdatedSection(main, host, live) {
   const box = el("div", { class: "card", id: "outdated" });
@@ -6204,16 +8148,18 @@ async function outdatedSection(main, host, live) {
   const items = (Array.isArray(data.items) ? data.items : []).filter(i => i && typeof i === "object" && typeof i.name === "string");
   const read = typeof data.read === "number" ? dateTimeText(data.read) : null;
   box.append(el("p", { class: "hint" }, read ? t("As the catalogs were read {when}.", { when: read }) : t("The catalogs were not read there yet: Check now reads them.")));
-  box.append(table([t("Kind"), t("Name"), t("What"), t("Command")], items.map(i => el("tr", {},
+  box.append(table([t("Kind"), t("Name"), t("What"), ""], items.map(i => el("tr", {},
     el("td", {}, OUTDATED_KINDS[i.kind] ? t(OUTDATED_KINDS[i.kind]) : String(i.kind || "")), el("td", { class: "mono" }, i.name),
-    el("td", { lang: "en" }, String(i.what || "")), el("td", { class: "mono" }, String(i.command || "")))), t("Nothing outdated.")));
+    outdatedWhat(i) === null ? el("td", { lang: "en" }, String(i.what || "")) : el("td", {}, outdatedWhat(i)), el("td", { class: "actions" }, ...[outdatedButton(i, host)].filter(Boolean)))), t("Nothing outdated.")));
   const row = el("div", { class: "row" });
   const check = el("button", { onclick: () => busy(check, async () => {
     try { await api("POST", hostPath("/outdated", host), { refresh: true }); show("doctor"); } catch (e) { failed(t("Could not read the catalogs on {host}", { host }))(e); }
   }) }, t("Check now"));
   row.append(check);
-  if (items.some(i => i.kind !== "image")) {
-    const all = el("button", { class: "primary", onclick: () => confirmIn(row, t("Take every update of what runs on {host} now? MCP servers get the newer image their catalog pins, toolchains the newest version of their line (each signature checked again); a running instance keeps its old image until it is restarted; images are only named.", { host }), t("Yes, update them"), async () => {
+  if (items.length) {
+    // (with an image among them: in a terminal of this page, where the builds' progress is seen - minutes each)
+    const all = el("button", { class: "primary", onclick: () => confirmIn(row, t("Take every update of what runs on {host} now? MCP servers get the newer image their catalog pins, toolchains the newest version of their line (each signature checked again); each image listed is built again (it takes a while). A running instance or session keeps its old image until it is restarted.", { host }), t("Yes, update them"), async () => {
+      if (items.some(i => i.kind === "image")) { openTerminal({ host, kind: "outdated-update" }, t("Updates of what runs on {host}", { host }), () => { if (state.page === "doctor") show("doctor"); }); return; }
       try {
         const r = await api("POST", hostPath("/outdated", host), { update: true, confirm: true });
         const errors = (r && r.done && Array.isArray(r.done.errors) ? r.done.errors : []).map(String);
@@ -6243,8 +8189,8 @@ pages.logs = async (main) => {
   const host = state.host;
   main.append(el("h1", {}, t("Logs on {host}", { host })), el("p", { class: "hint" }, t("Loading…")));
   const live = pageLive();
-  let starts = [];
-  try { starts = await api("GET", hostPath("/starts", host)); } catch (e) { starts = []; }
+  let starts = [], listFailed = null;  // (the list refused - the host unreachable, a fix needed there: said, with its fix)
+  try { starts = await api("GET", hostPath("/starts", host)); } catch (e) { starts = []; listFailed = e; }
   if (!live()) return;
   const projects = [...new Set((Array.isArray(starts) ? starts : []).filter(x => x && typeof x.workspace === "string" && x.workspace.startsWith("/") && x.kind !== "mcp")
     .map(x => x.workspace))];
@@ -6262,6 +8208,7 @@ pages.logs = async (main) => {
       el("span"), el("div", { class: "row" }, el("button", { class: "primary", onclick: () => { state.logsOf = directory.value.trim() || project.value.trim() ? { host, directory: directory.value.trim(), project: project.value.trim() } : null; show("logs"); } }, t("Show"))))),
     box);
   privacyCard(main, host);
+  if (listFailed) box.append(errorNotice(listFailed, t("The starts on {host} could not be listed", { host }), () => show("logs")));
   if (!where) { box.append(notice(t("Choose a start's project, a log folder or a project folder on {host}.", { host }), "info")); return; }
   const shown = where.directory || where.project;
   main.append(requestsCard(host, where, live));
@@ -6284,8 +8231,10 @@ pages.logs = async (main) => {
       (s.targets || []).length ? table([t("Refused destination"), t("Count")], s.targets.slice(0, 20).map(([target, n]) => el("tr", {}, el("td", { class: "mono" }, target), el("td", {}, n)))) : null,
       (s.suggestions || []).length ? el("div", {}, el("h2", {}, t("To allow them")), table([t("Option"), t("Why"), t("Count")], s.suggestions.map(x => el("tr", {}, el("td", { class: "mono" }, x.option), el("td", {}, x.why), el("td", {}, x.count))))) : null,
       s.telemetry && s.telemetry.spend && s.telemetry.spend.total ? el("div", { class: "spend-summary" }, el("h2", {}, t("Model spend")),
-        el("p", {}, t("In all: {cost} (sandbox-ai spend)", { cost: s.telemetry.spend.total.cost || "-" })),
-        table([t("Model"), t("Cost"), t("Requests")], (s.telemetry.spend.models || []).map(m => el("tr", {}, el("td", { class: "mono" }, m.key || "?"), el("td", {}, m.cost || "-"), el("td", { class: "num" }, String(m.requests || 0)))))) : null,
+        el("p", {}, t("In all: {cost} (sandbox-ai spend)", { cost: spendText(s.telemetry.spend.total) })),
+        // (a plan login's requests: their tokens, and "subscription" - never a price per token; the cost in the page's words)
+        table([t("Model"), t("Cost"), t("Requests"), t("Tokens")], (s.telemetry.spend.models || []).map(m => el("tr", {}, el("td", { class: "mono" }, m.key || "?"), el("td", {}, spendText(m)), el("td", { class: "num" }, String(m.requests || 0)),
+          el("td", { class: "num" }, numberText(["in", "cached", "write", "out"].reduce((sum, k) => sum + (Number(m[k]) || 0), 0), 0)))))) : null,
       el("details", {}, el("summary", {}, t("All of it (JSON)")), el("pre", {}, JSON.stringify(s, null, 2)))));
   }
 };
@@ -6340,6 +8289,14 @@ const WIRE_NOTES = {
   "udp-port": (n) => t("{protocol}: told by the port alone.", { protocol: n.protocol }),
   "udp-ended": (n) => t("The flow ended: {why}.", { why: n.why }),
 };
+// What happened (an ICMP error, why a flow ended, bytes not kept or not readable, where they are): shown. Every other
+// note says how the page shows what it shows (cut, decoded, rebuilt, masked ...): only on demand, as the heading's tooltip.
+const FACT_NOTES = ["udp-icmp", "udp-ended", "capture-lost", "capture-unreadable", "capture-elsewhere"];
+const CUT_NOTES = ["truncated", "capture-cut", "udp-cut"];  // a body cut: the text shown ends in a line "…"
+const noteWords = (n, words) => (words[n.kind] || (() => n.text))(n);
+const factNotes = (notes, words) => (notes || []).filter(n => FACT_NOTES.includes(n.kind)).map(n => el("p", { class: "hint" }, noteWords(n, words)));
+const explainedNotes = (notes, words) => (notes || []).filter(n => !FACT_NOTES.includes(n.kind)).map(n => noteWords(n, words)).join("\n") || null;
+const cutNotes = (notes) => (notes || []).some(n => CUT_NOTES.includes(n.kind));
 const WIRE_PARTS = [["all", N_("message|All")], ["headers", N_("Headers")], ["body", N_("Body")]];
 const PARSED_STORE = "sandbox-ai-connections-parsed", PART_STORE = "sandbox-ai-connections-part";
 function stored(key, fallback) { try { return localStorage.getItem(key) ?? fallback; } catch (e) { return fallback; } }
@@ -6347,9 +8304,10 @@ function store(key, value) { try { localStorage.setItem(key, value); } catch (e)
 // One side (request or response) of a record of `logs --connections --wire`: the part chosen, as it went over the wire.
 function wireText(view, part) {
   if (!view || view.source === "none") return "";
-  if (view.source === "capture") return String((view.body || {}).text || "");  // (the conversation: no head, no parts)
+  const mark = ["text", "conversation"].includes((view.body || {}).kind) && cutNotes(view.notes) ? "\n…" : "";
+  if (view.source === "capture") return String((view.body || {}).text || "") + mark;  // (the conversation: no head, no parts)
   const body = String((view.body || {}).text || "");
-  return part === "headers" ? String(view.head || "") : part === "body" ? body : String(view.text || "");
+  return part === "headers" ? String(view.head || "") : (part === "body" ? body : String(view.text || "")) + mark;
 }
 // TEXT as nodes with the matches of the search marked (<mark>): NEEDLE as it is or a regular expression (REGEX),
 // case-insensitive unless CASE; at most 2000 marks. A wrong expression marks nothing.
@@ -6377,7 +8335,10 @@ const REQUEST_EXPORTS = [["curl", N_("Copy as curl command")], ["python", N_("Co
 const CAPTURE_EXPORTS = REQUEST_EXPORTS.filter(([kind]) => kind === "python" || kind === "hex");
 // A UDP flow (the UDP relay's record, datagram_view.py there): the same with its datagrams; curl and Ruby are for HTTP.
 const UDP_EXPORTS = CAPTURE_EXPORTS;
-const REQUEST_OUTCOMES = [["", N_("any outcome")], ["allowed", N_("allowed")], ["refused", N_("refused")], ["asked", N_("asked")], ["pentest-all", N_("passed by pentest-all")], ["error", N_("error")]];
+// The app's Connections page has the same filters (conn_filter.py on the host: logs --connections): Problems is every
+// red and amber row there (refused, errors, a destination that did not answer, credits used up).
+const REQUEST_OUTCOMES = [["", N_("any outcome")], ["problems", N_("problems (refused, errors, failed)")], ["allowed", N_("allowed")], ["refused", N_("refused")], ["asked", N_("asked")], ["pentest-all", N_("passed by pentest-all")], ["error", N_("error")]];
+const REQUEST_KINDS = [["", N_("any kind")], ["http", N_("HTTP requests")], ["connection", N_("connections")], ["tcp", N_("TCP captures (no HTTP)")], ["udp", N_("UDP flows")], ["dns", N_("DNS")]];
 const FILTER_STORE = "sandbox-ai-connections-filters";
 function requestsCard(host, where, live) {
   // The wire (default): each request and its answer as they went over the wire; Parsed: sandbox-ai's own representation
@@ -6390,24 +8351,28 @@ function requestsCard(host, where, live) {
   const count = el("input", { id: "requests-count", type: "number", min: 1, max: 200, value: 20 });
   const search = el("input", { id: "requests-search", placeholder: t("search in requests and answers") });
   const regex = el("input", { id: "requests-regex", type: "checkbox" }), cased = el("input", { id: "requests-case", type: "checkbox" });
-  const fHost = el("input", { id: "requests-host", class: "mono", placeholder: t("host, *.example.org") });
+  const fHost = el("input", { id: "requests-host", class: "mono", placeholder: t("a part of the name, *.example.org, !name") });
   const fMethod = el("input", { id: "requests-method", class: "mono", placeholder: t("GET, POST") });
-  const fStatus = el("input", { id: "requests-status", class: "mono", placeholder: t("200, 4xx, none, refused") });
+  const fStatus = el("input", { id: "requests-status", class: "mono", placeholder: t("200, 4xx, none") });
   const fOutcome = el("select", { id: "requests-outcome" }, REQUEST_OUTCOMES.map(([v, label]) => el("option", { value: v }, t(label))));
+  const fKind = el("select", { id: "requests-kind" }, REQUEST_KINDS.map(([v, label]) => el("option", { value: v }, t(label))));
   const fProtocol = el("input", { id: "requests-protocol", class: "mono", placeholder: t("http, postgres, redis, smtp, tcp") });
-  const filterFields = { grep: search, host: fHost, method: fMethod, status: fStatus, protocol: fProtocol };
+  const fType = el("input", { id: "requests-type", class: "mono", placeholder: t("image, json…") });
+  const fSize = el("input", { id: "requests-size", class: "mono", placeholder: "10k-2M, >10k" });
+  const fTime = el("input", { id: "requests-time", class: "mono", placeholder: "10:15-11:00, 2026-12-19" });
+  const filterFields = { grep: search, host: fHost, method: fMethod, status: fStatus, protocol: fProtocol, content_type: fType, size: fSize, time: fTime };
+  const filterChoices = { outcome: [fOutcome, REQUEST_OUTCOMES], kind: [fKind, REQUEST_KINDS] };
   let kept = {};
   try { kept = JSON.parse(stored(FILTER_STORE, "{}")) || {}; } catch (e) { kept = {}; }
   for (const [key, input] of Object.entries(filterFields)) input.value = typeof kept[key] === "string" ? kept[key] : "";
-  fOutcome.value = REQUEST_OUTCOMES.some(([v]) => v === kept.outcome) ? kept.outcome : "";
+  for (const [key, [select, entries]] of Object.entries(filterChoices)) select.value = entries.some(([v]) => v === kept[key]) ? kept[key] : "";
   regex.checked = kept.regex === true; cased.checked = kept.case === true;
-  const keep = () => store(FILTER_STORE, JSON.stringify({ ...Object.fromEntries(Object.entries(filterFields).map(([k, i]) => [k, i.value])), outcome: fOutcome.value, regex: regex.checked, case: cased.checked }));
-  const clearFilters = el("button", { onclick: () => { for (const input of Object.values(filterFields)) input.value = ""; fOutcome.value = ""; regex.checked = cased.checked = false; keep(); draw(); } }, t("Clear filters"));
+  const keep = () => store(FILTER_STORE, JSON.stringify({ ...Object.fromEntries(Object.entries(filterFields).map(([k, i]) => [k, i.value])), outcome: fOutcome.value, kind: fKind.value, regex: regex.checked, case: cased.checked }));
+  const clearFilters = el("button", { title: t("Show every connection again: every filter emptied, only matching off"), onclick: () => { for (const input of Object.values(filterFields)) input.value = ""; fOutcome.value = fKind.value = ""; regex.checked = cased.checked = false; keep(); draw(); } }, t("Reset filters"));
   const list = el("div"), result = el("div");
   const showLabel = el("label", { for: "requests-show" }, t("Show")), partLabel = el("label", { for: "requests-part" }, t("Part"));
   let found = [], foundWire = false;
   const sync = () => { show.hidden = showLabel.hidden = !parsed.checked; part.hidden = partLabel.hidden = parsed.checked; };
-  const notes = (view) => (view.notes || []).map(n => el("p", { class: "hint" }, (WIRE_NOTES[n.kind] || (() => n.text))(n)));
   const draw = () => {
     const needle = search.value;
     const rows = found;
@@ -6423,7 +8388,7 @@ function requestsCard(host, where, live) {
         for (const [side, label] of [["request", captured ? N_("Conversation") : udp ? N_("Datagrams") : N_("Request")], ["response", N_("Response")]]) {
           const view = x[side];
           if (!view || view.source === "none") continue;
-          parts.push(el("h4", {}, t(label)), ...notes(view), el("pre", { class: "mono" }, ...marked(wireText(view, part.value), needle, regex.checked, cased.checked)));
+          parts.push(el("h4", { title: explainedNotes(view.notes, WIRE_NOTES) }, t(label)), ...factNotes(view.notes, WIRE_NOTES), el("pre", { class: "mono" }, ...marked(wireText(view, part.value), needle, regex.checked, cased.checked)));
           // (its protocol read lightly - the queries, the commands, a UDP flow's SNMP community and OIDs, DNS question -:
           // only when asked for, the bytes are the view)
           if ((captured || udp) && Array.isArray(view.parsed) && view.parsed.length) parts.push(el("details", {}, el("summary", {}, t("Parsed")),
@@ -6434,9 +8399,8 @@ function requestsCard(host, where, live) {
       } else {
         const answer = x.response, debug = x.tls_proxy;
         parts = answer ? [
-          el("pre", { class: "mono" }, [answer.status_line || "", ...answer.headers.map(([k, v]) => `${k}: ${v}`)].join("\n")),
-          ...(answer.body.notes || []).map(n => el("p", { class: "hint" }, (ANSWER_NOTES[n.kind] || (() => n.text))(n))),
-          el("pre", { class: "mono" }, answerBody(answer.body))] : [el("pre", { class: "mono" }, JSON.stringify(debug, null, 2))];
+          el("pre", { class: "mono", title: explainedNotes(answer.body.notes, ANSWER_NOTES) }, [answer.status_line || "", ...answer.headers.map(([k, v]) => `${k}: ${v}`)].join("\n")),
+          el("pre", { class: "mono" }, answerBody(answer.body) + (["json", "text", "events"].includes(answer.body.kind) && cutNotes(answer.body.notes) ? "\n…" : ""))] : [el("pre", { class: "mono" }, JSON.stringify(debug, null, 2))];
       }
       return el("details", {}, el("summary", { class: "mono" }, head), ...parts);
     }) : [el("p", { class: "hint" }, t("Nothing found."))]));
@@ -6455,10 +8419,20 @@ function requestsCard(host, where, live) {
     const filters = {};
     for (const [key, input] of Object.entries(filterFields)) if (input.value.trim()) filters[key] = input.value.trim();
     if (fOutcome.value) filters.outcome = fOutcome.value;
+    if (fKind.value) filters.kind = fKind.value;
     if (filters.grep) { filters.regex = regex.checked; filters.case = cased.checked; }
     keep();
-    try { r = await api("POST", hostPath("/connections", host), { directory: where.directory, project: where.project, show: wire ? "wire" : show.value, count: Number(count.value) || 20, ...filters }); }
-    catch (e) { if (live()) clear(result).append(errorNotice(e)); return; }
+    // (a filter the log cannot read: that field marked, the reason below it - r8 L8-3; the count kept to 1-200)
+    const fields = { ...filterFields, outcome: fOutcome, kind: fKind };
+    for (const input of Object.values(fields)) input.removeAttribute("aria-invalid");
+    count.value = String(Math.min(200, Math.max(1, Math.round(Number(count.value)) || 20)));
+    try { r = await api("POST", hostPath("/connections", host), { directory: where.directory, project: where.project, show: wire ? "wire" : show.value, count: Number(count.value), ...filters }); }
+    catch (e) {
+      const marked = e instanceof ApiError && e.code === "bad-filter" && e.params && fields[e.params.field];
+      if (marked) { marked.setAttribute("aria-invalid", "true"); marked.focus(); }
+      if (live()) clear(result).append(errorNotice(e));
+      return;
+    }
     if (!live()) return;
     found = Array.isArray(r.records) ? r.records : [];
     foundWire = wire;
@@ -6475,7 +8449,11 @@ function requestsCard(host, where, live) {
     el("label", { for: "requests-search" }, t("Search")), el("span", {}, search, " ", regex, el("label", { for: "requests-regex" }, t("regular expression")), " ", cased, el("label", { for: "requests-case" }, t("match case"))),
     el("label", { for: "requests-host" }, t("Host")), fHost, el("label", { for: "requests-method" }, t("Method")), fMethod,
     el("label", { for: "requests-status" }, t("Status")), fStatus, el("label", { for: "requests-outcome" }, t("Outcome")), fOutcome,
+    el("label", { for: "requests-kind" }, t("Kind")), fKind,
     el("label", { for: "requests-protocol" }, t("Protocol")), fProtocol,
+    el("label", { for: "requests-type" }, t("Content type")), fType,
+    el("label", { for: "requests-size" }, t("Size")), fSize,
+    el("label", { for: "requests-time" }, t("Time")), fTime,
     el("span"), clearFilters,
     el("span"), el("button", { class: "primary", onclick: (event) => busy(event.target, load) }, t("Show"))), result), list);
 }
@@ -6520,7 +8498,8 @@ function privacyCard(main, host) {
 // --- SSH sessions (sandbox-ai ssh-keys sessions | replay) ----------------------------------------------------------
 // What the agent's ssh, scp, sftp and git did through the SSH proxy of a start with a key of mode proxy, on the chosen host:
 // every session, live and ended, and a replay of each shell and command (its recording: typed input and output, nothing
-// redacted). Typing into a live session and ending it are done in the app or with sandbox-ai ssh-keys inject and kill.
+// redacted). A live session's row types into it (POST .../type: the text over standard input, recorded as a human's)
+// and ends it (POST .../end, asked first) - sandbox-ai ssh-keys inject and kill on that host.
 const SSH_KINDS = { shell: N_("shell"), exec: N_("command"), sftp: N_("SFTP"), scp: N_("scp"), forward: N_("forward") };
 // The recorded output as plain text: no sequence of a terminal draws or does anything on this page.
 function sshPlain(text) {
@@ -6549,7 +8528,7 @@ pages.ssh = async (main) => {
   try { rows = await api("GET", hostPath("/ssh/sessions")); } catch (e) { problem = e; }
   if (!live()) return;
   clear(main).append(el("h1", {}, t("SSH sessions on {host}", { host: state.host })),
-    el("p", { class: "hint" }, t("What the agent's ssh, scp, sftp and git did through the SSH proxy of a key of mode proxy, live and ended. Everything is recorded and not redacted. Typing into a live session and ending it: the app's Sessions page, or sandbox-ai ssh-keys inject and kill.")));
+    el("p", { class: "hint" }, t("What the agent's ssh, scp, sftp and git did through the SSH proxy of a key of mode proxy, live and ended. Everything is recorded and not redacted.")));
   if (problem) main.append(errorNotice(problem));
   const shown = el("div");
   const list = (Array.isArray(rows) ? rows : []).filter(s => s && typeof s.id === "string");
@@ -6575,6 +8554,38 @@ pages.ssh = async (main) => {
         } }, t("Play"));
         clear(shown).append(el("h3", {}, t("Recording of {id}", { id: s.id })), play, text);
       } catch (e) { clear(shown).append(errorNotice(e)); } }) }));
+    if (s.live && s.run) {
+      const base = hostPath(`/ssh/sessions/${encodeURIComponent(s.run)}/${encodeURIComponent(s.id)}`);
+      // watched live in a terminal of this page, from its start (sandbox-ai ssh-keys watch there), or watched and
+      // typed into (--type: recorded as yours, Ctrl-] ends it) - the app's Watch and Watch and type
+      const watch = { kind: "ssh-watch", host: state.host, run: String(s.run), session: s.id };
+      actions.append(rowButton(t("Watch"), s.id, state.host, { title: t("what it shows from its start, then live, in a terminal tab (sandbox-ai ssh-keys watch)"), onclick: () => openTerminal(watch, t("SSH {id} of {run}", { id: s.id, run: s.run })) }),
+        rowButton(t("Watch and type"), s.id, state.host, { title: t("watched, and what you type goes into it - recorded as yours; Ctrl-] ends it (sandbox-ai ssh-keys watch --type)"), onclick: () => openTerminal(Object.assign({}, watch, { type: "1" }), t("SSH {id} of {run}", { id: s.id, run: s.run })) }));
+      // typing into it: a field below the table (Enter after it unless unticked), sent, the field cleared
+      actions.append(rowButton(t("Type…"), s.id, state.host, { onclick: () => {
+        const text = el("input", { id: "ssh-type-text", class: "mono", type: "text", autocomplete: "off", "aria-label": t("What to type into {id}", { id: s.id }) });
+        const enter = el("input", { id: "ssh-type-enter", type: "checkbox" }); enter.checked = true;
+        const note = el("div");
+        const send = el("button", { class: "primary", onclick: (event) => busy(event.target, async () => {
+          clear(note);
+          const typed = String(text.value || "");
+          if (!typed) { note.append(notice(t("Type it first."), "warn")); return; }
+          try { await api("POST", base + "/type", { text: typed, enter: Boolean(enter.checked) }); }
+          catch (e) { note.append(errorNotice(e)); return; }
+          text.value = "";
+          note.append(notice(t("Typed into {id} (recorded as yours).", { id: s.id }), "ok"));
+        }) }, t("Send"));
+        clear(shown).append(el("h3", {}, t("Type into {id} of {run}", { id: s.id, run: s.run })),
+          el("div", { class: "row" }, text, el("label", {}, enter, " ", t("and Enter")), send), note);
+        if (typeof text.focus === "function") text.focus();
+      } }));
+      const end = rowButton(t("End…"), s.id, state.host, { class: "danger", onclick: () => confirmIn(actions,
+        t("End the SSH session {id} of {run} on {host}? What the agent runs through it is cut at once.", { id: s.id, run: s.run, host: state.host }), t("Yes, end it"), async () => {
+          try { await api("POST", base + "/end", { confirm: true }); } catch (e) { failed(t("Could not end {id}", { id: s.id }))(e); return; }
+          show("ssh");
+        }, { trigger: end }) });
+      actions.append(end);
+    }
     const kind = SSH_KINDS[s.kind] ? t(SSH_KINDS[s.kind]) : String(s.kind || "");
     return el("tr", {}, el("td", { class: "mono" }, s.run || ""), el("td", { class: "mono" }, s.id), el("td", {}, kind),
       el("td", {}, `${s.user || ""}@${s.target || ""}`), el("td", { class: "mono" }, s.command || ""),
@@ -6616,13 +8627,15 @@ function bridgeSessions(starts) {
 
 pages.bridges = async (main) => {
   const live = pageLive();
-  let rows = [], problem = null, starts = [];
+  let rows = [], problem = null, starts = [], unread = null;
   try { rows = await api("GET", hostPath("/bridges", BRIDGE_HOST)); } catch (e) { problem = e; }
-  try { const all = await api("GET", "/api/starts"); starts = all && Array.isArray(all.starts) ? all.starts : []; } catch (e) { starts = []; }
+  try { const all = await api("GET", "/api/starts"); starts = all && Array.isArray(all.starts) ? all.starts : []; } catch (e) { starts = []; unread = e; }
   if (!live()) return;
   clear(main).append(el("h1", {}, t("Bridges")),
     el("p", { class: "hint" }, t("A bridge lets one running session message, ask, send files to or watch another, through a broker on their host - never a path between the sandboxes. A session of another host is HOST:NAME; two hosts are bridged through this machine. Only you make, widen or end one.")));
   if (problem) main.append(errorNotice(problem));
+  // (the running sessions could not be read: said with Try again - no empty choice of "none")
+  if (unread) main.append(errorNotice(unread, t("The running sessions could not be read"), () => show("bridges")));
   const shown = el("div");
   const list = (Array.isArray(rows) ? rows : []).filter(b => b && typeof b.id === "string");
   const trs = list.map(b => {
@@ -6733,7 +8746,7 @@ pages.vpn = async (main) => {
         let facts;
         try { facts = await api("GET", hostPath(`/vpn/${encodeURIComponent(p.profile)}`, host)); } catch (e) { clear(shownProfile).append(errorNotice(e)); return; }
         const settings = facts && typeof facts.settings === "object" && facts.settings;
-        if (!settings) { clear(shownProfile).append(el("p", { class: "hint" }, t("The sandbox-ai on {host} is older and cannot change a profile in place: update it, or add the profile again.", { host }))); return; }
+        if (!settings) { clear(shownProfile).append(olderNotice(t("The sandbox-ai on {host} is older and cannot change a profile in place.", { host }), host, () => event.target.click())); return; }
         const keys = Object.keys(settings);
         rowEditor(shownProfile, t("Edit the VPN profile {profile}", { profile: p.profile }), keys.map(key => ({ key, label: `--${key}`, value: settings[key] === null ? "" : String(settings[key]), kind: key.endsWith("secret") ? "secret" : "" })),
           (v, row, result, trigger) => {
@@ -6751,6 +8764,7 @@ pages.vpn = async (main) => {
   });
   main.append(table([t("Profile"), t("Kind"), t("Provider"), ""], rows, t("No VPN profiles on this host.")), shownProfile);
   const name = el("input", { id: "vpn-name", placeholder: "home", pattern: "[a-z0-9][a-z0-9_-]{0,31}" });
+  if (state.vpnName) { name.value = String(state.vpnName); state.vpnName = null; }  // (vpnOffer: the profile a start named)
   const kind = el("select", { id: "vpn-kind" }, [["wireguard", N_("WireGuard (a wg-quick file)")], ["openvpn", N_("OpenVPN (an .ovpn file)")],
     ["mullvad", N_("Mullvad (account number in a secret)")], ["tailscale", N_("Tailscale or Headscale (auth key in a secret)")], ["tor", N_("Tor (every connection through Tor)")]].map(([v, label]) => el("option", { value: v }, t(label))));
   const file = el("input", { id: "vpn-file", class: "mono", placeholder: t("{path} (on that host)", { path: "/home/you/vpn/home.conf" }) });
@@ -6761,11 +8775,14 @@ pages.vpn = async (main) => {
   const hostname = el("input", { id: "vpn-hostname", class: "mono", placeholder: "sandbox-ai-home" }), tailnet = el("input", { id: "vpn-tailnet", class: "mono", placeholder: "100.64.0.0/10" });
   const bridges = el("input", { id: "vpn-bridges", class: "mono", placeholder: "/home/you/tor/bridges.txt" }), bridgeSecret = offerNames(el("input", { id: "vpn-bridge-secret", class: "mono", placeholder: "TOR_BRIDGES" }), "secret", host);
   const exitCountry = el("input", { id: "vpn-exit-country", placeholder: "de,nl" });
-  const rows2 = { file: [file, N_("Configuration file")], secret: [secret, N_("Secret (its name)")], location: [location, N_("Location")],
+  // (a file of the computer this browser runs on: its text goes with the request and is sent on to that host - W4)
+  const fileHere = el("input", { id: "vpn-file-here", type: "file", accept: ".conf,.ovpn,text/plain" }), bridgesHere = el("input", { id: "vpn-bridges-here", type: "file", accept: ".txt,text/plain" });
+  const HERE = { file_here: "file_text", bridges_here: "bridges_text" };
+  const rows2 = { file: [file, N_("Configuration file")], file_here: [fileHere, N_("or a file from your computer")], secret: [secret, N_("Secret (its name)")], location: [location, N_("Location")],
     exit_node: [exitNode, N_("Exit node")], login_server: [loginServer, N_("Login server")], hostname: [hostname, N_("Node name")], tailnet_allow: [tailnet, N_("Tailnet range the agent may reach")],
-    bridges: [bridges, N_("Bridges file")], bridge_secret: [bridgeSecret, N_("Bridges: secret (its name)")], exit_country: [exitCountry, N_("Exit countries")] };
-  const wanted = { wireguard: ["file"], openvpn: ["file", "secret"], mullvad: ["secret", "location"], tailscale: ["secret", "exit_node", "login_server", "hostname", "tailnet_allow"],
-    tor: ["bridges", "bridge_secret", "exit_country"] };
+    bridges: [bridges, N_("Bridges file")], bridges_here: [bridgesHere, N_("or a file from your computer")], bridge_secret: [bridgeSecret, N_("Bridges: secret (its name)")], exit_country: [exitCountry, N_("Exit countries")] };
+  const wanted = { wireguard: ["file", "file_here"], openvpn: ["file", "file_here", "secret"], mullvad: ["secret", "location"], tailscale: ["secret", "exit_node", "login_server", "hostname", "tailnet_allow"],
+    tor: ["bridges", "bridges_here", "bridge_secret", "exit_country"] };
   // the switches of vpn add, each for the kinds that have it ([] for all); socks is asked first (it passes the proxy by)
   const SWITCHES = [["split", N_("only the server's routes through the tunnel"), ["openvpn"]], ["no_ipv6", N_("no IPv6 in the tunnel"), ["mullvad"]],
     ["endpoint_ipv6", N_("reach the relay over IPv6"), ["mullvad"]], ["ephemeral", N_("a new ephemeral node per start"), ["tailscale"]],
@@ -6788,11 +8805,21 @@ pages.vpn = async (main) => {
   kind.addEventListener("change", update);
   update();
   form.append(el("span"), addRow);
-  addRow.append(el("button", { class: "primary", onclick: (event) => {
+  addRow.append(el("button", { class: "primary", onclick: async (event) => {
     const body = { name: textOf(name), kind: kindOf() };
     const more = { dns: wordsOf(dnsServers.value), check_urls: wordsOf(checkUrls.value), provider: textOf(provider) };
     for (const [key, value] of Object.entries(more)) if (value.length) body[key] = value;
-    for (const key of wanted[body.kind]) { const value = textOf(rows2[key][0]); if (value) body[key] = key === "tailnet_allow" ? wordsOf(value) : value; }
+    for (const key of wanted[body.kind]) {
+      if (HERE[key]) {  // the chosen file wins over a path typed next to it
+        const chosen = rows2[key][0].files && rows2[key][0].files[0];
+        if (!chosen) continue;
+        try { body[HERE[key]] = await chosen.text(); } catch (e) { failed(t("Could not add the VPN profile"))(e); return; }
+        delete body[key.replace("_here", "")];
+        if (key === "file_here") body.file_name = String(chosen.name || "");
+        continue;
+      }
+      const value = textOf(rows2[key][0]); if (value) body[key] = key === "tailnet_allow" ? wordsOf(value) : value;
+    }
     for (const [key, , kinds] of SWITCHES) if (switches[key].checked && (!kinds.length || kinds.includes(body.kind))) body[key] = true;
     const send = (confirm) => busy(event.target, async () => { try { await api("POST", hostPath("/vpn", host), Object.assign({}, body, confirm ? { confirm: true } : {})); show("vpn"); } catch (e) { failed(t("Could not add the VPN profile"))(e); } });
     const asks = [body.socks ? t("Give the sandboxes of {profile} on {host} a SOCKS port? What goes through it bypasses the connection proxy: no inspection, no approvals.", { profile: body.name, host }) : null,
@@ -7100,6 +9127,7 @@ const LIMIT_WORDS = { used: N_("limit|used"), resets: N_("limit|resets"), left: 
   subscription: N_("limit|subscription"), perMinute: N_("limit|per minute"), "weekly-opus": N_("limit|weekly-opus"), "weekly-sonnet": N_("limit|weekly-sonnet"),
   reached: N_("limit|reached"), "spend limit": N_("limit|spend limit"), "rate limit": N_("limit|rate limit") };
 const LIMIT_KINDS = { api: N_("limit|API key"), subscription: N_("limit|plan login"), key: N_("limit|key") };
+const LIMIT_PLANS = { anthropic: "Claude", openai: "ChatGPT" };
 const LIMIT_PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter", mistral: "Mistral", melious: "Melious", opencode: "OpenCode Go", deepseek: "DeepSeek", groq: "Groq", xai: "xAI", google: "Google" };
 const limitFinite = (v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e15;
 const limitWord = (w) => LIMIT_WORDS[w] ? t(LIMIT_WORDS[w]) : w;
@@ -7115,7 +9143,9 @@ function llmLimitAccounts(s) { return Array.isArray(s && s.limits) ? s.limits.fi
 function limitLabel(a) {
   const provider = String(a.provider || ""), kind = String(a.kind || ""), alias = String(a.alias || "");
   if (provider.startsWith("llm:")) return t("{name} (LLM server)", { name: provider.slice(4) });
-  return `${LIMIT_PROVIDERS[provider] || provider} ${LIMIT_KINDS[kind] ? t(LIMIT_KINDS[kind]) : kind}` + (["login", "key", ""].includes(alias) ? "" : ` ${alias}`);
+  // (a plan login is the product's - Claude, ChatGPT -, a second one shown by its account's fingerprint: limits.account_label)
+  const name = (kind === "subscription" && LIMIT_PLANS[provider]) || LIMIT_PROVIDERS[provider] || provider;
+  return `${name} ${LIMIT_KINDS[kind] ? t(LIMIT_KINDS[kind]) : kind}` + (["login", "key", ""].includes(alias) ? "" : ` ${alias.startsWith("login-") ? alias.slice(6) : alias}`);
 }
 function limitWindowLabel(w) {
   if (w.bucket === "minute") return w.scope ? `${limitWord(String(w.scope).replace(/_/g, " "))}/min` : t(LIMIT_WORDS.perMinute);
@@ -7306,7 +9336,8 @@ pages.llm = async (main) => {
   let servers = [];
   const path = (name, more) => hostPath(`/llm/${encodeURIComponent(name)}${more || ""}`, host);
   // the list again (after a change made from the form), the form left as it is
-  const refreshList = async () => { try { drawList(await api("GET", hostPath("/llm", host))); } catch (e) { /* the list as it was */ } };
+  // (one that could not be read again: the list as it was, said above it with Try again - R2-A, B21)
+  const refreshList = async () => { try { drawList(await api("GET", hostPath("/llm", host))); } catch (e) { listBox.prepend(errorNotice(e, t("The list could not be read again"), refreshList)); } };
   // Use as default: the server saved again with that model, the rest from llm show (llm-replace, asked first). Its
   // CA certificate is not in what is sent and stays as it is (llm add --replace keeps the stored one).
   const useModel = (server) => async (model, trigger, holder) => busy(trigger, async () => {
@@ -7346,13 +9377,24 @@ pages.llm = async (main) => {
         : llmShared(e) ? llmShared(e).hosts.map(h => `${h.host}: ${llmShareHostText(h, llmKeyNames(e))}`).join("\n") || t("yes (no host yet)") : null;
       const row = el("tr", {}, el("td", { class: "mono" }, e.name), el("td", {}, e.kind), el("td", { class: "llm-provider", "data-server": e.name }, providerLabel(e.provider)), el("td", { class: "mono" }, e.url), el("td", { class: "mono" }, e.model || ""),
         el("td", { class: "llm-shared", "data-server": e.name, title: shareTitle }, llmShareCell(e)), actions);
+      // (a server shared from another host whose key this host lacks, or whose store is locked: fixed from its row -
+      // the value field, the password field - then the list again; it was only said in the cell's tooltip)
+      if (typeof e.shared_from === "string" && e.shared_from && e.key_here === "missing" && llmKeyNames(e).length) actions.append(rowButton(t("Keep its key…"), e.name, host, { onclick: () => {
+        clear(output).append(secretsOffer(new ApiError(0, "", null, "secrets-missing", { host, names: llmKeyNames(e).join(","), here: "" }), () => show("llm")));
+      } }));
+      if (typeof e.shared_from === "string" && e.shared_from && e.key_here === "locked") actions.append(rowButton(t("Unlock…"), e.name, host, { onclick: () => {
+        clear(output).append(unlockOffer(new ApiError(0, "", null, "secrets-locked", { host }), () => show("llm")));
+      } }));
       const remove = rowButton(t("Remove"), e.name, host, { class: "danger", onclick: () => confirmIn(actions, t("Remove the LLM server {name} on {host}? Starts with {option} cannot start until it is added again.", { name: e.name, host, option: `--llm ${e.name}` }), t("Yes, remove it"), async () => {
         try { await api("DELETE", path(e.name), { confirm: true }); show("llm"); } catch (err) { failed(t("Could not remove {name} on {host}", { name: e.name, host }))(err); }
       }, { trigger: remove }) });
       actions.append(agent,
         rowButton(t("Check"), e.name, host, { onclick: (ev) => busy(ev.target, async () => {
           clear(output);
-          try { const r = await api("POST", path(e.name, "/check"), agent.value ? { agent: agent.value } : {}); output.append(notice(r.ok ? t("the server works for it") : t("the check found problems"), r.ok ? "ok" : "error"), el("pre", {}, r.output)); }
+          try { const r = await api("POST", path(e.name, "/check"), agent.value ? { agent: agent.value } : {}); output.append(notice(r.ok ? t("the server works for it") : t("the check found problems"), r.ok ? "ok" : "error"), el("pre", {}, r.output));
+            // (what the check names as its fix - a key not kept, locked secrets, an image not built - offered right here, then the check again)
+            const offer = r.ok ? null : saidOffer(r.output, host, () => { if (typeof ev.target.click === "function") ev.target.click(); });
+            if (offer) output.append(offer); }
           catch (err) { output.append(errorNotice(err)); }
         }) }),
         rowButton(t("Models"), e.name, host, { onclick: (ev) => busy(ev.target, () => showModels(e.name, e.model || null)) }),
@@ -7550,7 +9592,8 @@ pages.llm = async (main) => {
     try { providers = await api("GET", hostPath("/llm-providers", host), undefined, { background: true }); }
     catch (e) {
       if (ticket !== providerAsked) return;
-      clear(providerInfo).append(e && e.code === "host-too-old" ? notice(t("The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer: update it on the page Hosts."), "error") : errorNotice(e, t("Could not read the providers")));
+      clear(providerInfo).append(e && e.code === "host-too-old" ? olderNotice(t("The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer."), host, () => show(state.page), "error")
+        : errorNotice(e, t("Could not read the providers"), () => show(state.page)));
       return;
     }
     if (ticket !== providerAsked) return;  // another provider was chosen meanwhile
@@ -7622,7 +9665,7 @@ pages.llm = async (main) => {
         status.append(errorNotice(e), ...plainHttpHint(e));
         if (key.made) {
           try { await api("DELETE", hostPath(`/secrets/${encodeURIComponent(body.api_key_secret)}`, host), { confirm: true }); status.append(el("p", { class: "hint" }, t("The secret {name} stored for it was removed again.", { name: body.api_key_secret }))); }
-          catch (err) { status.append(el("p", { class: "hint" }, t("The secret {name} stored for it stays: remove it on the page Secrets if it is not needed.", { name: body.api_key_secret }))); }
+          catch (err) { status.append(secretStays(host, body.api_key_secret)); }
         }
       }
     });
@@ -8134,7 +10177,8 @@ pages.kits = async (main) => {
         }, { trigger: ev.target });
       } }, t("Remove hook…"))),
     addAsk, addStatus),
-    el("p", { class: "hint" }, t("Use a kit with {option} (Options of a new start). Claude plugins are installed with {command} on that host.", { option: "--kit NAME", command: "sandbox-ai plugins claude" }), " ",
+    el("p", { class: "hint" }, t("Use a kit with {option} (Options of a new start).", { option: "--kit NAME" }), " ",
+      el("button", { title: "sandbox-ai plugins claude", onclick: () => openTerminal({ kind: "plugins", host, agent: "claude" }, t("plugins on {host}", { host }), () => kitsAgain(host)) }, t("Install the kits' plugins")), " ",
       el("button", { onclick: () => show("logins") }, t("Open Logins")))));
 
 };
@@ -8175,9 +10219,7 @@ async function canaryRun(main, run, slot) {
   const tokens = el("button", { onclick: () => confirmIn(row, t("Show the canary tokens of {run} on {host} in full? They are decoys, but whoever sees them here can copy them.", { run, host }), t("Yes, show them"), async () => {
     try { clear(body).append(dataView(await api("POST", hostPath(`/canaries/${encodeURIComponent(run)}/tokens`, host), { confirm: true }))); } catch (e) { clear(body).append(errorNotice(e)); }
   }, { trigger: tokens }) }, t("Show the tokens…"));
-  const resume = el("button", { class: "danger", onclick: () => confirmIn(row, t("Let {run} on {host} go on? A canary paused it: something opened a decoy or sent a token away.", { run, host }), t("Yes, resume it"), async () => {
-    try { const r = await api("POST", hostPath(`/canaries/${encodeURIComponent(run)}/resume`, host), { confirm: true }); toast("success", t("{name} on {host} resumed", { name: run, host }), (r && r.output) || ""); } catch (e) { failed(t("Could not resume {name} on {host}", { name: run, host }))(e); }
-  }, { trigger: resume }) }, t("Resume the sandbox…"));
+  const resume = el("button", { class: "danger", onclick: () => canaryAsk(row, host, run, "", () => toast("success", t("{name} on {host} resumed", { name: run, host }), ""), resume) }, t("Resume the sandbox…"));
   row.append(tokens, resume, el("button", { onclick: () => dropCard(card) }, t("Close")));
   try { clear(body).append(dataView(await api("GET", hostPath(`/canaries/${encodeURIComponent(run)}/list`, host)))); } catch (e) { clear(body).append(errorNotice(e)); }
 }
@@ -8479,7 +10521,7 @@ function monitorCharts(name, points, span, windowLabel, host) {
   const ioNet = (key, what, split, summed, words, both) => {
     const lines = has(...split) || !has(summed) ? [chartLine(words[0], split[0], "series0"), chartLine(words[1], split[1], "series2")] : [];
     if (has(summed)) lines.push(chartLine(both, summed, "series4"));
-    return chartSvg(key, title(what), points, lines, rateText, span, host ? t("Not recorded there: an older sandbox-ai there does not record this of the host (sandbox-ai hosts update).") : t("No samples in this window yet."));
+    return chartSvg(key, title(what), points, lines, rateText, span, host ? t("Not recorded there: an older sandbox-ai there does not record this of the host.") : t("No samples in this window yet."));
   };
   const empty = t("No samples in this window yet.");
   const used = (p) => (monitorNumber(p.mem_total) !== null && monitorNumber(p.mem_avail) !== null ? p.mem_total - p.mem_avail : null);
@@ -8496,7 +10538,7 @@ function monitorCharts(name, points, span, windowLabel, host) {
     ioNet("network", t("network"), ["rx", "tx"], "net", [t("received"), t("sent")], t("received + sent")),
     chartSvg("processes", title(t("processes and threads")), points, host ? [chartLine(t("processes and threads"), "pids", "series3", "area")]
       : [chartLine(t("processes and threads"), "pids", "series3", "area"), chartLine(t("warning (90 %)"), (p) => (monitorNumber(p.pids_lim) ? p.pids_lim * MONITOR_NEAR : null), "warn", "limit"),
-        chartLine(t("limit"), "pids_lim", "bad", "limit")], count, span, host ? t("Not recorded there: an older sandbox-ai there does not record this of the host (sandbox-ai hosts update).") : empty),
+        chartLine(t("limit"), "pids_lim", "bad", "limit")], count, span, host ? t("Not recorded there: an older sandbox-ai there does not record this of the host.") : empty),
   ];
 }
 
@@ -8532,19 +10574,23 @@ function cellSpark(points, column, limit, label) {
 function spendCost(entry) {
   if (!entry) return "-";
   const parts = [];
-  if (entry.usd || (entry.requests || 0) > (entry.subscription || 0) + (entry.local || 0) + (entry.unknown || 0)) parts.push(`USD ${numberText(Number(entry.usd || 0), 2)}`);
+  if (entry.usd || (entry.requests || 0) > (entry.subscription || 0) + (entry.local || 0) + (entry.unknown || 0)) parts.push(`USD ${numberText(Number(entry.usd || 0), Number(entry.usd) > 0 && Number(entry.usd) < 0.01 ? 4 : 2)}`);  // (below a cent with 4 places, as spend.cost_text)
   if (entry.unknown) parts.push(t("{count} of unknown cost", { count: entry.unknown }));
   if (entry.subscription) parts.push(t("subscription"));
   if (!parts.length && entry.local) parts.push(t("0 (local)"));
   return parts.join(" + ") || "USD 0.00";
 }
 
+// A row of `logs --json`'s spend in the page's words (spendCost) from its numbers; a row without them: its cost text.
+const spendText = (entry) => (entry && typeof entry.usd === "number" ? spendCost(entry) : (entry && entry.cost) || "-");
+
 function spendPanel(host, run, name, refresh) {
   const box = el("div", { class: "spend-panel" }, el("p", { class: "hint" }, t("Loading…")));
   (async () => {
     let s;
     try { s = await api("GET", hostPath(`/spend/${encodeURIComponent(run)}`, host)); }
-    catch (e) { clear(box).append(el("p", { class: "hint" }, t("No model request of {name} counted yet (the connection proxy counts them).", { name }))); return; }
+    // (a failed read is no "nothing counted": said with its fix or Try again - R2-A, B21)
+    catch (e) { clear(box).append(olderFailed(e, host, () => { box.replaceWith(spendPanel(host, run, name, refresh)); })); return; }
     const rows = (s.budgets || []).map(b => {
       const percent = Math.round((b.share || 0) * 100);
       return el("div", { class: "budget" }, el("progress", { max: 100, value: Math.min(100, percent), "aria-label": t("{label}: {percent} % used", { label: b.label, percent }) }),
@@ -8561,9 +10607,24 @@ function spendPanel(host, run, name, refresh) {
       }, { trigger: raise });
     } }, t("Raise budget…"));
     actions.append(el("label", { for: "spend-raise-usd" }, t("USD more"), " "), amount, raise);
+    // no budget yet: a limit set right here (sandbox-ai spend limit set --all --day|--month USD on that host; it holds
+    // for every start from then on), then the panel again
+    const limitUsd = el("input", { type: "number", min: "0.01", step: "0.01", id: "spend-limit-usd", "aria-label": t("USD") });
+    const limitPeriod = el("select", { id: "spend-limit-period", "aria-label": t("Period") }, el("option", { value: "day" }, t("per day")), el("option", { value: "month" }, t("per month")));
+    const limitNote = el("div");
+    const limitRow = el("div", { class: "spend-limit" }, el("div", { class: "row" }, el("label", { for: "spend-limit-usd" }, t("No budget yet. A limit for every run on {host}: USD", { host }), " "), limitUsd, limitPeriod,
+      el("button", { title: "sandbox-ai spend limit set", onclick: (event) => busy(event.target, async () => {
+        clear(limitNote);
+        const usd = String(limitUsd.value || "");
+        if (!(Number(usd) > 0)) { limitNote.append(notice(t("Give a number of USD above 0."), "warn")); return; }
+        try { await api("POST", hostPath("/spend-limit", host), { period: limitPeriod.value || "day", usd }); }
+        catch (e) { limitNote.append(errorNotice(e)); return; }
+        toast("success", t("Limit set on {host}", { host }), t("It holds for every start from now on."));
+        refresh();
+      }) }, t("Set a limit"))), limitNote);
     clear(box).append(...[el("h3", {}, t("Model spend of {name}", { name })),
       el("p", {}, t("{cost} so far - {count} model requests", { cost: spendCost(s), count: s.requests || 0 })),
-      ...(rows.length ? rows : [el("p", { class: "hint" }, t("No budget: --budget USD at the start, or sandbox-ai spend limit set."))]),
+      ...(rows.length ? rows : [limitRow]),
       s.refused ? notice(t("A budget is used up: its model requests are refused until it is raised."), "error") : null,
       (s.unknown_models || []).length ? el("p", { class: "hint" }, t("No price for {models}: counted in tokens only.", { models: s.unknown_models.join(", ") })) : null,
       // Under a budget a model without a price is counted at the table's highest prices (sandbox-ai spend run).
@@ -8693,7 +10754,11 @@ pages.monitor = async (main) => {
     const step = Math.max(10, seconds / MONITOR_SLOTS);
     const listed = ((data && data.runs) || []).filter(r => r && typeof r.run === "string");
     const name = running ? running.name || running.run : chosen ? chosen.name || chosen.run : host;
+    // (the host's own charts from an older sandbox-ai there, which records no processes of the host: its update here)
+    const hostPoints = running || chosen ? [] : pointsOf("host", span[0]);
+    const older = host !== "local" && hostPoints.length > 1 && !hostPoints.some(p => "pids" in p);
     clear(chartsHolder).append(
+      ...(older ? [updateButton(host, refresh)] : []),
       el("p", { class: "hint" }, t("The bars: how much of its limits the run chosen (or, with none chosen, the host) uses now, in warning colours near a limit. The charts: the time window chosen; point at one for its exact values then.")),
       monitorGauges(running || null, data && data.host),
       el("div", { class: "monitor-charts" },
@@ -8711,17 +10776,18 @@ pages.monitor = async (main) => {
     const spent = history && history.spend;
     drawCharts();
     clear(historyBox).append(...[el("p", {}, caption),
-      points && points.length > 1 ? trendSvg(points, 640, 140, caption) : el("p", { class: "hint" }, t("No history recorded in this window yet.")),
+      historyError ? olderFailed(historyError, host, loadHistory) : points && points.length > 1 ? trendSvg(points, 640, 140, caption) : el("p", { class: "hint" }, t("No history recorded in this window yet.")),
       chartsHolder,
       running ? spendPanel(host, running.run, running.name || running.run, refresh)
         : spent && spent.total && spent.total.requests ? el("p", {}, t("Model requests of this window: {cost} ({count} requests; sandbox-ai spend)", { cost: spendCost(spent.total), count: spent.total.requests })) : null].filter(Boolean));
   };
   let historyAsked = 0, historyAt = 0;  // only the window chosen last is drawn (an earlier, slower answer is dropped)
+  let historyError = null;  // (a history that could not be read: said with Try again, never "no history yet"; R2-A)
   const loadHistory = async () => {
     const ticket = ++historyAsked;
     historyAt = Date.now();
     let found = null;
-    try { found = await api("GET", hostPath(`/monitor/usage/${state.monitorWindow}`, host)); } catch (e) { found = null; }
+    try { found = await api("GET", hostPath(`/monitor/usage/${state.monitorWindow}`, host)); historyError = null; } catch (e) { found = null; historyError = e; }
     if (ticket !== historyAsked) return;
     history = found;
     historyPoints.clear();
@@ -8773,13 +10839,13 @@ pages.monitor = async (main) => {
     try { found = await api("GET", hostPath("/usage-limits", host)); }
     catch (e) {
       if (!live() || mine !== usageSeq) return;
-      clear(usageBody).append(e.status === 502 ? notice(t("{error} (an older sandbox-ai there has no usage limits: sandbox-ai update)", { error: e.message }), "error") : errorNotice(e));
+      clear(usageBody).append(olderFailed(e, host, loadUsage));
       usageSeen = null;
       return;
     }
     if (!live() || mine !== usageSeq) return;  // (an older reading that comes last never replaces a newer one)
     if (!found || !Array.isArray(found.models)) {  // (a host that predates the usage model)
-      clear(usageBody).append(notice(t("An older sandbox-ai there gives no usage limits as bars: sandbox-ai update"), "warn"));
+      clear(usageBody).append(olderNotice(t("An older sandbox-ai there gives no usage limits as bars."), host, loadUsage));
       return;
     }
     const view = usageLimitsView(found);
@@ -8791,7 +10857,7 @@ pages.monitor = async (main) => {
     try { data = await api("GET", hostPath("/monitor", host)); record(data); }
     catch (e) {
       if (!live()) return;
-      clear(runsBox).append(e.status === 502 ? notice(t("{error} (an older sandbox-ai there has no system monitor: sandbox-ai update)", { error: e.message }), "error") : errorNotice(e));
+      clear(runsBox).append(olderFailed(e, host, refresh));
       return;
     }
     if (live()) { draw(); if (history) drawCharts(); }
@@ -8821,7 +10887,7 @@ pages.canaries = async (main) => {
   try { logs = await api("GET", hostPath("/canaries")); }
   catch (e) {
     if (!live()) return;
-    clear(main).append(el("h1", {}, t("Canaries on {host}", { host: state.host })), e.status === 502 && (!e.code || e.code === "command-failed") ? notice(t("{error} (an older sandbox-ai there has no canaries log: {command})", { error: e.message, command: "sandbox-ai update" }), "error") : errorNotice(e));
+    clear(main).append(el("h1", {}, t("Canaries on {host}", { host: state.host })), olderFailed(e, state.host, () => show("canaries")));
     return;
   }
   if (!live()) return;
@@ -8850,17 +10916,20 @@ pages.canaries = async (main) => {
 // what the safeguards refused or ended (sandbox-ai safeguards on that host): why, the process, the command that
 // would allow it or that it stays refused; newest first, warnings in the theme's warning colour, errors in its bad one
 pages.safeguards = async (main, known) => {
+  const live = pageLive();
+  safeguardsView.update = null;
   main.append(el("h1", {}, t("Safeguards on {host}", { host: state.host })), el("p", { class: "hint" }, t("Loading…")));
   let records = known;
   if (!records) {
     try { records = await api("GET", hostPath("/safeguards")); }
-    catch (e) { clear(main).append(el("h1", {}, t("Safeguards on {host}", { host: state.host })), notice(e.status === 502 ? t("{error} (an older sandbox-ai there records no safeguards: sandbox-ai update)", { error: e.message }) : e.message, "error")); return; }
+    catch (e) { clear(main).append(el("h1", {}, t("Safeguards on {host}", { host: state.host })), olderFailed(e, state.host, () => show("safeguards"))); return; }
   }
   clear(main).append(el("h1", {}, t("Safeguards on {host}", { host: state.host })),
     el("p", { class: "hint" }, t("What a sandbox's safeguards refused or ended - the firewall, the proxy, rules, unanswered questions, the privacy check, the security mode, canaries ... - each with why and what would allow it. Kinds muted on the Defaults page are still listed here.")));
-  const kinds = [...new Set(records.map(r => r.kind))].sort();
-  const filter = el("select", { id: "safeguard-kind", "aria-label": t("Kind") }, el("option", { value: "" }, t("every kind")),
-    kinds.map(k => el("option", { value: k, selected: state.safeguardKind === k }, `${safeguardTitle(k)} (${k})`)));
+  let kinds = [...new Set(records.map(r => r.kind))].sort();
+  const options = () => [el("option", { value: "" }, t("every kind")),
+    ...kinds.map(k => el("option", { value: k, selected: state.safeguardKind === k }, `${safeguardTitle(k)} (${k})`))];
+  const filter = el("select", { id: "safeguard-kind", "aria-label": t("Kind") }, options());
   const body = el("div");
   const fill = () => {
     state.safeguardKind = filter.value;
@@ -8871,15 +10940,228 @@ pages.safeguards = async (main, known) => {
       el("td", {}, `${r.what || ""}${r.count > 1 ? ` ×${r.count}` : ""}`, r.process ? el("div", { class: "hint mono" }, r.process) : null),
       el("td", {}, r.why || ""),
       el("td", { class: "mono" }, r.stays ? t("stays refused: {fix}", { fix: r.fix || "" }) : (r.fix || "")),
-      el("td", { class: "actions" }, r.fix && !r.stays && navigator.clipboard ? el("button", { onclick: async () => {
-        try { await navigator.clipboard.writeText(r.fix); toast("success", t("Copied"), r.fix); } catch (e) { failed(t("Could not copy"))(e); }
-      } }, t("Copy")) : null)));
+      el("td", { class: "actions" }, ...[safeguardButton(r, state.host, () => show("safeguards"))].filter(Boolean))));
     clear(body).append(table([t("Time"), t("Run"), t("Kind"), t("What"), t("Why"), t("To allow it"), ""], rows, t("No safeguard refused or ended anything on this host.")));
   };
   filter.addEventListener("change", fill);
   main.append(el("div", { class: "row" }, el("label", { for: "safeguard-kind" }, t("Kind"), " "), filter), body);
   fill();
+  let digest = safeguardsDigest(records);
+  Object.assign(safeguardsView, { main, host: state.host, body, live, update: fresh => {
+    if (safeguardsDigest(fresh) === digest) return;  // (nothing changed: nothing is touched)
+    digest = safeguardsDigest(fresh);
+    records = fresh;
+    const now = [...new Set(records.map(r => r.kind))].sort();
+    if (now.join("\n") !== kinds.join("\n")) {  // (a kind came or went: only then the list's entries)
+      kinds = now;
+      state.safeguardKind = filter.value;
+      clear(filter).append(...options());
+    }
+    fill();
+  } });
 };
+// The package guard's host side (sandbox-ai packages on that host; audit r4, V4): the copy of the known malicious
+// packages - how old it is, where it is from, who signed it, its entries per ecosystem and its format - with Update
+// now; a package looked up in it (nothing is sent anywhere); the packages you allow (asked first; one on the list is
+// refused, with its advisory) and the registries of your own the guard reads as an ecosystem's (the default
+// package_registries of that host).
+const PACKAGE_ECOSYSTEMS = ["npm", "pypi", "crates", "go", "rubygems", "nuget", "maven", "packagist"];
+pages.packages = async (main) => {
+  const host = state.host;
+  const title = el("h1", {}, t("Package guard on {host}", { host }));
+  main.append(title, el("p", { class: "hint" }, t("Loading…")));
+  const live = pageLive();
+  const again = () => { clear(main); return pages.packages(main); };
+  let data, defaults = null;
+  try { data = await api("GET", hostPath("/packages", host)); } catch (e) { data = e; }
+  if (!live()) return;
+  clear(main).append(title);
+  if (data instanceof Error) { main.append(olderFailed(data, host, again)); return; }
+  let defaultsError = null;  // (the registries of your own that could not be read: said with Try again, no card left out; R2-A)
+  try { defaults = await api("GET", hostPath("/defaults", host)); } catch (e) { defaults = null; defaultsError = e; }
+  if (!live()) return;
+  const info = (data && data.status) || {}, sync = info.sync || {};
+  // -- the copy of the known malicious packages
+  const copy = el("div", { class: "card", id: "packages-copy" }, el("h2", {}, t("Known malicious packages")));
+  const updated = el("div");
+  const update = el("button", { class: "primary", id: "packages-update", title: "sandbox-ai packages update" }, t("Update now"));
+  update.addEventListener("click", () => busy(update, async () => {
+    clear(updated).append(notice(t("Updating the list on {host}… (the first build can take minutes)", { host })));
+    try { await api("POST", hostPath("/packages/update", host), {}); }
+    catch (e) { clear(updated).append(errorNotice(e, t("The list was not updated"), () => update.click())); return; }
+    toast("success", t("The list of known malicious packages is up to date on {host}", { host }), "");
+    again();
+  }));
+  if (info.problem) copy.append(notice(t("The list on {host} is damaged: {problem}", { host, problem: String(info.problem) }), "error"));
+  else if (!info.present) copy.append(notice(t("{host} has no list of known malicious packages yet: the package guard cannot refuse them.", { host }), "error"));
+  else if (info.stale) copy.append(notice(t("The list on {host} is {days} days old.", { host, days: String(info.age_days) }), "warn"));
+  if (sync.error) copy.append(notice(t("The last refresh failed: {error}", { error: String(sync.error) }), "warn"));
+  const facts = [];
+  if (info.present) {
+    facts.push([t("Made"), `${shownTime(info.generated)} (${t("{days} days old", { days: String(info.age_days ?? "?") })})`],
+      [t("Source"), String(info.source || "")],
+      [t("Signature"), info.signed ? t("signed by {signer}", { signer: String(info.signer || "?") }) : t("not signed: {why}", { why: String(info.unsigned || "") })],
+      [t("Format"), String(info.format ?? "")], [t("Entries"), String(info.total ?? 0)]);
+  }
+  facts.push([t("Refreshed"), sync.setting === "off" ? t("never by itself (packages_sync is off)") : t("daily")],
+    [t("Last refresh"), sync.last_ok ? shownTime(sync.last_ok) : t("never")]);
+  if (sync.next) facts.push([t("Next try"), shownTime(sync.next)]);
+  copy.append(table([t("What"), t("Value")], facts.map(([what, value]) => el("tr", {}, el("td", {}, what), el("td", { class: "mono" }, value)))));
+  if (info.present) {
+    const entries = info.entries || {}, without = Array.isArray(info.without) ? info.without : [];
+    copy.append(table([t("Ecosystem"), t("Entries")], PACKAGE_ECOSYSTEMS.filter(name => name in entries || without.includes(name)).map(name => el("tr", {},
+      el("td", { class: "mono" }, name), without.includes(name) && !(name in entries) ? el("td", { class: "status-warn" }, t("no list")) : el("td", {}, String(entries[name] ?? 0)))), null, t("Entries per ecosystem")));
+  }
+  copy.append(el("div", { class: "row" }, update), updated);
+  main.append(copy);
+  // -- a package looked up in that host's copy
+  const specOf = (input) => input.value.trim();
+  const lookFor = el("input", { id: "packages-check-spec", class: "mono", size: 40, placeholder: "npm:left-pad@1.3.0", "aria-label": t("Package") });
+  const found = el("div", { id: "packages-check-result" });
+  const look = el("button", { id: "packages-check" }, t("Check"));
+  const runCheck = () => busy(look, async () => {
+    clear(found);
+    if (!specOf(lookFor)) { found.append(notice(t("Which package? ECOSYSTEM:NAME or ECOSYSTEM:NAME@VERSION."), "warn")); return; }
+    let rows;
+    try { rows = await api("POST", hostPath("/packages/check", host), { specs: [specOf(lookFor)] }); }
+    catch (e) { found.append(errorNotice(e, null, runCheck)); return; }
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const spec = String(row.spec || "");
+      if ((row.malicious || []).length) found.append(notice(t("{spec}: KNOWN MALICIOUS ({advisories})", { spec, advisories: row.malicious.join(", ") }), "error"));
+      else if (row.checked) found.append(notice(t("{spec}: not on the list", { spec }), "ok"));
+      else {  // (never "not on the list" for what was not looked up: the list is fetched right here, then the same again)
+        const none = notice(t("{spec}: not checked - {host} has no usable list for it.", { spec, host }), "warn");
+        none.append(el("div", {}, el("button", { class: "primary", title: "sandbox-ai packages update", onclick: (ev) => busy(ev.target, async () => {
+          try { await api("POST", hostPath("/packages/update", host), {}); } catch (e) { none.append(errorNotice(e)); return; }
+          runCheck();
+        }) }, t("Update the list and check again"))));
+        found.append(none);
+      }
+    }
+  });
+  look.addEventListener("click", runCheck);
+  main.append(el("div", { class: "card" }, el("h2", {}, t("Check a package")), el("div", { class: "row" }, lookFor, look), found));
+  // -- what is allowed
+  const allowed = data.allowed && typeof data.allowed === "object" ? data.allowed : {};
+  const rows = Object.entries(allowed).flatMap(([project, specs]) => (Array.isArray(specs) ? specs : []).map(spec => [project, String(spec)]));
+  const said = el("div", { id: "packages-allow-result" }), asking = el("div");
+  const allowSpec = el("input", { id: "packages-allow-spec", class: "mono", size: 40, placeholder: "pypi:requests@2.32.0", "aria-label": t("Package") });
+  const allowProject = el("input", { id: "packages-allow-project", class: "mono", size: 40, placeholder: t("/home/you/project (empty: every project)"), "aria-label": t("Project") });
+  const whereOf = (project) => (project === "*" || !project ? { everywhere: true } : { project });
+  const allow = el("button", { id: "packages-allow" }, t("Allow"));
+  allow.addEventListener("click", () => {
+    clear(said);
+    const spec = specOf(allowSpec), project = allowProject.value.trim();
+    if (!spec) { said.append(notice(t("Which package? ECOSYSTEM:NAME or ECOSYSTEM:NAME@VERSION."), "warn")); return; }
+    if (!project && !/@[^@/]+$/.test(spec.replace(/^[a-z]+:@/, ""))) { said.append(notice(t("Every project takes an exact version only: add @VERSION, or name the project."), "warn")); return; }
+    const send = () => busy(allow, async () => {
+      try { await api("POST", hostPath("/packages/allow", host), Object.assign({ specs: [spec], confirm: true }, whereOf(project))); }
+      catch (e) { clear(said).append(errorNotice(e, t("{spec} was not allowed", { spec }), send)); return; }
+      toast("success", t("{spec} is allowed", { spec }), t("From the next start on."));
+      again();
+    });
+    confirmIn(asking, project ? t("Allow {spec} in every run of {project} on {host}? Its age and a new name are not asked about any more.", { spec, project, host })
+      : t("Allow {spec} in every project on {host}? Its age and a new name are not asked about any more.", { spec, host }), t("Yes, allow it"), send, { trigger: allow });
+  });
+  main.append(el("div", { class: "card" }, el("h2", {}, t("Allowed packages")),
+    el("div", { class: "row" }, allowSpec, allowProject, allow), asking, said,
+    table([t("Package"), t("Project"), ""], rows.map(([project, spec]) => el("tr", {},
+      el("td", { class: "mono" }, spec), el("td", { class: "mono" }, project === "*" ? t("every project") : project),
+      el("td", { class: "actions" }, rowButton(t("Forget"), spec, host, { onclick: async () => {
+        try { await api("POST", hostPath("/packages/forget", host), Object.assign({ specs: [spec] }, whereOf(project))); } catch (e) { failed(t("Forgetting the package"))(e); return; }
+        again();
+      } })))), t("No package is allowed."))));
+  // -- registries of your own (the host's default package_registries: saved as the Defaults page saves it)
+  const named = defaults && defaults.package_registries && typeof defaults.package_registries === "object" ? defaults.package_registries : {};
+  const registries = el("textarea", { id: "packages-registries", class: "mono", rows: 3, cols: 60, placeholder: "nexus.example.org/repository/npm-all=npm", "aria-label": t("Registries of your own") });
+  registries.value = Object.entries(named).map(([where, ecosystem]) => `${where}=${ecosystem}`).join("\n");
+  const kept = el("div");
+  const keep = el("button", { id: "packages-registries-save" }, t("Save"));
+  keep.addEventListener("click", () => busy(keep, async () => {
+    clear(kept);
+    const lines = linesOf(registries.value);
+    const value = lines.length ? Object.fromEntries(lines.map((line) => { const at = line.lastIndexOf("="); return at < 0 ? [line, ""] : [line.slice(0, at).trim(), line.slice(at + 1).trim()]; })) : null;
+    try { await api("POST", hostPath("/defaults", host), { key: "package_registries", value, confirm: true }); }
+    catch (e) { kept.append(errorNotice(e, null, () => keep.click())); return; }
+    kept.append(notice(t("{key} saved on {host}", { key: "package_registries", host }), "ok"));
+  }));
+  if (defaults) main.append(el("div", { class: "card" }, el("h2", {}, t("Registries of your own")),
+    el("label", { for: "packages-registries" }, t("Mirrors and registries of your own the package guard reads as an ecosystem's, one HOST[/PREFIX]=ECOSYSTEM per line (npm, pypi, crates, go, rubygems, nuget, maven, packagist)")),
+    el("div", { class: "row" }, registries, keep), kept));
+  else if (defaultsError) main.append(el("div", { class: "card" }, el("h2", {}, t("Registries of your own")),
+    errorNotice(defaultsError, t("The registries of your own on {host} could not be read", { host }), again)));
+};
+
+// The prompt library of the chosen host (sandbox-ai prompts list|show|save|delete there; audit r3, R11): the built-in
+// templates and that host's own - instructions (a start's --instructions NAME) and first prompts (--prompt NAME).
+// A text is written by whoever kept it: put in as text, never as markup.
+pages.prompts = async (main) => {
+  const host = state.host;
+  const title = el("h1", {}, t("Prompts on {host}", { host }));
+  main.append(title, el("p", { class: "hint" }, t("Loading…")));
+  const live = pageLive();
+  const again = () => { clear(main); return pages.prompts(main); };
+  let rows;
+  try { rows = await api("GET", hostPath("/prompts", host)); } catch (e) { rows = e; }
+  if (!live()) return;
+  clear(main).append(title);
+  if (rows instanceof Error) { main.append(olderFailed(rows, host, again)); return; }
+  const name = el("input", { id: "prompt-name", class: "mono", size: 30, maxlength: 60 });
+  const kind = el("select", { id: "prompt-kind" }, el("option", { value: "instructions" }, t("instructions")), el("option", { value: "task" }, t("first prompt")));
+  const description = el("input", { id: "prompt-description", size: 50, maxlength: 300 });
+  const replaces = el("input", { type: "checkbox", id: "prompt-replaces" });
+  const text = el("textarea", { id: "prompt-text", class: "mono", rows: 12, cols: 80 });
+  const said = el("div", { id: "prompt-said" }), listed = el("div", { class: "card", id: "prompts-list" }, el("h2", {}, t("Kept prompts")));
+  const kinds = { instructions: t("instructions"), task: t("first prompt") };
+  const show = (row, button) => busy(button, async () => {
+    let found;
+    try { found = await api("POST", hostPath("/prompts/show", host), { name: String(row.name) }); }
+    catch (e) { clear(said).append(errorNotice(e, null, () => show(row, button))); return; }
+    clear(said);
+    name.value = String(found.name || row.name); kind.value = found.kind === "task" ? "task" : "instructions";
+    description.value = String(found.description || ""); replaces.checked = Boolean(found.replace); text.value = String(found.text || "");
+    if (found.builtin) said.append(notice(t("{name} is built in: Save keeps your own copy under a name of yours.", { name: String(found.name) })));
+    if (typeof text.focus === "function") text.focus();
+  });
+  listed.append(table([t("Name"), t("Kind"), t("From"), t("Description"), t("Actions")], (Array.isArray(rows) ? rows : []).map(row => {
+    const actions = el("td", {}), shown = rowButton(row.builtin ? t("Show") : t("Edit"), String(row.name), host, { onclick: () => show(row, shown) });
+    actions.append(shown);
+    if (!row.builtin) {
+      const remove = rowButton(t("Delete"), String(row.name), host, { class: "danger", onclick: () => confirmIn(actions, t("Delete the prompt {name} on {host}?", { name: String(row.name), host }), t("Yes, delete it"), async () => {
+        try { await api("POST", hostPath("/prompts/delete", host), { name: String(row.name), confirm: true }); }
+        catch (e) { clear(said).append(errorNotice(e, t("Could not delete {name} on {host}", { name: String(row.name), host }))); return; }
+        toast("success", t("{name} deleted on {host}", { name: String(row.name), host }), "");
+        again();
+      }, { kind: "danger", trigger: remove }) });
+      actions.append(remove);
+    }
+    return el("tr", {}, el("td", { class: "mono" }, String(row.name)), el("td", {}, (kinds[row.kind] || String(row.kind || "")) + (row.replace ? ` (${t("replaces the built-in prompt")})` : "")),
+      el("td", {}, row.builtin ? t("built in") : t("yours")), el("td", {}, String(row.description || "")), actions);
+  }), t("No prompts.")));
+  const save = el("button", { class: "primary", id: "prompt-save" }, t("Save"));
+  const keep = (force) => busy(save, async () => {
+    const value = name.value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._:()+-]{0,59}$/.test(value)) { toast("warning", t("Which name?"), t("Letters, digits, spaces and . _ : ( ) + - (60 at most), starting with a letter or digit.")); return; }
+    if (!text.value.trim()) { toast("warning", t("Which text?"), ""); return; }
+    try {
+      await api("POST", hostPath("/prompts", host), Object.assign({ name: value, kind: kind.value, description: description.value.trim(), replace: Boolean(replaces.checked) && kind.value === "instructions", text: text.value }, force ? { force: true, confirm: true } : {}));
+    } catch (e) {
+      const refused = errorNotice(e, t("Could not save {name} on {host}", { name: value, host }), () => keep(force));
+      if (e instanceof ApiError && e.code === "prompt-there") refused.append(el("div", {}, el("button", { class: "danger", onclick: () => keep(true) }, t("Replace {name}", { name: value }))));
+      clear(said).append(refused); return;
+    }
+    toast("success", t("{name} saved on {host}", { name: value, host }), "");
+    again();
+  });
+  save.addEventListener("click", () => keep(false));
+  main.append(listed, el("div", { class: "card", id: "prompt-editor" }, el("h2", {}, t("A prompt of your own")),
+    el("div", { class: "row" }, el("label", { for: "prompt-name" }, t("Name")), name, el("label", { for: "prompt-kind" }, t("Kind")), kind),
+    el("div", { class: "row" }, el("label", { for: "prompt-description" }, t("Description")), description),
+    el("label", { title: t("instructions only: in place of the agent's built-in prompt where the agent allows it (--replaces-builtin); else added to it") }, replaces, " ", t("Replaces the agent's built-in prompt")),
+    el("div", { class: "row" }, el("label", { for: "prompt-text" }, t("Text")), text),
+    el("div", { class: "row" }, save), said));
+};
+
 // The DNS blocklists (sandbox-ai dns-lists on that host): tick the lists you want - the lists of an exclusive group
 // (HaGeZi's main variants, OISD's Small and Big) as radio buttons - load them (the host downloads them), see how old
 // each copy is, your exceptions and, for a run, which names a ticked list refused. The texts of the catalog come from
@@ -9148,7 +11430,7 @@ pages.settings = async (main) => {
   const modeAsk = el("div", { class: "row" });
   mode.addEventListener("change", () => {
     const value = mode.value;
-    change(mode, modeAsk, lowers("mode", modeNow, value), t("Make {mode} instead of {now} the security mode of every later start on {host}? It allows more (see {command} there); an option given at a start still wins.", { mode: value, now: modeNow, host, command: "sandbox-ai modes" }),
+    change(mode, modeAsk, lowers("mode", modeNow, value), t("Make {mode} instead of {now} the security mode of every later start on {host}? It allows more; an option given at a start still wins.", { mode: value, now: modeNow, host }),
       "mode", value === "medium" ? null : value, () => { mode.value = modeNow; }, () => { modeNow = value; });
   });
   const categories = data.canary_categories || ["credentials", "home", "workspace"];
@@ -9294,6 +11576,7 @@ pages.settings = async (main) => {
     ["name_style", N_("Names of new starts: codename or project (empty: codename)"), "project"],
     ["ask_timeout", N_("Seconds a request waits for the answer to its question, 5-3600 (empty: 60); unanswered, the question stays open"), "120"],
     ["package_min_age_days", N_("Days a package version must be old before the package guard lets it through without asking, 0-3650 (empty: 14; 0: no age check)"), "14"],
+    ["package_registries", N_("Mirrors and registries of your own the package guard reads as an ecosystem's, one HOST[/PREFIX]=ECOSYSTEM per line (npm, pypi, crates, go, rubygems, nuget, maven, packagist)"), "nexus.example.org/repository/npm-all=npm"],
     ["fix_questions", N_("What a start lacks (an image not built, an MCP server not added): all - one question for everything - or each - one per fix (empty: all)"), "each"],
     ["keep_at_stop", N_("When a sandbox ends, what it got during its run that its project file lacks: ask, save (the ticked items, unasked) or off (empty: ask)"), "save"],
     ["privacy_rules", N_("Your privacy rules: a folder outside every workspace with global.rules.toml and PROJECT.rules.toml; pushes and what agents publish through an API are checked against it (empty: none)"), "/home/you/not-public"],
@@ -9303,12 +11586,14 @@ pages.settings = async (main) => {
   const asking = el("div", { class: "row" });
   const fields = more.map(([key, label, example]) => {
     const now = values[key];
-    const input = key === "preset_dirs" ? el("textarea", { id: `default-${key}`, rows: 2, class: "mono", placeholder: example }) : el("input", { id: `default-${key}`, class: "mono", placeholder: example });
-    input.value = now === undefined || now === null ? "" : Array.isArray(now) ? now.join("\n") : String(now);
+    const input = key === "preset_dirs" || key === "package_registries" ? el("textarea", { id: `default-${key}`, rows: 2, class: "mono", placeholder: example }) : el("input", { id: `default-${key}`, class: "mono", placeholder: example });
+    input.value = now === undefined || now === null ? "" : Array.isArray(now) ? now.join("\n") : typeof now === "object" ? Object.entries(now).map(([where, ecosystem]) => `${where}=${ecosystem}`).join("\n") : String(now);
     const valueOf = () => {
       const text = input.value.trim();
       if (!text) return null;
       if (key === "keep_days" || key === "ask_timeout" || key === "package_min_age_days") return Number(text);
+      // {HOST[/PREFIX]: ECOSYSTEM}: the last "=" of a line parts the two (the host checks every entry)
+      if (key === "package_registries") return Object.fromEntries(linesOf(text).map((line) => { const at = line.lastIndexOf("="); return at < 0 ? [line, ""] : [line.slice(0, at).trim(), line.slice(at + 1).trim()]; }));
       return key === "preset_dirs" ? linesOf(text) : text;
     };
     const saveButton = el("button", { onclick: async (event) => {
@@ -9535,9 +11820,12 @@ pages.secrets = async (main) => {
     el("p", { class: "hint" }, t("API keys and tokens in that host's keyring, for {options}: their names, never their values.", { options: "--secret-env, --git-token-secret, VPN, LLM" })));
   // (an older sandbox-ai on that host knows no primary password: the page shows its secrets as before)
   let protection = null;
-  try { protection = await api("GET", hostPath("/vault", host)); } catch (e) { protection = null; }
+  try { protection = await api("GET", hostPath("/vault", host)); } catch (e) { protection = e; }
   if (!live()) return;
-  if (protection && typeof protection === "object" && typeof protection.backend === "string") main.append(secretsProtection(protection, host));
+  // (one that could not be read is said with its fix or Try again - never the page as if there were no primary
+  // password to set or unlock; an older host has none: R2-A, B21)
+  if (protection instanceof ApiError && protection.code !== "host-too-old" && protection.status !== 404) main.append(errorNotice(protection, t("The protection of the secrets on {host} could not be read", { host }), () => show("secrets")));
+  else if (protection && typeof protection === "object" && typeof protection.backend === "string") main.append(secretsProtection(protection, host));
   const rows = names.map(x => {
     const actions = el("td", { class: "actions" });
     const remove = rowButton(t("Delete"), x.name, host, { class: "danger", onclick: () => confirmIn(actions, t("Delete the secret {name} on {host}? Starts, VPN profiles and Git logins that name it no longer get it.", { name: x.name, host }), t("Yes, delete it"), async () => {
@@ -9598,7 +11886,9 @@ pages.secrets = async (main) => {
     } catch (e) {
       // a secret of that name came meanwhile (another tab, the command line): asked now, the value kept for the Yes
       if (!confirm && confirmable(e)) { askReplace(wanted, t("A secret {name} exists on {host} now: replace its value? The old one is gone.", { name: wanted, host })); return; }
-      value.value = ""; status.append(errorNotice(e));
+      // (a refusal with a fix right here - no primary password yet, locked: the typed value stays for the same save)
+      if (!hasFix(e)) value.value = "";
+      status.append(errorNotice(e, null, hasFix(e) ? () => send(wanted, confirm) : undefined));
     }
   };
   const askReplace = (wanted, text) => confirmIn(actions, text, t("Yes, replace it"), () => {
@@ -9698,7 +11988,7 @@ function uninstallCard(main, h, status, onDone) {
     plan.textContent = t("Asking {host} what its uninstall would remove…", { host: h.name });
     let r;
     try { r = await api("POST", `/api/hosts/${encodeURIComponent(h.name)}/uninstall-plan`, choice()); }
-    catch (e) { if (mine === asked) plan.textContent = e.message; return; }
+    catch (e) { if (mine === asked) { plan.textContent = errorText(e); clear(result).append(errorNotice(e, null, ask)); } return; }  // (its fix: Try again, the key, Install… - r9)
     if (mine !== asked) return;
     plan.textContent = [r.plan || "", r.error || "", r.sudo ? t("(with sudo there: the installation is root's)") : ""].filter(Boolean).join("\n\n");
     go.disabled = Boolean(r.error);
@@ -9718,14 +12008,15 @@ function uninstallCard(main, h, status, onDone) {
           result.append(notice(t("{host}: not removed: {error}", { host: h.name, error: r.error }), "error"));
           if (r.needs_password) {
             const q = query(); q.set("confirm", "1");
-            if (terminalsHere()) result.append(el("button", { class: "primary", onclick: () => openTerminal(Object.assign({ host: h.name, kind: "uninstall" }, Object.fromEntries(q)), t("uninstall on {host}", { host: h.name })) }, t("Uninstall in a terminal (sudo asks there)")));
+            result.append(el("button", { class: "primary", onclick: () => openTerminal(Object.assign({ host: h.name, kind: "uninstall" }, Object.fromEntries(q)), t("uninstall on {host}", { host: h.name })) }, t("Uninstall in a terminal (sudo asks there)")));
             result.append(passwordHelp(h.name, ["sandbox-ai", "hosts", "uninstall", h.name, ...(body.installation ? ["--installation", body.installation] : [])]));
           }
         } else {
           result.append(notice(t("{host}: removed the {what}", { host: h.name, what }), "ok"));
           const left = (r.remaining || []).map(i => t("{kind} {version}", { kind: kindText(i.kind), version: i.version || "?" })).join(", ");
           if (r.removed_from_list) result.append(notice(t("{host} is no longer in the list", { host: h.name })));
-          else if (Array.isArray(r.remaining)) result.append(notice(left ? t("there now: {left}", { left }) : t("no sandbox-ai is left there (install it again: Install…)")));
+          else if (Array.isArray(r.remaining)) result.append(left ? notice(t("there now: {left}", { left })) : notice(t("no sandbox-ai is left there"), "warn"),
+            ...(left ? [] : [el("button", { onclick: () => installCard(main, h, onDone) }, t("Install…"))]));
           toast("success", t("sandbox-ai removed on {host}", { host: h.name }), what);
         }
         for (const note of r.notes || []) result.append(notice(`${h.name}: ${note}`, "warn"));
@@ -9765,20 +12056,33 @@ function sudoChoice(select) {
   return value === "sudo" ? true : value === "none" ? false : undefined;
 }
 
+// HOST's sandbox-ai back to the version before (sandbox-ai update --rollback there), asked first, in a terminal of
+// that host (sudo asks there for a system installation); R11: it was a command of the host's shell only.
+function rollbackOffer(host, after) {
+  const running = el("input", { type: "checkbox", id: `rollback-running-${host}` });
+  const box = el("div", { class: "notice warn" }, el("p", {}, t("Take sandbox-ai on {host} back to the version before?", { host })),
+    el("label", { for: running.id }, running, " ", t("also while sandboxes, sessions or MCP servers run there")), " ");
+  box.append(el("button", { class: "primary", onclick: () => {
+    openTerminal(Object.assign({ host, kind: "update-rollback" }, running.checked ? { running: "1" } : {}), t("version before on {host}", { host }), after);
+    box.remove();
+  } }, t("Yes, go back")), " ", el("button", { onclick: () => box.remove() }, t("Cancel")));
+  return box;
+}
+
 // The host updated with this machine's copy (hosts update --from-here), asked first like an install: for a host that
 // cannot reach the release server, or before a release is published.
 function fromHereButton(name, output, sudo) {
   return el("button", { title: t("Install this machine's sandbox-ai on the host, as the installation it has - the user's own or the system's (sandbox-ai hosts update --from-here)"),
     onclick: (ev) => confirmIn(ev.target.parentNode, t("Put this machine's sandbox-ai on {host}, as the installation it has there? It runs there with the rights of that installation.", { host: name }), t("Yes, update from here"), async () => {
       output.append(notice(t("Updating {host}…", { host: name })));
-      try { await updateHost(name, output, typeof sudo === "function" ? sudo() : sudo, "", true); } catch (e) { output.append(notice(`${name}: ${e.message}`, "error")); }
+      try { await updateHost(name, output, typeof sudo === "function" ? sudo() : sudo, "", true); } catch (e) { output.append(errorNotice(e, name)); }  // (with its fix: r9)
       if (state.page === "hosts" && typeof state.reloadVersions === "function") state.reloadVersions();  // its version cell, as Update does
     }) }, t("Update from this machine's copy…"));
 }
 
 // One host's update: its own signed sandbox-ai update; a sudo that wants a password is asked in a terminal tab.
-async function updateHost(name, output, sudo, version, fromHere, installation) {
-  const body = Object.assign(sudo === undefined ? {} : { sudo }, version ? { version } : {}, fromHere ? { from_here: true, confirm: true } : {}, installation ? { installation } : {});
+async function updateHost(name, output, sudo, version, fromHere, installation, again, fix) {
+  const body = Object.assign(sudo === undefined ? {} : { sudo }, version ? { version } : {}, fromHere ? { from_here: true, confirm: true } : {}, installation ? { installation } : {}, fix ? { fix, confirm: true } : {});
   const r = await api("POST", `/api/hosts/${encodeURIComponent(name)}/update`, body);
   output.append(...keyNotices(r));
   const which = r.installation && ["user", "system"].includes(r.installation.kind) ? ` (${t("{kind} installation", { kind: kindText(r.installation.kind) })})` : "";
@@ -9786,27 +12090,36 @@ async function updateHost(name, output, sudo, version, fromHere, installation) {
   else if (r.error && !r.after) {
     say(t("{host}: not updated: {error}", { host: name, error: r.error }));
     output.append(el("div", { class: "notice error" }, t("{host}: not updated: {error}", { host: name, error: r.error }),
-      r.needs_password && terminalsHere() ? el("button", { onclick: () => openTerminal(fromHere
+      r.needs_password ? el("button", { onclick: () => openTerminal(fromHere
         ? Object.assign({ host: name, kind: "install" }, installQuery(Object.assign({ mode: r.mode || "user", prefix: r.prefix, source: "here" }, r.mode === "system" ? { sudo: true } : {})))
-        : Object.assign({ host: name, kind: "update" }, installation ? { installation } : {}), t("update {host}", { host: name })) }, t("Update in a terminal (sudo asks there)")) : null,
-      r.needs_sudo ? el("button", { onclick: (ev) => busy(ev.target, () => updateHost(name, output, true, "", fromHere, installation).catch(failed(t("Could not update {host}", { host: name })))) }, t("Update with sudo")) : null,
-      !fromHere && /no published release/.test(r.error) ? fromHereButton(name, output, sudo) : null));
+        : Object.assign({ host: name, kind: "update" }, installation ? { installation } : {}), t("update {host}", { host: name }),
+        // (once its terminal ended, what needed the newer version goes on by itself: AGAIN - W15)
+        () => { if (typeof again === "function") again(); }) }, t("Update in a terminal (sudo asks there)")) : null,
+      r.needs_sudo ? el("button", { onclick: (ev) => busy(ev.target, () => updateHost(name, output, true, "", fromHere, installation, again)
+        .then((done) => { if (done && !(done.error && !done.after) && typeof again === "function") return again(); return undefined; })
+        .catch(failed(t("Could not update {host}", { host: name })))) }, t("Update with sudo")) : null,
+      !fromHere && (r.fix === "from-here" || /no published release/.test(r.error)) ? fromHereButton(name, output, sudo) : null,
+      // (a checkout too old to pull itself: pulled and installed there from here - r8 W8-8, a line to type there)
+      r.fix === "checkout" ? el("button", { class: "primary", onclick: (ev) => confirmIn(ev.target.parentNode, t("Update the checkout of sandbox-ai on {host} (git pull, then its install.sh)?", { host: name }), t("Yes, update it"), async () => {
+        try {
+          const done = await updateHost(name, output, sudo, "", false, installation, again, "checkout");
+          if (done && !(done.error && !done.after) && typeof again === "function") await again();
+        } catch (e) { output.append(errorNotice(e, t("Could not update {host}", { host: name }))); }
+      }) }, t("Update its checkout")) : null));
     if (r.needs_password) output.append(passwordHelp(name, ["sandbox-ai", "hosts", "update", name, "--sudo", ...(fromHere ? ["--from-here"] : [])]));
   } else output.append(notice(`${name}: ${t("{version}, up to date", { version: r.after || r.before })}${r.error ? ` (${r.error})` : ""}`, r.error ? "warn" : "ok"));
   for (const note of r.notes || []) output.append(notice(`${name}: ${note}`, "warn"));
   return r;
 }
 
-// Whether this page has terminals (xterm.js on the server): a sudo that wants a password is asked in one.
-function terminalsHere() { return Boolean(state.me && state.me.terminals) && typeof window !== "undefined" && Boolean(window.Terminal); }
-
 // sudo on NAME wants a password, which this page cannot type: what to do, with the exact command (WORDS) to copy.
 function passwordHelp(name, words) {
   return el("div", { class: "notice warn password-help" },
     el("p", {}, t("sudo on {host} wants a password, and this page never asks for one.", { host: name }), " ",
-      terminalsHere() ? t("Run it in a terminal tab (the button above), where sudo asks, or on this machine:") : t("Run this in a terminal on this machine, where sudo asks for it:")),
-    commandBlock(words.join(" ")),
-    el("p", { class: "hint" }, t("Or allow it there without a password (sudoers NOPASSWD).")));
+      t("Run it in a terminal tab (the button above), where sudo asks.")),
+    // (the command to type and the sudoers way: explanations, shown with Show explanations only)
+    el("div", { class: "explain" }, el("p", {}, t("Or on this machine:")), commandBlock(words.join(" ")),
+      el("p", { class: "hint" }, t("Or allow it there without a password (sudoers NOPASSWD)."))));
 }
 
 // sandbox-ai on a host, from this machine (`sandbox-ai hosts install`): for the SSH user or for every user, as root
@@ -9924,8 +12237,9 @@ async function runInstall(h, body, status, button, onDone) {
     // there, and the service keeps how it ended
     if (!(e instanceof ApiError)) r = await waitForInstall(name, status, e, started);
     else {
-      clear(status).append(notice(t("{host}: not installed: {error}", { host: name, error: e.message }), "error"));
-      toast("error", t("Could not install on {host}", { host: name }), e.message);
+      // (its fix right there - a changed host key, a refused key, Try again - then the same install: r9)
+      clear(status).append(errorNotice(e, t("{host}: not installed", { host: name }), () => runInstall(h, body, status, button, onDone)));
+      failed(t("Could not install on {host}", { host: name }))(e);
     }
   } finally {
     delete state.installing[name];
@@ -9971,7 +12285,7 @@ function installResult(name, body, r, root) {
   }
   if (r.needs_password) {
     const sent = Object.assign({}, body, { mode: "system" });
-    if (terminalsHere()) nodes.push(el("div", { class: "row" }, el("button", { class: "primary", onclick: () => openTerminal(Object.assign({ host: name, kind: "install" }, installQuery(sent)), t("install on {host}", { host: name })) }, t("Install in a terminal (sudo asks there)"))));
+    nodes.push(el("div", { class: "row" }, el("button", { class: "primary", onclick: () => openTerminal(Object.assign({ host: name, kind: "install" }, installQuery(sent)), t("install on {host}", { host: name })) }, t("Install in a terminal (sudo asks there)"))));
     nodes.push(passwordHelp(name, installCommand(name, sent)));
   }
   for (const note of r.notes || []) nodes.push(notice(`${name}: ${note}`, "warn"));
@@ -10054,10 +12368,17 @@ pages.hosts = async (main) => {
         select.value = items.some(i => i.kind === kept) ? kept : "";
         select.hidden = items.length < 2;
       }
-      if (v && !v.version && v.error) {
+      // (what ssh refused has its own fix - the host's new key looked at and trusted, the key login set up - and
+      // never "Install…", which fails the same way; a host that answers without sandbox-ai: Install…)
+      const sshFix = v && !v.version && v.error ? sshOffer({ params: { host: name } }, afterInstall, v.problem) : null;
+      if (sshFix) { cell.setAttribute("title", String(v.error)); cell.append(" ", sshFix); }
+      else if (v && !v.version && v.error && (v.missing || v.problem === "not-installed" || sandboxMissing(v))) {
         cell.setAttribute("title", String(v.error));
         cell.append(" ", el("button", { class: "small primary", "aria-label": t("Install sandbox-ai on {host}", { host: name }), disabled: Boolean(state.installing[name]),
           onclick: () => installCard(main, byName[name], afterInstall) }, t("Install…")));
+      } else if (v && !v.version && v.error) {
+        cell.setAttribute("title", String(v.error));
+        cell.append(" ", el("button", { class: "small", onclick: () => loadVersions(true) }, t("Try again")));
       } else cell.removeAttribute("title");
     }
   };
@@ -10072,13 +12393,14 @@ pages.hosts = async (main) => {
   const activityCells = {};
   const loadActivity = async () => {
     let found;
-    try { found = await api("GET", "/api/hosts-activity", undefined, { background: true }); } catch (e) { found = {}; }
+    let unread = null;  // (not read: its cells say so in their tooltip, never "not asked yet"; R2-A, B21)
+    try { found = await api("GET", "/api/hosts-activity", undefined, { background: true }); } catch (e) { found = {}; unread = e; }
     for (const [name, [starts, questions]] of Object.entries(activityCells)) {
       const a = found && typeof found[name] === "object" && found[name] ? found[name] : {};
       starts.textContent = typeof a.starts === "number" ? t("{count} ({running} running)", { count: a.starts, running: a.running ?? 0 }) : "?";
       questions.textContent = typeof a.questions === "number" ? String(a.questions) : "?";
       questions.className = typeof a.questions === "number" && a.questions > 0 ? "status-warn" : "";
-      const title = typeof a.age === "number" ? t("as seen {seconds} s ago", { seconds: Math.round(a.age) }) : t("not asked yet: open Sessions (all hosts) or Approvals");
+      const title = unread ? t("could not be read: {error}", { error: errorText(unread) }) : typeof a.age === "number" ? t("as seen {seconds} s ago", { seconds: Math.round(a.age) }) : t("not asked yet: open Sessions (all hosts) or Approvals");
       starts.setAttribute("title", title); questions.setAttribute("title", title);
     }
   };
@@ -10097,15 +12419,22 @@ pages.hosts = async (main) => {
     activityCells[h.name] = [startsCell, questionsCell];
     return el("tr", {}, el("td", { class: "mono" }, h.name), el("td", { class: "mono" }, h.kind === "local" ? t("this machine") : `${h.ssh}${h.port && h.port !== 22 ? ":" + h.port : ""}`),
       version, startsCell, questionsCell, el("td", {}, h.description || "", h.update_sudo ? el("span", { class: "hint" }, " ", t("(updates with sudo)")) : null), el("td", { class: "actions" },
-        el("button", { onclick: (ev) => busy(ev.target, async () => {
+        el("button", { onclick: (ev) => busy(ev.target, async function test() {
           clear(output);
           try {
             const r = await api("POST", `/api/hosts/${encodeURIComponent(h.name)}/test`);
             output.append(...keyNotices(r));
-            output.append(notice(r.error ? `${h.name}: ${r.error}` : `${h.name}: ${r.version}${(r.fixed || []).length ? t(" (tried again after making the key private)") : ""}`, r.error ? "error" : "ok"));
+            const said = notice(r.error ? `${h.name}: ${r.error}` : `${h.name}: ${r.version}${(r.fixed || []).length ? t(" (tried again after making the key private)") : ""}`, r.error ? "error" : "ok");
+            // what ssh refused, fixed right here, then the test again; no sandbox-ai there: its install
+            const fix = r.error ? sshOffer({ params: { host: h.name } }, () => busy(ev.target, test), r.problem) : null;
+            if (fix) said.append(fix);
+            else if (r.error && r.problem === "not-installed") said.append(el("button", { class: "primary", onclick: () => installCard(main, h, () => busy(ev.target, test)) }, t("Install…")));
+            output.append(said);
             if (r.doctor) output.append(el("h2", {}, t("Doctor on {host}", { host: h.name })), doctorView(r.doctor, { level: 3, host: h.name, known: versions[h.name] }));
           } catch (e) { output.append(errorNotice(e)); }
         }) }, t("Test")),
+        // what runs there and has an update (its "outdated: N"): the doctor page's list of that host, with Update all…
+        el("button", { "aria-label": t("Update what runs on {host}", { host: h.name }), title: "sandbox-ai outdated", onclick: () => { chooseHost(h.name); show("doctor"); } }, t("Update what runs there…")),
         el("button", { title: t("Show where it is installed and its release keys (sandbox-ai version --verbose)"), onclick: (ev) => busy(ev.target, async () => {
           clear(output);
           try { output.append(el("h2", {}, t("sandbox-ai on {host}", { host: h.name })), outputBlock(await api("GET", hostPath("/version", h.name)))); } catch (e) { output.append(errorNotice(e)); }
@@ -10113,12 +12442,17 @@ pages.hosts = async (main) => {
         h.kind === "local" ? null : updateSudo[h.name],
         h.kind === "local" ? null : updateVersion[h.name],
         h.kind === "local" ? null : updateWhich[h.name],
-        h.kind === "local" ? null : el("button", { "aria-label": t("Update {host}", { host: h.name }), onclick: (ev) => busy(ev.target, async () => {
+        h.kind === "local" ? el("button", { "aria-label": t("Update {host}", { host: h.name }), title: "sandbox-ai update", onclick: (ev) => busy(ev.target, async () => {
           clear(output);
           output.append(notice(t("Updating {host}…", { host: h.name })));
-          try { await updateHost(h.name, output, sudoChoice(updateSudo[h.name]), updateVersion[h.name].value.trim(), false, updateWhich[h.name].value || undefined); } catch (e) { output.append(notice(`${h.name}: ${e.message}`, "error")); }
+          try { await updateHost(h.name, output); } catch (e) { output.append(errorNotice(e)); }
+        }) }, t("Update")) : el("button", { "aria-label": t("Update {host}", { host: h.name }), onclick: (ev) => busy(ev.target, async () => {
+          clear(output);
+          output.append(notice(t("Updating {host}…", { host: h.name })));
+          try { await updateHost(h.name, output, sudoChoice(updateSudo[h.name]), updateVersion[h.name].value.trim(), false, updateWhich[h.name].value || undefined); } catch (e) { output.append(errorNotice(e, h.name)); }  // (with its fix: r9)
           loadVersions(false);
         }) }, t("Update")),
+        el("button", { "aria-label": t("Version before on {host}", { host: h.name }), title: "sandbox-ai update --rollback", onclick: () => { clear(output); output.append(rollbackOffer(h.name, () => loadVersions(false))); } }, t("Version before…")),
         h.kind === "local" ? null : fromHereButton(h.name, output, () => sudoChoice(updateSudo[h.name])),
         h.kind === "local" ? null : el("button", { "aria-label": t("Install sandbox-ai on {host}", { host: h.name }), onclick: () => installCard(main, h, afterInstall) }, t("Install…")),
         h.kind === "local" ? null : el("button", { "aria-label": t("Uninstall sandbox-ai on {host}", { host: h.name }), onclick: () => uninstallCard(main, h, versions[h.name], (r) => { if (r && r.removed_from_list) render(); else afterInstall(); }) }, t("Uninstall…")),
@@ -10135,7 +12469,7 @@ pages.hosts = async (main) => {
     for (const h of remote) {
       output.append(notice(t("Updating {host} ({number} of {count})…", { host: h.name, number: progress.value + 1, count: remote.length })));
       try { const r = await updateHost(h.name, output); if (r.changed) updated++; else if (r.error && !r.after) failedCount++; }
-      catch (e) { failedCount++; output.append(notice(`${h.name}: ${e.message}`, "error")); }
+      catch (e) { failedCount++; output.append(errorNotice(e, h.name)); }  // (with its fix: r9)
       progress.value += 1;
     }
     output.append(notice(t("{count} hosts: {updated} updated, {current} up to date, {failed} not updated", { count: remote.length, updated, current: remote.length - updated - failedCount, failed: failedCount }), failedCount ? "warn" : "ok"));
@@ -10145,7 +12479,7 @@ pages.hosts = async (main) => {
   const check = el("button", { disabled: !remote.length, onclick: (ev) => busy(ev.target, () => loadVersions(true)) }, t("Check versions"));
   main.append(table([t("Name"), "SSH", "sandbox-ai", t("Starts"), t("Open questions"), t("Description"), ""], rows, null, t("Hosts")),
     el("div", { class: "actions" }, updateAll, check, progress),
-    el("p", { class: "hint" }, t("Update runs each host's own sandbox-ai update (signed, as install.sh installed it); a system installation updates with {sudo}, and when sudo wants a password a terminal tab asks for it. This machine updates with: {command}.", { sudo: "sudo -n", command: "sandbox-ai update" })),
+    el("p", { class: "hint" }, t("Update runs each host's own sandbox-ai update (signed, as install.sh installed it); a system installation updates with {sudo}, and when sudo wants a password a terminal tab asks for it.", { sudo: "sudo -n" })),
     el("p", { class: "hint" }, t("Install… puts sandbox-ai on a host that has none (or another version): this machine's copy, or the host downloads the signed release; for the SSH user, or for every user as root or with sudo.")),
     output);
   if (remote.length) loadVersions(false);
@@ -10173,7 +12507,7 @@ pages.hosts = async (main) => {
         if (r.connection) toast(r.connection.ok ? "success" : "error", t("{host}: tried again", { host: r.name }), r.connection.ok ? t("The connection works: {version}", { version: r.connection.version }) : r.connection.error);
       } catch (e) { status.append(errorNotice(e)); }
     }) }, t("Add")), status),
-    el("p", { class: "hint" }, t("The service's user needs SSH access with a key (ssh-copy-id), and sandbox-ai installed there. The host key is learnt at the first contact and checked from then on. A key file others can read (ssh refuses it) is made private when the host is added or tested."))));
+    el("p", { class: "hint" }, t("The service's user needs SSH access with a key, and sandbox-ai there: what is missing is set up from the host's row. The host key is learnt at the first contact and checked from then on. A key file others can read (ssh refuses it) is made private when the host is added or tested."))));
 };
 
 // --- terminals -------------------------------------------------------------------------------------------
@@ -10182,13 +12516,36 @@ pages.hosts = async (main) => {
 // The desktop app says the same.
 const ATTACH_WHY = {
   foreground: N_("runs in the foreground of its own terminal (started with --no-tmux, as a task, or without a terminal): nothing to attach; start with tmux (the default for interactive starts) to attach from here"),
-  paused: N_("paused: resume it (Sessions) to attach"),
+  paused: N_("paused"),
   mcp: N_("an MCP server sandbox: it has no terminal of its own"),
   stopped: N_("does not run"),
-  damaged: N_("damaged: see sandbox-ai list on its host"),
-  "no-terminal": N_("runs without its terminal: its start did not make one (its supervisor.log says why); stop it and start it again"),
-  ended: N_("no agent any more: its tmux session has ended (the agent and its shell window), its sandbox has not; stop it, then resume it"),
+  damaged: N_("damaged: its session.json cannot be read"),
+  "no-terminal": N_("runs without its terminal: its start did not make one (its supervisor.log says why)"),
+  ended: N_("no agent any more: its tmux session has ended (the agent and its shell window), its sandbox has not"),
 };
+
+// What makes a start of the Terminals page attachable again, right in its row (WHY: attachWhy's reason): a paused
+// one resumed, then its terminal opened; one without its terminal or agent restarted (asked first); a damaged one
+// deleted (asked first). AGAIN: the list read again.
+function attachFix(s, host, cell, again) {
+  const why = s.attach_why || (s.state === "paused" ? "paused" : "");
+  const post = async (action, body, done) => {
+    try { await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/${action}`, host), body); if (done) done(); again(); }
+    catch (e) { failed(t("{name} on {host}", { name: s.name, host }))(e); }
+  };
+  // (one a canary paused: asked first with the canary named - canaryAsk -, then opened)
+  if (why === "paused" && s.paused_by === "canary") return rowButton(t("Resume and open…"), s.name, host, { class: "danger", onclick: (event) => canaryAsk(cell, host, s.name, String(s.canary || ""), () => { openTerminal({ kind: "attach", name: s.name, host }, s.name); again(); }, event.target) });
+  if (why === "paused") return rowButton(t("Resume and open"), s.name, host, { class: "primary", onclick: (event) => busy(event.target, () => post("resume", {}, () => openTerminal({ kind: "attach", name: s.name, host }, s.name))) });
+  if (why === "no-terminal" || why === "ended") {
+    const restart = rowButton(t("Restart…"), s.name, host, { onclick: () => confirmIn(cell, t("Restart {name} on {host}? What runs in it now ends; its conversation goes on.", { name: s.name, host }), t("Yes, restart it"), async () => { if (await fixBeforeResume(host, s.name, { restart: true })) await post("resume", { restart: true, confirm: true }); }, { trigger: restart }) });
+    return restart;
+  }
+  if (why === "damaged") {
+    const remove = rowButton(t("Delete…"), s.name, host, { class: "danger", onclick: () => confirmIn(cell, t("{name} on {host} is damaged (its session.json cannot be read). Delete it with its HOME? What is in that HOME is gone for good.", { name: s.name, host }), t("Yes, delete it"), () => post("delete", { confirm: true }), { trigger: remove }) });
+    return remove;
+  }
+  return null;
+}
 
 function attachWhy(s) {
   const why = s.attach_why || (s.kind === "mcp" ? "mcp" : s.kind === "run" ? "foreground" : s.state === "paused" ? "paused" : "");
@@ -10214,7 +12571,7 @@ async function refreshTerminalStarts(main, background) {
   const running = starts.filter(s => s.state === "running" || s.state === "paused");
   box.querySelector("summary").textContent = t("Running on {host} ({count})", { host, count: running.length });
   // Unchanged since the last read: the table stays (no flicker under the pointer).
-  const shown = JSON.stringify([host, running.map(s => [s.name, s.agent, s.kind, s.state, s.workspace, s.attachable, s.attach_why]),
+  const shown = JSON.stringify([host, running.map(s => [s.name, s.agent, s.kind, s.state, s.workspace, s.attachable, s.attach_why, s.older_image === true]),
     state.terminals.filter(entry => !entry.closed).map(entry => entry.key)]);
   if (box.dataset.shown === shown) return;
   box.dataset.shown = shown;
@@ -10223,8 +12580,14 @@ async function refreshTerminalStarts(main, background) {
     const open = state.terminals.find(entry => entry.key === terminalKey(host, s.name) && !entry.closed);
     const action = s.attachable
       ? el("td", { class: "actions" }, rowButton(open ? t("Show") : t("Open terminal"), s.name, host, { class: open ? "" : "primary", onclick: () => openTerminal({ kind: "attach", name: s.name, host }, s.name) }))
-      : el("td", { class: "hint" }, attachWhy(s));
-    return el("tr", {}, el("td", { class: "mono" }, s.name), el("td", {}, s.agent || s.kind || ""), statusCell(s.state),
+      : (() => { const cell = el("td", { class: "hint" }, attachWhy(s)); const fix = attachFix(s, host, cell, () => { delete box.dataset.shown; refreshTerminalStarts(main, true); }); if (fix) cell.append(" ", fix); return cell; })();
+    const status = statusCell(s.state);
+    if (newerImage(s)) {
+      status.append(" ", newerImageBadge(s));
+      const newer = newerImageButton(s, host, action, () => { delete box.dataset.shown; refreshTerminalStarts(main, true); });
+      if (newer) action.append(" ", newer);
+    }
+    return el("tr", {}, el("td", { class: "mono" }, s.name), el("td", {}, s.agent || s.kind || ""), status,
       el("td", { class: "mono" }, s.workspace || ""), action);
   });
   list.append(table([t("Name"), t("Agent"), t("State"), t("Workspace"), ""], rows, t("Nothing runs on this host.")));
@@ -10250,7 +12613,8 @@ pages.terminals = async (main) => {
   const tabs = clear(main.querySelector(".terminal-tabs"));
   const closer = clear(main.querySelector(".terminal-close"));
   if (!state.terminals.length) {
-    closer.append(el("p", { class: "hint" }, window.Terminal ? t("Open the terminal of a running start above, or start one on the page Sessions.") : t("Terminals need xterm.js on the server: {command}", { command: "sandbox-ai web vendor" })));
+    closer.append(window.Terminal ? el("p", { class: "hint" }, t("Open the terminal of a running start above, or start one on the page Sessions."))
+      : el("div", { class: "notice warn" }, t("Terminals need xterm.js on the server."), " ", vendorButton(null)));
   }
   const select = (entry) => { state.current = entry; show("terminals"); };
   state.terminals.forEach((entry, i) => {
@@ -10309,13 +12673,68 @@ function untrustedConfig(text) {
   return match ? match[1] : null;
 }
 
-function offerReview(host, path) {
-  toast("warning", t("The project configuration is not trusted"), t("{path} on {host}: review it, and trust exactly what you saw.", { path, host }),
-    { action: [t("Review it"), () => { state.review = { host, path }; state.host = host; show("projects"); }] });
+// The review right in the warning (projectReview), and after Trust the same start again (AGAIN: its terminal).
+function offerReview(host, path, again) {
+  const box = el("div");
+  const open = el("button", { class: "primary", onclick: () => { open.remove(); projectReview(box, host, path, again, t("Trust it and start again…")); } }, t("Review it here"));
+  box.append(open);
+  toast("warning", t("The project configuration is not trusted"), t("{path} on {host}: review it, and trust exactly what you saw.", { path, host }), { extra: box, seconds: 0 });
 }
 
-function openTerminal(params, title, onClose) {
-  if (!window.Terminal) { toast("warning", t("No terminals here"), t("Terminals need xterm.js on the server: {command}", { command: "sandbox-ai web vendor" })); return; }
+// No xterm.js on the server yet (sandbox-ai web vendor): fetched from here with one button (POST /api/vendor: pinned,
+// SHA-512 checked), then the page loads again and opens the terminal that was asked for (PENDING: openTerminal's
+// arguments, kept in this tab until then).
+const PENDING_TERMINAL = "sandbox-ai-pending-terminal";
+function vendorButton(pending) {
+  return el("button", { class: "primary", title: "sandbox-ai web vendor", onclick: (ev) => busy(ev.target, async () => {
+    try { await api("POST", "/api/vendor", {}); }
+    catch (e) { failed(t("xterm.js could not be fetched"))(e); return; }
+    if (pending) { try { sessionStorage.setItem(PENDING_TERMINAL, JSON.stringify(pending)); } catch (e) { /* the page opens without it */ } }
+    toast("ok", t("Terminals are ready"), t("The page loads again."));
+    if (typeof location.reload === "function") location.reload();
+  }) }, t("Get terminals now"));
+}
+
+// After the reload of vendorButton: the terminal that was asked for, once.
+function openPendingTerminal() {
+  let pending = null;
+  try { pending = JSON.parse(sessionStorage.getItem(PENDING_TERMINAL) || "null"); sessionStorage.removeItem(PENDING_TERMINAL); } catch (e) { pending = null; }
+  if (pending && pending.params && typeof pending.params === "object" && window.Terminal) openTerminal(pending.params, String(pending.title || ""));
+}
+
+// A terminal the service refused with a code (its close reason "refused:CODE:HOST:VALUE"): the refusal as the page's
+// error (its own words, its fix - fixOffer), or null for a reason without a code.
+const REFUSAL_VALUE = { "host-too-old": "version", "too-many-terminals": "count", "no-vpn-profile": "profile", "image-missing": "target", "secrets-missing": "names" };
+function terminalRefusal(reason, host) {
+  const found = /^refused:([a-z][a-z-]{1,40}):([^:]*):(.*)$/.exec(String(reason || ""));
+  if (!found || !Object.prototype.hasOwnProperty.call(ERROR_TEXTS, found[1])) return null;
+  const params = { host: found[2] || host };
+  if (REFUSAL_VALUE[found[1]]) params[REFUSAL_VALUE[found[1]]] = found[3];
+  return new ApiError(found[1] === "too-many-terminals" ? 429 : 409, "", null, found[1], params);
+}
+
+// What a refused terminal is offered besides its words (dead-end round 2, W11), then AGAIN - the same terminal:
+// too many open - the open ones, each closed with one button; a doctor's or a plan's fix whose list is older than
+// the service keeps it - REFRESH (read again), null where there is none; else the refusal's own fix (fixOffer).
+function terminalRefusalOffer(refusal, again, refresh) {
+  if (refusal.code === "too-many-terminals") {
+    const out = el("div", { class: "row" });
+    for (const entry of state.terminals.filter(x => !x.dismissed)) {
+      out.append(el("button", { onclick: () => { closeTerminal(entry); clear(out); again(); } }, t("Close {title} and open it", { title: entry.title })));
+    }
+    return out;
+  }
+  if (refusal.code === "doctor-again") return typeof refresh === "function" ? el("div", {}, el("button", { class: "primary", onclick: (ev) => busy(ev.target, refresh) }, t("Check again and open it"))) : null;
+  return fixOffer(refusal, again);
+}
+
+// ONCLOSE: once it ended (after it ran). ONREFUSED: the service refused it because the list its fix comes from is
+// out of date (doctor-again): what reads that list again.
+function openTerminal(params, title, onClose, onRefused, retried) {
+  if (!window.Terminal) {
+    toast("warning", t("No terminals here"), t("Terminals need xterm.js on the server."), { extra: vendorButton({ params, title }) });
+    return;
+  }
   // One tab per start: attaching again shows the tab already open. PARAMS.host: the start's own (else the chosen).
   const host = params.host || state.host;
   const key = params.kind === "attach" ? terminalKey(host, params.name) : null;
@@ -10348,13 +12767,30 @@ function openTerminal(params, title, onClose) {
     if (offered) return;
     seen = (seen + (typeof event.data === "string" ? event.data : decoder.decode(new Uint8Array(event.data), { stream: true }))).slice(-4000);
     const path = untrustedConfig(seen);
-    if (path) { offered = true; offerReview(host, path); }
+    if (path) { offered = true; offerReview(host, path, () => openTerminal(params, title, onClose)); }
     else if (seen.includes(SANDBOX_RUNS)) offered = true;  // it runs: what follows is the sandbox's
   };
   ws.onclose = (event) => {
     entry.closed = true;
     window.removeEventListener("resize", entry.fit);
-    entry.ended = closeText(event, entry.opened);
+    // a host too old for what this terminal asks: said in the page's words, with its update, then the same again
+    const older = /^refused:host-too-old:([^:]*):(.*)$/.exec(String(event.reason || ""));
+    // another refusal with a code: the page's words and its fix, then the same terminal again
+    const refusal = older ? null : terminalRefusal(event.reason, host);
+    entry.ended = older ? t("sandbox-ai {version} on {host} does not know this yet.", { version: older[2] || "?", host: older[1] || host }) : refusal ? errorText(refusal) : closeText(event, entry.opened);
+    const reopen = () => openTerminal(params, title, onClose, onRefused);
+    if (older) {
+      entry.dismissed = true;
+      toast("error", t("Terminal {title}", { title: entry.title }), entry.ended, { extra: updateButton(older[1] || host, reopen) });
+    } else if (refusal) {
+      entry.dismissed = true;
+      // a doctor's fix: its doctor is read again by itself (the service keeps a list for 30 minutes), then the terminal
+      const refresh = refusal.code !== "doctor-again" ? null : typeof onRefused === "function" ? onRefused
+        : params.kind === "doctor-fix" ? async () => { try { await api("GET", hostPath("/doctor", host)); } catch (e) { failed(t("Terminal {title}", { title: entry.title }))(e); return; } openTerminal(params, title, onClose, null, true); } : null;
+      if (refresh && !retried) { closeTerminal(entry); refresh(); return; }  // (once by itself; refused again: said, with its button)
+      const extra = terminalRefusalOffer(refusal, reopen, refresh);
+      toast("error", t("Terminal {title}", { title: entry.title }), entry.ended, extra ? { extra } : undefined);
+    }
     if (entry.dismissed) { closeTerminal(entry); return; }
     term.write(`\r\n[${t("terminal: {why}", { why: entry.ended })}]\r\n`);
     if (event.code !== 1000 && event.code !== 1005) toast(event.code === 1006 && entry.opened ? "warning" : "error", t("Terminal {title}", { title: entry.title }), entry.ended);
@@ -10525,6 +12961,30 @@ function supplyChainCard(host) {
   check: (path) => { folder.value = path; run(false); } };
 }
 
+// The review of the project configuration PATH on HOST in BOX: as it takes effect, with its SHA-256, and Trust
+// exactly this… (asked once, the digest sent: a file changed since the review is not trusted); then ONTRUSTED.
+// TRUSTLABEL: the button's words (a refused start: "Trust it and start again…").
+async function projectReview(box, host, wanted, onTrusted, trustLabel) {
+  clear(box).append(el("p", { class: "hint" }, t("Loading…")));
+  let r;
+  try { r = await api("POST", hostPath("/projects/review", host), { path: wanted }); }
+  catch (e) { clear(box).append(errorNotice(e, null, () => projectReview(box, host, wanted, onTrusted, trustLabel))); return; }
+  const row = el("div", { class: "row" });
+  const now = r.trusted ? t("trusted as it is") : r.trusted_digest ? t("changed since it was trusted") : t("not trusted");
+  clear(box).append(el("div", { class: "card", id: "project-review" }, el("h2", {}, t("{path} on {host}", { path: r.path, host })),
+    // wizard trust --show --json says what keeps it from being trusted in "problem" (and "error"): nothing to trust then
+    el("p", {}, now), r.problem || r.error ? notice(String(r.problem || r.error), "error") : [projectMarks(r), el("pre", { class: "project-file" }, JSON.stringify(r.document, null, 2))],
+    el("p", { class: "hint mono" }, t("SHA-256 {digest}", { digest: r.digest })), row));
+  if (r.trusted && trustLabel && typeof onTrusted === "function") row.append(el("button", { class: "primary", onclick: () => onTrusted() }, t("Start again")));
+  if (!r.problem && !r.error && !r.trusted && r.digest) {
+    const trust = el("button", { class: "primary", onclick: () => confirmIn(row, t("Trust exactly this configuration of {path} on {host}? Every later start of that project gets its options; if the file changes, it is no longer trusted.", { path: r.path, host }), t("Yes, trust it"), async () => {
+      try { const out = await api("POST", hostPath("/projects/trust", host), { path: r.path, digest: r.digest, confirm: true }); toast("success", t("{path} trusted on {host}", { path: r.path, host }), (out && out.output) || ""); if (typeof onTrusted === "function") onTrusted(); }
+      catch (e) { failed(t("Could not trust {path} on {host}", { path: r.path, host }))(e); }
+    }, { kind: "primary", trigger: trust }) }, trustLabel || t("Trust exactly this…"));
+    row.append(trust);
+  }
+}
+
 // Project configurations (sandbox-ai wizard trust): a .sandbox-ai.json is used only while it is exactly what was
 // trusted. Review shows it as it takes effect with its SHA-256; Trust sends that digest, so a file changed since the
 // review is not trusted.
@@ -10539,32 +12999,22 @@ pages.projects = async (main) => {
     el("p", { class: "hint" }, t("A project's {file} gives its starts their options: it is used only while it is exactly what you trusted.", { file: ".sandbox-ai.json" })));
   const reviewBox = el("div");
   const path = el("input", { id: "project-path", class: "mono", placeholder: "/home/you/src/project/.sandbox-ai.json" });
-  const review = async (wanted) => {
-    clear(reviewBox).append(el("p", { class: "hint" }, t("Loading…")));
-    let r;
-    try { r = await api("POST", hostPath("/projects/review", host), { path: wanted }); }
-    catch (e) { clear(reviewBox).append(errorNotice(e)); return; }
-    const row = el("div", { class: "row" });
-    const now = r.trusted ? t("trusted as it is") : r.trusted_digest ? t("changed since it was trusted") : t("not trusted");
-    clear(reviewBox).append(el("div", { class: "card", id: "project-review" }, el("h2", {}, t("{path} on {host}", { path: r.path, host })),
-      // wizard trust --show --json says what keeps it from being trusted in "problem" (and "error"): nothing to trust then
-      el("p", {}, now), r.problem || r.error ? notice(String(r.problem || r.error), "error") : [projectMarks(r), el("pre", { class: "project-file" }, JSON.stringify(r.document, null, 2))],
-      el("p", { class: "hint mono" }, t("SHA-256 {digest}", { digest: r.digest })), row));
-    if (!r.problem && !r.error && !r.trusted && r.digest) {
-      const trust = el("button", { class: "primary", onclick: () => confirmIn(row, t("Trust exactly this configuration of {path} on {host}? Every later start of that project gets its options; if the file changes, it is no longer trusted.", { path: r.path, host }), t("Yes, trust it"), async () => {
-        try { const out = await api("POST", hostPath("/projects/trust", host), { path: r.path, digest: r.digest, confirm: true }); toast("success", t("{path} trusted on {host}", { path: r.path, host }), (out && out.output) || ""); show("projects"); }
-        catch (e) { failed(t("Could not trust {path} on {host}", { path: r.path, host }))(e); }
-      }, { kind: "primary", trigger: trust }) }, t("Trust exactly this…"));
-      row.append(trust);
-    }
-  };
+  const review = (wanted) => projectReview(reviewBox, host, wanted, () => show("projects"));
   // the wizard (sandbox-ai wizard new | edit PATH) in a terminal of the page: it asks there, shows what it writes and
   // trusts it there
-  const wizard = (where) => (terminalsHere() ? openTerminal(Object.assign({ host, kind: "wizard" }, where ? { path: where } : {}), t("wizard on {host}", { host }))
-    : toast("warning", t("No terminals here"), t("Run it in a terminal on {host}: {command}", { host, command: where ? `sandbox-ai wizard edit ${where}` : "sandbox-ai wizard" })));
+  const wizard = (where) => openTerminal(Object.assign({ host, kind: "wizard" }, where ? { path: where } : {}), t("wizard on {host}", { host }));
   main.append(el("div", { class: "card" }, el("div", { class: "form" }, el("label", { for: "project-path" }, t("Configuration file")), path,
     el("span"), el("div", { class: "row" }, el("button", { class: "primary", onclick: () => { if (path.value.trim()) review(path.value.trim()); } }, t("Review")),
-      el("button", { onclick: () => wizard(path.value.trim()) }, t("Edit in the wizard…")), el("button", { onclick: () => wizard("") }, t("New with the wizard…"))))), reviewBox);
+      el("button", { onclick: () => wizard(path.value.trim()) }, t("Edit in the wizard…")), el("button", { onclick: () => wizard("") }, t("New with the wizard…")),
+      el("button", { title: t("Check your rulesets, the policy and this project's on {host} (nothing is changed)", { host }), onclick: (ev) => busy(ev.target, () => rulesCheck(String(path.value || "").trim().replace(/\/[^/]*$/, ""))) }, t("Check rulesets"))))), reviewBox);
+  // sandbox-ai rules check [--project DIR] on that host: each ruleset with its problems (R11)
+  async function rulesCheck(project) {
+    clear(reviewBox);
+    let r;
+    try { r = await api("POST", hostPath("/rules-check", host), project ? { project } : {}); } catch (e) { reviewBox.append(errorNotice(e)); return; }
+    const sets = Array.isArray(r.rulesets) ? r.rulesets : [];
+    reviewBox.append(el("h2", {}, t("Rulesets on {host}", { host })), notice(r.ok ? t("{count} rulesets: no problem", { count: sets.length }) : t("The rulesets have problems"), r.ok ? "ok" : "error"), dataView(sets, t("No rulesets.")));
+  }
   const supply = supplyChainCard(host);
   main.append(supply.node);
   const STATES_OF = { trusted: N_("trusted as it is"), changed: N_("changed since it was trusted"), missing: N_("missing"), unreadable: N_("unreadable") };
@@ -10575,11 +13025,28 @@ pages.projects = async (main) => {
       try { await api("POST", hostPath("/projects/forget", host), { path: x.path, confirm: true }); show("projects"); } catch (e) { failed(t("Could not forget {path} on {host}", { path: x.path, host }))(e); }
     }, { trigger: forget }) });
     actions.append(rowButton(t("Review"), x.path, host, { onclick: () => { path.value = x.path; review(x.path); } }),
+      rowButton(t("Check rulesets"), x.path, host, { onclick: (ev) => busy(ev.target, () => rulesCheck(x.path.replace(/\/[^/]*$/, "") || "/")) }),
       rowButton(t("Supply chain"), x.path, host, { title: t("Check the lockfiles and CI files of this project (offline)"), onclick: () => supply.check(x.path.replace(/\/[^/]*$/, "") || "/") }), forget);
     return el("tr", {}, el("td", { class: "mono" }, x.path), el("td", {}, STATES_OF[x.state] ? t(STATES_OF[x.state]) : String(x.state || "")), actions);
   }), t("No trusted project configurations on this host.")));
   if (state.review && state.review.host === host) { const wanted = state.review.path; state.review = null; path.value = wanted; review(wanted); }
 };
+
+// What fixes an MCP server's failure (mcp check's "fix", mcp list's last_problem.fix: the launcher's words), done from
+// its row (dead-end round 2, W6): an image built in a terminal, a token's value kept there - then AGAIN (the check
+// once more). The words themselves stay as an explanation; a fix the page has no action for is shown as it is.
+function mcpFix(fix, host, again, reason) {
+  const text = String(fix || "");
+  if (!text && !/\bsandbox-ai build /.test(String(reason || ""))) return [];
+  const out = [];
+  // (REASON: the failure's own words - a check names the image to build there, its "fix" only the log: audit r4, V3)
+  const build = /\bsandbox-ai build ([a-z0-9][a-z0-9_.-]{0,63})\b/.exec(text) || /\bsandbox-ai build ([a-z0-9][a-z0-9_.-]{0,63})\b/.exec(String(reason || ""));
+  if (build) out.push(buildOffer(new ApiError(0, "", null, "image-missing", { host, target: build[1] }), again));
+  const tokens = [...text.matchAll(/\bsandbox-ai secrets set ([A-Za-z_][A-Za-z0-9_]{0,63})\b/g)].map(m => m[1]);
+  if (tokens.length) out.push(secretsOffer(new ApiError(0, "", null, "secrets-missing", { host, names: [...new Set(tokens)].join(","), here: "" }), again));
+  const offers = out.filter(Boolean);
+  return [...(text ? [el("div", { class: offers.length ? "hint explain" : "hint" }, t("Fix: {fix}", { fix: text }))] : []), ...offers];
+}
 
 // The catalog an MCP server was added from (mcp list --json: "catalog", "signed"; a host older than 0.1.78 names
 // none), with whether its signature was verified.
@@ -10667,6 +13134,13 @@ function mcpGivenTargets(specs, lines) {
   return found;
 }
 
+// Whether ADDRESS:PORT names a cloud's metadata service (sandbox-ai's EGRESS_METADATA): released only so, with the
+// risk said in the question - it hands the server this host's cloud credentials (sandbox-ai refuses other notations).
+function mcpMetadataTarget(text) {
+  const m = /^\[?([0-9a-f:.]+?)\]?:[0-9]{1,5}$/i.exec(String(text || "").trim());
+  return Boolean(m) && ["169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200", "fd00:ec2::254", "fd00:ec2::23"].includes(m[1].toLowerCase());
+}
+
 // Release a target… of a row (sandbox-ai mcp allow NAME): an address and port, a name and port or a network, now for
 // its running instances and with keep in its definition for every start; asked first (mcp-allow).
 function mcpReleaseForm(x, host, actions) {
@@ -10675,7 +13149,7 @@ function mcpReleaseForm(x, host, actions) {
   const value = el("input", { id: `${id}-value`, class: "mono", placeholder: "192.168.1.33:27042", "aria-label": t("Target") });
   const keep = el("input", { id: `${id}-keep`, type: "checkbox", checked: x.status !== "running" ? true : null, disabled: x.status !== "running" ? true : null });
   const form = el("div", { class: "row", hidden: true });
-  const go = el("button", { class: "primary", onclick: () => confirmIn(form, t("Let {name} on {host} reach {target}? Never a cloud's metadata service; until it stops, with keep at every start.", { name: x.name, host, target: value.value.trim() }), t("Yes, release it"), async () => {
+  const go = el("button", { class: "primary", onclick: () => confirmIn(form, kind.value === "tcp" && mcpMetadataTarget(value.value) ? t("WARNING: {target} is a cloud's metadata service: {name} on {host} can take this host's cloud credentials there (its instance role, tokens). Let it reach {target}? Until it stops, with keep at every start.", { name: x.name, host, target: value.value.trim() }) : t("Let {name} on {host} reach {target}? Until it stops, with keep at every start.", { name: x.name, host, target: value.value.trim() }), t("Yes, release it"), async () => {
     try {
       const r = await api("POST", hostPath(`/mcp/${encodeURIComponent(x.name)}/allow`, host), { kind: kind.value || "tcp", value: value.value.trim(), keep: Boolean(keep.checked), confirm: true });
       toast("success", t("Released"), String((r && r.message) || ""));
@@ -10735,11 +13209,14 @@ pages.mcp = async (main) => {
       const body = { backend: backend.value, vpn: vpn.value.trim(), for: forStart.value.trim(), restart: restart.checked };
       const send = async (confirm) => {
         if (confirm && body.restart) {  // that start is restarted: what its run released for the run is asked about first
-          const released = await askAgain(main, { name: body.for, host }, null, true);
+          const released = await askAgain(main, { name: body.for, host }, null, true, "mcp");
           if (released === null) return;
           if (released !== undefined) body.again = released;
+          const kept = await askKept(main, { name: body.for, host }, null, true, "mcp");  // (what you kept 'always' that its new start does not read)
+          if (kept === null) return;
+          if (kept !== undefined) body.take_kept = kept;
         }
-        try { const r = await api("POST", hostPath(`/mcp/${encodeURIComponent(server)}/start`, host), Object.assign({}, body, confirm ? { confirm: true } : {})); toast("success", t("{name} started on {host}", { name: server, host }), (r && (r.output || r.message)) || ""); show("mcp"); }
+        try { const r = await api("POST", hostPath(`/mcp/${encodeURIComponent(server)}/start`, host), Object.assign({}, body, confirm ? { confirm: true } : {})); toast("success", t("{name} started on {host}", { name: server, host }), (r && (r.output || r.message)) || ""); olderSaid(r, host); show("mcp"); }
         catch (e) { failed(t("Could not start {name} on {host}", { name: server, host }))(e); }
       };
       if (!body.for) { busy(event.target, () => send(false)); return; }
@@ -10753,7 +13230,7 @@ pages.mcp = async (main) => {
   };
   // Check / Check all (sandbox-ai mcp check): each server started as a start would, asked for its tools, stopped
   // again; the result in the Check column (the user, 2026-11-25: every server of the host checked in minutes).
-  const checkCells = {};
+  const checkCells = {}, checkButtons = {};
   const showCheck = (row) => {
     const cell = checkCells[row && row.server];
     if (!cell) return;
@@ -10761,7 +13238,7 @@ pages.mcp = async (main) => {
     if (row.result === "ok") cell.append(el("span", { class: "status-ok" }, t("ok, {count} tools, {seconds} s", { count: String(row.tools || 0), seconds: String(row.seconds || 0) })));
     else if (row.result === "skipped") cell.append(el("span", { class: "hint" }, t("skipped")), el("div", { class: "hint", lang: "en" }, String(row.reason || "")));
     else cell.append(el("span", { class: "status-bad" }, t("failed")), el("div", { class: "hint", lang: "en" }, String(row.reason || "")),
-      el("div", { class: "hint" }, t("Fix: {fix}", { fix: String(row.fix || "") })));
+      ...mcpFix(row.fix, host, () => runCheck(checkButtons[row.server] || el("button"), [row.server]), row.reason));
     if (row.note) cell.append(el("div", { class: "hint status-warn", lang: "en" }, String(row.note)));
   };
   const runCheck = async (button, names) => {
@@ -10783,6 +13260,7 @@ pages.mcp = async (main) => {
       try { await api("POST", hostPath(`/mcp/${encodeURIComponent(x.name)}/stop`, host), { confirm: true }); show("mcp"); } catch (e) { failed(t("Could not stop {name} on {host}", { name: x.name, host }))(e); }
     }, { trigger: stop }) });
     const check = rowButton(t("Check"), x.name, host, { onclick: () => runCheck(check, [x.name]) });
+    checkButtons[x.name] = check;
     actions.append(rowButton(t("Start…"), x.name, host, { onclick: () => startForm(x.name) }), stop, check);
     // (reached at its endpoint - Burp's host mode, x64dbg: no container, no network of its own to release)
     if ((x.kind === "image" || x.kind === "rootfs") && !x.endpoint) actions.append(...mcpReleaseForm(x, host, actions));
@@ -10794,7 +13272,7 @@ pages.mcp = async (main) => {
     if (problem) {
       stateCell.append(el("div", { class: "hint status-bad" }, t("last failure {time}", { time: String(problem.time || "") })),
         el("div", { class: "hint", lang: "en" }, String(problem.why || "")),
-        el("div", { class: "hint" }, t("Fix: {fix}", { fix: String(problem.fix || "") })),
+        ...mcpFix(problem.fix, host, () => runCheck(check, [x.name]), problem.why),
         problem.log ? el("div", { class: "hint" }, t("Its log: {path}", { path: String(problem.log) })) : "");
     }
     // An instance that still runs the image from before its update (mcp list's "older"): Restart takes the new one.
@@ -11005,14 +13483,48 @@ function rowEditor(holder, title, fields, save, host) {
   return inputs;
 }
 
+// A secret stored for something that was then refused and could not be removed again: said, with Remove it right
+// there (DELETE .../secrets/NAME, the click is the yes) - audit r3, W10: it sent the reader to the page Secrets.
+function secretStays(host, name) {
+  const box = el("p", { class: "hint" }, t("The secret {name} stored for it stays.", { name }), " ");
+  box.append(el("button", { class: "small danger", title: `sandbox-ai secrets remove ${name}`, onclick: (event) => busy(event.target, async () => {
+    try { await api("DELETE", hostPath(`/secrets/${encodeURIComponent(name)}`, host), { confirm: true }); }
+    catch (e) { box.append(errorNotice(e)); return; }
+    clear(box).append(t("The secret {name} stored for it was removed again.", { name }));
+  }) }, t("Remove it")));
+  return box;
+}
+
 // Why a kind of credential cannot be given to a sandbox that runs: its Give… button is there, greyed out, with this.
 const NOT_WHILE_RUNNING = {
   publish: N_("A publish login cannot be given to a sandbox that runs: its tools' variables are set when it starts, and the questions before every upload are rules of that start. Restart it with --publish KIND; the token alone, without those questions, as an API key: Logins, Give to a running sandbox."),
   identities: N_("An identity is chosen when a sandbox starts (--identity NAME): its commit name, its Git logins and its publish logins are set up then. Restart the sandbox with it; one of its Git logins for a running sandbox: Logins, Give to a running sandbox."),
   vpn: N_("A VPN is set up before the agent starts (its tunnel and kill switch are the sandbox's network): a running sandbox cannot be given one. Restart it with --vpn PROFILE."),
 };
+// The button does it the one way there is (audit r3, W5: it was greyed out with a tooltip): a kept session of that
+// host that runs or is paused is chosen in place and restarted with it (resume --restart --vpn PROFILE | --identity NAME
+// | --publish KIND: asked with the choice, its fix plan first as every restart's), the agent continuing its conversation.
+const GIVE_OPTIONS = { vpn: "--vpn", identities: "--identity", publish: "--publish" };
 function notWhileRunning(kind, what, host) {
-  return rowButton(t("Give to a running sandbox…"), what, host, { disabled: "", title: t(NOT_WHILE_RUNNING[kind]) });
+  const give = rowButton(t("Give to a running sandbox…"), what, host, { title: t(NOT_WHILE_RUNNING[kind]), onclick: (event) => busy(event.target, async () => {
+    const container = give.parentNode;
+    if (!container) return;
+    let starts;
+    try { starts = await api("GET", hostPath("/starts", host)); } catch (e) { container.append(errorNotice(e)); return; }
+    const names = (Array.isArray(starts) ? starts : []).filter(s => s && s.keep && ["running", "paused"].includes(s.state) && (s.kind === "session" || s.kind === "run") && !s.helper_of && typeof s.name === "string").map(s => s.name);
+    if (!names.length) { container.append(notice(t("No sandbox runs on {host}.", { host }), "info")); return; }
+    const choice = el("select", { "aria-label": t("Which sandbox") }, names.map(name => el("option", { value: name }, name)));
+    const nodes = confirmIn(container, t("Restart a sandbox on {host} with {what}? What runs in it now ends; the agent continues its conversation.", { host, what }), t("Restart with it"), async () => {
+      const name = String(choice.value || names[0]);
+      try {
+        const done = await resumeStart(host, name, { restart: true, restart_with: [[GIVE_OPTIONS[kind], what]], confirm: true });
+        if (done === null) return;
+        toast("success", t("{name} on {host} was started again.", { name, host }), (done && done.output) || "");
+      } catch (e) { failed(t("Could not restart {name}", { name }))(e); }
+    }, { kind: "primary", trigger: give });
+    nodes[0].append(" ", choice);
+  }) });
+  return give;
 }
 
 // An agent login for a sandbox that runs on HOST (sandbox-ai login give): the central login of AGENT, or the session
@@ -11261,7 +13773,8 @@ pages.logins = async (main) => {
       catch (e) {
         // a secret of that name came meanwhile (another tab, the command line): asked now, the token kept for the Yes
         if (!replace && confirmable(e)) { askRefused(row, e, () => store(row, wanted, true, then)); return undefined; }
-        token.value = ""; failed(t("Could not store the token as {name} on {host}", { name: wanted, host }))(e); return undefined;
+        if (!hasFix(e)) token.value = "";
+        failed(t("Could not store the token as {name} on {host}", { name: wanted, host }), hasFix(e) ? () => store(row, wanted, replace, then) : undefined)(e); return undefined;
       }
       token.value = "";
       if (!secretNames.includes(wanted)) secretNames.push(wanted);
@@ -11285,9 +13798,9 @@ pages.logins = async (main) => {
         await api("DELETE", hostPath(`/secrets/${encodeURIComponent(o.secret)}`, host), { confirm: true });
         secretNames = secretNames.filter(n => n !== o.secret);
         return t("The secret {name} stored for it was removed again.", { name: o.secret });
-      } catch (e) { return t("The secret {name} stored for it stays: remove it on the page Secrets if it is not needed.", { name: o.secret }); }
+      } catch (e) { return secretStays(host, o.secret); }
     };
-    const refused = async (e) => { const note = await orphan(); o.result.append(errorNotice(e, t("The login was not added"))); if (note) o.result.append(el("p", { class: "hint" }, note)); };
+    const refused = async (e) => { const note = await orphan(); o.result.append(errorNotice(e, t("The login was not added"))); if (note) o.result.append(typeof note === "string" ? el("p", { class: "hint" }, note) : note); };
     const add = (confirm) => o.token.store(o.row, o.secret, o.replace, async () => {
       try { await send(confirm); show("logins"); }
       catch (e) {
@@ -11470,10 +13983,18 @@ pages.presets = async (main) => {
       el("pre", {}, JSON.stringify(found, null, 2)),
       el("div", { class: "form" }, inputs.map(([key, input, spec]) => [el("label", { for: input.id }, (spec && spec.label) || key), input]),
         el("label", { for: "preset-agent" }, t("Agent")), agent,
-        el("span"), el("button", { class: "primary", onclick: (event) => busy(event.target, async () => {
-          const body = { values: Object.fromEntries(inputs.map(([key, input]) => [key, input.value.trim()])), agent: agent.value };
-          try { checkResult(result, await api("POST", hostPath(`/presets/${encodeURIComponent(p.id)}/check`, host), body)); } catch (e) { clear(result).append(errorNotice(e)); }
-        }) }, t("Check what is missing")), result)));
+        el("span"), el("button", { class: "primary", onclick: function checkNow(event) {
+          const button = event && event.target ? event.target : this;
+          return busy(button, async () => {
+            const body = { values: Object.fromEntries(inputs.map(([key, input]) => [key, input.value.trim()])), agent: agent.value };
+            let r;
+            try { r = await api("POST", hostPath(`/presets/${encodeURIComponent(p.id)}/check`, host), body); } catch (e) { clear(result).append(errorNotice(e)); return; }
+            checkResult(result, r);
+            // what it lacks installed right here (install preset:ID in a terminal tab), then checked again
+            if (!r.ok) result.append(el("button", { class: "primary", title: `sandbox-ai install preset:${p.id}`, onclick: () => openTerminal({ kind: "install-items", host, items: `preset:${p.id}` },
+              t("install for {preset} on {host}", { preset: p.id, host }), () => { if (button.isConnected) checkNow({ target: button }); }) }, t("Install what it needs")));
+          });
+        } }, t("Check what is missing")), result)));
   };
   if (list instanceof Error) main.append(errorNotice(list));
   else main.append(table([t("Preset"), t("Title"), t("Origin"), t("Live check"), ""], (Array.isArray(list) ? list : []).filter(p => p && p.id).map(p =>
@@ -11643,7 +14164,7 @@ pages.teams = async (main) => {
     sharedRow.hidden = !used.some((p, i) => used.indexOf(p) !== i && (profiles.find(x => x.profile === p) || {}).type === "openvpn");
   };
   changed();
-  const start = el("button", { class: "primary", onclick: () => {
+  const start = el("button", { class: "primary", onclick: (ev) => {
     clear(status);
     const team = name.value.trim(), path = workspace.value.trim();
     const agents = chosen();
@@ -11662,7 +14183,14 @@ pages.teams = async (main) => {
     const memberOptions = Object.fromEntries(agents.map(a => [a, Object.fromEntries([["model", memberModel[a]], ["llm", memberLlm[a]], ["mode", memberMode[a]]].map(([k, w]) => [k, typed(w)]).filter(([, v]) => v))]).filter(([, v]) => Object.keys(v).length));
     if (Object.keys(roles).length) query.roles = JSON.stringify(roles);
     if (Object.keys(memberOptions).length) query.member_options = JSON.stringify(memberOptions);
-    openTerminal(query, t("team {team}", { team }));
+    // what its members' starts lack on that host (team start --fix-plan): asked here first as a start's is, made
+    // there in terminals, then the team's terminal (dead-end round 2, W3)
+    return busy(ev.target, async () => {
+      const fixes = await askFixPlan(status, host, query, () => ev.target.click());
+      if (fixes === undefined) return;
+      if (fixes === null) { status.append(notice(t("Nothing was started."), "info")); return; }
+      openTerminal(query, t("team {team}", { team }));
+    });
   } }, t("Start the team in a terminal"));
   const listing = choices instanceof Error ? errorNotice(choices)
     : choices && choices.error ? notice(t("Could not list the VPN profiles: {error}", { error: String(choices.error) }), "warn") : null;
@@ -11704,6 +14232,35 @@ function imageCheckView(box, r) {
     r && r.containerfile ? el("details", {}, el("summary", {}, t("The final Containerfile")), el("pre", {}, String(r.containerfile))) : null].filter(Boolean));
 }
 
+// The Images page that is shown (its refresh, when it was last read), and how often it reads its host again while
+// the page is visible: this machine, another host (a request over SSH each time).
+let imagesView = null;
+const IMAGES_EVERY_LOCAL = 60000, IMAGES_EVERY_HOST = 300000;
+function tickImages() {
+  if (state.page !== "images" || !imagesView || (typeof document !== "undefined" && document.hidden)) return;
+  if (imagesView.due()) imagesView.refresh();
+}
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  // (shown again - the tab was in the background: read at once, not at the next turn of the timer)
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.page === "images" && imagesView) imagesView.refresh(); });
+}
+
+// Rebuild outdated (N)…: the images of HOST that want a rebuild (LISTED: its images list), built again one after
+// the other in a terminal of the page - `sandbox-ai outdated --update --yes --only=image` there, where each image's
+// progress ("image 3 of 14: building codex") and the sessions still on their older image are seen; asked first.
+const OUTDATED_IMAGE_STATES = ["outdated", "base-changed", "rebuild"];
+function rebuildOutdatedRow(host, listed) {
+  const stale = (Array.isArray(listed) ? listed : []).filter(x => x && OUTDATED_IMAGE_STATES.includes(x.status));
+  if (!stale.length) return [];
+  const row = el("div", { class: "row" });
+  const button = el("button", { class: "primary", title: "sandbox-ai outdated --update --only image", onclick: () => confirmIn(row,
+    t("Build these images on {host} again now: {list}? One after the other (it takes a while); a session that runs keeps its image until it is restarted.", { host, list: stale.map(x => x.target).join(", ") }),
+    t("Yes, build them"), () => openTerminal({ host, kind: "outdated-update", only: "image" }, t("Rebuild outdated images on {host}", { host }), () => { if (state.page === "images") show("images"); }),
+    { kind: "primary", trigger: button }) }, t("Rebuild outdated ({count})…", { count: stale.length }));
+  row.append(button);
+  return [row];
+}
+
 pages.images = async (main) => {
   const host = state.host;
   main.append(el("h1", {}, t("Images and tools on {host}", { host })), el("p", { class: "hint" }, t("Loading…")));
@@ -11712,11 +14269,14 @@ pages.images = async (main) => {
   try { images = await api("GET", hostPath("/images", host)); } catch (e) { images = e; }
   if (!live()) return;
   clear(main).append(el("h1", {}, t("Images and tools on {host}", { host })));
-  const listed = (Array.isArray(images) ? images : []).filter(x => x && typeof x === "object" && typeof x.target === "string" && IMAGE_TARGET.test(x.target));
+  const usable = (found) => (Array.isArray(found) ? found : []).filter(x => x && typeof x === "object" && typeof x.target === "string" && IMAGE_TARGET.test(x.target));
+  const listed = usable(images);
   const output = el("div");
   const shown = (title, node) => { clear(output).append(el("div", { class: "card", id: "image-detail" }, el("h2", {}, title), node, el("button", { onclick: () => clear(output) }, t("Close")))); revealCard(output.children[0]); };
-  const rows = listed.map(x => {
+  let cells = [];
+  const rowsOf = (list) => list.map(x => {
     const actions = el("td", { class: "actions" });
+    cells.push(actions);
     const look = (label, title, path, draw) => rowButton(label, x.target, host, { onclick: (ev) => busy(ev.target, async () => {
       try { shown(title, draw(await api("GET", hostPath(path, host)))); } catch (e) { shown(title, errorNotice(e)); }
     }) });
@@ -11747,8 +14307,36 @@ pages.images = async (main) => {
       el("td", { class: x.status === "current" ? "status-ok" : x.status === "invalid" ? "status-fail" : "status-warn" }, IMAGE_STATES[x.status] ? t(IMAGE_STATES[x.status]) : String(x.status || "")),
       el("td", { class: "mono" }, String(x.agent_version || "")), el("td", {}, String(x.created || "").replace("T", " ")), el("td", {}, size), actions);
   });
-  main.append(el("h2", {}, t("Images")), images instanceof Error ? errorNotice(images)
-    : el("div", { class: "table-scroll" }, table([t("Image"), t("Kind"), t("State"), t("Agent version"), t("Built"), t("Size"), ""], rows, t("No images yet: build one below."), t("Images on {host}", { host }))), output);
+  // The list follows its host by itself (live audit r6, G8: an image removed there stayed "current" here): read
+  // again when the page is shown again, every 60 s for this machine and every 300 s for another host while it is
+  // visible, and after a build or an install here. Drawn again only when what was read differs from what is shown -
+  // nothing flickers - and never under a question that is open in a row.
+  const tableBox = el("div");
+  let shownAs = null;
+  const drawImages = (found) => {
+    const sign = found instanceof Error ? `error\n${found.code || ""}\n${found.message}` : JSON.stringify(usable(found));
+    if (sign === shownAs) return true;
+    if (shownAs !== null && cells.some(cell => asking.has(cell))) return false;
+    shownAs = sign; cells = [];
+    clear(tableBox).append(found instanceof Error ? errorNotice(found, null, () => show("images"))
+      : el("div", { class: "table-scroll" }, table([t("Image"), t("Kind"), t("State"), t("Agent version"), t("Built"), t("Size"), ""], rowsOf(usable(found)), t("No images yet: build one below."), t("Images on {host}", { host }))));
+    return true;
+  };
+  drawImages(images);
+  const view = { main, host, at: Date.now(), loading: false };
+  view.refresh = async () => {
+    if (!live() || state.page !== "images" || view.loading) return;
+    view.loading = true;
+    let found;
+    try { found = await api("GET", hostPath("/images", host), undefined, { background: true }); } catch (e) { found = e; }
+    finally { view.loading = false; }
+    if (!live() || state.page !== "images") return;
+    view.at = Date.now();
+    drawImages(found);
+  };
+  view.due = () => Date.now() - view.at >= (host === "local" ? IMAGES_EVERY_LOCAL : IMAGES_EVERY_HOST);
+  imagesView = view;
+  main.append(el("h2", {}, t("Images")), tableBox, ...rebuildOutdatedRow(host, listed), output);
   // the extension of an agent's image or a variant: what it adds (packages, host files, a Containerfile fragment)
   const targets = [...new Set([...AGENTS, ...listed.map(x => x.target)])];
   const target = el("select", { id: "image-target" }, targets.map(v => el("option", { value: v }, v)));
@@ -11843,7 +14431,7 @@ pages.images = async (main) => {
     el("label", { for: "build-pin" }, t("Agent version (one agent only)")), pin,
     el("label", { for: "build-uv" }, t("uv image tag")), uv, el("label", { for: "build-node" }, t("Node.js base image")), node,
     el("span"), el("button", { class: "primary", onclick: () => openTerminal({ kind: "build", host, target: buildTarget.value, extension_only: only.checked ? "1" : "",
-      pin: textOf(pin), uv: textOf(uv), node: textOf(node) }, t("build {target}", { target: buildTarget.value })) }, t("Build in a terminal"))),
+      pin: textOf(pin), uv: textOf(uv), node: textOf(node) }, t("build {target}", { target: buildTarget.value }), () => view.refresh()) }, t("Build in a terminal"))),
   el("p", { class: "hint" }, t("Each build takes the newest releases of the agent and its base images."))));
   // the demo device: an emulated serial device to practise hardware analysis on (demo_device.DEFAULT_PORT: 4000)
   const status = el("div"), port = el("input", { id: "demo-port", type: "number", min: 1024, max: 65535, placeholder: "4000" });
@@ -11864,7 +14452,7 @@ function installItemsCard(main, host) {
   const chosen = () => boxes.filter(b => b.checked && !b.disabled).map(b => b.value);
   const go = el("button", { class: "primary", disabled: true, onclick: () => {
     const items = chosen();
-    if (items.length) openTerminal({ kind: "install-items", host, items: items.join(",") }, t("install on {host}", { host }), () => {});
+    if (items.length) openTerminal({ kind: "install-items", host, items: items.join(",") }, t("install on {host}", { host }), () => { if (imagesView && imagesView.host === host) imagesView.refresh(); });
   } }, t("Install in a terminal"));
   const update = () => { const n = chosen().length; go.disabled = !n; go.textContent = n ? t("Install {count} in a terminal", { count: n }) : t("Install in a terminal"); };
   const tick = (every) => { for (const b of boxes) if (!b.disabled) b.checked = every && b.dataset.all === "1"; update(); };
@@ -11909,8 +14497,8 @@ pages.activity = async (main) => {
   const host = state.host;
   main.append(el("h1", {}, t("Activity on {host}", { host })), el("p", { class: "hint" }, t("Loading…")));
   const live = pageLive();
-  let starts = [];
-  try { starts = await api("GET", hostPath("/starts", host)); } catch (e) { starts = []; }
+  let starts = [], listFailed = null;  // (as the Logs page: the refusal shown with its fix, never "no start")
+  try { starts = await api("GET", hostPath("/starts", host)); } catch (e) { starts = []; listFailed = e; }
   if (!live()) return;
   starts = (Array.isArray(starts) ? starts : []).filter(x => x && typeof x.name === "string" && x.kind !== "mcp" && x.state !== "damaged");
   const first = starts.find(x => x.state === "running") || starts[0];
@@ -11954,7 +14542,8 @@ pages.activity = async (main) => {
     el("span", {}, t("Kinds")), el("div", { class: "row" }, kinds.map((k, i) => el("label", {}, k, " ", ACTIVITY_KINDS[i]))),
     el("label", { for: "activity-grep" }, t("Containing")), grep, el("label", { for: "activity-since" }, t("Since")), since,
     el("label", { for: "activity-follow" }, t("Follow (every 5 seconds)")), follow,
-    el("span"), el("button", { class: "primary", onclick: (event) => busy(event.target, load) }, t("Show")))), box);
+    el("span"), el("button", { class: "primary", onclick: (event) => busy(event.target, load) }, t("Show")))),
+    ...(listFailed ? [el("div", { class: "list-failed" }, errorNotice(listFailed, t("The starts on {host} could not be listed", { host }), () => show("activity")))] : []), box);
   await load();
   setTimeout(tick, 5000);
 };
@@ -11968,7 +14557,7 @@ const HELP_FOR = {
   logs: ["logs", "privacy-check"], llm: ["llm"], vpn: ["vpn-tor"], kits: ["kits"], canaries: ["canaries"], secrets: ["secrets"],
   logins: ["secrets", "proxy"], projects: ["workspaces-mounts", "rulesets", "policy"], mcp: ["mcp"], presets: ["presets"], teams: ["teams", "mcp"],
   images: ["display", "devices", "releases-update"], activity: ["logs", "memory-watch"], settings: ["security-modes", "canaries", "policy", "logs", "phone-notifications"],
-  hosts: ["hosts", "web", "releases-update"], monitor: ["monitoring", "memory-watch", "limits"],
+  hosts: ["hosts", "web", "releases-update"], monitor: ["monitoring", "memory-watch", "limits"], packages: ["package-guard"], prompts: ["kits", "sessions"],
 };
 
 async function helpSections() {

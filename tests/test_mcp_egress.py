@@ -63,7 +63,7 @@ def verdict(rules, address, proto="tcp", port=443, mark=0, uid=1000, icmp=None, 
     loopback = ip.is_loopback
     # (the addresses and ports the table opens at its start are in sets, 0.2.83: what the `add element` lines hold)
     targets = {name: [part.strip() for part in found.split(",")] for name, found in
-               re.findall(r"^add element inet \w+ (egress_targets[46]) \{ (.*) \}$", rules, re.M)}
+               re.findall(r"^add element inet \w+ (egress_targets[46]|egress_metadata[46]) \{ (.*) \}$", rules, re.M)}
     chain = re.search(r"chain output \{ type filter hook output priority (-?\d+); policy (accept|drop);\n(.*?)\n }",
                       rules, re.S)
     assert chain, rules
@@ -102,10 +102,14 @@ def verdict(rules, address, proto="tcp", port=443, mark=0, uid=1000, icmp=None, 
             elif rest.startswith("meta skuid "):
                 value, _, rest = rest[len("meta skuid "):].partition(" ")
                 matched &= uid == int(value)
-            elif re.match(r"meta nfproto ipv([46]) (ip6?) daddr \. meta l4proto \. th dport @(egress_targets[46])", rest):
-                found = re.match(r"meta nfproto ipv([46]) (ip6?) daddr \. meta l4proto \. th dport @(egress_targets[46])", rest)
+            elif re.match(r"meta nfproto ipv([46]) (ip6?) daddr \. meta l4proto \. th dport @(egress_(?:targets|metadata)[46])", rest):
+                # (the metadata sets, 0.2.89: a metadata service you named exactly as ADDRESS:PORT)
+                found = re.match(r"meta nfproto ipv([46]) (ip6?) daddr \. meta l4proto \. th dport @(egress_(?:targets|metadata)[46])", rest)
                 matched &= ip.version == int(found[1]) and proto == "tcp" and f"{ip} . 6 . {port}" in targets.get(found[3], [])
                 rest = rest[found.end():].strip()
+            elif re.match(r"meta nfproto ipv[46](?: |$)", rest):  # (the kill switch's block: one family)
+                matched &= ip.version == int(rest[len("meta nfproto ipv")])
+                rest = rest[len("meta nfproto ipv4"):].strip()
             elif rest.startswith(("ip daddr ", "ip6 daddr ")):
                 family, _, rest = rest.partition(" daddr ")
                 if rest.startswith("{"):
@@ -663,6 +667,10 @@ class FakeBwrap:
         fake = self
         # (PID 4242 does not exist: slirp4netns is handed it directly, the anchor is tested on its own)
         monkeypatch.setattr(rootfs, "slirp_anchor", lambda pid, egress: (pid, None))
+        # (bwrap's --help as Bubblewrap 0.8 says it: asked through Popen too, which is this fake's - the answer of a
+        # test before was cached or not, so the bwrap tests failed in one order and passed in another)
+        monkeypatch.setattr(rootfs, "bwrap_help", lambda: "usage: bwrap [OPTIONS...] [--] COMMAND [ARGS...]\n"
+                                                          "    --disable-userns  Disable further use of user namespaces\n")
 
         class Process:
             def __init__(self, argv):

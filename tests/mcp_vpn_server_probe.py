@@ -7,7 +7,10 @@ attempt went. Standard library only (python3 of the image it is copied into).
   {"mode": "tor"}     through a Tor profile's container: lookups at Tor's DNSPort, HTTPS at the Tor Project's check,
                       what the server is told (SANDBOX_AI_TOR, SANDBOX_AI_TOR_VIRTUAL_NETWORK) and an HTTP request to
                       an .onion name at the address tor mapped it to, as a fetcher behind Tor makes it
-  {"mode": "wait"}    say the namespace, then wait (until the container is stopped)"""
+  {"mode": "wait"}    say the namespace, then wait (until the container is stopped)
+  {"mode": "ask"}     an egress-all server of its session behind Tor: its lookups of "allowed" and "denied" (at 1.1.1.1,
+                      which its stub answers), again until "allowed" has an address (you allowed it), then HTTPS at the
+                      Tor Project's check there"""
 import errno
 import http.client
 import ipaddress
@@ -128,6 +131,16 @@ def main():
         # VirtualAddrNetworkIPv6 is link-local) would be refused by such a fetcher, and IPv6 leaves nowhere here.
         attempts["onion AAAA"] = lookup(onion, "1.1.1.1", qtype=28)
         attempts["onion http"] = onion_http(mapped[0], onion) if isinstance(mapped, list) and mapped else "no address"
+    if targets["mode"] == "ask":
+        attempts["allowed first"] = lookup(targets["allowed"], "1.1.1.1")
+        attempts["denied first"] = lookup(targets["denied"], "9.9.9.9")
+        found, deadline = attempts["allowed first"], time.monotonic() + 180
+        while not (isinstance(found, list) and found) and time.monotonic() < deadline:
+            time.sleep(2)
+            found = lookup(targets["allowed"], "1.1.1.1")
+        attempts["allowed then"] = found
+        attempts["denied then"] = lookup(targets["denied"], "9.9.9.9")
+        attempts["tor check"] = tor_check(found if isinstance(found, list) else [])
     report["attempts"] = attempts
     print(json.dumps(report), flush=True)
 

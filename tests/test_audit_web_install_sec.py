@@ -263,15 +263,25 @@ def test_the_page_asks_before_a_git_login_replaces_one_then_stores_the_token(tmp
                                                              "user": "", "confirm": True}]]
 
 
-def test_a_host_update_of_a_checkout_names_the_readmes_install_command(service):
+def test_a_host_update_of_a_checkout_names_the_readmes_install_command(service, tmp_path, monkeypatch):
     """hosts update (the web's Update of a host) of a checkout named `curl .../main/install.sh | bash` as the
     README's: the README's is the release's install.sh, which carries the release keys - the file on main carries
-    none, so a first install from it checks no signature."""
+    none, so a first install from it checks no signature. Since 0.2.87 a checkout's update is done right there
+    (git pull --ff-only, then ./install.sh --from .): it names neither, and what it ran and how that ended is said.
+    (git is a stand-in here: the real one would pull into the tree under test.)"""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "git").write_text("#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/git.ran\"\nexit 7\n")
+    (tools / "git").chmod(0o755)
+    service.host.env["PATH"] = f"{tools}{os.pathsep}{service.host.env['PATH']}"
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")  # (this machine's update runs from here)
     status, said = ask(service, "POST", "/api/hosts/local/update", {})
-    assert status == 200 and said["changed"] is False and "is a checkout" in said["error"], said
+    assert status == 200 and said["changed"] is False and "is a git checkout" in said["error"], said
+    assert "pull --ff-only: exit status 7" in said["error"], said["error"]
+    assert (tools / "git.ran").read_text().split()[-2:] == ["pull", "--ff-only"], "only the pull ran, no install"
     readme = docs("README.md")
     command = "curl -fsSL https://github.com/c0decave/sandbox-ai/releases/latest/download/install.sh | bash"
-    assert command in readme and command in said["error"], said["error"]
+    assert command in readme
     assert "main/install.sh" not in said["error"]
 
 

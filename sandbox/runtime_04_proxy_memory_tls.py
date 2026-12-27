@@ -199,7 +199,10 @@ def firejail_command(before, nested=False, shutdown=False):
     machine = (Path(BROWSER_SOCKET).parent,) if VM_CONTROL_DIR.is_dir() else ()
     # RELAY_DIR: the terminal relays' sockets, bound by the supervisor (SealedRelays): no process of the sandbox puts
     # another socket under their names.
-    for shared in (MCP_RUN_DIR, HOOK_DIR, Path(RELAY_DIR), PRECHECK_DIR, *machine):
+    # CA_DIR: the session CA and the bundle SSL_CERT_FILE and the like name, which every tool of the sandbox (the
+    # human's shell window too) trusts - made by the supervisor, never the agent's to change (security review
+    # 2026-12-21, G-09).
+    for shared in (MCP_RUN_DIR, HOOK_DIR, Path(RELAY_DIR), PRECHECK_DIR, CA_DIR, *machine):
         if shared.is_dir():
             command.append(f"--read-only={shared}")
     # New releases always exec directly and reject the former shell option.
@@ -235,11 +238,27 @@ def base_env():
 # - the bell of any window reaches the attached terminal as a bell (bell-action any, visual-bell off, monitor-bell on):
 #   an agent that waits for the human (Claude Code: preferredNotifChannel terminal_bell, Codex: [tui]
 #   notification_method bel) rings it, and the app's terminal tab shows that (terminal.py: TerminalsPage.asks).
+# - a copy reaches the attached terminal as OSC 52, which the app's terminal tab offers to put on the clipboard (Copy
+#   to the clipboard / Always for this tab / Ignore): an agent's own OSC 52 passes (set-clipboard on), and so does a
+#   copy an agent makes into tmux's paste buffer (Claude Code's fullscreen mode copies a mouse selection there inside
+#   tmux, with no OSC 52: the user, 2026-12-27 - "the bar is gone, a selection cannot even be copied"). The hooks hand
+#   such a buffer on with load-buffer -w, from a process of the server's own (run-shell): tmux reads and writes a
+#   file of a hook through the client that ran the command, and the client of a `tmux load-buffer` has gone by then
+#   (a third of the copies were lost). The copy it makes is named TMUX_COPY_BUFFER; a newest buffer of that name is
+#   the hook's own, which it leaves (no loop).
+TMUX_COPY_BUFFER = "sandbox-ai-copy"
+TMUX_COPY_HOOK = ("run-shell -b 'newest=$(tmux list-buffers -F \"##{buffer_name}\" | head -n 1); "
+                  f"[ \"$newest\" = {TMUX_COPY_BUFFER} ] || tmux save-buffer - | "
+                  f"tmux load-buffer -w -b {TMUX_COPY_BUFFER} -'")
 TMUX_OPTIONS = ("set-option", "-s", "escape-time", "10", ";",
                 "set-option", "-sa", "terminal-overrides", ",*:Sync=\\E[?2026%?%p1%{1}%-%tl%eh%\\;", ";",
                 "set-option", "-g", "bell-action", "any", ";",
                 "set-option", "-g", "visual-bell", "off", ";",
-                "set-option", "-gw", "monitor-bell", "on", ";")
+                "set-option", "-gw", "monitor-bell", "on", ";",
+                "set-option", "-s", "set-clipboard", "on", ";",
+                "set-option", "-sa", "terminal-features", ",*:clipboard", ";",
+                "set-hook", "-g", "after-load-buffer", TMUX_COPY_HOOK, ";",
+                "set-hook", "-g", "after-set-buffer", TMUX_COPY_HOOK, ";")
 
 
 # A session's end, for the host (in TMUX_DIR, the session's tmux/ folder there): AGENT_EXIT, written by the agent's
@@ -1865,13 +1884,55 @@ def credential_headers(headers):
     return sorted({name.lower() for name, _ in headers if SECRET_HEADER.search(name)})
 
 
+class LineBuffer:
+    """A stream's line kept back until its line break comes: its pieces in a list, each new payload searched for a line
+    break alone. Joining the line kept back with every piece and splitting all of it again was quadratic in the line's
+    length (one long data: line in 16 KiB records: gigabytes copied in the proxy's connection thread; review B12)."""
+    __slots__ = ("pieces", "size")
+
+    def __init__(self, data=b""):
+        self.pieces, self.size = ([bytes(data)] if data else []), len(data)
+
+    def __len__(self):
+        return self.size
+
+    def lines(self, payload):
+        """The whole lines PAYLOAD ends (without their line break), the first with what was kept back; what follows
+        the last line break is kept."""
+        if b"\n" not in payload:
+            if payload:
+                self.pieces.append(bytes(payload))
+                self.size += len(payload)
+            return []
+        found = payload.split(b"\n")
+        if self.pieces:
+            found[0] = b"".join(self.pieces) + found[0]
+        rest = found.pop()
+        self.pieces, self.size = ([rest] if rest else []), len(rest)
+        return found
+
+    def take(self):
+        """What is kept back, given away."""
+        data = b"".join(self.pieces)
+        self.pieces, self.size = [], 0
+        return data
+
+    def trim(self, keep):
+        """Only the last KEEP bytes kept: the oldest pieces dropped, the oldest one left cut at its front."""
+        while self.pieces and self.size - len(self.pieces[0]) >= keep:
+            self.size -= len(self.pieces.pop(0))
+        if self.size > keep:
+            self.pieces[0] = self.pieces[0][self.size - keep:]
+            self.size = keep
+
+
 class UsageScanner:
     """Model and token usage from a model API's answer, streamed (server-sent events) or not, read from all
     of it (not only the logged part); the largest value of each counter wins (streams repeat them)."""
     LIMIT = 8 << 20
 
     def __init__(self):
-        self.model, self.usage, self.pending, self.seen = None, {}, b"", 0
+        self.model, self.usage, self.pending, self.seen = None, {}, LineBuffer(), 0
         self.cost = None  # what the provider says the request cost (OpenRouter's usage.cost, Melious' billing_cost)
 
     def _cost(self, value):
@@ -1910,10 +1971,9 @@ class UsageScanner:
     def feed(self, data):
         self.seen += len(data)
         late = self.seen > self.LIMIT  # past it only the lines with "usage" (the stream's last counts) are read
-        self.pending += data
-        *lines, self.pending = self.pending.split(b"\n")
+        lines = self.pending.lines(data)
         if late and len(self.pending) > self.LIMIT:
-            self.pending = b""  # one line that long holds no usage worth reading
+            self.pending = LineBuffer()  # one line that long holds no usage worth reading
         for line in lines:
             line = line.strip()
             if late and (b'"usage"' not in line or len(line) > self.LIMIT):
@@ -1925,10 +1985,10 @@ class UsageScanner:
                     self._take(json.loads(line))
 
     def result(self):
-        if self.pending.strip().startswith(b"{"):
+        rest = self.pending.take()
+        if rest.strip().startswith(b"{"):
             with contextlib.suppress(ValueError, RecursionError):
-                self._take(json.loads(self.pending))
-            self.pending = b""
+                self._take(json.loads(rest))
         if not self.usage:
             return None
         return {"model": self.model, "usage": dict(self.usage), **({"cost": self.cost} if self.cost is not None else {})}

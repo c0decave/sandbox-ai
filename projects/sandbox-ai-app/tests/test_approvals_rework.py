@@ -113,7 +113,7 @@ def test_one_table_with_tabs_and_their_counts(env, qapp, page):
 def answers_to(page, monkeypatch, status=0, out="opencode-1: allow (once): done", err=""):
     calls = []
 
-    def answer(ident, decision, scope="once"):
+    def answer(ident, decision, scope="once", open_only=False):
         calls.append((ident, decision, scope))
         return status, out, err
     monkeypatch.setattr(page.sai, "answer", answer)

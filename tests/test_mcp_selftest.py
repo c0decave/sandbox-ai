@@ -32,10 +32,13 @@ def test_selftest_rows_have_name_ok_seconds_tools_reason_fix(isolated, monkeypat
     status = m.cli(["selftest", "--json"])
     rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)}
     assert status == 1
-    assert set(rows["good"]) == {"name", "ok", "seconds", "tools", "reason", "fix"}
+    assert set(rows["good"]) == {"name", "ok", "seconds", "tools", "reason", "fix", "fixes"}
     assert rows["good"]["ok"] is True and rows["good"]["tools"] == 2 and rows["good"]["reason"] is None
     assert rows["bad"]["ok"] is False and "is not there" in rows["bad"]["reason"]
-    assert rows["bad"]["fix"] == f"podman pull {BAD}"
+    assert rows["bad"]["fix"] == f"sandbox-ai mcp pull bad --image {BAD}"
+    # (the same as the plan's items, for programs: the app's Test offers them as buttons - audit G1)
+    assert rows["good"]["fixes"] == [] and \
+        [fix["command"] for fix in rows["bad"]["fixes"]] == [f"sandbox-ai mcp pull bad --image {BAD}"]
     assert "good" in stopped and "bad" not in stopped  # (what the test started is stopped again)
 
 
@@ -46,7 +49,7 @@ def test_selftest_exit_status_is_0_when_all_passed_and_text_names_the_fix(isolat
     assert "good: ok - 1 tool," in capsys.readouterr().out
     assert m.cli(["selftest", "bad"]) == 1
     out = capsys.readouterr().out
-    assert "bad: FAILED - " in out and f"fix: podman pull {BAD}" in out and "0 of 1 ok; failed: bad" in out
+    assert "bad: FAILED - " in out and f"fix: sandbox-ai mcp pull bad --image {BAD}" in out and "0 of 1 ok; failed: bad" in out
 
 
 def test_selftest_unknown_name_and_bad_timeout(isolated):
@@ -209,3 +212,42 @@ def test_on_macos_the_selftest_speaks_to_a_command_server_through_the_machine(is
     assert command[:2] == ["podman", "exec"] and "--interactive" in command, command
     assert command[-3:] == ["/sandbox/runtime.py", "--internal-mcp-bridge", "/sandbox/mcp-sock/server.sock"], command
     assert any(part.startswith("sandbox-ai-mcp-") or "demo" in part for part in command), command
+
+
+LIMITED_STAND_IN = STAND_IN.replace('{"type": "text", "text": "the time is UTC"}',
+                                    '{"type": "text", "text": "DuckDuckGo answered HTTP 202 (rate limited? retry later)"}'
+                                    ).replace('result = {"content"', 'result = {"isError": True, "content"')
+
+
+def limited_stand_in(*args, **kwargs):
+    return subprocess.Popen([sys.executable, "-c", LIMITED_STAND_IN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+
+
+def test_a_service_that_limits_its_callers_is_no_failure_of_the_server(tmp_path, isolated, monkeypatch, capsys):
+    """Inventory 2026-12-21 (backlog l591, again in the weekly review 2026-12-27): duckduckgo's smoke call answered
+    "DuckDuckGo answered HTTP 202" - DuckDuckGo's own rate limit - and `mcp selftest`/`mcp check` called the server
+    failed: the smoke spec's "upstream_limited" markers (which the catalog's CI and `mcp add --build` honour) were
+    dropped by smoke_calls. Such an answer is the service's refusal, not counted against the server."""
+    folder = tmp_path / "sandbox-ai-mcp" / "servers" / "duckduckgo"
+    folder.mkdir(parents=True)
+    (folder / "smoke.json").write_text(json.dumps({"calls": [
+        {"tool": "get_time", "arguments": {"query": "x"}, "expect": "\"results\"",
+         "upstream_limited": ["DuckDuckGo answered HTTP 202", "DuckDuckGo answered HTTP 429"]}]}))
+    calls = m.smoke_calls("duckduckgo", {}, environ={m.LOCAL_CATALOGS_VARIABLE: str(tmp_path)})
+    assert calls and calls[0]["upstream_limited"] == ["DuckDuckGo answered HTTP 202", "DuckDuckGo answered HTTP 429"]
+    assert m.handshake(tmp_path / "s", 20, popen=limited_stand_in, calls=calls) == (["get_time"], None)
+    # (without the marker the same answer is the server's failure, as before)
+    names, why = m.handshake(tmp_path / "s", 20, popen=limited_stand_in, calls=[{**calls[0], "upstream_limited": []}])
+    assert names is None and "HTTP 202" in why
+    # The real entry point: `mcp selftest duckduckgo` with the catalog checkout passes.
+    define({"duckduckgo": {"image": IMAGE, "network": "none"}})
+    monkeypatch.setenv(m.LOCAL_CATALOGS_VARIABLE, str(tmp_path))
+    monkeypatch.setattr(m, "image_present", lambda image, run=None: True)
+    monkeypatch.setattr(m, "below_recommended", lambda d: {})
+    monkeypatch.setattr(m, "ensure_running", lambda name, a, vpn=None: "started")
+    monkeypatch.setattr(m, "stop", lambda name, timeout=30: 0)
+    real = m.handshake
+    monkeypatch.setattr(m, "handshake", lambda sock, timeout, popen=None, calls=(), **kw: real(
+        sock, timeout, popen=limited_stand_in, calls=calls))
+    assert m.cli(["selftest", "duckduckgo"]) == 0, capsys.readouterr()

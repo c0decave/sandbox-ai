@@ -560,7 +560,9 @@ def recommend(args, argv, out=print, get=None):
                  *(["--use-case", args.use_case] if args.use_case else []),
                  *(["--server", args.server] if args.server else []),
                  *(["--agent", args.agent] if args.agent else []), *(["--json"] if args.json else [])]
-        status, stdout, stderr = load_hosts_module().run(args.host, ["llm", "recommend", *asked], timeout=120)
+        # (a sandbox-ai there too old for it: its update offered, then asked again - hosts.run_updated; r9 s5a)
+        status, stdout, stderr = load_hosts_module().run_updated(args.host, ["llm", "recommend", *asked],
+                                                                 again="ask it again", timeout=120)[:3]
         if stdout:
             out(stdout.rstrip("\n"))
         if stderr:
@@ -1524,21 +1526,18 @@ def qwen_settings(a):
     settings = {"security": {"auth": {"selectedType": "openai"}}, "model": {"name": model},
                 "modelProviders": {"openai": [entry(name) for name in names]}, "memory": dict(QWEN_MEMORY)}
     loop = loop_guard_of(a, found)
-    # Qwen Code's heuristic loop detection off (thoughts, repeated sentences, read loops): it compares the first 200
-    # characters of the last three "thoughts", a local server streams one thought in many pieces, and Qwen Code
-    # ended the run a minute into a task - "Loop detection halted the run (repetitive_thoughts ...)": Laguna-S twice
-    # of two runs, Qwen3.6-35B (the local-model research's round 1, runs/t2_debug__qwen__laguna__r1, __q36__r1).
-    # Its protection against a repeated tool call stays with the loop guard on (loopProtection), and sandbox-ai's
-    # own guard holds on the wire (the same call, repeated text).
-    settings["model"]["skipLoopDetection"] = True
+    # No loop setting for Qwen Code: 0.26.4's heuristic loop detection halted a local model's reasoning a minute into
+    # a task ("Loop detection halted the run (repetitive_thoughts ...)": Laguna-S, Qwen3.6-35B, the local-model
+    # research's round 1) and sandbox-ai turned it off (model.skipLoopDetection) and kept loopProtection "stop" with
+    # the loop guard on. Qwen Code 0.29 removed both - "loop detection no longer exists" - and warns at every start
+    # about a settings file that still names them (REMOVED_MODEL_SETTINGS). sandbox-ai's own guard holds on the wire
+    # (the same call, repeated text), and model.maxSessionTurns below.
     # Qwen Code's tool for MCP resources left out: it lists read_mcp_resource ("Reads a resource from a configured MCP
     # server ...") among its deferred tools whatever a server advertises, and a local model asked for an MCP server's
     # tool found it with tool_search and guessed URIs until Qwen Code stopped the run (Laguna-S, round 1:
     # runs/smoke__qwen__laguna__r2); the proxy's sentence (runtime.llm_resource_hint) never reaches it, as it is not in
     # the request's tools. sandbox-ai's catalog servers publish no resources.
     settings["tools"] = {"exclude": list(QWEN_EXCLUDED_TOOLS)}
-    if loop["enabled"]:
-        settings["model"]["loopProtection"] = "stop"
     if loop.get("steps") and "steps" in loop_given(a, found):
         # Only steps you set: Qwen Code's own limit is otherwise qwen.MAX_SESSION_TURNS (the guard's default is a
         # step limit of one turn, Qwen Code's counts a whole session).

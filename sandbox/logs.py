@@ -17,14 +17,17 @@ the MCP tool calls of the servers and the connections their network rules refuse
                                  says why (cut, decoded from gzip, a record before 0.2.84); --part: only the heads or
                                  only the bodies
   sandbox-ai logs [DIR] --connections ... [--grep PATTERN [--regex] [--case]] [--host HOST] [--method M]
-                                 [--status S] [--outcome O] [--protocol P]
+                                 [--status S] [--outcome O] [--protocol P] [--kind K] [--content-type T]
+                                 [--size RANGE] [--time RANGE]
                                  only the requests whose wire message (request and answer: request line, headers,
                                  bodies; the bytes captured of a connection that was no HTTP) holds PATTERN
                                  (case-insensitive unless --case; a regular expression with --regex), of HOST
-                                 (*.example.org too), method M, status S (404, 4xx, none, refused; several with
-                                 commas), outcome O (allowed, refused, asked, pentest-all, error), protocol P (http,
-                                 tls, postgres, mysql, mssql, redis, mongodb, ldap, smb, ftp, smtp, pop3, imap, ssh,
-                                 tcp; several with commas); -n counts those that pass (conn_filter.py)
+                                 (a part of the name, *.example.org, !HOST: every other), method M, status S (404,
+                                 4xx, none, refused; several with commas), outcome O (allowed, refused, asked,
+                                 pentest-all, error, problems), protocol P (http, tls, postgres, mysql, mssql, redis,
+                                 mongodb, ldap, smb, ftp, smtp, pop3, imap, ssh, tcp; several with commas), kind K
+                                 (http, connection, tcp, udp, dns), content type T, size RANGE (10k-2M, >10k) and
+                                 time RANGE (10:15-11:00, 2026-12-19); -n counts those that pass (conn_filter.py)
   sandbox-ai logs [DIR] --connections --as curl|python|ruby|hex [--id ID] [filters] [-n N]
                                  the request ID (CONNECTION.N, as the wire view's === line names it: the Nth request
                                  of that connection), else the newest (-n N: the newest N), as a curl command, a
@@ -432,7 +435,7 @@ def telemetry(directory):
     TOTAL_BYTES of them; older_lines_skipped says about how much was left out)."""
     budget = new_budget()
     models, hosts, credentials = Counter(), Counter(), Counter()
-    tokens = Counter()
+    tokens = Counter()  # the kinds of tokens (spend.TOKENS: in, cached, write, write_1h, out, reasoning)
     pushes = {"ok": 0, "refused": 0}
     refusals, failures = Counter(), Counter()
     failed_of = activity_module().upstream_failed
@@ -445,9 +448,7 @@ def telemetry(directory):
             model = record.get("model")
             if isinstance(model, dict) and isinstance(model.get("usage"), dict):
                 models[str(model.get("model") or "?")] += 1
-                for key, value in model["usage"].items():
-                    if isinstance(value, int):
-                        tokens[key] += value
+                tokens.update(spend_module().usage_tokens(model["usage"]))
             for name in record.get("credentials") or []:
                 credentials[f"{name} -> {host}"] += 1
             push = record.get("push")
@@ -467,7 +468,8 @@ def telemetry(directory):
         processes += 1
         commands[(str(record.get("command", "")).split() or ["?"])[0].rsplit("/", 1)[-1]] += 1
     return {"requests": sum(hosts.values()), "hosts": hosts.most_common(20), "model_calls": dict(models),
-            "tokens": dict(tokens), "pushes": pushes, "credentials": credentials.most_common(20),
+            "tokens": {key: tokens[key] for key in TOKEN_KINDS if tokens[key]}, "pushes": pushes,
+            "credentials": credentials.most_common(20),
             "refused": refusals.most_common(20), "failed": failures.most_common(20), "processes": processes,
             "programs": commands.most_common(20),
             "older_lines_skipped": skipped_lines(budget) if budget["skipped_bytes"] or budget["long"] else 0,
@@ -478,15 +480,12 @@ def spend_summary(directory):
     """What the model requests of DIRECTORY's runs cost (spend.py: the proxy's spend logs): {"total", "models":
     [{"key", "usd", "requests", "unknown", "subscription", "local", "cost"}], "runs": [...]}; None without any."""
     try:
-        spec = importlib.util.spec_from_file_location("sandbox_spend_for_logs", Path(__file__).resolve().parent /
-                                                      "spend.py")
-        spend = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(spend)
+        spend = spend_module()
         runs = spend.collect(directories_=[Path(directory)])
         if not any(found["requests"] for found in runs):
             return None
         table = spend.price_table()
-        keep = ("key", "usd", "requests", "in", "cached", "out", "unknown", "subscription", "local")
+        keep = ("key", "usd", "requests", *TOKEN_KINDS, "unknown", "subscription", "local")
 
         def rows(by):
             return [{**{key: row[key] for key in keep}, "cost": spend.cost_text(row)}
@@ -599,7 +598,8 @@ def report(summary, out=print):
             out(f"  {count:5}  {p(host)}")
         if seen["model_calls"]:
             calls = ", ".join(f"{count}x {p(model)}" for model, count in seen["model_calls"].items())
-            usage = ", ".join(f"{p(key)} {value}" for key, value in sorted(seen["tokens"].items()))
+            words = spend_module().TOKEN_WORDS
+            usage = ", ".join(f"{words.get(key) or p(key)} {value}" for key, value in seen["tokens"].items())
             out(f"Model calls: {calls}; tokens: {usage}")
         spent = seen.get("spend")
         if spent:
@@ -662,6 +662,26 @@ def activity_module():
                 spec.loader.exec_module(loaded)
                 _activity = loaded
     return _activity
+
+
+_spend = None
+# The kinds of tokens the Statistics count (spend.TOKENS): input not read from or written to the cache, read from it,
+# written to it (write_1h: of them for an hour), output (reasoning: of it)
+TOKEN_KINDS = ("in", "cached", "write", "write_1h", "out", "reasoning")
+
+
+def spend_module():
+    """sandbox/spend.py, loaded once: the spend logs (collect, rows_of, cost_text) and the kinds of tokens of a usage
+    (usage_tokens)."""
+    global _spend
+    if _spend is None:
+        spec = importlib.util.spec_from_file_location("sandbox_spend_for_logs", HERE / "spend.py")
+        with LOADING:
+            if _spend is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _spend = loaded
+    return _spend
 
 
 def start_log_dir(name):
@@ -791,10 +811,11 @@ def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode
     no such log."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(path), flags)
+    info = os.fstat(fd)  # (before Python wraps it, which refuses a folder as "Is a directory: FD": class review R2C-8)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(fd)
+        raise OSError(f"not a regular file: {path}")
     with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise OSError(f"not a regular file: {path}")
         size = info.st_size
         restarted = since is not None and (since > size or (inode is not None and inode != info.st_ino))
         if since is not None and not restarted:
@@ -855,16 +876,33 @@ def said(line):
     print(line, flush=True)  # (--follow into a pipe: each line as it comes)
 
 
-def show_log(which, target, lines, follow, as_json, since=None, out=said, rounds=None, sleep=None):
+# --errors: a line of launcher.log at WARNING or ERROR ("TIME PID LEVEL AREA: ..."), a line of supervisor.log with an
+# error or a warning ("agent-sandbox: error: ...", "sandbox-ai ...: warning: ...", "Error: ...", a traceback's end).
+ERROR_LINE = {"launcher": re.compile(r"^\S+ \S+ \d+ (?:WARNING|ERROR) "),
+              "supervisor": re.compile(r"(?:^|: )(?:error|warning|fatal|Error|Warning|FATAL|ERROR|WARNING)\b[:!]|"
+                                       r"^Traceback |^\w+(?:Error|Exception): ")}
+
+
+def errors_only(which, lines):
+    """LINES of the log WHICH that are errors or warnings (ERROR_LINE)."""
+    pattern = ERROR_LINE.get(which)
+    return [line for line in lines if pattern.search(line)] if pattern is not None else lines
+
+
+def show_log(which, target, lines, follow, as_json, since=None, out=said, rounds=None, sleep=None, errors=False):
     """sandbox-ai logs [NAME] --supervisor|--launcher|--mcp-calls: the log's newest LINES lines (--json: the look as
-    tail() gives it), then with FOLLOW what is written to it, until Ctrl+C (ROUNDS: that many looks, for tests)."""
+    tail() gives it), then with FOLLOW what is written to it, until Ctrl+C (ROUNDS: that many looks, for tests).
+    ERRORS (--errors): only its errors and warnings (errors_only) - the newest LINES of them."""
     path, why = log_path(which, target)
     if path is None:
         print(f"sandbox-ai logs: {safe(target)} has no {which} log: {why}", file=sys.stderr)
         return 1
     rows = which == "mcp-calls"
     try:
-        look = tail(path, lines, since=since, rows=rows)
+        look = tail(path, 0 if errors else lines, since=since, rows=rows)
+        if errors:
+            found = errors_only(which, look["lines"])
+            look = {**look, "lines": found[-lines:] if lines else found}
     except FileNotFoundError:
         print(f"sandbox-ai logs: no {which} log yet ({safe(path)})", file=sys.stderr)
         return 1
@@ -891,6 +929,8 @@ def show_log(which, target, lines, follow, as_json, since=None, out=said, rounds
             except FileNotFoundError:
                 continue  # (rotated: the new file comes)
             end = look["end"]
+            if errors:
+                look = {**look, "lines": errors_only(which, look["lines"])}
             if as_json:
                 if look["lines"] or look["restarted"] or look["gap_bytes"]:
                     out(json.dumps({"log": which, **look, "limit": VIEW_BYTES}))
@@ -927,6 +967,14 @@ def list_logs(target, as_json, out=print):
         state = f"no: {safe(item['why'])}" if item["why"] else "yes"
         out(f"{which:11} {state}  {where}  {commands[which]}".rstrip())
     return 0
+
+
+def service_live():
+    """service_live.py (a start's services: their output), loaded when asked for."""
+    spec = importlib.util.spec_from_file_location("sandbox_ai_service_live_for_logs", HERE / "service_live.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
 
 
 def request_view():
@@ -1101,6 +1149,9 @@ def cli(argv):
                             "directory (shared by the runs of its project)")
     shown.add_argument("--list", action="store_const", const="list", dest="which",
                        help="which logs the start has, where, and why not")
+    shown.add_argument("--service", metavar="NAME",
+                       help="what the service NAME of the start wrote (its container's output: podman logs; once "
+                            "the container is gone, the output kept in the log directory); with --follow, --lines")
     parser.add_argument("--connections", action="store_true",
                         help="the newest requests of the proxy's newest connection log and their answers as they went "
                              "over the wire (-n N: how many, default 20)")
@@ -1109,13 +1160,25 @@ def cli(argv):
                              "line, headers, bodies as logged - holds PATTERN (case-insensitive unless --case)")
     parser.add_argument("--regex", action="store_true", help="with --grep: PATTERN is a regular expression")
     parser.add_argument("--case", action="store_true", help="with --grep: upper and lower case differ")
-    parser.add_argument("--host", metavar="HOST", help="with --connections: only requests to HOST (*.example.org: it and "
-                                                       "every name below it)")
-    parser.add_argument("--method", metavar="METHOD", help="with --connections: only requests of METHOD (GET, POST ...)")
+    parser.add_argument("--host", metavar="HOST", help="with --connections: only requests to a host whose name holds HOST "
+                                                       "(*.example.org: it and every name below it; !HOST: every "
+                                                       "other)")
+    parser.add_argument("--method", metavar="METHOD", help="with --connections: only requests of METHOD (GET, POST ...; a "
+                                                           "connection that was no HTTP: its protocol); several with "
+                                                           "commas")
     parser.add_argument("--status", metavar="STATUS", help="with --connections: only answers of STATUS - 404, a class "
                                                            "like 4xx, none (no answer), refused; several with commas")
     parser.add_argument("--outcome", metavar="OUTCOME", help="with --connections: allowed, refused, asked, pentest-all "
-                                                             "(passed by the pentest profile everything) or error")
+                                                             "(passed by the pentest profile everything), error or "
+                                                             "problems (refused, errors, failed, credits used up)")
+    parser.add_argument("--kind", metavar="KIND", help="with --connections: http, connection, tcp (no HTTP, its bytes "
+                                                       "captured), udp or dns; several with commas")
+    parser.add_argument("--content-type", metavar="TYPE", dest="content_type",
+                        help="with --connections: only answers whose media type holds TYPE (image, json ...)")
+    parser.add_argument("--size", metavar="RANGE", help="with --connections: bytes in and out together - 10k-2M, 10k-, "
+                                                        "-2M, >10k, <2M")
+    parser.add_argument("--time", metavar="RANGE", help="with --connections: 10:15-11:00, 10:15-, -11:00, 2026-12-19 (a "
+                                                        "time of day from the log's first record on)")
     parser.add_argument("--protocol", metavar="PROTOCOL",
                         help="with --connections: only connections that spoke PROTOCOL - http, tls, postgres, mysql, "
                              "mssql, redis, mongodb, ldap, smb, ftp, smtp, pop3, imap, ssh, tcp; several with commas")
@@ -1147,11 +1210,14 @@ def cli(argv):
     views.add_argument("--proxy", action="store_const", const="proxy", dest="view",
                        help="with --connections: the TLS proxy's debug record (TLS details, the decisions, what it "
                             "changed, the timings, who answered the agent); written only with the setting tls_debug")
+    parser.add_argument("--errors", action="store_true",
+                        help="with --supervisor or --launcher: only its errors and warnings (-n N: the newest N of "
+                             "them)")
     parser.add_argument("-f", "--follow", action="store_true",
-                        help="with --supervisor, --launcher or --mcp-calls: go on printing what is written (Ctrl+C "
-                             "ends)")
+                        help="with --supervisor, --launcher, --mcp-calls or --service: go on printing what is written "
+                             "(Ctrl+C ends)")
     parser.add_argument("-n", "--lines", type=int, metavar="N",
-                        help=f"with --supervisor, --launcher or --mcp-calls: the newest N lines (default {VIEW_LINES}; "
+                        help=f"with --supervisor, --launcher, --mcp-calls or --service: the newest N lines (default {VIEW_LINES}; "
                              f"0: all of its last {VIEW_BYTES >> 20} MiB)")
     parser.add_argument("--since", type=int, metavar="BYTES",
                         help="with --supervisor, --launcher or --mcp-calls: only what was written after byte BYTES "
@@ -1161,11 +1227,11 @@ def cli(argv):
         parser.error(f"--lines is 0 to {LINES_MOST}")
     if a.since is not None and a.since < 0:
         parser.error("--since is a byte offset, 0 or more")
-    filtering = any(value is not None for value in (a.grep, a.host, a.method, a.status, a.outcome, a.protocol)) or \
-        a.regex or a.case
+    filtering = any(value is not None for value in (a.grep, a.host, a.method, a.status, a.outcome, a.protocol, a.kind,
+                                                    a.content_type, a.size, a.time)) or a.regex or a.case
     if filtering and not a.connections:
-        parser.error("--grep, --regex, --case, --host, --method, --status, --outcome and --protocol go with "
-                     "--connections")
+        parser.error("--grep, --regex, --case, --host, --method, --status, --outcome, --protocol, --kind, "
+                     "--content-type, --size and --time go with --connections")
     if (a.regex or a.case) and a.grep is None:
         parser.error("--regex and --case go with --grep")
     wanted = None
@@ -1174,12 +1240,20 @@ def cli(argv):
         try:
             search = found.Search(a.grep or "", regex=a.regex, case=a.case)
             filters = found.Filters(host=a.host, method=a.method, status=a.status, outcome=a.outcome,
-                                    protocol=a.protocol)
+                                    protocol=a.protocol, kind=a.kind, content_type=a.content_type, size=a.size,
+                                    time=a.time)
         except ValueError as exc:
             parser.error(str(exc))
 
+        chosen = [filters]
+
         def wanted(record, attached):
-            return isinstance(record, dict) and filters.matches(record) and \
+            if a.time and len(chosen) == 1 and isinstance(record, dict) and isinstance(record.get("time"), str):
+                # (a time of day: the first such time from the log's first record on - a log that crosses midnight)
+                chosen.append(found.Filters(host=a.host, method=a.method, status=a.status, outcome=a.outcome,
+                                            protocol=a.protocol, kind=a.kind, content_type=a.content_type,
+                                            size=a.size, time=a.time, start=record["time"]))
+            return isinstance(record, dict) and chosen[-1].matches(record) and \
                 search.hits(attached(record) if not search.empty else record)
     if (a.export or a.number) and not a.connections:
         parser.error("--as and --id go with --connections")
@@ -1194,15 +1268,23 @@ def cli(argv):
                      "and --lines")
     if a.part and a.view not in (None, "wire"):
         parser.error("--part goes with the wire view (no --parsed, --as-sent, --upstream, --response, --proxy)")
+    if a.service is not None:  # (service_live.py: the container of the start's service, on this host)
+        if a.directory is None or a.connections or a.since is not None or a.user is not None:
+            parser.error("--service NAME goes with the name of a start (sandbox-ai logs START --service NAME), "
+                         "--follow, --lines and --json")
+        return service_live().logs_command(str(a.directory), a.service, a.lines, a.follow, a.json)
     if a.which is None and not a.connections and (a.follow or a.since is not None or a.lines is not None):
         parser.error("--follow, --lines and --since go with --supervisor, --launcher or --mcp-calls")
+    if a.errors and a.which not in ("supervisor", "launcher"):
+        parser.error("--errors goes with --supervisor or --launcher")
     if a.which is not None and a.user is None:
         target = str(a.directory) if a.directory is not None else None
         if a.which == "list":
             if a.follow or a.since is not None:
                 parser.error("--list takes neither --follow nor --since")
             return list_logs(target, a.json)
-        return show_log(a.which, target, VIEW_LINES if a.lines is None else a.lines, a.follow, a.json, since=a.since)
+        return show_log(a.which, target, VIEW_LINES if a.lines is None else a.lines, a.follow, a.json, since=a.since,
+                        errors=a.errors)
     if a.user is not None:  # (sandbox-ai's dispatcher runs another user's as that user: main.py, allusers.py)
         print("sandbox-ai logs: --user USER goes through sandbox-ai (as root): sandbox-ai logs --user USER NAME",
               file=sys.stderr)

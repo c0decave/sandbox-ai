@@ -159,7 +159,7 @@ def find_run_directory(run):
     directories; None if none has one."""
     try:
         record = module("net").running().get(run)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - no registry: the default log directories are looked in
         record = None
     if isinstance(record, dict) and isinstance(record.get("log_dir"), str):
         return Path(record["log_dir"])

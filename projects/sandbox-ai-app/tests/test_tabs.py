@@ -51,18 +51,6 @@ def test_projects_open_in_tabs_and_the_pages_follow_the_tab(window, env, wait):
     assert window.project == str(two)
 
 
-def test_the_terminals_sessions_are_folded_until_opened_and_kept_so(window, monkeypatch):
-    page = window.terminals
-    assert not page.sessions_fold.isChecked() and page.list.isHidden(), "folded at first"
-    page.sessions_fold.setChecked(True)
-    window.state.flush()
-    again = make_window(monkeypatch)
-    try:
-        assert again.terminals.sessions_fold.isChecked() and not again.terminals.list.isHidden()
-    finally:
-        close(again)
-
-
 def test_the_start_page_shows_each_projects_own_values_as_the_tabs_switch(window, env, wait, monkeypatch):
     """The Start page's start per project (its board, shown by both views; here the Expert view's fields): what was
     entered for a project comes back with its tab; a project shown the first time shows its .sandbox-ai.json's values

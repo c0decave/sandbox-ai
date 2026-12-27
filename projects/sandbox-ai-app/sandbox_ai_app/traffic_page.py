@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n
+from . import said_fix
 from . import applog
 from . import backend, theme, widgets
 from .files import printable, printable_text
@@ -333,6 +334,14 @@ class ChatWindow(QDialog):
         self.resize(900, 700)
 
 
+
+class Sources(list):
+    """The sources read_sources found, with what could not be read (.problems: said in the page's status)."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.problems = []
+
 class TrafficPage(QWidget):
     """The requests of a run or a session, its chat, parameters and raw record; search, export, follow."""
     status_changed = Signal(str)
@@ -460,17 +469,19 @@ class TrafficPage(QWidget):
         """[(title, {"args", "run"}, runs now)]: the sessions, then every run with an LLM traffic log in the log folders
         (the default ones and those of running sandboxes); listed() puts what runs first, a line, the rest (in a
         thread: the registry asks Podman)."""
-        found = []
+        found = Sources()  # (.problems: what could not be read, said on the page - never a list that just lacks it)
         try:
             runs = self.sai.runs()
-        except Exception as _exc:  # noqa: BLE001 - the page shows what it can
+        except Exception as _exc:  # noqa: BLE001 - the page shows what it can, and says what it could not
             applog.swallowed("traffic_page", "TrafficPage.read_sources: the page shows what it can", _exc)
             runs = {}
+            found.problems.append(printable_text(_exc)[:300])
         try:
             sessions = self.sai.sessions()
         except Exception as _exc:  # noqa: BLE001
             applog.swallowed("traffic_page", "TrafficPage.read_sources failed (went on without it)", _exc)
             sessions = []
+            found.problems.append(printable_text(_exc)[:300])
         for row in sessions:
             name, status = row[0], row[3] if len(row) > 3 else ""
             found.append((tr("Session: {name} ({status})", name=printable(name), status=printable(status)),
@@ -499,8 +510,6 @@ class TrafficPage(QWidget):
         self.source.blockSignals(True)
         self.source.clear()
         self.source.blockSignals(False)
-        widgets.set_enabled(self.other_button, self.host() == LOCAL,
-                            tr("A log folder of this machine: choose this machine as the host."))
         if self.started:
             self.refresh_sources()
 
@@ -534,6 +543,8 @@ class TrafficPage(QWidget):
         self.sources = result if error is None else []
         if error is not None:
             self.status.setText(printable_text(error)[:300])
+        elif getattr(result, "problems", None):
+            self.status.setText(tr("The running starts could not be read: {error}", error="; ".join(result.problems)))
         current = select or self.source.currentData()
         self.source.blockSignals(True)
         widgets.fill_session_combo(self.source, [(title, source, running, str(source.get("run") or source["args"][-1]))
@@ -545,8 +556,14 @@ class TrafficPage(QWidget):
         self.restart()
 
     def browse(self):
-        from .state import choose_folder
-        path = choose_folder(self, tr("Log folder"), "logs")
+        if self.host() != LOCAL:  # a folder of that host: chosen from its folders, read there
+            from . import remote_chooser as RC
+            path = RC.choose_folder(self, self.host(), tr("Log folder"), "logs", sai=self.sai)
+            if path and not backend.valid_directory(path):
+                path = None
+        else:
+            from .state import choose_folder
+            path = choose_folder(self, tr("Log folder"), "logs")
         if path:
             self.refresh_sources(select={"args": ["--log-dir", path], "run": None})
 
@@ -660,7 +677,7 @@ class TrafficPage(QWidget):
         if self.buffer.strip():
             self.add_lines([self.buffer])
             self.buffer = b""
-        message = self.errors.strip().splitlines()[-1] if self.errors.strip() else ""
+        message = said_fix.ending(self.errors)
         old = self.sai.too_old_text(self.host(), (code, "", self.errors), "llm traffic") if code == 2 else None
         if old:
             self.status.setText(old)
@@ -722,8 +739,8 @@ class TrafficPage(QWidget):
         if code != 0 and "unrecognized arguments" in (err or "") and argv[-1] in ("--as-sent", "--upstream"):
             # an older sandbox-ai on that host knows no view: the record as recorded - and said so, not shown as the view
             argv = argv[:-1]
-            older = tr("{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the request is shown as "
-                       "recorded. Update the host (Hosts › Update sandbox-ai).", host=printable(host))
+            older = backend.too_old(tr("{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the "
+                                       "request is shown as recorded.", host=printable(host)), host)
             code, out, err = self.sai.host_run(host, *argv, timeout=DETAIL_SECONDS)
         if code != 0:
             raise ValueError((err.strip().splitlines() or [tr("no answer")])[-1].removeprefix("sandbox-ai llm traffic: "))
@@ -732,14 +749,14 @@ class TrafficPage(QWidget):
             document["older_host"] = older
         raw = json.dumps(document.get("record"), indent=2, ensure_ascii=False)
         if len(raw) > RAW_LIMIT:
-            raw = raw[:RAW_LIMIT] + "\n…" + tr("(cut here: Export… holds all of it)")
+            raw = raw[:RAW_LIMIT] + "\n…"  # (cut: Export… holds all of it)
         return document, printable_text(raw)
 
     def fetched(self, token, result, error):
         if token != self.detail_token:
             return
         if error is not None:
-            self.chat.setPlainText(printable_text(error)[:500])
+            widgets.refused_in(self.chat, printable_text(error)[:500])
             return
         self.detail, raw = result
         older = self.detail.get("older_host") if isinstance(self.detail, dict) else None

@@ -335,7 +335,8 @@ class SchedulesBox(QGroupBox):
             self.schedules, self.timer = [], {}
             fill(self.list, [])
             self.status.setText(
-                tr("The sandbox-ai of {host} has no schedules yet; update it (Hosts page).", host=self.where(host))
+                (tr("This sandbox-ai has no schedules yet; update it.") if host == LOCAL else
+                 tr("The sandbox-ai of {host} has no schedules yet; update it.", host=self.where(host)))
                 if "unknown command 'schedule'" in str(error) else
                 tr("Cannot list the schedules: {error}", error=printable_text(str(error))[:400]))
             self.update_buttons()

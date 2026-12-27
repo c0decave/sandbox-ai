@@ -78,3 +78,28 @@ def test_the_form_offers_only_what_is_there_and_keeps_what_a_project_says(qapp, 
     assert "Silicon Labs CP2102" in device.pick.menu().actions()[0].text()
     assert "31 GiB" in form.widgets["--memory"].placeholderText()
     assert "16 CPUs" in form.widgets["--cpus"].placeholderText()
+
+
+def test_the_devices_of_the_host_chosen_are_offered(qapp, wait):
+    """0.2.87 (remote parity P25): the + of Devices was off for a host (typed in); now that host's devices, as its
+    `sandbox-ai devices scan --json` lists them."""
+    from sandbox_ai_app import device_picker, ui_options
+
+    class Sai:
+        def device_scan(self, host):
+            assert host == "ct1"
+            return [{"kind": "serial", "value": "/dev/ttyUSB7", "option": "--device", "label": "FTDI"},
+                    {"kind": "gpu", "value": "nvidia", "option": "--gpu", "label": "GPU"},
+                    {"kind": "serial", "value": "/dev/ttyS9", "option": "--device", "label": "", "refused": "no"}]
+    device_picker.forget("ct1")
+    field = ui_options.DeviceField([("/dev/kvm", "KVM", "here")])
+    texts = lambda: [action.text() for action in field.pick.menu().actions()]  # noqa: E731
+    assert texts() == ["/dev/kvm  ·  KVM  ·  here"]
+    field.set_host("ct1", Sai())
+    assert field.pick.isEnabled()
+    assert wait(lambda: texts() == ["/dev/ttyUSB7  ·  serial  ·  FTDI"], 15), texts()
+    field.pick.menu().actions()[0].trigger()
+    assert field.value() == ["/dev/ttyUSB7"]
+    field.set_host("local")
+    assert texts() == ["/dev/kvm  ·  KVM  ·  here"]
+    field.deleteLater()

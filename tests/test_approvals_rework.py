@@ -4,6 +4,7 @@ rueckgaengig machen kann"): a question nobody answered in time is no refusal of 
 at once); nothing is refused at once for not being answered; the wait is --ask-timeout SECONDS; every answer can be
 changed from the list (`approvals list --state ...`, allow|deny|ask-again ID on any entry)."""
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -70,6 +71,16 @@ def questions_in(directory):
     return sorted(Path(directory).glob("*.json"))
 
 
+# "Answered at once" against "waited for the timeout": the ask that must not wait gets a timeout of WAIT seconds, and
+# AT_ONCE is far below it (R2B-6: a bound of 150 ms against a 200 ms timeout failed on a busy runner's GC pause).
+WAIT, AT_ONCE = 10, 2.5
+
+
+def asked_again(directory):
+    """The questions in DIRECTORY whose state went back to open (a new wait, not an answer taken at once)."""
+    return [path for path in Path(directory).glob("*.state") if json.loads(path.read_text()).get("state") == "open"]
+
+
 def answer_file(directory, ident, decision, scope, **extra):
     (Path(directory) / f"{ident}.answer").write_text(json.dumps({"decision": decision, "scope": scope, **extra}))
 
@@ -119,8 +130,9 @@ def test_a_late_allow_for_the_run_is_applied_at_once_and_the_next_try_passes(tmp
     assert wait_for(lambda: path.with_suffix(".done").exists())
     assert ("change", json.dumps({"op": "allow", "tcp": [["192.0.2.7", 8443]]}, sort_keys=True)) in \
         made.network.changes
-    started = time.monotonic()
-    assert made.ask("connect", CONNECT)["decision"] == "allow" and time.monotonic() - started < 0.2
+    made.timeout, started = WAIT, time.monotonic()
+    assert made.ask("connect", CONNECT)["decision"] == "allow" and time.monotonic() - started < AT_ONCE
+    assert questions_in(tmp_path / "approvals") == [path] and not asked_again(tmp_path / "approvals")
 
 
 def test_a_late_allow_once_is_kept_for_the_next_try_and_used_up_by_it(tmp_path):
@@ -203,13 +215,16 @@ def test_an_mcp_server_of_its_own_keeps_an_unanswered_question_answerable(tmp_pa
     assert first["reason"] == "not answered yet - the human may still allow it; retry later"
     ident = first["question"]
     # The next try waits again for the same question (no refusal at once); answered while it waits: allowed.
+    # (It waits WAIT here: with the first try's 0.3 s the answer, written 0.1 s into it, came too late on a busy
+    # machine - the try had timed out again, "not answered yet" instead of "allow".)
+    gateway.timeout = WAIT
     results = []
     thread = threading.Thread(target=lambda: results.append(gateway.ask("delete_file", "{}", verdict)))
     thread.start()
     time.sleep(0.1)
     assert not results
     (tmp_path / f"{ident}.answer").write_text(json.dumps({"decision": "allow", "scope": "once"}))
-    thread.join(5)
+    thread.join(WAIT)
     assert results[0]["decision"] == "allow" and results[0]["question"] == ident
     asks = [json.loads(line.split(" ", 1)[1]) for line in "".join(lines).splitlines()
             if line.startswith("sandbox-ai-mcp-ask ")]
@@ -217,14 +232,15 @@ def test_an_mcp_server_of_its_own_keeps_an_unanswered_question_answerable(tmp_pa
 
 
 def test_an_mcp_server_of_its_own_takes_a_late_answer_at_the_next_call(tmp_path):
-    gateway = rt.McpGateway({"server": "files", "approvals": str(tmp_path), "timeout": 0.2},
-                            out=open(os.devnull, "w"))
+    said = io.StringIO()
+    gateway = rt.McpGateway({"server": "files", "approvals": str(tmp_path), "timeout": 0.2}, out=said)
     verdict = {"rule": "deletes", "ruleset": "rules.json", "reason": "asked"}
     ident = gateway.ask("delete_file", "{}", verdict)["question"]
     (tmp_path / f"{ident}.answer").write_text(json.dumps({"decision": "allow", "scope": "run"}))
-    started = time.monotonic()
+    gateway.timeout, started = WAIT, time.monotonic()
     allowed = gateway.ask("delete_file", "{}", verdict)
-    assert allowed["decision"] == "allow" and time.monotonic() - started < 0.15
+    assert allowed["decision"] == "allow" and time.monotonic() - started < AT_ONCE
+    assert said.getvalue().count("sandbox-ai-mcp-ask ") == 1, "taken at once, never asked (and waited for) again"
     assert gateway.ask("delete_file", "{}", verdict)["decision"] == "allow", "for the run"
 
 
@@ -369,8 +385,9 @@ def test_e2e_a_question_times_out_is_allowed_later_and_the_next_try_passes(live,
     assert done.returncode == 0, done.stderr
     assert "allow (once)" in done.stdout
     assert wait_for(lambda: (live["approvals"] / f"{entry['id']}.done").exists())
-    started = time.monotonic()
-    assert made.ask("connect", CONNECT)["decision"] == "allow" and time.monotonic() - started < 0.2
+    made.timeout, started = WAIT, time.monotonic()
+    assert made.ask("connect", CONNECT)["decision"] == "allow" and time.monotonic() - started < AT_ONCE
+    assert len(questions_in(live["approvals"])) == 1 and not asked_again(live["approvals"])
     done = host.run("approvals", "list", "--state", "allowed", "--json", env=env, timeout=60)
     assert [e["id"] for e in json.loads(done.stdout)] == [entry["id"]]
 

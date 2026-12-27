@@ -205,21 +205,9 @@ TEXTS = {
     '{path} on {host}: {error}': {
         'en': '{path} on {host}: {error}',
         'de': '{path} auf {host}: {error}'},
-    "The sandbox-ai on {host} is older than 0.2.76: it does not know the URL guard's decisions (security test allowances). Update the host (Hosts › Update sandbox-ai), then use this window.": {
-        'en': "The sandbox-ai on {host} is older than 0.2.76: it does not know the URL guard's decisions (security test allowances). Update the host (Hosts › Update sandbox-ai), then use this window.",
-        'de': 'Das sandbox-ai auf {host} ist älter als 0.2.76: es kennt die Entscheidungen der URL-Wache (Freigaben für Sicherheitstests) nicht. Den Host aktualisieren (Hosts › sandbox-ai aktualisieren), dann dieses Fenster benutzen.'},
-    '{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the request is shown as recorded. Update the host (Hosts › Update sandbox-ai).': {
-        'en': '{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the request is shown as recorded. Update the host (Hosts › Update sandbox-ai).',
-        'de': '{host} hat ein sandbox-ai älter als 0.2.76: es kennt diese Ansicht nicht, die Anfrage wird daher wie aufgezeichnet gezeigt. Den Host aktualisieren (Hosts › sandbox-ai aktualisieren).'},
-    'its sandbox-ai is older than 0.2.76 and has no SSH keys: update it (Hosts › Update sandbox-ai)': {
-        'en': 'its sandbox-ai is older than 0.2.76 and has no SSH keys: update it (Hosts › Update sandbox-ai)',
-        'de': 'sein sandbox-ai ist älter als 0.2.76 und kennt keine SSH-Schlüssel: aktualisieren Sie es (Hosts › sandbox-ai aktualisieren)'},
     'The SSH keys of {host} could not be read: {error}': {
         'en': 'The SSH keys of {host} could not be read: {error}',
         'de': 'Die SSH-Schlüssel von {host} konnten nicht gelesen werden: {error}'},
-    '(the key and its secret are kept on {host}, where the start runs: run it there)': {
-        'en': '(the key and its secret are kept on {host}, where the start runs: run it there)',
-        'de': '(der Schlüssel und sein Geheimnis liegen auf {host}, wo der Start läuft: dort ausführen)'},
     'The policy of {host} is not known ({error}): its launcher decides at the start.': {
         'en': 'The policy of {host} is not known ({error}): its launcher decides at the start.',
         'de': 'Die Richtlinie von {host} ist nicht bekannt ({error}): sein Launcher entscheidet beim Start.'},
@@ -232,9 +220,6 @@ TEXTS = {
     '{name}: on {host} {there}; on this machine {here}': {
         'en': '{name}: on {host} {there}; on this machine {here}',
         'de': '{name}: auf {host} {there}; auf diesem Rechner {here}'},
-    'the sandbox-ai on {host} is too old to tell its policy (sandbox-ai policy show, 0.2.76): update it there (sandbox-ai hosts update {host})': {
-        'en': 'the sandbox-ai on {host} is too old to tell its policy (sandbox-ai policy show, 0.2.76): update it there (sandbox-ai hosts update {host})',
-        'de': 'das sandbox-ai auf {host} ist zu alt, um seine Richtlinie zu nennen (sandbox-ai policy show, 0.2.76): aktualisieren Sie es dort (sandbox-ai hosts update {host})'},
     'Policy for starts on other hosts': {
         'en': 'Policy for starts on other hosts',
         'de': 'Richtlinie für Starts auf anderen Hosts'},
@@ -295,12 +280,9 @@ TEXTS = {
     "This key is of the mode agent: a key container whose socket the agent's sandbox gets (SSH_AUTH_SOCK). The session is encrypted: only the mode mcp lets sandbox-ai see or limit what the agent does on the target.": {
         'en': "This key is of the mode agent: a key container whose socket the agent's sandbox gets (SSH_AUTH_SOCK). The session is encrypted: only the mode mcp lets sandbox-ai see or limit what the agent does on the target.",
         'de': "Dieser Schlüssel hat den Modus agent: ein Schlüssel-Container, dessen Socket die Sandbox des Agenten bekommt (SSH_AUTH_SOCK). Die Sitzung ist verschlüsselt: nur der Modus mcp lässt sandbox-ai sehen oder begrenzen, was der Agent auf dem Ziel tut."},
-    'Keep a key first: sandbox-ai ssh-keys add NAME --secret SECRET --for HOST': {
-        'en': 'Keep a key first: sandbox-ai ssh-keys add NAME --secret SECRET --for HOST',
-        'de': 'Legen Sie zuerst einen Schlüssel an: sandbox-ai ssh-keys add NAME --secret SECRET --for HOST'},
-    'Its image is built once: sandbox-ai build ssh. What it refused is in sandbox-ai ssh-keys log --refused.': {
-        'en': 'Its image is built once: sandbox-ai build ssh. What it refused is in sandbox-ai ssh-keys log --refused.',
-        'de': 'Sein Image wird einmal gebaut: sandbox-ai build ssh. Was er abgelehnt hat, steht in sandbox-ai ssh-keys log --refused.'},
+    'Its image is built when a start first needs it (asked first).': {
+        'en': 'Its image is built when a start first needs it (asked first).',
+        'de': 'Sein Image wird gebaut, wenn ein Start es zum ersten Mal braucht (nach Rückfrage).'},
     'the agent tried to get round the rules of an SSH key': {
         'en': 'the agent tried to get round the rules of an SSH key',
         'de': 'der Agent hat versucht, die Regeln eines SSH-Schlüssels zu umgehen'},
@@ -859,9 +841,9 @@ TEXTS = {
     'Ask the limits of the LLM server {name}': {
         'en': 'Ask the limits of the LLM server {name}',
         'de': 'Die Limits des LLM-Servers {name} abfragen'},
-    'No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here: their limits can be asked once one is (sandbox-ai llm add).': {
-        'en': 'No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here: their limits can be asked once one is (sandbox-ai llm add).',
-        'de': 'Hier ist kein LLM-Server von OpenRouter, OpenCode Go, DeepSeek oder Melious angelegt: ihre Limits lassen sich abfragen, sobald einer da ist (sandbox-ai llm add).'},
+    'No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here.': {
+        'en': 'No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here.',
+        'de': 'Hier ist kein LLM-Server von OpenRouter, OpenCode Go, DeepSeek oder Melious angelegt.'},
     'Ask the limits of the Claude plan login': {
         'en': 'Ask the limits of the Claude plan login',
         'de': 'Die Limits der Claude-Plan-Anmeldung abfragen'},
@@ -1027,9 +1009,6 @@ TEXTS = {
     "Remove your own decision for this host and kind (a profile's choice is changed with the profile)": {
         'en': "Remove your own decision for this host and kind (a profile's choice is changed with the profile)",
         'de': 'Ihre eigene Entscheidung für diesen Host und diese Art entfernen (die Auswahl eines Profils ändern Sie mit dem Profil)'},
-    'The sandbox-ai on {host} cannot list pentest profiles (it needs 0.2.77 or later): update the host (Hosts › Update sandbox-ai). {error}': {
-        'en': 'The sandbox-ai on {host} cannot list pentest profiles (it needs 0.2.77 or later): update the host (Hosts › Update sandbox-ai). {error}',
-        'de': 'Das sandbox-ai auf {host} kann keine Pentest-Profile auflisten (es braucht 0.2.77 oder neuer): den Host aktualisieren (Hosts › sandbox-ai aktualisieren). {error}'},
     'Looking at what it changes…': {
         'en': 'Looking at what it changes…',
         'de': 'Es wird geprüft, was es ändert…'},
@@ -1150,9 +1129,6 @@ TEXTS = {
     'No body.': {
         'en': 'No body.',
         'de': 'Kein Inhalt.'},
-    '{kind} ({type}), {size} bytes.\nSHA-256: {sha}\nNot stored: images, video and audio are kept in the connection log only with Settings > Privacy: Store images, video and audio.': {
-        'en': '{kind} ({type}), {size} bytes.\nSHA-256: {sha}\nNot stored: images, video and audio are kept in the connection log only with Settings > Privacy: Store images, video and audio.',
-        'de': '{kind} ({type}), {size} Bytes.\nSHA-256: {sha}\nNicht gespeichert: Bilder, Videos und Audio kommen nur mit Einstellungen > Datenschutz: Bilder, Videos und Audio speichern ins Verbindungsprotokoll.'},
     'Binary, {size} bytes; the log kept only the SHA-256 of what it held ({sha}) and its first bytes (connection_bodies is text).': {
         'en': 'Binary, {size} bytes; the log kept only the SHA-256 of what it held ({sha}) and its first bytes (connection_bodies is text).',
         'de': 'Binär, {size} Bytes; das Protokoll hat nur die SHA-256 dessen, was es hielt ({sha}), und die ersten Bytes behalten (connection_bodies ist text).'},
@@ -1264,9 +1240,6 @@ TEXTS = {
     'Status {status}': {
         'en': 'Status {status}',
         'de': 'Status {status}'},
-    'Nothing of the body is stored in the log (an image, video or audio answer without the default response_media, or a download kept by its digest only).': {
-        'en': 'Nothing of the body is stored in the log (an image, video or audio answer without the default response_media, or a download kept by its digest only).',
-        'de': 'Vom Inhalt ist nichts im Protokoll gespeichert (eine Bild-, Video- oder Audio-Antwort ohne den Standard response_media, oder ein Download, der nur über seine Prüfsumme aufbewahrt wird).'},
     'certificate {number}: {subject}': {
         'en': 'certificate {number}: {subject}',
         'de': 'Zertifikat {number}: {subject}'},
@@ -1282,18 +1255,12 @@ TEXTS = {
     'Choose a request to see what the TLS proxy did.': {
         'en': 'Choose a request to see what the TLS proxy did.',
         'de': 'Wählen Sie eine Anfrage, um zu sehen, was der TLS-Proxy getan hat.'},
-    'This record has no debug record: the default tls_debug (Settings > Privacy) was off when it was logged, or it is not a request the proxy answered.': {
-        'en': 'This record has no debug record: the default tls_debug (Settings > Privacy) was off when it was logged, or it is not a request the proxy answered.',
-        'de': 'Dieser Eintrag hat keinen Debug-Eintrag: Der Standard tls_debug (Einstellungen > Datenschutz) war beim Aufzeichnen aus, oder es ist keine Anfrage, die der Proxy beantwortet hat.'},
     '{count} found': {
         'en': '{count} found',
         'de': '{count} gefunden'},
     'none found': {
         'en': 'none found',
         'de': 'nichts gefunden'},
-    "not measured here (the sandbox's resolver answers before the proxy)": {
-        'en': "not measured here (the sandbox's resolver answers before the proxy)",
-        'de': 'hier nicht gemessen (der Resolver der Sandbox antwortet vor dem Proxy)'},
     "Size of an answer's body in the log": {
         'en': "Size of an answer's body in the log",
         'de': 'Größe des Antwortinhalts im Protokoll'},
@@ -1450,18 +1417,6 @@ TEXTS = {
     '{host} keeps none of these secrets that the start uses, and this machine keeps none either:\n\n{list}': {
         'en': '{host} keeps none of these secrets that the start uses, and this machine keeps none either:\n\n{list}',
         'de': '{host} hat keines dieser Geheimnisse, die der Start verwendet, und dieser Rechner auch nicht:\n\n{list}'},
-    '{name}: kept on {hosts}. There, run: sandbox-ai secrets send {name} {target} (when that host knows {target}), or keep it on this machine first (the Credentials page).': {
-        'en': '{name}: kept on {hosts}. There, run: sandbox-ai secrets send {name} {target} (when that host knows {target}), or keep it on this machine first (the Credentials page).',
-        'de': '{name}: liegt auf {hosts}. Dort ausführen: sandbox-ai secrets send {name} {target} (wenn dieser Host {target} kennt), oder es zuerst auf diesem Rechner ablegen (Seite Zugangsdaten).'},
-    '{name}: kept on no host this machine knows. Keep it on the Credentials page of {target}.': {
-        'en': '{name}: kept on no host this machine knows. Keep it on the Credentials page of {target}.',
-        'de': '{name}: liegt auf keinem Host, den dieser Rechner kennt. Auf der Seite Zugangsdaten von {target} ablegen.'},
-    '{name}: kept on {hosts}. Send it here from there: sandbox-ai secrets send {name} THIS_MACHINE (this machine as that host names it), or keep it on the Credentials page.': {
-        'en': '{name}: kept on {hosts}. Send it here from there: sandbox-ai secrets send {name} THIS_MACHINE (this machine as that host names it), or keep it on the Credentials page.',
-        'de': '{name}: liegt auf {hosts}. Von dort hierher schicken: sandbox-ai secrets send {name} THIS_MACHINE (dieser Rechner, wie dieser Host ihn nennt), oder auf der Seite Zugangsdaten ablegen.'},
-    '{name}: kept on no host this machine knows. Keep it on the Credentials page.': {
-        'en': '{name}: kept on no host this machine knows. Keep it on the Credentials page.',
-        'de': '{name}: liegt auf keinem Host, den dieser Rechner kennt. Auf der Seite Zugangsdaten ablegen.'},
     'Copy these keys to {host}?': {
         'en': 'Copy these keys to {host}?',
         'de': 'Diese Schlüssel auf {host} kopieren?'},
@@ -1513,9 +1468,9 @@ TEXTS = {
     "A CA for a host is 'HOST=FILE', e.g. 'grid.example.org=/home/me/ca.pem': {value}": {
         'en': "A CA for a host is 'HOST=FILE', e.g. 'grid.example.org=/home/me/ca.pem': {value}",
         'de': "Eine CA für einen Host ist 'HOST=DATEI', z. B. 'grid.example.org=/home/me/ca.pem': {value}"},
-    'A server whose certificate the system does not trust (self-signed, expired, a private CA) is not reset. Deny: a program that checks fails as on the server itself, curl -k works. Allow: it is shown a certificate of the session CA and works without -k. Not for the model provider or an --llm server.': {
-        'en': 'A server whose certificate the system does not trust (self-signed, expired, a private CA) is not reset. Deny: a program that checks fails as on the server itself, curl -k works. Allow: it is shown a certificate of the session CA and works without -k. Not for the model provider or an --llm server.',
-        'de': 'Ein Server, dessen Zertifikat das System nicht vertraut (selbstsigniert, abgelaufen, private CA), wird nicht zurückgesetzt. Ablehnen: Ein Programm, das prüft, scheitert wie am Server selbst, curl -k geht. Erlauben: Es sieht ein Zertifikat der Sitzungs-CA und läuft ohne -k. Nicht für den Modell-Provider oder einen --llm-Server.'},
+    "A server with an untrusted certificate (self-signed, expired, private CA) is not reset. Deny: checking programs fail as on the server, curl -k works. Allow: a session CA certificate, no -k. Allow, with logins and keys: plus the host's. Model provider, --llm server: only where its own host is named.": {
+        'en': "A server with an untrusted certificate (self-signed, expired, private CA) is not reset. Deny: checking programs fail as on the server, curl -k works. Allow: a session CA certificate, no -k. Allow, with logins and keys: plus the host's. Model provider, --llm server: only where its own host is named.",
+        'de': 'Ein Server mit nicht vertrautem Zertifikat (selbstsigniert, abgelaufen, private CA) wird nicht zurückgesetzt. Ablehnen: Prüfende Programme scheitern wie am Server, curl -k geht. Erlauben: ein Zertifikat der Sitzungs-CA, kein -k nötig. Erlauben, mit Logins und Schlüsseln: dazu die des Hosts. Modell-Provider, --llm-Server: nur wo ihr eigener Host genannt ist.'},
     "Give the CA file (PEM) that signed the server's certificate: the proxy checks the host against it as well as against the system's CAs, so the traffic is verified for real. The file is read on the computer of the sandbox, copied into the proxy's directory and never into the sandbox.": {
         'en': "Give the CA file (PEM) that signed the server's certificate: the proxy checks the host against it as well as against the system's CAs, so the traffic is verified for real. The file is read on the computer of the sandbox, copied into the proxy's directory and never into the sandbox.",
         'de': 'Geben Sie die CA-Datei (PEM), die das Zertifikat des Servers signiert hat: Der Proxy prüft den Host gegen sie und gegen die System-CAs, der Verkehr wird also wirklich geprüft. Die Datei wird auf dem Rechner der Sandbox gelesen, in das Verzeichnis des Proxys kopiert und nie in die Sandbox.'},
@@ -1594,6 +1549,9 @@ TEXTS = {
     'Host or *.domain': {
         'en': 'Host or *.domain',
         'de': 'Host oder *.Domain'},
+    "The CA's PEM file on {host}": {
+        'en': "The CA's PEM file on {host}",
+        'de': 'Die PEM-Datei der CA auf {host}'},
     "The CA's PEM file": {
         'en': "The CA's PEM file",
         'de': 'Die PEM-Datei der CA'},
@@ -1871,9 +1829,9 @@ TEXTS = {
     'it does not read the project file': {
         'en': 'it does not read the project file',
         'de': 'er liest die Projektdatei nicht'},
-    'Taken in, they hold for this start only; the project file is not changed. sandbox-ai net show lists what was kept.': {
-        'en': 'Taken in, they hold for this start only; the project file is not changed. sandbox-ai net show lists what was kept.',
-        'de': 'Übernommen gelten sie nur für diesen Start; die Projektdatei wird nicht geändert. sandbox-ai net show listet auf, was behalten wurde.'},
+    'Taken in, they hold for this start only; the project file is not changed.': {
+        'en': 'Taken in, they hold for this start only; the project file is not changed.',
+        'de': 'Übernommen gelten sie nur für diesen Start; die Projektdatei wird nicht geändert.'},
     'Take them in': {
         'en': 'Take them in',
         'de': 'Übernehmen'},
@@ -2207,15 +2165,6 @@ TEXTS = {
     'ssh could not be started': {
         'en': 'ssh could not be started',
         'de': 'ssh ließ sich nicht starten'},
-    'Its browser is on another host: its display keeps its size there (scaled to the view).': {
-        'en': 'Its browser is on another host: its display keeps its size there (scaled to the view).',
-        'de': 'Sein Browser läuft auf einem anderen Host: Seine Anzeige behält dort ihre Größe (sie wird an die Ansicht angepasst).'},
-    'No new identity from here for a browser on another host: run it there (sandbox-ai tor new-identity).': {
-        'en': 'No new identity from here for a browser on another host: run it there (sandbox-ai tor new-identity).',
-        'de': 'Von hier gibt es keine neue Identität für einen Browser auf einem anderen Host: Führen Sie sie dort aus (sandbox-ai tor new-identity).'},
-    "The sandbox-ai on {host} does not report its browser's display (an older version): update it (Hosts › Update sandbox-ai), then try again.": {
-        'en': "The sandbox-ai on {host} does not report its browser's display (an older version): update it (Hosts › Update sandbox-ai), then try again.",
-        'de': 'Das sandbox-ai auf {host} nennt die Anzeige seines Browsers nicht (eine ältere Version): Aktualisieren Sie es (Hosts › sandbox-ai aktualisieren) und versuchen Sie es dann erneut.'},
     "The browser's display of {host} is at a path that is not forwarded: {path}": {
         'en': "The browser's display of {host} is at a path that is not forwarded: {path}",
         'de': 'Die Anzeige des Browsers von {host} liegt an einem Pfad, der nicht weitergeleitet wird: {path}'},
@@ -2519,9 +2468,6 @@ TEXTS = {
     "Several running sessions have this folder as a workspace. Which session's browser opens {name}?": {
         'en': "Several running sessions have this folder as a workspace. Which session's browser opens {name}?",
         'de': 'Mehrere laufende Sitzungen haben diesen Ordner als Arbeitsordner. In welchem Browser einer Sitzung soll {name} geöffnet werden?'},
-    '{start} has no browser, and this run cannot take one while it runs: restart the session with its browser (Sessions page, Browser).': {
-        'en': '{start} has no browser, and this run cannot take one while it runs: restart the session with its browser (Sessions page, Browser).',
-        'de': '{start} hat keinen Browser, und dieser Lauf kann im Betrieb keinen aufnehmen: Starten Sie die Sitzung mit ihrem Browser neu (Seite Sitzungen, Browser).'},
     '{start} has no browser yet. Start its browser now - one that only you drive, beside the agent on its network - and open the file in it?': {
         'en': '{start} has no browser yet. Start its browser now - one that only you drive, beside the agent on its network - and open the file in it?',
         'de': '{start} hat noch keinen Browser. Jetzt dessen Browser starten - einen, den nur Sie steuern, neben dem Agenten in dessen Netz - und die Datei darin öffnen?'},
@@ -2549,9 +2495,6 @@ TEXTS = {
     '{name} was not opened: only a plain file of a kind a browser shows is handed to the system.': {
         'en': '{name} was not opened: only a plain file of a kind a browser shows is handed to the system.',
         'de': '{name} wurde nicht geöffnet: Nur eine einfache Datei einer Art, die ein Browser zeigt, wird an das System übergeben.'},
-    'A remote file is copied first, and this one is larger than {limit} MiB': {
-        'en': 'A remote file is copied first, and this one is larger than {limit} MiB',
-        'de': 'Eine entfernte Datei wird zuerst kopiert, und diese ist größer als {limit} MiB'},
     'Copying {name} to a private folder first…': {
         'en': 'Copying {name} to a private folder first…',
         'de': '{name} wird zuerst in einen privaten Ordner kopiert…'},
@@ -2898,19 +2841,10 @@ TEXTS = {
     'ARTEX console…': {
         'en': 'ARTEX console…',
         'de': 'ARTEX-Konsole…'},
-    "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel: {command}, then open the address above; or: sandbox-ai hosts run {host} --artex-tunnel -- artex console {start}.": {
-        'en': "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel: {command}, then open the address above; or: sandbox-ai hosts run {host} --artex-tunnel -- artex console {start}.",
-        'de': 'Dieser Start läuft auf {host}: Die Konsole ist auf 127.0.0.1 von {host}. Von hier erreichen Sie sie über einen SSH-Tunnel: {command}, öffnen Sie dann die Adresse oben; oder: sandbox-ai hosts run {host} --artex-tunnel -- artex console {start}.'},
-    "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel: {command}; its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME opens the tunnel too).": {
-        'en': "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel: {command}; its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME opens the tunnel too).",
-        'de': 'Dieser Start läuft auf {host}: Die Konsole von ARTEX ist auf 127.0.0.1 von {host}, nicht dieses Rechners. Von hier erreichen Sie sie über einen SSH-Tunnel: {command}; ihre Adresse (der nächste freie Port, falls {port} belegt ist), Benutzer und Passwort: dort sandbox-ai artex console (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME öffnet auch den Tunnel).'},
     # == Connections: the connections that were no HTTP (databases, mail, raw TCP: the capture of the proxy) ==
     'Copy as hex dump': {
         'en': 'Copy as hex dump',
         'de': 'Als Hex-Dump kopieren'},
-    'protocol': {
-        'en': 'protocol',
-        'de': 'Protokoll'},
     'Only connections that spoke this protocol: http, tls, postgres, mysql, redis, smtp, ssh, tcp …; several with commas': {
         'en': 'Only connections that spoke this protocol: http, tls, postgres, mysql, redis, smtp, ssh, tcp …; several with commas',
         'de': 'Nur Verbindungen mit diesem Protokoll: http, tls, postgres, mysql, redis, smtp, ssh, tcp …; mehrere durch Kommas getrennt'},

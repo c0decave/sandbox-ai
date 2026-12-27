@@ -343,3 +343,22 @@ def test_a_way_to_start_takes_out_a_flag_alone_and_an_option_with_its_value():
     argv = ["claude", "--dns", "--workspace", "/w", "--nameserver", "9.9.9.9", "--nameserver=1.1.1.1", "--", "--dns"]
     assert s.FIXES.start_options(argv, [way]) == ["claude", "--workspace", "/w", "--", "--dns"]
     assert s.FIXES.what(way) == "start without real DNS: without --dns --nameserver"
+
+
+# --- class review R5-10: the refusal names where --ask off came from (the security mode lax, not typed) -------------
+
+def test_a_wildcard_refusal_names_the_mode_that_turned_the_questions_off(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(ValueError) as caught:
+        s.launch(["claude", "--workspace", str(work), "--no-config", "--dry-run", "--mode", "lax", "--profile",
+                  "development", "--allow-domain", "glama.ai"])
+    text = str(caught.value)
+    assert text.startswith("--allow-domain glama.ai needs the sandbox's questions"), text
+    assert "--ask off: the security mode lax" in text, text
+    assert "drop --ask off" not in text, text
+    # typed by the human: it is theirs to drop
+    with pytest.raises(ValueError) as caught:
+        s.launch(["claude", "--workspace", str(work), "--no-config", "--dry-run", "--ask", "off", "--allow-domain",
+                  "glama.ai"])
+    assert "Either drop --ask off" in str(caught.value)

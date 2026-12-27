@@ -19,7 +19,7 @@ GITHUB = {**PUSH, "url": "https://github.com/octo/repo.git"}
 def answers_to(page, monkeypatch):
     calls = []
 
-    def answer(ident, decision, scope="once", name=False, all_of_kind=False, keep_host=False):
+    def answer(ident, decision, scope="once", name=False, all_of_kind=False, keep_host=False, open_only=False):
         calls.append((ident, decision, scope, all_of_kind, keep_host))
         return 0, "done", ""
     monkeypatch.setattr(page.sai, "answer", answer)

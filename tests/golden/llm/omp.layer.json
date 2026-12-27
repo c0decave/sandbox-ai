@@ -4,7 +4,8 @@
     "autoqaConsent": "denied"
   },
   "startup": {
-    "checkUpdate": false
+    "checkUpdate": false,
+    "setupWizard": false
   },
   "update": {
     "auto": false
@@ -36,6 +37,9 @@
   },
   "tui": {
     "renderEmbeds": false
+  },
+  "tools": {
+    "commands": false
   },
   "modelRoles": {
     "default": "sandbox-ai/qwen3-coder-30b",

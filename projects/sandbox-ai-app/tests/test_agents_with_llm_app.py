@@ -23,10 +23,46 @@ def test_a_new_member_says_what_it_takes_from_its_lead(ui, sai, monkeypatch):  #
     chosen(monkeypatch, agents_live_view.MemberDialog,
            lambda dialog: dialog.agent.setCurrentIndex(dialog.agent.findData("codex")))
     page.agents.add_member(session())
-    action, text, _accept = [entry for entry in ui.asked if entry[0] == "team-member-add"][-1]
-    assert "It takes from its lead: --llm macbook --vpn-bypass-tcp 192.168.50.20:1234." in text
-    assert "one more sandbox that can use it" in text
+    details = ui.details_of["team-member-add"]  # (behind the question's Show Details: 2026-12-21, a wall of text)
+    assert "It takes from its lead: --llm macbook --vpn-bypass-tcp 192.168.50.20:1234." in details
+    assert "one more sandbox that can use it" in details
     assert ran(sai, "local", "team", "add-member")[-2:] == ("trr", "codex")
+
+
+def test_codex_joining_a_team_with_sixty_mcp_servers_is_asked_in_one_short_line(ui, sai, monkeypatch):  # noqa: F811
+    """User: the app's question for codex joining rosy-bear-tomato (its lead with ~60 MCP servers) was a wall of text -
+    "Es übernimmt von seinem Leiter: --mcp hub-binwalk --mcp hub-capa ... --no-config. Sein Modell: its provider:
+    api.openai.com, chatgpt.com, auth.openai.com. ..." - German with sandbox-ai's English in it. The question says in
+    one short line what happens (and what it lacks: a login); what it takes from its lead and where its model runs
+    are its details, all of it in the app's language."""
+    page = page_on(ui, sai, monkeypatch, session())
+    team = {"name": "rosy-bear-tomato", "role": "lead", "members": ["claude"], "sessions": {"claude": "api"},
+            "live_members": True}
+    sai.answers[("agents", "list")] = lambda host, args: (0, json.dumps(listed(team)), "")
+    inherited = [word for index in range(60) for word in ("--mcp", f"server-{index:02d}")] + ["--no-config"]
+    sai.answers[("team", "add-member")] = lambda host, args: (0, json.dumps(
+        {"ok": True, "dry_run": True, "session": "rosy-bear-tomato-codex",
+         "logins": [{"agent": "codex", "problem": "missing", "where": "host"}], "inherited": inherited,
+         "where": "its provider: api.openai.com, chatgpt.com, auth.openai.com",
+         "notes": ["sandbox-ai team: rosy-bear-tomato-codex takes from its lead api: " + " ".join(inherited),
+                   "sandbox-ai team: rosy-bear-tomato-codex would start"]}
+        if "--dry-run" in args else {"ok": True, "started": True, "session": "rosy-bear-tomato-codex"}), "")
+    chosen(monkeypatch, agents_live_view.MemberDialog,
+           lambda dialog: dialog.agent.setCurrentIndex(dialog.agent.findData("codex")))
+    i18n.set_language("de")
+    try:
+        page.agents.add_member(session())
+    finally:
+        i18n.set_language("en")
+    action, text, _accept = [entry for entry in ui.asked if entry[0] == "team-member-add"][-1]
+    details = ui.details_of["team-member-add"] or ""
+    assert "--mcp" not in text and "takes from its lead" not in text and len(text) < 300, text
+    assert text.startswith("Codex kommt in das Team rosy-bear-tomato"), text
+    assert "Er hat hier keine Anmeldung" in text, text
+    assert "Es übernimmt von seinem Leiter: --mcp server-00" in details, details
+    assert "its provider" not in details and "its provider" not in text, details
+    assert "Sein Modell: sein eigener Anbieter (api.openai.com, chatgpt.com, auth.openai.com)." in details, details
+    assert ran(sai, "local", "team", "add-member")[-2:] == ("rosy-bear-tomato", "codex")
 
 
 def test_the_new_texts_are_in_every_language():
@@ -102,7 +138,8 @@ def test_add_member_takes_what_team_add_member_takes(ui, sai, monkeypatch):  # n
     asked = ran(sai, "local", "team", "add-member")
     assert "--model" in asked and "gpt-x" in asked and "--provider" in asked and "wg2" in asked, asked
     action, text, _accept = [entry for entry in ui.asked if entry[0] == "team-member-add"][-1]
-    assert "Its model: its provider: api.openai.com." in text and "Your choice: it uses its own provider" in text
+    assert "Its model: its own provider (api.openai.com)." in ui.details_of["team-member-add"]
+    assert "Your choice: it uses its own provider" in text
 
 
 @pytest.mark.parametrize("asks", [True, False], ids=["its-dry-run-asks", "nothing-to-ask"])

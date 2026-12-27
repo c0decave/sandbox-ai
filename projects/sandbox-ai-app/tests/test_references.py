@@ -90,11 +90,15 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 "llm_tunnels", "llm_tunnel_close", "llm_tunnel_offer", "open_llm_tunnel",  # (0.2.76: the LLM tunnels: the page, the start's preparation)
                 "local_list_json", "host_policy",  # (0.2.76: `sandbox-ai policy show` on the board's host: BoardPolicy, in the background)
                 "host_mcp_logs", "remove_orphan_secret", "host_receive_rules",  # (0.2.53: mcp logs NAME there; rules receive over SSH)
+                "live_run",  # (0.2.87: a live action with --json on its host - devices, workspaces, toolchains - in a thread)
                 "unlock_for_store",  # (2026-12-11: the locked question's unlock, run in a thread of the asker)
+                # (2026-12-25, audit 5 F8-F10: host_run's own command; an SSH failure's fixes - ssh_offer, in the background)
+                "host_run_raw", "host_key_review", "host_key_trust", "host_key_state", "host_key_unlock", "host_key_install",
                 # (0.2.81: Unlock… everywhere: a command of a worker thread run once more after the unlock asked there)
                 "retry_unlocked", "host_run_unlocking",
                 "start_secret_names", "start_secret_check", "send_secret", "copy_secrets",  # (2026-12-12: secret_copy: the secrets a start names that its host lacks, read and copied in the background)
                 "agents_swap_check",  # (0.2.53: agents swap --dry-run on the start's host)
+                "restart_answers_checked",  # (0.2.87 R2B-2: a stale "older" asked again over SSH: stop_keep, in the background)
                 "tor_status", "tor_new_identity",  # (0.2.53: `sandbox-ai tor status / new-identity` on the start's host: tor_view)
                 "agents_json", "agents_list", "agents_add", "agents_check", "agents_helper_check", "agents_remove",  # agents_live_view.py
                 "browser_start", "browser_stop", "service_add", "service_remove", "mcp_change", "host_mcp_allow",  # while it runs
@@ -104,6 +108,10 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 "team_from_session", "team_add_member", "team_add_member_check", "team_remove_member",
                 "host_toolchains", "toolchains_of_run", "toolchain_add", "toolchain_attach", "toolchain_detach",
                 "host_fix_plan",  # `AGENT ... --fix-plan` on the start's host (the prerequisites' background read)
+                # (0.2.87 direct-fix: `resume|team start|session plan ... --fix-plan` on a start's host - fix_step.before's
+                # targets, read in its runner's thread; a secret sent from the host that keeps it - secret_copy's thread)
+                "resume_fix_plan", "team_fix_plan", "transfer_fix_plan", "relay_secret",
+                "session_folder_plan",  # (0.2.87: where a copied session's folders go, asked of the target host - in a thread)
                 "keep_list", "kept_list", "keep_save", "keep_team_list", "again_list", "keep_selection",  # `sandbox-ai keep` on a start's host (stop_keep, the allowances window)
                 "session_saved_options", "session_drop_options",  # `sandbox-ai session options` (the allowances window)
                 "call", "_call", "bridges", "bridge_json", "bridge_plan", "bridge_add", "bridge_show", "bridge_revoke",
@@ -152,6 +160,7 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 # servers of every other host it offers (mcp list --json on each)
                 "host_mcp_copy", "host_mcp_copy_check", "host_mcp_elsewhere", "host_mcp_update",
                 "host_mcp_check", "host_mcp_restart", "outdated", "outdated_update", "set_outdated_mode",
+                "update_all_plan", "update_all_run", "update_all_restart",
                 # a board or session as one file, and such a file taken in (sandbox-ai board export|import; with
                 # images: minutes)
                 "board_export", "board_import",
@@ -180,6 +189,7 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 # hits of a run, your exceptions (dns_lists_view, the Sessions page's row)
                 "dns_lists_run", "dns_lists_json", "dns_catalog", "dns_status", "dns_enable", "dns_disable", "dns_sync",
                 "dns_check", "dns_exceptions", "dns_allow", "dns_forget", "dns_mute", "dns_hits", "dns_hit_runs",
+                "open_artex_tunnel",  # (0.2.87: the app's own SSH tunnel to ARTEX's console on another host)
                 "artex_console",  # (0.2.84: `sandbox-ai artex console START --json` on a start's host: the Sessions row's Open its console…)
                 "canary_log", "preset_dirs", "preset_dir_command", "identities", "save_identity", "git_logins",
                 "publish_logins", "vpn_check", "vpn_remove", "vpn_add",
@@ -189,6 +199,8 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 "host_mcp_attach_live", "host_mcp_detach_live", "mcp_live",
                 "host_kits_attach", "host_kits_detach", "host_agent_restart", "kits_live", "host_running_starts", "host_llm_endpoints", "host_llm_models",
                 "host_llm_servers", "host_connections", "host_log_summary",
+                # (0.2.87: a host's SSH sessions - ssh-keys sessions|inject|kill there - and a request as its proxy recorded it)
+                "ssh_sessions", "ssh_on_host", "ssh_inject", "ssh_kill", "host_connection_records",
                 # every plugin marketplace of a host (the Kits page's browser) and its version check over SSH
                 "marketplaces", "host_marketplaces", "require_marketplaces",
                 # a host's presets, start choices, project files and trust, the web interface's logins and
@@ -226,7 +238,8 @@ ON_PURPOSE_MARK = "on the GUI thread on purpose"
 # Start's `podman image exists` marked so (prerequisites.agent_images_built, up to 5 s); round 2 moved it into the
 # background (look_at_agent_image) and took it off this list.
 ON_PURPOSE_SITES = {("single_instance.py", "ask"), ("single_instance.py", "tell"), ("single_instance.py", "meet"),
-                    ("single_instance.py", "claim"), ("instance_probe.py", "command_line"), ("ui_window_life.py", "stop_work")}
+                    ("single_instance.py", "claim"), ("single_instance.py", "end_running"),
+                    ("instance_probe.py", "command_line"), ("ui_window_life.py", "stop_work")}
 BLOCKING_MODULES = {"subprocess"}
 BLOCKING_TIME = {"sleep"}  # time.sleep: never in a handler (a QTimer waits instead)
 # QProcess's waits (and QThread.wait) block the event loop until the process (thread) is done: AsyncCommand's signals
@@ -251,14 +264,27 @@ OPERATOR_AGENTS = {"run", "read", "add_companion", "remove_companion", "add_help
 BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "detect", "read_providers"},
                     # notes_store.write_into_workspace: a session's workspace, over SFTP on a host (notes.py)
                     "notes_store": {"write_into_workspace"}, "S": {"write_into_workspace"},
+                    # host_project: `wizard trust --show` and SFTP on a host; defaults_on_host: `defaults show|set` there
+                    "host_project": {"read", "review", "write"}, "defaults_on_host": {"load", "send"},
                     # stop_keep: `sandbox-ai keep NAME --json` / `--yes` on a start's host (the Stop question's list)
                     "stop_keep": {"read_lists", "read_team_lists", "save_first"},
+                    # fix_step: a host's plan read (`... --fix-plan`), its fixes run there (before() does both in its runner)
+                    "fix_step": {"fixes_of", "run_fixes"},
+                    # team_servers.register: `mcp list`, `mcp import` on a team's host (the Board's team start);
+                    # host_context.question_context: `activity RUN --kind=network` on a question's host (Approvals)
+                    "team_servers": {"register"}, "host_context": {"question_context"},
                     # why_view: `sandbox-ai why NAME [--json]` on a start's host (the Why… window, a tab's last line)
                     "why_view": {"why_text", "why_record"},
                     # tor_read.read: `sandbox-ai tor status START --json` on a start's host (tor_view, the Sessions row)
                     "tor_view": {"read"}, "tor_read": {"read"},
+                    # service_tools: `logs --service` and `service get` on a start's host (the Logs/Captures windows)
+                    "service_tools": {"logs_look", "fetch"},
                     # usage_read.read: `sandbox-ai llm limits [--poll] --json` and a host's LLM servers (usage_view's feed)
                     "usage_read": {"read"},
+                    # artex_open.console_and_tunnel: `artex console` there and the SSH tunnel to it (0.2.87)
+                    "artex_open": {"console_and_tunnel"},
+                    # ssh_key_add.generate: ssh-keygen here (a new key for the Board's SSH key part, 0.2.87)
+                    "ssh_key_add": {"generate", "key_value"},
                     "wizard_llm": {"list_endpoints", "add_and_check", "list_models", "detect", "read_providers"},
                     "PR": {"host_documents"}, "presets": {"host_documents"},
                     # chromium.check: a child process tries Chromium's namespaces (up to its timeout)
@@ -290,7 +316,8 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
 WRAPPERS = {"background": 0, "ThreadCall": 0, "thread": 0, "call_watched": 1, "start_change": 0, "run_each": 0,
             "root_job": 1, "on_root": 1, "run_job": 1,
             "job": 1,  # (file_properties: the Files page's root_job handed in as job=)
-            "backend_call": 1}  # (the operator window's: its CALL in widgets.background, refusals said in its done)
+            "backend_call": 1,  # (the operator window's: its CALL in widgets.background, refusals said in its done)
+            "restart": 2}  # (kits_live_view.restart(parent, title, CALL): CALL in widgets.background - G-02, e40a075fb)
 WORK_KEYWORDS = {"function", "work"}  # (background's work=True is a flag: only a callable there is work)
 PARTIALS = {"partial"}
 # Functions of the pages that return a slow callable (functools.partial(sai.host_run, host)) for a dialog of another
@@ -304,6 +331,12 @@ PROCESS_CALLS = {"run", "Popen", "call", "check_call", "check_output", "getoutpu
 HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "wizard_llm.py", "presets.py", "pty_bridge.py",
                   "name_fields.py", "chromium.py",
                   "device_picker.py",  # (its scan reads a host's devices: in the pages' threads only, BLOCKING_HELPERS)
+                  # (0.2.87: a host's project file and a host's defaults: in the pages' threads only, BLOCKING_HELPERS)
+                  "host_project.py", "defaults_on_host.py",
+                  "team_build.py",  # (restart hands missing() - agents_list, saved options, fix plan - to background())
+                  # (0.2.87: what a start lacks - before() reads its targets and makes the fixes in its RUNNER only
+                  # (widgets.background, or the caller's); what the pages may only hand on: BLOCKING_HELPERS["fix_step"])
+                  "fix_step.py",
                   # remote.py itself runs ssh (in the Files page's threads only); what the pages call of it - a
                   # RemoteRoot's steps, connecting, ssh-keyscan - is checked as files.py's are (BLOCKING_FILES,
                   # BLOCKING_HELPERS["remote"])
@@ -315,6 +348,12 @@ HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "w
                   "operator_agents.py",
                   # (what a start got during its run: read and saved in the pages' threads only, BLOCKING_HELPERS)
                   "stop_keep.py",
+                  # (a service's logs and files: logs_look and fetch run in the windows' background() only, Wireshark
+                  # is started detached - Popen returns at once; BLOCKING_HELPERS["service_tools"])
+                  "service_tools.py",
+                  # (a team's project servers registered on its host, a host question's details: each one function the
+                  # Board and the Approvals page hand to background(), BLOCKING_HELPERS)
+                  "team_servers.py", "host_context.py",
                   # (sandbox-ai why on a start's host: in the pages' threads only, BLOCKING_HELPERS["why_view"])
                   "why_view.py",
                   # (sandbox-ai tor status on a start's host: in the pages' threads only, BLOCKING_HELPERS["tor_read"])
@@ -327,7 +366,11 @@ HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "w
                   "usage_read.py",
                   # (`ssh -G` and the resolver: Places.ask hands lookup to its RUN - the terminal window's
                   # background() - only; BLOCKING_HELPERS["host_places"])
-                  "host_places.py"}
+                  "host_places.py",
+                  # (ARTEX's console and its SSH tunnel: in the pages' threads only, BLOCKING_HELPERS["artex_open"])
+                  "artex_open.py",
+                  # (a new SSH key: ssh-keygen, the secret and ssh-keys add in the Board's threads only)
+                  "ssh_key_add.py"}
 
 
 def call_name(node):
@@ -387,6 +430,15 @@ def at_work(node, parents):
         parent = parents.get(parent)
     if any(node is work for work in work_of(parent)):
         return True
+    if isinstance(parent, ast.Tuple) and len(parent.elts) == 2 and parent.elts[1] is node:
+        # fix_step.before(parent, sai, [(host, READ), ...], then, what): each READ is run in before()'s runner
+        # (widgets.background) only - read_all; THEN and the other arguments are the GUI thread's
+        listed = parents.get(parent)
+        call = parents.get(listed)
+        if isinstance(listed, ast.List) and isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and \
+                call.func.attr == "before" and isinstance(call.func.value, ast.Name) and \
+                call.func.value.id == "fix_step" and len(call.args) > 2 and call.args[2] is listed:
+            return True
     return isinstance(parent, ast.Call) and call_name(parent) in PARTIALS and parent.args and parent.args[0] is node \
         and at_work(parent, parents)
 
@@ -769,6 +821,24 @@ def slow_methods(tree):
     return {name for kind, name in slow if kind == "self"}
 
 
+def test_the_targets_of_fix_step_before_are_read_in_its_thread_and_nothing_else_of_it_is():
+    """0.2.87: fix_step.before(parent, sai, [(host, read)], then, what) runs each READ in its runner (widgets.background);
+    THEN, a read called right there, and the same shape handed to anything else are the GUI thread's."""
+    source = """
+class Page:
+    def good(self, host):
+        fix_step.before(self, self.sai, [(host, lambda: self.sai.resume_fix_plan(host, "web", []))], self.go, "web")
+
+    def bad(self, host):
+        fix_step.before(self, self.sai, [(host, self.sai.resume_fix_plan(host, "web", []))], self.go, "web")
+        fix_step.before(self, self.sai, [], lambda: self.sai.host_run(host, "list"), "web")
+        other.before(self, self.sai, [(host, lambda: self.sai.team_fix_plan(host, "t", []))], self.go, "web")
+        fix_step.run_fixes(self.sai, [])
+"""
+    assert [what for _line, what in sorted(blocking_calls(source))] == [
+        "sai.resume_fix_plan()", "sai.host_run()", "sai.team_fix_plan()", "fix_step.run_fixes()"]
+
+
 def test_every_slow_backend_method_is_declared():
     """A method that runs `sandbox-ai ...` (here or over SSH), a process, or reads what asks Podman is declared in
     BLOCKING_SAI (or ON_PURPOSE), so the check above holds the pages to the background for it."""
@@ -937,7 +1007,14 @@ MUTATIONS = {
 # The actions of the web interface's table (backend.NEEDS_CONFIRM is the same set) that no page of the app does yet:
 # the app gets them with the command-line parity work, and asks first there then. Exact: an action a page asks for is
 # taken off this list (the test says so), and nothing else may be missing.
-WEB_ONLY = set()  # every action of the table is asked for by a page now
+# (0.2.87, be246d244: the web interface's one button for a guard's question "in every run of its project"; the app's
+# Approvals page still names that command - its own button, asked first with this action, takes it off this list)
+# ("session-transfer": the web interface's one route for a session's copy and move; the app's dialog asks the same
+# with session-move / session-replace / session-grant-approvals)
+# ("file-replace": the web interface's upload into a sandbox's folder; the app's Files page copies there and asks
+# with its own files-replace. "package-allow": `sandbox-ai packages allow`, a button of the web interface's - no page
+# of the app allows a package yet, its help names the command)
+WEB_ONLY = {"approval-keep", "session-transfer", "file-replace", "package-allow"}
 
 def string_runs(node):
     """Every run of consecutive string literals among the arguments of a call or the items of a tuple or list."""
@@ -996,7 +1073,7 @@ def test_every_call_that_ends_removes_or_weakens_something_asks_first():
     assert set(MUTATIONS) <= actions
     found, asked = [], set()
     for path in sorted(PACKAGE.glob("*.py")):
-        if is_backend_file(path.name) or head_of(path.name) in ("widgets.py", "project_store.py"):  # (project_store: the editor asks before it)
+        if is_backend_file(path.name) or head_of(path.name) in ("widgets.py", "project_store.py", "defaults_on_host.py"):  # (project_store: the editor asks before it; defaults_on_host: the Settings dialog does, as for this machine's)
             continue
         source = path.read_text()
         found += [f"{path.name}:{line} {action}" for line, action in unasked(source)]

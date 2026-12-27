@@ -23,9 +23,9 @@ command line below is the stable contract, the app's `backend.py` methods wrap i
 
 ```
 sandbox-ai agents list START [--json]
-sandbox-ai agents add START AGENT [--helper] [--dry-run] [--restart] [--json]
+sandbox-ai agents add START AGENT [--helper] [--dry-run] [--restart [ANSWERS]] [--json]
 sandbox-ai agents remove START AGENT [--helper] [--json]
-sandbox-ai agents swap START AGENT [--yes] [--dry-run] [--json]  the kept start's own agent replaced (a restart)
+sandbox-ai agents swap START AGENT [--yes] [--dry-run] [ANSWERS] [--json]  the kept start's own agent replaced (a restart)
 sandbox-ai attach START --agent AGENT                       the terminal of a companion (each has its own, 0.2.53)
 
 sandbox-ai team from-session START [--name TEAM] [--json]
@@ -41,7 +41,8 @@ qwen, goose, openhands, nanobot, letta, opencode2, pi; `MEMBER` an agent of the 
 Exit status 0: done (or shown); 1: refused, nothing done; 2: a usage error. With `--json` every answer is one JSON
 object on standard output; a refusal is `{"ok": false, "error": "...", "code": CODE, ...}` with exit status 1 (and
 the text on standard error without `--json`). Codes: `not-running` (stopped, ended, orphaned: the text names the
-`resume` that gives the agent), `paused`, `too-old` (the run was started by an older sandbox-ai; `"restart"` holds
+`resume` that gives the agent), `paused`, `canary-paused` (a canary paused it: only your answer, `sandbox-ai
+canaries resume START`, lets it run on), `too-old` (the run was started by an older sandbox-ai; `"restart"` holds
 the restart that gives it, which `--restart` does), `restart` (only a restart gives it: `"restart"` holds the words),
 `refused` (policy, mode, a check of a start, a run without a kept start), `exists`, `unknown`, `taken` (a session
 name in use), `failed` (the launcher did not start it). Every refusal speaks of the agent, names the start's real
@@ -121,6 +122,11 @@ state and says what works.
 - `--dry-run`: every check, nothing done: `{"ok": true, "dry_run": true, "would": "live" | "restart", "opened", ...}`.
 - `--restart`: where a live add is not possible, the start is started again with `--with AGENT`
   (`sandbox-ai resume START --restart --with AGENT`): `{"ok": true, "added": "restart", ...}`.
+- ANSWERS (with `--restart`, and for `swap`): the new start's answers, as `sandbox-ai resume` takes them -
+  `--again` / `--again-only ID` / `--no-again` (what the run released for the run), `--take-kept` / `--no-take-kept`
+  (what you kept 'always' that the start does not read). A terminal is asked without them; nobody else is. The web
+  interface asks first and sends `"again"` and `"take_kept"` with `"restart": true`; the app asks before it opens
+  the restart's terminal.
 
 Refused with a restart:
 

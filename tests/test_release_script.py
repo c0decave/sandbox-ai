@@ -70,6 +70,7 @@ class World:
         self.interrupt = set()    # event names that raise KeyboardInterrupt
         self.interrupt_when = None  # (kind, detail) -> True: that event raises KeyboardInterrupt (once)
         self.ci_outcome = {"release.yml": "success", "ci.yml": "success"}
+        self.pypi_gate = "success"  # release.yml's job ci-green (ci.yml of the commit green): pypi needs it
         self.runs = {}            # (workflow, sha) -> run document
         self.pending = {}         # workflow -> how many more queries see its new run in progress
         self.hidden = {}          # workflow -> how many more listings leave its started run out (GitHub's listing does)
@@ -224,8 +225,10 @@ class World:
             number = next(self.run_ids)
             jobs = [{"id": number * 10 + 1, "name": "build", "status": "completed", "conclusion": "success"}]
             if workflow == "release.yml":
+                gate = self.pypi_gate if conclusion == "success" else "skipped"
+                jobs.append({"id": number * 10 + 9, "name": "ci-green", "status": "completed", "conclusion": gate})
                 jobs.append({"id": number * 10 + 2, "name": "pypi", "status": "completed",
-                             "conclusion": "success" if conclusion == "success" else "skipped"})
+                             "conclusion": "success" if gate == "success" else "skipped"})
             if conclusion != "success":
                 for offset, (name, annotation, log) in enumerate(self.failed_jobs):
                     jobs.append({"id": number * 10 + 3 + offset, "name": name, "status": "completed",
@@ -239,7 +242,8 @@ class World:
                 self.pending[workflow] -= 1
             else:
                 run.update(status="completed", conclusion=run["_conclusion"])
-                if workflow == "release.yml" and run["conclusion"] == "success":
+                if workflow == "release.yml" and run["conclusion"] == "success" and \
+                        self.pypi_gate == "success":
                     self.pypi.add(V)
         self.polls.append((workflow, sha, run["status"], tag_sha))
         return [dict(run)]
@@ -309,6 +313,12 @@ class World:
             if failure:
                 return release.Result(failure[0], "", failure[1])
             return release.Result(self.gen_skills_rc, "", "skills differ" if self.gen_skills_rc else "")
+        if name == "pin_age.py":  # (the reviewed agent pins: none further behind than 14 days)
+            assert "--check" in args
+            failure = self.event("pin-age")
+            if failure:
+                return release.Result(failure[0], failure[1] + "\n", "")
+            return release.Result(0, "ok    claude 2.1.346\n", "")
         if name == "release_notes.py":
             return release.Result(0, f"# sandbox-ai {args[args.index('--version') + 1]}\n", "")
         if name == "make_dist.py":
@@ -336,8 +346,21 @@ class World:
             assert token in [value for _, value in self.tokens.values()], "the Gitea script got no live token"
 
     def make_dist(self, args):
-        assert "--sums-only" in args and "--sign" in args and "--videos" in args
+        assert "--sign" in args and "--videos" in args
         out = Path(args[args.index("--out") + 1])
+        if "--sums-only" not in args:  # a build here (--gitea-only): every file but the ones only CI builds
+            failure = self.event("make-dist-local")
+            if failure:
+                return release.Result(failure[0], "", failure[1])
+            out.mkdir(parents=True, exist_ok=True)
+            for name in (ASSETS.INSTALLER, ASSETS.PYZ, ASSETS.wheel(V), ASSETS.sdist(V), ASSETS.bundle(V),
+                         ASSETS.VIDEOS):
+                (out / name).write_text(f"{name} built here\n")
+            names = sorted(p.name for p in out.iterdir())
+            (out / "SHA256SUMS").write_text("".join(
+                f"{hashlib.sha256((out / n).read_bytes()).hexdigest()}  {n}\n" for n in names))
+            (out / "SHA256SUMS.sig").write_text("signature\n")
+            return release.Result(0, "", "")
         failure = self.event("make-dist")
         if failure:
             return release.Result(failure[0], "", failure[1])
@@ -492,6 +515,8 @@ def world(tmp_path, monkeypatch):
     (worktree / "feature.txt").write_text("the release driver\n")
     git(worktree, "add", "feature.txt")
     git(worktree, "commit", "-q", "-m", "A feature")
+    (worktree / "docs" / "releases" / f"v{V}.md").write_text(f"# sandbox-ai {V}\n\n- A feature.\n")
+    git(worktree, "commit", "-q", "-am", "Release note: a feature")
     (main / "untracked-of-the-human.txt").write_text("never touch me\n")
     # secrets and config
     (tmp_path / "token").write_text(GH_TOKEN + "\n")
@@ -541,7 +566,7 @@ def test_happy_path_runs_every_stage_in_order(world, capsys):
     assert drive(world) == 0, output(capsys)
     text = output(capsys)
     # (GitHub: main, then - after its green ci.yml - the tag)
-    order = ["bump", "git-commit", "gen-skills", "git-merge", "git-tag", "git-push", "privacy-check", "git-push",
+    order = ["bump", "git-commit", "gen-skills", "pin-age", "git-merge", "git-tag", "git-push", "privacy-check", "git-push",
              "git-push", "download", "download", "make-dist", "check-dir", "upload-github-draft", "osv-github",
              "check-github", "publish-github", "gitea-token", "osv-gitea", "upload-gitea", "check-gitea", "check-github",
              "check-gitea", "gitea-token-deleted"]
@@ -581,7 +606,7 @@ def test_a_second_run_of_a_complete_release_changes_nothing(world, capsys):
                                                          "bump"))], new
 
 
-FAILURES = ["gen-skills", "git-merge", "privacy-check", "download", "make-dist", "check-dir", "upload-github-draft",
+FAILURES = ["gen-skills", "pin-age", "git-merge", "privacy-check", "download", "make-dist", "check-dir", "upload-github-draft",
             "osv-github", "check-github", "publish-github", "osv-gitea", "upload-gitea", "check-gitea"]
 
 
@@ -652,6 +677,164 @@ def test_retag_is_refused_when_pypi_has_the_version(world, capsys):
     assert world.kinds().count("git-push") == pushes
 
 
+def test_a_pypi_job_the_ci_gate_skipped_names_the_gate(world, capsys):
+    """R5-1: release.yml's pypi needs ci-green (ci.yml of the commit green); a gate that ran out of time skips it."""
+    world.pypi_gate = "failure"
+    assert drive(world) == 1
+    text = output(capsys)
+    assert "pypi: skipped" in text and "ci-green: failure" in text, text
+    assert "re-run" in text
+
+
+def test_prepare_stops_when_a_merge_is_newer_than_the_release_note(world, capsys):
+    """R5-7: the note was checked for being there, never against the merges (fixes "believed released")."""
+    git(world.worktree, "checkout", "-q", "-b", "fix/approvals")
+    (world.worktree / "approvals.txt").write_text("the fix\n")
+    git(world.worktree, "add", "approvals.txt")
+    git(world.worktree, "commit", "-q", "-m", "Approvals: the fix")
+    git(world.worktree, "checkout", "-q", f"work/{V}")
+    git(world.worktree, "merge", "-q", "--no-ff", "-m", "Merge fix/approvals: the approvals fix", "fix/approvals")
+    assert drive(world) == 1
+    text = output(capsys)
+    error = text[text.index("ERROR"):]
+    assert f"docs/releases/v{V}.md" in error and "Merge fix/approvals: the approvals fix" in error, error
+    assert "bump" not in world.kinds()  # stopped before anything changed
+    note = world.worktree / "docs" / "releases" / f"v{V}.md"
+    note.write_text(f"# sandbox-ai {V}\n\n- The approvals fix.\n\n<!-- covered: fix/approvals -->\n")
+    git(world.worktree, "commit", "-q", "-am", "Release note: the approvals fix")
+    assert drive(world) == 0, output(capsys)
+
+
+def merge_branch(world, branch, file, subject=None):
+    """A branch BRANCH with one commit (FILE) merged into the work branch, as `git merge --no-ff` names it."""
+    git(world.worktree, "checkout", "-q", "-b", branch)
+    (world.worktree / file).write_text(f"{branch}\n")
+    git(world.worktree, "add", file)
+    git(world.worktree, "commit", "-q", "-m", f"{branch}: its change")
+    git(world.worktree, "checkout", "-q", f"work/{V}")
+    git(world.worktree, "merge", "-q", "--no-ff", "-m", subject or f"Merge branch '{branch}' into work/{V}", branch)
+
+
+def error_of(capsys):
+    text = output(capsys)
+    return text[text.index("ERROR"):] if "ERROR" in text else text
+
+
+def test_prepare_stops_on_an_untracked_release_note(world, capsys):
+    """R2B-3 (a): a note never `git add`ed passed (untracked files were not looked at) and was not in the tag."""
+    git(world.worktree, "rm", "-q", "--cached", f"docs/releases/v{V}.md")
+    git(world.worktree, "commit", "-q", "-m", "The note, untracked")
+    assert (world.worktree / "docs" / "releases" / f"v{V}.md").is_file()
+    assert drive(world) == 1
+    error = error_of(capsys)
+    assert f"docs/releases/v{V}.md" in error and "not committed" in error, error
+    assert "bump" not in world.kinds()
+
+
+def test_prepare_names_a_direct_commit_newer_than_the_release_note(world, capsys):
+    """R2B-3 (b): only merges were compared; a fix committed straight onto the work branch never was."""
+    (world.worktree / "fix.txt").write_text("a fix\n")
+    git(world.worktree, "add", "fix.txt")
+    git(world.worktree, "commit", "-q", "-m", "Fix: the proxy drops a header")
+    assert drive(world) == 1
+    error = error_of(capsys)
+    assert "Fix: the proxy drops a header" in error and f"docs/releases/v{V}.md" in error, error
+    assert "bump" not in world.kinds()
+    note = world.worktree / "docs" / "releases" / f"v{V}.md"
+    note.write_text(note.read_text() + "- The proxy keeps every header.\n")
+    git(world.worktree, "commit", "-q", "-am", "Release note: the header fix")
+    assert drive(world) == 0, output(capsys)
+
+
+def test_prepare_names_merges_a_note_written_last_does_not_cover(world, capsys):
+    """R2B-3 (c): a note committed after every merge passed, whatever it said: each merge since the last release
+    must be named in the note (its text, or the hidden <!-- covered: ... --> block)."""
+    merge_branch(world, "fix/alpha", "alpha.txt")
+    merge_branch(world, "fix/beta", "beta.txt", subject="Merge fix/beta: the beta fix")
+    note = world.worktree / "docs" / "releases" / f"v{V}.md"
+    note.write_text(note.read_text() + "- Something else entirely.\n")
+    git(world.worktree, "commit", "-q", "-am", "Release note, written last")
+    assert drive(world) == 1
+    error = error_of(capsys)
+    assert "fix/alpha" in error and "fix/beta" in error, error
+    assert "bump" not in world.kinds()
+    note.write_text(note.read_text() + "\n<!-- covered: fix/alpha fix/beta -->\n")
+    git(world.worktree, "commit", "-q", "-am", "Release note: names both merges")
+    assert drive(world) == 0, output(capsys)
+
+
+def test_the_hidden_covered_block_is_not_on_the_release_page(world):
+    notes = release.load_module(release.ROOT / "scripts" / "release_notes.py", "release_notes_for_covered")
+    note = world.worktree / "docs" / "releases" / f"v{V}.md"
+    note.write_text(f"# sandbox-ai {V}\n\n- A feature.\n\n<!-- covered: fix/alpha\n  work/0.2.83 -->\n")
+    assert notes.highlights(V, root=world.worktree) == "- A feature."
+
+
+def test_prepare_refuses_a_lower_work_branch_the_release_does_not_contain(world, capsys):
+    """R2B-1: work/0.2.87 lacked commits of the unreleased work/0.2.86 (a security fix among them), and nothing
+    stopped a release that skipped them."""
+    git(world.main, "branch", f"work/{OLD}", "main")
+    lower = world.tmp / "wt-lower"
+    git(world.main, "worktree", "add", "-q", str(lower), f"work/{OLD}")
+    (lower / "push-check.txt").write_text("the push check fix\n")
+    git(lower, "add", "push-check.txt")
+    git(lower, "commit", "-q", "-m", "Push check: judge the pack that leaves")
+    assert drive(world) == 2
+    error = error_of(capsys)
+    assert f"work/{OLD}" in error and "Push check: judge the pack that leaves" in error, error
+    assert "bump" not in world.kinds()
+    git(world.worktree, "merge", "-q", "--no-ff", "-m", f"Merge branch 'work/{OLD}' into work/{V}", f"work/{OLD}")
+    note = world.worktree / "docs" / "releases" / f"v{V}.md"
+    note.write_text(note.read_text() + f"\n<!-- covered: work/{OLD} -->\n")
+    git(world.worktree, "commit", "-q", "-am", f"Release note: work/{OLD} merged")
+    assert drive(world) == 0, output(capsys)
+
+
+def test_a_merge_that_brings_the_note_naming_it_is_covered(world, capsys):
+    """The note written on a fix branch, naming that branch, then merged: the merge is newer than the note's commit,
+    but the note names it."""
+    git(world.worktree, "checkout", "-q", "-b", "fix/suite")
+    note = world.worktree / "docs" / "releases" / f"v{V}.md"
+    note.write_text(note.read_text() + "- The suite fixes.\n\n<!-- covered: fix/suite -->\n")
+    git(world.worktree, "commit", "-q", "-am", "Release note")
+    git(world.worktree, "checkout", "-q", f"work/{V}")
+    git(world.worktree, "merge", "-q", "--no-ff", "-m", f"Merge branch 'fix/suite' into work/{V}", "fix/suite")
+    assert drive(world) == 0, output(capsys)
+
+
+def test_merges_of_an_earlier_unreleased_version_are_its_own_notes(world, capsys):
+    """An earlier work branch merged in (released together): its merges are covered by its own note
+    (docs/releases/vA.B.C.md), not by this one's."""
+    git(world.main, "branch", f"work/{OLD}", "main")
+    lower = world.tmp / "wt-lower"
+    git(world.main, "worktree", "add", "-q", str(lower), f"work/{OLD}")
+    git(lower, "checkout", "-q", "-b", "fix/old")
+    (lower / "old.txt").write_text("old fix\n")
+    git(lower, "add", "old.txt")
+    git(lower, "commit", "-q", "-m", "The old fix")
+    git(lower, "checkout", "-q", f"work/{OLD}")
+    git(lower, "merge", "-q", "--no-ff", "-m", f"Merge branch 'fix/old' into work/{OLD}", "fix/old")
+    git(world.worktree, "merge", "-q", "--no-ff", "-m", f"Merge branch 'work/{OLD}' into work/{V}", f"work/{OLD}")
+    note = world.worktree / "docs" / "releases" / f"v{V}.md"
+    note.write_text(note.read_text() + "- And the earlier release's changes.\n")
+    git(world.worktree, "commit", "-q", "-am", "Release note: with the earlier release")
+    assert drive(world) == 0, output(capsys)
+
+
+def test_prepare_refuses_when_the_newest_tag_is_not_in_the_work_branch(world, capsys):
+    """R2B-1: a release tagged after the work branch forked (a retag after a fix) must be in what is released."""
+    (world.main / "hotfix.txt").write_text("hotfix\n")
+    git(world.main, "add", "hotfix.txt")
+    git(world.main, "commit", "-q", "-m", "Hotfix of the last release")
+    git(world.main, "tag", "-f", "-a", f"v{OLD}", "-m", f"sandbox-ai {OLD}")
+    assert drive(world) == 2
+    error = error_of(capsys)
+    assert f"v{OLD}" in error and "Hotfix of the last release" in error, error
+    assert "bump" not in world.kinds()
+    git(world.worktree, "merge", "-q", "--no-ff", "-m", f"Merge tag 'v{OLD}' into work/{V}", f"v{OLD}")
+    assert drive(world) == 0, output(capsys)
+
+
 def test_weekday_stops_before_github(world, capsys):
     assert drive(world, clock=WEDNESDAY) == 3
     text = output(capsys)
@@ -659,6 +842,45 @@ def test_weekday_stops_before_github(world, capsys):
     assert ref(world.tmp / "gitea.git", f"refs/tags/{TAG}") is not None  # Gitea: any day
     assert ref(world.github_repo(), f"refs/tags/{TAG}") is None
     assert "privacy-check" not in world.kinds()
+
+
+def test_weekday_stop_says_what_is_done_and_what_is_left(world, capsys):
+    """R5-6: the stop named "everything before it is done" while Gitea had a tag and no release."""
+    assert drive(world, clock=WEDNESDAY) == 3
+    text = output(capsys)
+    error = text[text.index("ERROR"):]
+    assert "Done: prepare, merge, tag, gitea-push" in error, error
+    assert f"Gitea: main and {TAG}, no release" in error, error
+    assert "Left (Saturday/Sunday): github-push, ci, artifacts" in error and "pypi, verify" in error, error
+    assert "everything before it is done" not in error
+    assert "--gitea-only" in error
+
+
+def test_gitea_only_on_a_weekday_makes_a_partial_gitea_release(world, capsys):
+    """R5-6: "Gitea any day" - the files built here (no AppImage, no disk image: only GitHub's CI builds those),
+    signed, as a partial Gitea release, checked; GitHub and PyPI untouched; --status says PARTIAL."""
+    assert drive(world, "--gitea-only", clock=WEDNESDAY) == 3, output(capsys)
+    text = output(capsys)
+    item = world.releases["gitea"][TAG]
+    assert not item["draft"]
+    built = {ASSETS.INSTALLER, ASSETS.PYZ, ASSETS.wheel(V), ASSETS.sdist(V), ASSETS.bundle(V), ASSETS.VIDEOS,
+             "SHA256SUMS", "SHA256SUMS.sig"}
+    assert built <= set(item["assets"]), item["assets"]
+    assert not any(name.endswith((".AppImage", ".dmg")) for name in item["assets"])
+    assert ref(world.github_repo(), f"refs/tags/{TAG}") is None and not world.releases["github"].get(TAG)
+    assert "privacy-check" not in world.kinds() and V not in world.pypi
+    assert "check-gitea" in world.kinds() and "osv-gitea" in world.kinds()
+    error = text[text.index("ERROR"):]
+    assert "partial" in error and ASSETS.appimage("x86_64") in error, error
+    assert "Left (Saturday/Sunday): github-push" in error, error
+    assert not world.tokens
+    capsys.readouterr()
+    assert drive(world, "--status", clock=WEDNESDAY) == 1
+    status = output(capsys)
+    assert re.search(r"^gitea-release\s+PARTIAL", status, re.M), status
+    # on the weekend the whole release follows; the Gitea release gets every file
+    assert drive(world) == 0, output(capsys)
+    assert not ASSETS.missing(list(world.releases["gitea"][TAG]["assets"]), V)
 
 
 def test_any_day_overrides_the_weekend_rule(world, capsys):
@@ -803,6 +1025,9 @@ def test_the_real_privacy_check_sees_the_snapshot(world, capsys, planted):
             + armour.replace("BEGIN", "END") + "\n")
         git(world.worktree, "add", "id_test")
         git(world.worktree, "commit", "-q", "-m", "oops")
+        note = world.worktree / "docs" / "releases" / f"v{V}.md"  # (the note covers it: prepare goes on)
+        note.write_text(note.read_text() + "- A test key.\n")
+        git(world.worktree, "commit", "-q", "-am", "Release note: the key")
     before = ref(world.github_repo(), "refs/heads/main")
     code = drive(world)
     text = output(capsys)

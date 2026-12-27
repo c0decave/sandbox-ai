@@ -48,7 +48,8 @@ ADVISORIES = [
     advisory("MAL-2025-8", "npm", "@bad/scoped", None, [{"introduced": "2.0.0"}, {"fixed": "2.0.5"}]),  # bounds only
     advisory("MAL-2025-9", "npm", "taken-back", ["1.0.0"], withdrawn="2025-05-01T00:00:00Z"),
     advisory("GHSA-aaaa-bbbb-cccc", "npm", "lodash", ["4.17.20"]),                       # a vulnerability, not malware
-    advisory("MAL-2025-10", "Maven", "org.evil:lib", ["1.0"]),                            # an ecosystem we do not guard
+    advisory("MAL-2025-10", "Maven", "org.evil:lib", ["1.0"]),                            # (not in format 1)
+    advisory("MAL-2025-13", "Hex", "evil_hex", ["1.0.0"]),                                # an ecosystem we do not guard
     advisory("MAL-2025-11", "npm", "bad\tname", ["1.0.0"]),                               # no package name
     advisory("MAL-2025-12", "npm", "left-pad", ["1.3.3"]),                               # a second advisory, one name
 ]
@@ -82,6 +83,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     _plenty_of_room(monkeypatch)
+    # (the copies of these tests are made 2026-11-10 and after: how old a signed copy may be has its own test)
+    monkeypatch.setattr(pk, "OLD_DAYS", 10 ** 6)
     return tmp_path
 
 
@@ -90,26 +93,38 @@ def key(tmp_path_factory):
     return release_kit.new_key(tmp_path_factory.mktemp("osv-key"))
 
 
-def published(tmp_path, dump, key, name="published", generated="2026-11-10T00:00:00Z", sign=True):
-    manifest, files = pk.build([dump], generated=generated)
+MANIFEST2, LIST2 = pk.PUBLISHED[2]  # the published names of this client's format (osv-malicious-2.json, ...)
+
+
+def published(tmp_path, dump, key, name="published", generated="2026-11-10T00:00:00Z", sign=True, format=2):
+    manifest, files = pk.build([dump], generated=generated, format=format)
     return pk.write_published(tmp_path / name, manifest, files, key.path if sign else None)
 
 
 def test_a_copy_is_built_from_osv_advisories(dump):
     manifest, files = pk.build([dump], generated="2026-11-10T00:00:00Z")
     assert files["npm.list"].decode().splitlines() == [
-        "@bad/scoped\tMAL-2025-8\t*",        # bounds without a list of versions: every version (the safe side)
+        "@bad/scoped\tMAL-2025-8\t>=2.0.0 <2.0.5",  # bounds without a list of versions: the range (O6), not all
         "evil-pkg\tMAL-2025-1\t*",
         "left-pad\tMAL-2025-12\t1.3.3",
-        "left-pad\tMAL-2025-2\t1.3.1"]
+        "left-pad\tMAL-2025-2\t>=1.3.1 <1.3.2"]      # (1.3.1 is in the range: not written twice)
     assert files["pypi.list"].decode().splitlines() == ["reqeusts\tMAL-2025-3\t*", "requests\tMAL-2025-4\t2.99.0,2.99.1"]
     assert files["crates.list"] == b"rust-decimal-evil\tMAL-2025-5\t*\n"
     assert files["go.list"] == b"github.com/evil/Mod\tMAL-2025-7\t1.0.1\n"
-    assert manifest["format"] == 1 and manifest["generated"] == "2026-11-10T00:00:00Z"
-    assert manifest["files"]["npm.list"]["entries"] == 4 and len(manifest["files"]) == 4
+    assert files["maven.list"] == b"org.evil:lib\tMAL-2025-10\t1.0\n"
+    assert files["rubygems.list"] == files["nuget.list"] == files["packagist.list"] == b""
+    assert manifest["format"] == 2 and manifest["generated"] == "2026-11-10T00:00:00Z"
+    assert manifest["files"]["npm.list"]["entries"] == 4 and len(manifest["files"]) == 8
+    # format 1 from the same dumps, as a client until 0.2.86 reads it: four lists, no range (every version instead)
+    old, lists = pk.build([dump], generated="2026-11-10T00:00:00Z", format=1)
+    assert old["format"] == 1 and sorted(old["files"]) == ["crates.list", "go.list", "npm.list", "pypi.list"]
+    assert lists["npm.list"].decode().splitlines() == [
+        "@bad/scoped\tMAL-2025-8\t*", "evil-pkg\tMAL-2025-1\t*", "left-pad\tMAL-2025-12\t1.3.3",
+        "left-pad\tMAL-2025-2\t1.3.1"]
+    assert lists["pypi.list"] == files["pypi.list"] and lists["go.list"] == files["go.list"]
     # what the build wrote is what the proxy's lists read
     lists = {name[:-5]: rt.PackageList(data) for name, data in files.items()}
-    assert lists["npm"].find("left-pad") == [("MAL-2025-12", {"1.3.3"}), ("MAL-2025-2", {"1.3.1"})]
+    assert lists["npm"].find("left-pad") == [("MAL-2025-12", {"1.3.3"}), ("MAL-2025-2", {">=1.3.1 <1.3.2"})]
     assert lists["npm"].find("lodash") == [] and lists["npm"].find("taken-back") == []
     (dump / "empty").mkdir()
     with pytest.raises(ValueError, match="no OSV advisory found"):
@@ -133,8 +148,10 @@ def test_sync_takes_a_signed_copy_and_refuses_everything_else(tmp_path, home, du
     keys = [(key.kind, key.key)]
     said = []
     info = pk.sync(published(tmp_path, dump, key), keys=keys, out=said.append)
-    assert info["present"] and info["signed"] and info["signer"] == key.fingerprint and info["total"] == 8
-    assert info["entries"] == {"npm": 4, "pypi": 2, "crates": 1, "go": 1} and info["generated"] == "2026-11-10T00:00:00Z"
+    assert info["present"] and info["signed"] and info["signer"] == key.fingerprint and info["total"] == 9
+    assert info["entries"] == {"npm": 4, "pypi": 2, "crates": 1, "go": 1, "rubygems": 0, "nuget": 0, "maven": 1,
+                               "packagist": 0} and info["generated"] == "2026-11-10T00:00:00Z"
+    assert info["format"] == 2 and info["without"] == []
     assert info["directory"] == str(tmp_path / "data/sandbox-ai/osv-malicious") and not info["problem"]
     assert "npm.list: 4 entries" in said
     lists = rt.open_package_lists(pk.mount_dir())
@@ -154,18 +171,18 @@ def test_sync_takes_a_signed_copy_and_refuses_everything_else(tmp_path, home, du
     refused(published(tmp_path, dump, other, "other"), "not a trusted release key")
     # a release's own signature is none of a copy's (another namespace)
     replay = published(tmp_path, dump, key, "replay")
-    (replay / pk.SIGNATURE).write_bytes(release_kit.rk.sign((replay / pk.MANIFEST).read_bytes(), key.path))
+    (replay / f"{MANIFEST2}.sig").write_bytes(release_kit.rk.sign((replay / MANIFEST2).read_bytes(), key.path))
     refused(replay, "the signature is for 'sandbox-ai-release'")
     # the manifest changed after signing
     changed = published(tmp_path, dump, key, "changed")
-    (changed / pk.MANIFEST).write_text((changed / pk.MANIFEST).read_text().replace("2026-11-10", "2026-11-11"))
+    (changed / MANIFEST2).write_text((changed / MANIFEST2).read_text().replace("2026-11-10", "2026-11-11"))
     refused(changed, "does not match")
     # a list changed (an entry taken out): its checksum is in the signed manifest
     cut = published(tmp_path, dump, key, "cut")
-    with gzip.open(cut / "osv-malicious-npm.list.gz", "wb") as stream:
+    with gzip.open(cut / LIST2.format("npm.list"), "wb") as stream:
         stream.write(b"left-pad\tMAL-2025-2\t1.3.1\n")
     refused(cut, "does not match its checksum")
-    (cut / "osv-malicious-npm.list.gz").write_bytes(b"not gzip")
+    (cut / LIST2.format("npm.list")).write_bytes(b"not gzip")
     refused(cut, "not a gzip file")
     # older than the copy here: a rollback would bring taken-out malware back
     refused(published(tmp_path, dump, key, "older", generated="2026-11-01T00:00:00Z"), "older .* than the one here")
@@ -175,7 +192,7 @@ def test_sync_takes_a_signed_copy_and_refuses_everything_else(tmp_path, home, du
     refused(published(tmp_path, dump, key, "nokeys"), "knows no release key", keys=[])
     # a copy of your own making, not signed: only by the SHA-256 of its manifest, which you name
     own = published(tmp_path, dump, key, "own", generated="2026-11-11T00:00:00Z", sign=False)
-    digest = hashlib.sha256((own / pk.MANIFEST).read_bytes()).hexdigest()
+    digest = hashlib.sha256((own / MANIFEST2).read_bytes()).hexdigest()
     with pytest.raises(ValueError, match="does not have the SHA-256 you named"):
         pk.sync(own, keys=keys, out=lambda line: None, checksum="0" * 64)
     with pytest.raises(ValueError, match="64 hex digits"):
@@ -187,7 +204,7 @@ def test_sync_takes_a_signed_copy_and_refuses_everything_else(tmp_path, home, du
     # the same age again, and a newer one, are taken
     assert pk.sync(published(tmp_path, dump, key, "newer", generated="2026-11-12T00:00:00Z"), keys=keys,
                    out=lambda line: None)["generated"] == "2026-11-12T00:00:00Z"
-    assert not [path for path in pk.data_dir().parent.iterdir() if path.name != "osv-malicious"]  # nothing left over
+    assert not [path for path in pk.data_dir().parent.iterdir() if path.name not in ("osv-malicious", pk.NEWEST)]  # nothing left over
 
 
 @needs_ssh
@@ -209,10 +226,10 @@ def test_sync_over_http_fetches_whole_lists_and_names_no_package(tmp_path, home,
                        out=lambda line: None)
     finally:
         server.shutdown()
-    assert info["total"] == 8 and info["source"] == f"http://127.0.0.1:{server.server_address[1]}"
-    assert sorted(seen) == ["/osv-malicious-crates.list.gz", "/osv-malicious-go.list.gz",
-                            "/osv-malicious-npm.list.gz", "/osv-malicious-pypi.list.gz", "/osv-malicious.json",
-                            "/osv-malicious.json.sig"]
+    assert info["total"] == 9 and info["source"] == f"http://127.0.0.1:{server.server_address[1]}"
+    # this client's format (osv-malicious-2.*): whole lists, by ecosystem - never a package's name
+    assert sorted(seen) == sorted([f"/{MANIFEST2}", f"/{MANIFEST2}.sig",
+                                   *(f"/{LIST2.format(ecosystem + '.list')}" for ecosystem in pk.ECOSYSTEMS)])
     assert not any(name in path for path in seen for name in ("evil", "left-pad", "requests"))
     assert pk.default_source().endswith("/releases/download/osv-malicious")
 
@@ -260,14 +277,21 @@ def test_the_copy_can_be_built_here_from_osvs_dumps_and_says_it_is_unsigned(tmp_
             for entry in ADVISORIES:
                 if pk.OSV_NAMES.get("npm") in url and entry["affected"][0]["package"]["ecosystem"] == "npm":
                     archive.writestr(f"{entry['id']}.json", json.dumps(entry))
-    info = pk.sync_osv(out=lambda line: None, download=download)
+    # (npm alone came with advisories: without a copy here, a build with an empty list of the four large
+    # ecosystems is refused - O9; said to be wanted, it is taken)
+    with pytest.raises(ValueError, match="implausibly small .crates.list came out empty"):
+        pk.sync_osv(out=lambda line: None, download=download)
+    assert pk.status()["present"] is False
+    del fetched[:]
+    info = pk.sync_osv(out=lambda line: None, download=download, shrink=True)
     assert fetched == [f"https://osv-vulnerabilities.storage.googleapis.com/{name}/all.zip"
-                       for name in ("npm", "PyPI", "crates.io", "Go")]  # whole ecosystems: no package is named
+                       for name in ("npm", "PyPI", "crates.io", "Go", "RubyGems", "NuGet", "Maven", "Packagist")]
+    # (whole ecosystems: no package is named)
     assert info["present"] and not info["signed"] and info["entries"]["npm"] == 4 and info["entries"]["pypi"] == 0
     assert "not signed" in "\n".join(pk.status_lines(info, colour=False))
-    assert not [path for path in pk.data_dir().parent.iterdir() if path.name != "osv-malicious"]  # the dumps are gone
+    assert not [path for path in pk.data_dir().parent.iterdir() if path.name not in ("osv-malicious", pk.NEWEST)]  # the dumps are gone
     info = pk.sync_osv([dump], out=lambda line: None)
-    assert info["total"] == 8 and "built here" in info["source"]
+    assert info["total"] == 9 and "built here" in info["source"]
 
 
 def test_where_the_administrator_requires_signatures_only_a_signed_copy_is_taken(tmp_path, home, dump, monkeypatch,
@@ -298,7 +322,7 @@ def test_the_status_needs_no_runtime(tmp_path, home, dump):
     spec = importlib.util.spec_from_file_location("sandbox_packages_fresh", ROOT / "sandbox/packages.py")
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)
-    assert fresh.status()["total"] == 8 and fresh.mount_dir() == pk.data_dir() and fresh.sync_due() is False
+    assert fresh.status()["total"] == 9 and fresh.mount_dir() == pk.data_dir() and fresh.sync_due() is False
     assert fresh._modules == {}, "no sibling module loaded for the status"
     assert fresh.ECOSYSTEMS == rt.PACKAGE_ECOSYSTEMS == tuple(pk.OSV_NAMES)
     assert fresh.stamp_seconds("2026-11-18T12:26:40Z") == rt.package_time("2026-11-18T12:26:40Z") == 1795004800
@@ -379,7 +403,10 @@ def test_the_command_end_to_end(tmp_path, dump, key):
     assert done.returncode == 0 and "no copy of the known malicious packages" in done.stdout
     # a copy signed by a key this installation does not trust is refused by the real command too
     done = run(home, "build", "--from", str(dump), "--out", str(tmp_path / "pub"), "--sign", str(key.path))
-    assert done.returncode == 0 and "osv-malicious.json.sig" in done.stdout, done.stderr
+    assert done.returncode == 0 and "osv-malicious-2.json, osv-malicious.json, their signatures" in done.stdout, \
+        done.stderr
+    assert sorted(path.name for path in (tmp_path / "pub").iterdir() if "list" not in path.name) == [
+        "osv-malicious-2.json", "osv-malicious-2.json.sig", "osv-malicious.json", "osv-malicious.json.sig"]
     done = run(home, "sync", "--from", str(tmp_path / "pub"))
     assert done.returncode == 2 and "not a trusted release key" in done.stderr and "not taken" in done.stderr
     assert run(home, "status", "--json").stdout and json.loads(run(home, "status", "--json").stdout)["present"] is False
@@ -387,7 +414,7 @@ def test_the_command_end_to_end(tmp_path, dump, key):
     done = run(home, "sync", "--osv", "--from", str(dump))
     assert done.returncode == 0 and "nobody signed them" in done.stdout and "not signed" in done.stdout, done.stderr
     info = json.loads(run(home, "--json").stdout)
-    assert info["present"] and info["total"] == 8 and info["signed"] is False
+    assert info["present"] and info["total"] == 9 and info["signed"] is False
     done = run(home, "check", "npm:evil-pkg@9.9.9", "npm:left-pad@1.3.0")
     assert done.returncode == 1
     assert "npm:evil-pkg@9.9.9: KNOWN MALICIOUS: MAL-2025-1 (https://osv.dev/vulnerability/MAL-2025-1)" in done.stdout

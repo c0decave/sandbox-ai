@@ -170,7 +170,9 @@ def test_the_pins_list_shows_definitions_and_asks_before_re_pinning_or_forgettin
     select(view.tree, 1, "web")
     assert not view.repin_button.isEnabled() and "the pinned one" in view.repin_button.toolTip()
     select(view.tree, 1, "old")
-    assert not view.forget_button.isEnabled() and "--project DIR" in view.forget_button.toolTip()
+    # (audit r4 P18: no command to type - a click asks for the project's folder and goes on; tests/test_r4_low.py)
+    assert view.forget_button.isEnabled() and widgets.fix_of(view.forget_button) is not None
+    assert "its folder is asked for first" in view.forget_button.toolTip()
 
 
 # --- end to end: the checkout's sandbox-ai, the MainWindow ----------------------------------------------------------

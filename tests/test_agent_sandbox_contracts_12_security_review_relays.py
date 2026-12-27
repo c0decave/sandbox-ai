@@ -625,8 +625,12 @@ def test_record_workspace_review(scenario, tmp_path):
     (ws / ".git/hooks/pre-push").write_text("#!/bin/sh\n")
     a = s.parse_args(["claude", "--workspace", str(ws)])
     if scenario == "happy":
+        a.run_id = "claude-5e6f7a8b"
         manifest = s.record_workspace_review(a)
         assert ".git/hooks/pre-push" in manifest[str(ws.resolve())]
+        # kept for a restart of the agent while it runs (security review 2026-12-21, G-02)
+        kept = s.load_workspace_review_module().start_path("claude-5e6f7a8b")
+        assert json.loads(kept.read_text()) == manifest and kept.stat().st_mode & 0o777 == 0o600
     elif scenario == "sad":  # a probe: nothing recorded
         a.probe = True
         assert s.record_workspace_review(a) is None
@@ -656,8 +660,11 @@ def test_review_workspaces_after_run(scenario, tmp_path, monkeypatch):
         stored = s.load_workspace_review_module().store_path(a.log_dir, "claude-1a2b3c4d")
         assert stored.is_file() and str(stored).startswith(str(tmp_path / "state"))
         assert '"scripts": {}' in json.loads(stored.read_text())["reviews"][0]["changes"][0]["before"]["text"]
-    elif scenario == "sad":  # nothing changed: nothing said
+    elif scenario == "sad":  # nothing changed: nothing said; the start's record for a restart's check is dropped
+        start = s.load_workspace_review_module().start_path("claude-1a2b3c4d")
+        assert start.is_file()  # (kept by record_workspace_review for kits_live.restart_agent: G-02)
         assert s.review_workspaces_after_run(a, manifest, report, said.append) == [] and said == [] and not reported
+        assert not start.exists()
     else:  # no manifest (a probe): nothing to compare
         assert s.review_workspaces_after_run(a, None, report, said.append) == []
 
@@ -1026,6 +1033,104 @@ def test_package_guard_notes(scenario, tmp_path, monkeypatch):
         notes = s.package_guard_notes(s.parse_args(["claude", "--allow-pypi", "--no-inspect", "*.pythonhosted.org"]))
         assert any("does not see downloads from files.pythonhosted.org" in note for note in notes)
         assert s.package_guard_notes(s.parse_args(["claude", "--egress-all-allow"]))  # every registry is open
+
+
+def test_package_registries(scenario):
+    if scenario == "happy":
+        assert rt.package_registries(["Nexus.Example.org/repository/npm-all/=npm", "https://pkgs.example.org=PyPI"]) == {
+            "nexus.example.org/repository/npm-all": "npm", "pkgs.example.org": "pypi"}
+        assert rt.package_registries({"gems.example.org": "rubygems"}) == {"gems.example.org": "rubygems"}
+    elif scenario == "sad":
+        for value in (["pkgs.example.org"], ["pkgs.example.org=hex"], ["localhost=npm"], ["pkgs.example.org/a b=npm"],
+                      {"pkgs.example.org": 1}, "pkgs.example.org=npm", [7]):
+            with pytest.raises(ValueError, match="HOST\\[/PREFIX\\]=ECOSYSTEM"):
+                rt.package_registries(value)
+    else:
+        assert rt.package_registries([]) == {} and rt.package_registries({}) == {}
+        with pytest.raises(ValueError, match="at most 64 package registries"):
+            rt.package_registries([f"h{n}.example.org=npm" for n in range(65)])
+        # the later of one place wins
+        assert rt.package_registries(["a.example.org=npm", "a.example.org=pypi"]) == {"a.example.org": "pypi"}
+
+
+def test_package_registry_known(scenario):
+    if scenario == "happy":
+        assert rt.package_registry_known("registry.npmjs.org") == ("registry.npmjs.org", "npm")
+        assert rt.package_registry_known("registry.npmjs.org/evil-pkg") == ("registry.npmjs.org", "npm")
+        assert rt.package_registry_known("repo1.maven.org/maven2/com") == ("repo1.maven.org/maven2", "maven")
+    elif scenario == "sad":
+        assert rt.package_registry_known("nexus.example.org/repository/npm-all") is None
+        assert rt.package_registry_known("repo1.maven.org/other") is None
+    else:  # a place above a known one covers it; a mirror is known too
+        assert rt.package_registry_known("repo1.maven.org") == ("repo1.maven.org/maven2", "maven")
+        assert rt.package_registry_known("goproxy.cn") == ("goproxy.cn", "go")
+
+
+def test_package_registries_given(scenario):
+    if scenario == "happy":
+        a = s.parse_args(["claude", "--package-registry", "nexus.example.org/repository/npm-all=npm", "-pg",
+                          "pkgs.example.org=pypi"])
+        a.package_registries_default = {"pkgs.example.org": "npm", "gems.example.org": "rubygems"}
+        assert s.package_registries_given(a) == {"pkgs.example.org": "pypi", "gems.example.org": "rubygems",
+                                                 "nexus.example.org/repository/npm-all": "npm"}
+        assert s.package_guard_config(a)["registries"] == s.package_registries_given(a)
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match=r"--package-registry pkgs.example.org=hex is no package registry"):
+            s.package_registries_given(s.parse_args(["claude", "--package-registry", "pkgs.example.org=hex"]))
+        a = s.parse_args(["claude"])
+        a.package_registries_default = ["pkgs.example.org"]
+        with pytest.raises(ValueError, match="package_registries of your defaults"):
+            s.package_registries_given(a)
+        with pytest.raises(ValueError, match="registry.npmjs.org is a registry the package guard knows as npm's"):
+            s.package_registries_given(s.parse_args(["claude", "-pg", "registry.npmjs.org/evil=pypi"]))
+    else:
+        assert s.package_registries_given(s.parse_args(["claude"])) == {}
+        assert "registries" not in s.package_guard_config(s.parse_args(["claude"]))
+        # a known registry named as what it is: taken
+        assert s.package_registries_given(s.parse_args(["claude", "-pg", "goproxy.cn=go"])) == {"goproxy.cn": "go"}
+
+
+def test_package_guard_hosts(scenario):
+    if scenario == "happy":
+        hosts = s.package_guard_hosts(s.parse_args(["claude"]))
+        assert hosts["registry.npmjs.org"] == "npm" and hosts["repo1.maven.org"] == "maven"
+        assert hosts["api.nuget.org"] == "nuget" and hosts["rubygems.org"] == "rubygems"
+        assert hosts["repo.packagist.org"] == "packagist" and hosts["goproxy.cn"] == "go"
+        assert all("/" not in host for host in hosts)
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="--package-registry"):
+            s.package_guard_hosts(s.parse_args(["claude", "--package-registry", "nope"]))
+    else:
+        hosts = s.package_guard_hosts(s.parse_args(["claude", "-pg", "nexus.example.org/repository/npm-all=npm"]))
+        assert hosts["nexus.example.org"] == "npm"
+
+
+def test_package_guard_copy(scenario, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("SANDBOX_AI_NO_PACKAGES_FETCH", raising=False)
+    packages = s.load_packages_module()
+    empty = tmp_path / "nothing-published"
+    empty.mkdir()
+    monkeypatch.setattr(packages, "default_source", lambda base=None: empty)
+    said = []
+    if scenario == "happy":  # nothing to fetch for a run no registry is open to, without the guard, in a dry run
+        assert s.package_guard_copy(s.parse_args(["claude"]), said.append) is None
+        assert s.package_guard_copy(s.parse_args(["claude", "--allow-npm", "--no-package-guard"]), said.append) is None
+        assert s.package_guard_copy(s.parse_args(["claude", "--allow-npm", "--dry-run"]), said.append) is None
+        assert said == []
+    elif scenario == "sad":  # none on this machine and none to be had: tried, said, and the start goes on
+        info = s.package_guard_copy(s.parse_args(["claude", "--allow-npm"]), said.append)
+        assert info["present"] is False
+        assert said[0].startswith("fetching the signed copy of the known malicious packages (none on this machine)")
+        assert "not fetched (" in said[1] and "not looked up" in said[1]
+    else:  # packages_sync off: yours to say, asked once; a no fetches nothing
+        (tmp_path / "config/sandbox-ai").mkdir(parents=True)
+        (tmp_path / "config/sandbox-ai/defaults.json").write_text('{"packages_sync": "off"}')
+        asked = []
+        monkeypatch.setattr(s, "PACKAGE_COPY_QUESTION", lambda text: asked.append(text) or False)
+        assert s.package_guard_copy(s.parse_args(["claude", "--allow-npm"]), said.append)["present"] is False
+        assert len(asked) == 1 and "Fetch the signed copy now?" in asked[0] and said == []
 
 
 # --- the secret guard (egress DLP): the proxy's side and the launcher's ---------------------------------------------
@@ -1560,8 +1665,24 @@ def test_plan_toolchains(scenario, tmp_path, monkeypatch):
         elif scenario == "sad":
             a = s.parse_args(["claude", "--toolchain", "rust"])
             a.mode = "medium"
-            with pytest.raises(ValueError, match="rust is not in the store: sandbox-ai toolchain add rust"):
+            toolchains = s.load_toolchains_module()
+            monkeypatch.setattr(toolchains, "read_catalog", lambda *x, **k: (
+                [{"name": "rust", "version": "1.99.1", "arch": toolchains.machine()}], {}, []))
+            with pytest.raises(ValueError, match="rust is not in the store: sandbox-ai toolchain add rust") as refused:
                 s.plan_toolchains(a)
+            assert refused.value.fixes[0]["verdict"] == "offered"
+            # one the catalog has not for this machine, or not at all: no add offered (audit 3 G17, audit 5 F3)
+            monkeypatch.setattr(toolchains, "read_catalog", lambda *x, **k: (
+                [{"name": "rust", "version": "1.99.1", "arch": "elsewhere"}], {}, []))
+            with pytest.raises(ValueError) as refused:
+                s.plan_toolchains(a)
+            assert refused.value.fixes[0]["verdict"] == "refused" and not refused.value.fixes[0]["commands"]
+            assert "not for this machine" in refused.value.fixes[0]["why"]
+            a = s.parse_args(["claude", "--toolchain", "rustt"])
+            a.mode = "medium"
+            with pytest.raises(ValueError) as refused:
+                s.plan_toolchains(a)
+            assert "closest: rust" in refused.value.fixes[0]["why"]
         else:  # a strict mode mounts it and keeps its registries closed; no --toolchain plans nothing
             a = s.parse_args(["claude", "--toolchain", "go"])
             a.mode = "paranoid"

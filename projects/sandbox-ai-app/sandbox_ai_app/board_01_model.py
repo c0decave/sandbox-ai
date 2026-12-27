@@ -605,7 +605,10 @@ def split_mount(value):
 
 def from_argv(sai, agent, argv, agent_args=(), workspaces=()):
     """The board of a launcher command line (short forms included): every option goes to the node that owns
-    it; what no node owns stays in Board.extra."""
+    it; what no node owns stays in Board.extra. The launcher's own options of one start (backend.INTERNAL_OPTIONS: a
+    session's recorded --workspaces-as-given, a resume's --start-id ...) never: each start sets its own, a project file
+    may not hold them, and a host's --help does not list them (user report 2026-12-21)."""
+    argv = backend.without_internal(argv)
     options = _options(sai)
     canonical = backend.canonical_of(sai)
     values, unknown = backend.values_from_argv(list(options.values()), last_of_opposed(canonical(list(argv))),
@@ -710,39 +713,73 @@ AGENT_ONLY = {"--hermes-enable": "hermes", "--qwen-enable": "qwen", "--goose-ena
               "--local-config": "opencode"}
 
 
+# The nanobot task's lead (sandbox-ai's presets.prompt_args): nanobot works in its own workspace.
+NANOBOT_LEAD = ("(sandbox-ai: the project is /work; work there - your tools' relative paths start in your own "
+                "workspace.)\n\n")
+
+
 def task_args(agent, text):
-    """AGENT's arguments that give it TEXT as its first task, as sandbox-ai's presets.prompt_args forms them (a start
-    with --preset): Claude Code and Codex take it as an argument, OpenCode --prompt, Qwen Code --prompt-interactive=,
-    Goose run --interactive --text=, Hermes chat --query=, DSH headless (a text that starts with "-" after a space)."""
-    if agent == "opencode":
-        return ["--prompt", text]
+    """AGENT's arguments that give it TEXT as its first task, exactly as sandbox-ai's presets.prompt_args forms them (a
+    start with --preset), for every agent: never a bare text where the agent's CLI reads a positional argument as a
+    path (OpenCode 2's is its project folder: user report 2026-12-21, ENAMETOOLONG chdir '/work' -> the task)."""
+    if agent == "hermes":
+        return ["chat", "--query=" + text]
     if agent == "qwen":
         return ["--prompt-interactive=" + text]
     if agent == "goose":
         return ["run", "--interactive", "--text=" + text]
-    if agent == "hermes":
-        return ["chat", "--query=" + text]
+    if agent == "openhands":
+        return ["task", "--text=" + text]
+    if agent == "nanobot":
+        return ["agent", "--message=" + NANOBOT_LEAD + text]
+    if agent == "letta":
+        return ["-p", "--", text]
+    if agent == "zcode":
+        return ["--prompt=" + text]
+    if agent in ("pi", "omp", "vibe"):
+        return ["--", " " + text if text.startswith("@") else text]
     if agent == "dsh":
         return ["headless", " " + text if text.startswith("-") else text]
-    return [text]
+    if agent in ("opencode", "opencode2"):
+        return ["--prompt", unflagged(text)]
+    return [unflagged(text)]
 
 
 def task_of(agent, args):
     """The first task ARGS (AGENT's arguments, a list) hold in AGENT's form (task_args), else None: only arguments
     that are exactly such a task count, anything else is the human's own."""
-    prefixes = {"qwen": ([], "--prompt-interactive="), "goose": (["run", "--interactive"], "--text="),
-                "hermes": (["chat"], "--query=")}
-    if agent in prefixes:
-        lead, option = prefixes[agent]
+    args = list(args)
+    forms = {"qwen": ([], "--prompt-interactive="), "goose": (["run", "--interactive"], "--text="),
+             "hermes": (["chat"], "--query="), "openhands": (["task"], "--text="),
+             "nanobot": (["agent"], "--message=" + NANOBOT_LEAD), "zcode": ([], "--prompt=")}
+    if agent in forms:
+        lead, option = forms[agent]
         if len(args) == len(lead) + 1 and args[:len(lead)] == lead and args[-1].startswith(option):
             return args[-1][len(option):] or None
         return None
-    if agent == "opencode":
-        return args[1] if len(args) == 2 and args[0] == "--prompt" and args[1] else None
+    if agent in ("opencode", "opencode2"):
+        return flagged(args[1]) if len(args) == 2 and args[0] == "--prompt" and args[1] else None
+    if agent == "letta":
+        return args[2] if len(args) == 3 and args[:2] == ["-p", "--"] and args[2] else None
+    if agent in ("pi", "omp", "vibe"):
+        if len(args) != 2 or args[0] != "--" or not args[1]:
+            return None
+        return args[1][1:] if args[1].startswith(" @") else args[1]
     if agent == "dsh":
         return (args[1][1:] if args[1].startswith(" -") else args[1]) or None \
             if len(args) == 2 and args[0] == "headless" else None
-    return args[0] if len(args) == 1 and args[0] and not args[0].startswith("-") else None
+    return flagged(args[0]) if len(args) == 1 and args[0] and not args[0].startswith("-") else None
+
+
+def unflagged(text):
+    """TEXT as an argument no agent's CLI reads as its options: one that starts with "-" gets a space first (presets.
+    prompt_args: "-v is wrong ..." was Claude Code's option -v, OpenCode's --prompt without a value)."""
+    return " " + text if text.startswith("-") else text
+
+
+def flagged(word):
+    """The task an argument of unflagged holds."""
+    return word[1:] if word.startswith(" -") else word
 
 
 def switch_agent(props, agent):
@@ -947,7 +984,7 @@ def default_service(name):
     return {"name": name, "image": name, "ports": [], "ready": None, "ready_timeout": SERVICE_DEFAULTS["ready_timeout"],
             "env": [], "secrets": [], "data": [], "keep": False, "user": None, "read_only": True,
             "memory": SERVICE_DEFAULTS["memory"], "cpus": SERVICE_DEFAULTS["cpus"], "pids": SERVICE_DEFAULTS["pids"],
-            "devices": []}
+            "devices": [], "caps": [], "files": None, "filter": None, "cmd": None, "entrypoint": None}
 
 
 def services_module(sai):
@@ -1006,6 +1043,18 @@ def service_spec(props):
             items.append(f"{key}={props[key]}")
     # device=: a device of the host for the service alone (the emulator's /dev/kvm, an adb server's USB device)
     items += [f"device={device}" for device in props.get("devices") or []]
+    # cap=: capabilities for the service alone (NET_RAW for the pcap service), files=: its folder of the run,
+    # filter=: the pcap service's BPF filter, entrypoint=/cmd=: its command (words, no shell)
+    caps = [str(cap) for cap in props.get("caps") or [] if str(cap).strip()]
+    if caps:
+        items.append("cap=" + "+".join(caps))
+    for key in ("files", "filter"):
+        if str(props.get(key) or "").strip():
+            items.append(f"{key}={props[key]}")
+    for key in ("entrypoint", "cmd"):
+        words = props.get(key)
+        if words:
+            items.append(f"{key}={shlex.join(str(word) for word in words)}")
     return name + (":" + ",".join(items) if items else "")
 
 
@@ -1042,6 +1091,23 @@ def image_problem(name, image, user_images):
     return tr("The service {name}: {image} is none of your images (your images: {mine}). Choose one of yours in its "
               "properties, or add it (Images page, Your images).", name=printable(name), image=printable(image or "?"),
               mine=your_images_text(user_images))
+
+
+def service_images(sai, specs):
+    """The images of the --service values SPECS, in their order (a value its parser refuses left out)."""
+    module, found = services_module(sai), []
+    for spec in specs or []:
+        try:
+            props = dict(module.parse_spec(str(spec))) if module is not None else None
+        except ValueError:
+            continue
+        if props is None:
+            name, _, rest = str(spec).partition(":")
+            props = {"image": next((item.partition("=")[2] for item in rest.split(",") if item.startswith("image=")),
+                                   name)}
+        if props.get("image"):
+            found.append(str(props["image"]))
+    return found
 
 
 def service_image_problems(sai, specs, user_images, templates=()):

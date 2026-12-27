@@ -14,8 +14,8 @@ Read in the background for a start whose group is open while the page is on the 
 seconds per start (a click on Refresh, an action: at once); a sandbox-ai there without it: one row saying so, never an
 error box. A right-click on a part's row offers what its kind has elsewhere (the browser: Show its browser; Cairn:
 its board in the sandbox's browser; ARTEX: its console - its address, user and password, opened in this computer's
-browser; a service, a toolchain, a workspace, a device, a kit added while it runs: Remove now; an MCP server: Remove
-now), and Show on the Board for every row - the session's active board with that part selected (board_active)."""
+browser; a service: Logs…, Restart service, Captures… (one with files=, such as pcap: service_tools); a service, a
+toolchain, a workspace, a device, a kit added while it runs: Remove now; an MCP server: Remove now), and Show on the Board for every row - the session's active board with that part selected (board_active)."""
 from __future__ import annotations
 
 import re
@@ -49,6 +49,8 @@ BOARD_KINDS = {"agent": "agent", "proxy": "proxy", "vpn": "vpn", "tor": "vpn", "
                "helper": "helper", "companion": "companion", "container": "agent"}
 STATES = {"running": N_("running"), "paused": N_("paused"), "not running": N_("not running")}
 CONTROLS = {"human": N_("you"), "agent": N_("the agent"), "both": N_("you and the agent")}
+# A service's state as sandbox-ai list says it (service_state.py): "ready" needs no word, "exited" names its code
+SERVICE_STATES = {"starting": N_("starting"), "restarting": N_("restarting"), "gone": N_("its container is gone")}
 
 
 def browser_name(kind):
@@ -84,8 +86,18 @@ def fact(item, host=None):
     if kind == "service":
         ports = ", ".join(printable(p) for p in detail.get("ports") or [])
         image = printable(detail.get("image") or "?")
-        return tr("image {image}, ports {ports}", image=image, ports=ports) if ports else \
+        text = tr("image {image}, ports {ports}", image=image, ports=ports) if ports else \
             tr("image {image}", image=image)
+        caps = [printable(cap) for cap in detail.get("caps") or [] if isinstance(cap, str)]
+        if caps:
+            text += ", " + tr("capabilities {list}", list="+".join(caps))
+        state = SERVICE_STATES.get(str(detail.get("service_state") or ""))
+        if detail.get("service_state") == "exited":
+            text += ", " + tr("ended (exit {code})", code=printable(detail.get("exit") if detail.get("exit") is not None
+                                                                    else "?"))
+        elif state:
+            text += ", " + tr(state)
+        return text
     if kind == "toolchain":
         return tr("mounted into the sandbox")
     if kind == "kit":
@@ -117,19 +129,9 @@ def without_secrets(text):
     return SECRET_FIELD.sub(lambda match: match.group(1) + "…", text)
 
 
-def artex_tunnel_command(sai, host, port):
-    """The ssh command of a tunnel to ARTEX's console on HOST's 127.0.0.1:PORT: sandbox-ai's (the host's address,
-    port, key and known_hosts), else with USER@ADDRESS (an older sandbox-ai, a host it does not know)."""
-    try:
-        hint = sai.artex_ssh_hint(host, port) if callable(getattr(sai, "artex_ssh_hint", None)) else None
-    except Exception:  # noqa: BLE001 - the placeholder then
-        hint = None
-    return printable(hint) if hint else f"ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS"
-
-
-def artex_console_text(console, host=LOCAL, tunnel=None):
-    """What the window of ARTEX's console says: its address, user and password; on another host how to reach it
-    (TUNNEL: the ssh command, artex_tunnel_command)."""
+def artex_console_text(console, host=LOCAL):
+    """What the window of ARTEX's console says: its address (this computer's - for a start on another host the end of
+    the app's tunnel to it), user and password, and where its data is kept."""
     lines = [tr("Address: {url}", url=printable(console.get("url"))),
              tr("User: {user}", user=printable(console.get("user"))),
              tr("Password: {password}", password=printable(console.get("password"))), ""]
@@ -143,14 +145,10 @@ def artex_console_text(console, host=LOCAL, tunnel=None):
     if host == LOCAL:
         lines.append(tr("It opens in your browser: log in with this user and password. The password is new at every "
                         "start of ARTEX."))
-    else:
-        port = str(console.get("url") or "").rpartition(":")[2]
-        port = port if port.isdigit() else "8787"
-        lines.append(tr("This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through "
-                        "an SSH tunnel: {command}, then open the address above; or: sandbox-ai hosts run {host} "
-                        "--artex-tunnel -- artex console {start}.", host=printable(host),
-                        command=tunnel or f"ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS",
-                        start=printable(console.get("name") or console.get("run") or "NAME")))
+    else:  # (the app holds the tunnel to that host's 127.0.0.1: artex_open; the address above is this computer's)
+        lines.append(tr("This start runs on {host}: the app holds an SSH tunnel to its console for as long as it runs. "
+                        "Log in with this user and password; the password is new at every start of ARTEX.",
+                        host=printable(host)))
     return "\n".join(lines)
 
 
@@ -162,8 +160,7 @@ def tip(item):
         lines.append(tr("Named by {option} ({how})", option=printable(" ".join(option)),
                         how=tr("its start") if item.get("how") == "start" else tr("added while it runs")))
     if not item.get("expected", True):
-        lines.append(tr("It runs, but no option of its start names it and none was added: look at it (`sandbox-ai "
-                        "session parts`)."))
+        lines.append(tr("It runs, but no option of its start names it and none was added."))
     elif item.get("why"):
         lines.append(tr("Not running: {why}", why=printable_text(item["why"])[:300]))
     if item.get("container"):
@@ -455,26 +452,13 @@ class SessionComponents:
                    what="sandbox-ai dns-lists hits (the Sessions page)", done=done)
 
     def open_artex_console(self, instance, opener=None):
-        """ARTEX's console of INSTANCE (--artex): its address, user and password (`sandbox-ai artex console START
-        --json` on its host) in a window to copy from; on this computer it opens in the desktop's browser too (the
-        console is forwarded to its 127.0.0.1). Without it the app had no way to its password but a terminal (check of
-        ARTEX out of the box, 2026-12-17)."""
+        """ARTEX's console of INSTANCE (--artex) opened in the desktop's browser, its address, user and password in a
+        window to copy from (artex_open: `sandbox-ai artex console START --json` on its host; a start on another host
+        through an SSH tunnel the app makes and holds - never a command to copy, user 2026-12-25). Without it the app
+        had no way to its password but a terminal (check of ARTEX out of the box, 2026-12-17)."""
+        from . import artex_open
         host, target = getattr(instance, "host", LOCAL) or LOCAL, self.component_target(instance)
-
-        def done(result, error):
-            from .widgets import show_text, warn
-            if error is not None:
-                warn(self, tr("ARTEX's console"), without_secrets(printable_text(str(error))[:500]))
-                return
-            if host == LOCAL:
-                from .terminal_tools import system_browser
-                (opener or system_browser)(result["url"])
-            port = str(result.get("url") or "").rpartition(":")[2]
-            tunnel = artex_tunnel_command(self.sai, host, int(port)) if host != LOCAL and port.isdigit() else None
-            show_text(self, tr("ARTEX's console: {run}", run=printable(target)),
-                      artex_console_text(result, host, tunnel), modal=False)
-        background(lambda: self.sai.artex_console(host, target), owner=self, timeout=90, work=False,
-                   what="sandbox-ai artex console (the Sessions page)", done=done)
+        artex_open.open_console(self, self.sai, host, target, opener)
 
     def artex_entry(self, instance):
         """"ARTEX console…" of a start with ARTEX (sandbox-ai list: "artex") - on the right click of its row and of its
@@ -536,11 +520,18 @@ class SessionComponents:
     def companion_terminal_why(instance, agent):
         """Why the agent AGENT beside INSTANCE's own has no terminal to open now, in the app's words; None: it has."""
         record = instance.record if isinstance(getattr(instance, "record", None), dict) else {}
+        from . import live_fixes
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        if getattr(instance, "state", "") == "paused":  # (its resume is the fix: asked once, then its terminal)
+            return live_fixes.reason(tr("Only while the session runs."), host, getattr(instance, "name", None))
         if getattr(instance, "state", "") != "running":
             return tr("Only while the session runs.")
         if agent not in (record.get("agent_tabs") or []):
-            return tr("It has no terminal of its own (started with --no-companion-tabs, or by an older sandbox-ai): "
-                      "type its name in the session's shell, or restart the session.")
+            # (a restart as it is gives it its terminal: the one restart question)
+            return live_fixes.reason(tr(
+                "It has no terminal of its own (started with --no-companion-tabs, or by an older sandbox-ai): "
+                "type its name in the session's shell, or restart the session."), host,
+                getattr(instance, "name", None) if getattr(instance, "kind", "") == "session" else None, restart=True)
         return None
 
     def open_companion_terminal(self, instance, agent):
@@ -549,7 +540,12 @@ class SessionComponents:
         from .agents_live_view import title as agent_title
         why = self.companion_terminal_why(instance, agent)
         if why is not None:
+            from . import live_fixes
             from .widgets import inform
+            fix = live_fixes.fix_for(self, why, lambda: self.open_companion_terminal(instance, agent))
+            if fix is not None:
+                fix()
+                return None
             inform(self, tr("Open its terminal"), why)
             return None
         host, name = self.start_host(instance)
@@ -617,7 +613,9 @@ class SessionComponents:
                          lambda: tor_view.open_window(self, self.sai, host, start, instance.name, instance)),
                         (tr("Tor log"), run_logs.why_not(instance, "tor") is None, run_logs.why_not(instance, "tor"),
                          lambda: self.open_run_log(instance, "tor"))]
-        elif kind == "service":
+        elif kind == "service":  # its logs, a restart, its files (the pcap service's captures): service_tools
+            from . import service_tools
+            entries += service_tools.entries(self, self.sai, instance, name, part.get("detail"))
             entries.append((tr("Remove now"), added, None if added else not_added,
                             lambda: self.remove_service(instance, name)))
         elif kind == "toolchain":

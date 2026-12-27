@@ -1036,3 +1036,14 @@ def test_a_gallery_card_is_measured_once_until_something_in_it_changes(page, qap
     assert card.sizeHint().height() >= layout.totalHeightForWidth(card.minimumWidth()), "nothing of it is cut"
     holder.close()
     holder.deleteLater()
+
+
+@pytest.mark.parametrize("value", ["fast", 1e400, -5, True, None, 10 ** 12, [700]])
+def test_a_damaged_check_delay_in_the_settings_file_falls_back_to_the_default(qapp, value):
+    """Weekly review R3-B (B18): board_check_delay of a hand-edited settings.json was taken with int() - "fast",
+    1e400 or a list raised in every edit's slot (the board never checked again), -5 or 10**12 reached QTimer.start."""
+    view = make_page(backend.SandboxAI(), qapp, board_check_delay=value)
+    try:
+        assert view.check_delay() == 700
+    finally:
+        end_page(view)

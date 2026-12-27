@@ -1370,6 +1370,9 @@ def agent_window_confine(arguments, environ=None, execute=None, out=None, libc=N
             why = None
     except OSError as exc:
         why = str(exc.strerror or exc) if exc.errno else str(exc)
+        # Unconfined, its tmux still names no server of the sandbox (security review 2026-12-21, G-01): a hint, not a
+        # wall - the socket's path can be named - but a plain `tmux send-keys` no longer reaches the shell window.
+        environ = agent_environment(environ)
     if why:
         print(f"agent-sandbox: the shell window can be addressed by the agent's tmux: {why}", file=out)
     try:

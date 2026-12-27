@@ -15,15 +15,15 @@ from PySide6.QtCore import Qt
 
 from .board_view import HostCombo
 from . import (
-    applog, backend, l10n, labels, mcp_fields as MF, prerequisites as PREREQ, remote_chooser as RC, stop_keep,
-    theme, widgets,
+    applog, backend, l10n, labels, live_fixes, mcp_fields as MF, prerequisites as PREREQ, remote_chooser as RC,
+    said_fix, stop_keep, theme, widgets,
 )
 from .widgets import (
     explanation, flow, MessageText, outcome, plain_label, report_each, run_each, safe_tooltip, selected,
     set_enabled, several, table,
 )
 from .name_fields import NameField
-from .host_choice import follow_note
+from .host_choice import follow_note, on_host
 from .files import printable, printable_text
 from .i18n import tr
 from .lazy import lazy
@@ -416,6 +416,11 @@ def table_menu(view, entries):
     widgets.list_menu(view, entries)
 
 
+# sandbox-ai's words for an endpoint server whose token is not kept: the server, its secret.
+TOKEN_NOT_SET = re.compile(r"MCP server ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}): its token is not set: sandbox-ai secrets set "
+                           r"([A-Za-z_][A-Za-z0-9_.-]{0,127})")
+
+
 class McpPage(QWidget):
     """The MCP servers of this machine or a host of `sandbox-ai hosts` (chosen above): list, start (with a backend, a
     VPN, for an agent start), stop, attach to a start, and the catalogs to add from (sandbox-ai mcp there)."""
@@ -426,7 +431,7 @@ class McpPage(QWidget):
         layout = QVBoxLayout(self)
         self.host_choice = HostCombo(sai)
         self.host_choice.chosen.connect(lambda _host: self.host_changed())
-        self.host_note = plain_label(role="secondary")
+        self.host_note = widgets.explanation()  # (whose servers are shown: an explanation, off by default - A8-21)
         self.follow_note = follow_note()  # whose servers, when the window's pages follow the Sessions page's host
         layout.addWidget(flow(self.host_choice, self.follow_note, self.host_note))
         servers = QGroupBox(tr("Your MCP servers (use them with --mcp NAME)"))
@@ -435,6 +440,12 @@ class McpPage(QWidget):
                              compact=(1, 5))
         self.servers.setAccessibleName(tr("MCP servers"))
         widgets.multi_select(self.servers)  # several at once (Ctrl, Shift): Stop takes them all
+        # Why the servers could not be read (a host that does not answer), with its fix beside it (a NoticeLabel:
+        # Trust the new key…, Fix the SSH login…, Update sandbox-ai on HOST), then the read again - audit r4 P12: it
+        # was only a table row "(error)", its fix in that cell's right-click menu.
+        self.servers_notice = plain_label(selectable=True, log="mcp", fit=True)
+        self.servers_notice.hide()
+        servers_layout.addWidget(self.servers_notice)
         servers_layout.addWidget(self.servers)
         self.server_buttons = []
         for action, text in (("start", tr("Start…")), ("stop", tr("Stop"))):
@@ -446,7 +457,8 @@ class McpPage(QWidget):
         self.attach_button = QPushButton(tr("Attach to…"))
         self.attach_button.setToolTip(tr("Connect the server to an agent start (sandbox-ai mcp attach)"))
         self.attach_button.clicked.connect(self.attach)
-        self.attach_button.setEnabled(sai.mcp_attach_supported())
+        set_enabled(self.attach_button, sai.mcp_attach_supported(),
+                    tr("This sandbox-ai cannot attach an MCP server to a start yet: update it."))
         self.server_buttons.append(self.attach_button)
         self.properties_button = QPushButton(tr("Properties…"))
         self.properties_button.setToolTip(tr("Set its limits for every start, network, VPN, folders and variables "
@@ -493,9 +505,9 @@ class McpPage(QWidget):
         # Release a target…: an address, a name or a network the server reaches now, while it runs (sandbox-ai mcp
         # allow NAME; Keep: for every start) - the user, 2026-11-27: only us and the targets you released.
         self.release_button = QPushButton(tr("Release a target…"))
-        self.release_button.setToolTip(tr("Let the server reach an address, a name or a network you name: now, while "
-                                          "it runs, and with Keep at every start (sandbox-ai mcp allow); what it was "
-                                          "refused is in sandbox-ai logs and sandbox-ai mcp show"))
+        self.release_button.setToolTip(tr("Let the server reach an address, a name or a network you name: now, "
+                                          "while it runs, and with Keep at every start (sandbox-ai mcp allow); what "
+                                          "it was refused: Log…"))
         self.release_button.clicked.connect(lambda _=False: self.release_target())
         self.server_buttons.append(self.release_button)
         # Check / Check all: each server started as a start starts it, asked for its tools, stopped again (sandbox-ai
@@ -532,8 +544,14 @@ class McpPage(QWidget):
         self.server_buttons.append(self.log_button)
         self.notes, self.checks = {}, {}
         # Start…, Attach to…, Properties…, Burp extension… and Log…: one server
-        widgets.one_only(self.servers, [self.server_buttons[0], self.attach_button, self.properties_button,
-                                        self.burp_button, self.restart_button, self.release_button, self.log_button])
+        widgets.one_only(self.servers, [self.server_buttons[0], self.burp_button])
+        # ... and, like Update, Check and Test (one or several), greyed with the reason while no server is selected
+        # (audit r4 P16: each answered a click with a box "Select a server first.")
+        self.selection_updates = [
+            widgets.one_only(self.servers, [self.attach_button, self.properties_button, self.restart_button,
+                                            self.release_button, self.log_button], none=tr("Select a server first.")),
+            widgets.some_only(self.servers, [self.update_button, self.check_button, self.test_button],
+                              tr("Select a server first."))]
         self.servers.itemSelectionChanged.connect(self.update_copy_to)
         self.servers.doubleClicked.connect(lambda _index: self.properties())
         for keys in ("Alt+Return", "Alt+Enter"):
@@ -593,6 +611,11 @@ class McpPage(QWidget):
                                           "variable of yours, has no signed image or sits in an unsigned catalog is "
                                           "skipped and named"))
         self.add_all_button.clicked.connect(lambda _=False: self.add_all())
+        self.selection_updates += [
+            widgets.one_only(self.catalog, [self.details_button, self.add_button],
+                             none=tr("Load the catalogs and select an entry first.")),
+            widgets.some_only(self.catalog, [self.add_selected_button],
+                              tr("Load the catalogs and select an entry first."))]
         self.add_queue, self.add_total, self.add_results, self.add_stopped = [], 0, [], []
         self.add_stop_button = QPushButton(tr("Stop adding"))
         self.add_stop_button.setToolTip(tr("The server being added goes on; the ones still waiting are not added"))
@@ -667,6 +690,11 @@ class McpPage(QWidget):
                    done=lambda rows, error: alive(self) and host == self.host() and self.servers_read(rows, error))
 
     def servers_read(self, rows, error):
+        said = "" if error is None else on_host(self.host(), tr("Could not read the MCP servers: {error}",
+                                                                error=printable_text(str(error))[:1500]))
+        if self.servers_notice.text() != said:
+            self.servers_notice.setText(said)
+        self.servers_notice.setVisible(bool(said))
         if error is not None:
             rows = [(tr("(error)"), "", "", str(error), "")]
         self.server_rows = list(rows)
@@ -711,6 +739,9 @@ class McpPage(QWidget):
                                                 f"{backend.short_digest(pair[1])}"
                                                 for key, pair in newer.items() if key in ("image", "rootfs")),
                                name=printable(row[0])))
+            needs = note.get("needs") if note else None
+            if needs:
+                status += " · " + (tr("needs a device") if needs == "a device" else tr("needs Tor"))
             warnings = note.get("warnings") if note else None
             if warnings:
                 status += " · " + tr("a risky folder")
@@ -748,11 +779,27 @@ class McpPage(QWidget):
         burp extension) - its path and SHA-256 in a window to copy from, with how your Burp loads it."""
         name = selected(self.servers)
         if not name or not re.fullmatch(backend.MCP_NAME, name) or not self.burp_selected():
-            inform(self, tr("Burp extension"), tr("Select the Burp server first (sandbox-ai mcp add burp)."))
-            return
+            # (never "Select the Burp server first (sandbox-ai mcp add burp)" with OK: the Burp server of the list is
+            # chosen, else the catalog's Burp is added - audit r8 A8-10)
+            burps = [row[0] for row in getattr(self, "server_rows", []) if self.is_burp_row(row)
+                     and re.fullmatch(backend.MCP_NAME, str(row[0]))]
+            if not burps:
+                self.add_burp()
+                return
+            widgets.select_keys(self.servers, [burps[0]])
+            name = burps[0]
         host = self.host()
         background(self.sai.host_burp_extension, host, name, source=self.burp_button, owner=self, timeout=600,
                    work=True, done=lambda found, error: alive(self) and self.burp_extension_shown(found, error))
+
+    def add_burp(self):
+        """The catalog's Burp server added on the host shown (its Add dialog; the catalog read first when it is not)."""
+        key = next((key for key, entry in sorted((self.entries or {}).items()) if entry.get("name") == "burp"), None)
+        if key is not None:
+            self.add_entry(key, self.entries[key])
+            return
+        self.burp_wanted = True  # (catalog_loaded: its Burp is added once the catalog is read)
+        self.load_catalog()
 
     def burp_extension_shown(self, found, error):
         if error is not None:
@@ -769,8 +816,9 @@ class McpPage(QWidget):
         if not row:
             return "", None
         if row["result"] == "ok":
+            needs = {"a device": tr("needs a device"), "Tor": tr("needs Tor")}.get(row.get("needs"))
             return tr("ok, {count} tools, {seconds} s", count=row.get("tools") or 0,
-                      seconds=l10n.general(row.get('seconds') or 0)), row.get("note")
+                      seconds=l10n.general(row.get('seconds') or 0)) + (" · " + needs if needs else ""), row.get("note")
         if row["result"] == "skipped":
             return tr("skipped"), row.get("reason")
         tip = tr("Why: {reason}", reason=row.get("reason") or "") + "\n" + tr("Fix: {fix}", fix=row.get("fix") or "")
@@ -820,8 +868,12 @@ class McpPage(QWidget):
         lines = []
         for row in rows or []:
             if row["ok"]:
+                needs = {"a device": tr("needs a device"), "Tor": tr("needs Tor")}.get(row.get("needs"))
                 lines.append(f"{row['name']}: " + tr("ok, {count} tools, {seconds} s", count=row.get("tools") or 0,
-                                                       seconds=l10n.general(row.get("seconds") or 0)))
+                                                       seconds=l10n.general(row.get("seconds") or 0))
+                             + (" · " + needs if needs else ""))
+            elif any(live_fixes.runnable(item) for item in row.get("fixes") or []):  # (offered below as a button)
+                lines.append(f"{row['name']}: " + tr("failed: {reason}", reason=row.get("reason") or ""))
             else:
                 lines.append(f"{row['name']}: " + tr("failed: {reason}", reason=row.get("reason") or "") + "\n    " +
                              tr("Fix: {fix}", fix=row.get("fix") or ""))
@@ -832,6 +884,20 @@ class McpPage(QWidget):
         if host != self.host():
             return
         self.test_window = widgets.show_text_window(self, title, "\n".join(lines + ["", summary]))
+        fixable = [row for row in rows or [] if not row["ok"] and any(live_fixes.runnable(item)
+                                                                       for item in row.get("fixes") or [])]
+        if fixable:  # (the self-test's own fixes, done on that host - then those servers tested again)
+            names = [row["name"] for row in fixable]
+            said = "\n".join(f"{row['name']}: " + tr("failed: {reason}", reason=row.get("reason") or "")
+                             for row in fixable)
+            live_fixes.offer(self, self.sai, host, said, [item for row in fixable for item in row["fixes"]],
+                             lambda: self.retest(host, names), title)
+
+    def retest(self, host, names):
+        """`mcp selftest NAMES` on HOST once more (after their fixes ran)."""
+        title = tr("Test of the MCP servers")
+        background(lambda: self.sai.host_mcp_selftest(host, names), owner=self, work=True, source=self.server_buttons,
+                   timeout=7300, done=lambda rows, error: alive(self) and self.tested(host, title, rows, error))
 
     def checked(self, host, title, rows, error):
         if error is not None:
@@ -1162,25 +1228,64 @@ class McpPage(QWidget):
                          tr("Attach")):
             return
 
+        def live():  # (kept for after a restart of a running start: Attach live now - asked above, as mcp-attach)
+            background(lambda: self.sai.host_mcp_attach_live(host, start, name), owner=self, work=True,
+                       source=self.server_buttons, timeout=630, done=lambda result, error: self.attached(
+                           name, result, error, host=host, start=start, again=live))
+
         def attach(again=()):
             background(lambda: self.sai.host_mcp_attach(host, name, start, restart, again) if again else
                        self.sai.host_mcp_attach(host, name, start, restart), owner=self, source=self.server_buttons,
-                       work=True, timeout=630, done=lambda result, error: self.attached(name, result, error))
+                       work=True, timeout=630, done=lambda result, error: self.attached(
+                           name, result, error, host=host, start=start, again=lambda: attach(again), live=live))
         if restart and running(targets, start):  # (no terminal to ask on: what its run released for the run is
             # asked about before the restart; a start that does not run has no run to release anything)
             stop_keep.again_before(self, self.sai, host, start, attach, source=self.server_buttons,
-                                   runner=background)
+                                   runner=background, kept=True, command="mcp")
         else:
             attach()
 
-    def attached(self, name, result, error):
+    def attached(self, name, result, error, host=LOCAL, start=None, again=None, live=None):
+        """What Attach to… did. Refused with what fixes it (the server not defined on that host, the start paused,
+        only a restart gives it): offered and done there, then attached again (live_fixes). Kept for after a
+        restart of a running start: Attach live now and Restart now as buttons, never the lines to copy (audit 5
+        F13)."""
         applog.log("INFO" if error is None else "WARNING", "mcp", f"Attach to…: {printable(name)} " + (
             "attached" if error is None else f"not attached: {applog.error_text(error)}"))
+        title = tr("Attach to…")
+        if error is not None and again is not None and live_fixes.handled(
+                self, self.sai, host, live_fixes.refusal(error=error), again, title.rstrip("…"), start=start):
+            self.refresh()
+            return
         if error is not None:
-            warn(self, tr("Attach to…"), printable_text(str(error)))
+            warn(self, title, printable_text(str(error)))
+        elif result.get("attached") == "after a restart" and start and live is not None:
+            self.after_a_restart(host, name, start, live)
         else:
-            short_notice(self, tr("Attach to…"), printable(result.get("message") or ""))
+            short_notice(self, title, printable(result.get("message") or ""))
         self.refresh()
+
+    def after_a_restart(self, host, name, start, live):
+        """The server is kept for START, which runs and reaches it only after a restart: the two ways on as buttons -
+        LIVE() (mcp attach --live: asked already, with Attach to…), or the start restarted now with it (asked as
+        Attach to… with Restart asks - its run ends - what its run released asked about first)."""
+        title = tr("Attach to…").rstrip("…")
+        text = tr("{start} reaches the MCP server {name} from its next start on, not now.", start=printable(start),
+                  name=printable(name))
+        answer = widgets.choose(self, title, text, [("live", tr("Attach live now")), ("restart", tr("Restart now"))],
+                                cancel=tr("Later"))
+        if answer == "live":
+            live()
+        elif answer == "restart" and ask_first(self, "mcp-restart", title, tr(
+                "A running {start} is stopped and started again for it: what runs in it now ends.",
+                start=printable(start)), tr("Restart now")):
+            def attach(again=()):
+                background(lambda: self.sai.host_mcp_attach(host, name, start, True, again) if again else
+                           self.sai.host_mcp_attach(host, name, start, True), owner=self, source=self.server_buttons,
+                           work=True, timeout=630, done=lambda result, error: self.attached(name, result, error,
+                                                                                            host=host, start=start))
+            stop_keep.again_before(self, self.sai, host, start, attach, source=self.server_buttons,
+                                   runner=background, kept=True, command="mcp")
 
     def server(self, action):
         names = [name for name in widgets.selected_keys(self.servers) if name]
@@ -1206,6 +1311,30 @@ class McpPage(QWidget):
         background(lambda: self.sai.host_run(host, "mcp", action, name, timeout=300), owner=self, work=True,
                    source=self.server_buttons, timeout=330, done=lambda result, error: self.server_done(action, result,
                                                                                                        error))
+
+    def keep_token(self, host, server, secret, again):
+        """The token of SERVER that is not set (the secret SECRET): asked for hidden, kept on HOST (secrets set there,
+        the value on standard input), then AGAIN (the start). True when asked and kept in the background."""
+        where = "" if host == LOCAL else " " + tr("on {host}", host=printable(host))
+        value = widgets.ask_secret_value(self, tr("Keep the key"), tr(
+            "The MCP server {name} needs its token{where}. It is kept as the secret {secret} and never shown or "
+            "logged.", name=printable(server), where=where, secret=printable(secret)), tr("Keep"))
+        # (the launcher said it is not set: nothing is replaced - the policy's question for a secret that exists)
+        if not value or not ask_first(self, "secret-replace", tr("Keep the key"), printable(secret), tr("Keep"),
+                                      detail={"exists": False}):
+            return False
+
+        def kept(result, error):
+            status, out, err = outcome(result, error)
+            if status != 0:
+                warn(self, tr("Keep the key"), printable_text((err or out).strip())[-600:], unlock_host=host)
+                return
+            again()
+        import functools
+        # (the value is held by the partial alone; what= keeps it out of the log)
+        background(functools.partial(self.sai.set_secret, secret, value, host), owner=self, work=True, timeout=120,
+                   source=self.server_buttons, done=kept, what=f"sandbox-ai secrets set {secret} on {host} (a token)")
+        return True
 
     def stop_servers(self, names):
         """Stop with several servers selected: one question naming them, then each (mcp stop NAME)."""
@@ -1251,19 +1380,32 @@ class McpPage(QWidget):
             words = backend.mcp_start_args(name, **values, again=again) if again else args
             background(lambda: self.sai.host_run(host, *words, timeout=300), owner=self, source=self.server_buttons,
                        work=True, timeout=330,
-                       done=lambda result, error: self.server_done("start", result, error, quiet=not start))
+                       done=lambda result, error: self.server_done("start", result, error, quiet=not start,
+                                                                   host=host, again=started, start=start))
         if values["restart"] and running(targets, start):  # (no terminal to ask on: what its run released for the
             # run is asked about first)
             stop_keep.again_before(self, self.sai, host, start, started, source=self.server_buttons,
-                                   runner=background)
+                                   runner=background, kept=True, command="mcp")
         else:
             started()
 
-    def server_done(self, action, result, error, quiet=True):
+    def server_done(self, action, result, error, quiet=True, host=LOCAL, again=None, start=None):
+        """What Start… or Stop did. A start refused with what fixes it - for a start: a paused session, only a restart
+        gives it, something to add on its host (live_fixes, as Attach to…); a token that is not set: asked for and
+        kept on that host - is fixed there and started AGAIN, never the launcher's lines in a box (dead-end audit
+        r2, A7)."""
         status, out, err = outcome(result, error)
         applog.log("INFO" if status == 0 else "WARNING", "mcp", f"mcp {action}: exit status {status}")
+        title = tr("Start…").rstrip("…") if action == "start" else tr("Stop")
+        if status != 0 and again is not None and error is None and live_fixes.handled(
+                self, self.sai, host, live_fixes.refusal(result=(status, out, err)), again, title, start=start):
+            self.refresh()
+            return
+        token = TOKEN_NOT_SET.search(out + err) if status != 0 and again is not None else None
+        if token and self.keep_token(host, token[1], token[2], again):
+            return
         if status != 0:
-            warn(self, f"mcp {action}", (out + err).strip())
+            warn(self, title, (out + err).strip())
         elif not quiet:  # for a start: what it says (JSON: its message)
             try:
                 said = json.loads(out).get("message") or out
@@ -1317,6 +1459,9 @@ class McpPage(QWidget):
                 item.setForeground(QColor(theme.color(colors[item.text()])))
         if problems:
             warn(self, tr("Catalogs"), "\n".join(printable_text(problem) for problem in problems))
+        if self.__dict__.pop("burp_wanted", False) and not problems and any(
+                entry.get("name") == "burp" for entry in self.entries.values()):
+            self.add_burp()
 
     def add(self):
         key = selected(self.catalog)
@@ -1398,9 +1543,11 @@ class McpPage(QWidget):
         listing = "\n".join(f"- {printable(key)}: {why}" for key, why in skipped)
         if not todo:
             self.explain_skipped(skipped)
-            inform(self, tr("Add"), tr("Nothing to add.") + (" " + tr("{count} are there already.", count=present)
-                                                             if present else "") + (
-                "\n\n" + tr("Skipped:") + "\n" + listing if skipped else ""))
+            said = tr("Nothing to add.") + (" " + tr("{count} are there already.", count=present) if present else "")
+            if skipped:  # (why each was skipped: read in a box)
+                inform(self, tr("Add"), said + "\n\n" + tr("Skipped:") + "\n" + listing)
+            else:
+                short_notice(self, tr("Add"), said)
             return
         where = tr("On {host}: ", host=printable(host)) if host != LOCAL else ""
         question = where + tr("Add these {count} servers with their defaults, one after the other? Each image is pulled "
@@ -1450,7 +1597,7 @@ class McpPage(QWidget):
         applog.log("INFO" if status == 0 else "WARNING", "mcp", f"Add several: {printable(key)} on "
                    f"{printable(self.add_host)} " + ("added" if status == 0 else
                                                       f"not added (exit status {status})\n{applog.tail(out + err)}"))
-        self.add_results.append((key, status, said.splitlines()[-1][:300] if said and status != 0 else ""))
+        self.add_results.append((key, status, said_fix.ending(said)[:600] if said and status != 0 else ""))
         self.add_next()
 
     def adds_ended(self):
@@ -1680,7 +1827,7 @@ class McpPage(QWidget):
             return
         try:
             if status != 0:
-                raise ValueError(said.splitlines()[-1] if said else f"exit status {status}")
+                raise ValueError(said_fix.ending(said, f"exit status {status}"))
             plan = PREREQ.checked_plan(out)
         except ValueError as exc:
             applog.log("WARNING", "mcp", f"Build: {printable(key)} on {printable(host)}: no plan: {printable_text(exc)}")

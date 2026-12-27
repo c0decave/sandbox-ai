@@ -797,6 +797,9 @@
     ]
   },
   "asks": {
+    "hub:sqlmap": {
+      "sql_dump": "dumps a database's tables from the target (runs sqlmap's attack and keeps the data)"
+    },
     "mcp:axross": {
       "install_app": "installs an app on the Android device",
       "list_sms": "reads the device's SMS messages (private texts, one-time codes)",
@@ -806,6 +809,18 @@
       "stop_app": "force-stops an app on the Android device",
       "uninstall_app": "uninstalls an app (and its data) from the Android device",
       "write_sms": "writes a message into the device's SMS store"
+    },
+    "mcp:chrome-devtools": {
+      "evaluate_script": "runs code the agent wrote in the page (code execution)"
+    },
+    "mcp:exec": {
+      "run_command": "runs a shell command in /work (code execution)",
+      "run_tests": "runs the project's tests: code in /work (code execution)",
+      "start_job": "starts a shell command in the background in /work (code execution)"
+    },
+    "mcp:playwright": {
+      "browser_evaluate": "runs JavaScript the agent wrote in the page (code execution)",
+      "browser_run_code_unsafe": "runs code the agent wrote in the page and in Playwright (code execution)"
     }
   }
 }

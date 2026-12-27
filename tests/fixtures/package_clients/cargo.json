@@ -1,0 +1,142 @@
+{
+ "client": "cargo",
+ "version": "1.101.0",
+ "recorded": "2026-12-25, scripts/record_package_clients.py serve + shapes: the real client behind sandbox-ai's connection proxy with the package guard, the real registry behind that",
+ "where": "Linux x86_64 (Debian 12)",
+ "commands": "cargo fetch in an empty project per dependency: serde =1.0.150, itoa =1.0.9, listed crates",
+ "note": "decision deny: refused by the guard under test (a listed package: nothing was fetched). A status 403 with decision passed came from the recording machine's own sandbox (sandbox-ai 0.2.86), not from the registry.",
+ "requests": [
+  {
+   "method": "GET",
+   "host": "index.crates.io",
+   "path": "/config.json",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "crates",
+   "kind": null,
+   "name": null,
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.crates.io",
+   "path": "/se/rd/serde",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "crates",
+   "kind": "metadata",
+   "name": "serde",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "static.crates.io",
+   "path": "/crates/serde/1.0.150/download",
+   "status": 200,
+   "type": "application/gzip",
+   "ecosystem": "crates",
+   "kind": "download",
+   "name": "serde",
+   "version": "1.0.150",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.crates.io",
+   "path": "/it/oa/itoa",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "crates",
+   "kind": "metadata",
+   "name": "itoa",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "static.crates.io",
+   "path": "/crates/itoa/1.0.9/download",
+   "status": 200,
+   "type": "application/gzip",
+   "ecosystem": "crates",
+   "kind": "download",
+   "name": "itoa",
+   "version": "1.0.9",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.crates.io",
+   "path": "/ru/st/rustdecimal",
+   "status": 404,
+   "type": "application/xml",
+   "ecosystem": "crates",
+   "kind": "metadata",
+   "name": "rustdecimal",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.crates.io",
+   "path": "/3/l/lsh",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "crates",
+   "kind": "metadata",
+   "name": "lsh",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.crates.io",
+   "path": "/in/te/internment",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "crates",
+   "kind": "metadata",
+   "name": "internment",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.crates.io",
+   "path": "/ar/ra/arrayref",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "crates",
+   "kind": "metadata",
+   "name": "arrayref",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "index.crates.io",
+   "path": "/ap/pe/append-only-vec",
+   "status": 200,
+   "type": "text/plain",
+   "ecosystem": "crates",
+   "kind": "metadata",
+   "name": "append-only-vec",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "static.crates.io",
+   "path": "/crates/append-only-vec/0.1.9/download",
+   "status": null,
+   "type": null,
+   "ecosystem": "crates",
+   "kind": "download",
+   "name": "append-only-vec",
+   "version": "0.1.9",
+   "decision": "deny"
+  }
+ ]
+}

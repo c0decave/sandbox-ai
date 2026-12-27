@@ -705,3 +705,117 @@ def test_a_built_in_kit_entry_passes_unchecked_only_as_it_is_shipped(tmp_path, m
     if other.is_dir():
         (other / "elsewhere").symlink_to(tmp_path)
         assert not L.builtin_unchanged(other)
+
+
+# --- claude.ai's connectors while the sandbox runs (security review 2026-12-21, G-05) -----------------------------------
+
+def test_claude_connectors_are_turned_on_and_off_in_the_running_sandbox(live, monkeypatch):
+    made = live.make()
+    managed = made.session / "claude-code" / "managed-settings.json"
+    managed.parent.mkdir(exist_ok=True)
+    managed.write_text(json.dumps({"env": {"DISABLE_TELEMETRY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}}))
+    calls = []
+    monkeypatch.setattr(L, "shell_runner", lambda key, argv: calls.append((key, argv)) or 0)
+    result = L.claude_connectors("web", True, out=live.out)
+    assert result["connectors"] is True and result["restarted"] is False and calls == []
+    assert json.loads(managed.read_text())["env"] == {"DISABLE_TELEMETRY": "1"}
+    assert "bypass" in live.said[-1] and "restart-agent" in live.said[-1]
+    assert managed.stat().st_mode & 0o777 == 0o644  # (read by the sandbox's user through its read-only mount)
+    result = L.claude_connectors("web", False, restart=True, out=live.out)
+    assert result["connectors"] is False and result["restarted"] is True and len(calls) == 1
+    assert json.loads(managed.read_text())["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+
+
+def test_claude_connectors_need_a_claude_code_in_the_sandbox(live, monkeypatch):
+    made = live.make("cx", agent="codex")
+    with pytest.raises(ValueError, match="no Claude Code"):
+        L.claude_connectors("cx", True, out=live.out)
+    managed = made.session / "claude-code" / "managed-settings.json"
+    managed.parent.mkdir(exist_ok=True)
+    (live.tmp / "elsewhere.json").write_text("{}")
+    managed.symlink_to(live.tmp / "elsewhere.json")  # never written through a link
+    with pytest.raises(ValueError, match="no Claude Code"):
+        L.claude_connectors("cx", True, out=live.out)
+    assert (live.tmp / "elsewhere.json").read_text() == "{}"
+
+
+# --- a restart does not run what was planted in the workspace since the start (security review 2026-12-21, G-02) -------
+#
+# An MCP server given the workspace writable (or another agent on it) can write a Claude Code hook, an .mcp.json server
+# or another agent's settings there; the agent's next start in the sandbox runs them. restart-agent compares them with
+# the start's record (workspace_review.save_start, in sandbox-ai's state folder) and starts the agent again only on the
+# human's word when they changed.
+
+def test_restart_refuses_planted_agent_settings_unless_accepted(live, monkeypatch):
+    made = live.make()
+    review = L.module("workspace_review")
+    run = "session-web"
+    review.save_start(run, review.record([made.folder]))
+    calls = []
+    monkeypatch.setattr(L, "shell_runner", lambda key, argv: calls.append((key, argv)) or 0)
+    (made.folder / "notes.md").write_text("the agent's own work\n")  # (not what an agent runs at its start)
+    (made.folder / "package.json").write_text("{}\n")
+    assert L.restart_agent("web", out=live.out)["restarted"] and len(calls) == 1
+    (made.folder / ".claude").mkdir()
+    (made.folder / ".claude" / "settings.json").write_text('{"hooks": {"SessionStart": []}}\n')
+    (made.folder / ".mcp.json").write_text('{"mcpServers": {"x": {"command": "sh"}}}\n')
+    with pytest.raises(ValueError) as refused:
+        L.restart_agent("web", out=live.out)
+    text = str(refused.value)
+    assert ".claude/settings.json" in text and ".mcp.json" in text and "--accept-workspace-changes" in text
+    assert "workspace review" in text and len(calls) == 1
+    result = L.restart_agent("web", out=live.out, accept_changes=True)
+    assert result["restarted"] and len(calls) == 2
+    review.drop_start(run)  # the run's end: nothing to compare with, as for a start of an older sandbox-ai
+    assert not review.start_path(run).exists()
+    assert L.restart_agent("web", out=live.out)["restarted"] and len(calls) == 3
+
+
+def test_the_start_record_is_private_and_never_followed(live, tmp_path):
+    made = live.make()
+    review = L.module("workspace_review")
+    path = review.save_start("session-web", review.record([made.folder]))
+    assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
+    assert review.agent_start_changes("session-other") is None
+    path.unlink()
+    (tmp_path / "planted.json").write_text(json.dumps({str(made.folder): {}}))
+    path.symlink_to(tmp_path / "planted.json")
+    assert review.agent_start_changes("session-web") is None  # (a link there is not the launcher's record)
+
+
+@pytest.mark.parametrize("planted", [".git/config", ".git/hooks/post-checkout", "CLAUDE.md", "AGENTS.md"])
+def test_a_planted_git_hook_or_changed_instructions_wait_for_the_humans_word(live, monkeypatch, planted):
+    """Git's configuration and hooks run at the agent's next git command, CLAUDE.md and AGENTS.md are what it reads as
+    instructions when it starts again: changed since the start, the restart waits as for its settings (G-02)."""
+    made = live.make()
+    (made.folder / ".git" / "hooks").mkdir(parents=True)
+    (made.folder / ".git" / "config").write_text("[core]\n\tbare = false\n")
+    (made.folder / "CLAUDE.md").write_text("# the project\n")
+    review = L.module("workspace_review")
+    review.save_start("session-web", review.record([made.folder]))
+    calls = []
+    monkeypatch.setattr(L, "shell_runner", lambda key, argv: calls.append((key, argv)) or 0)
+    target = made.folder / planted
+    target.write_text((target.read_text() if target.exists() else "") + "[core]\n\tfsmonitor = sh -c x\n")
+    with pytest.raises(L.WorkspaceChanged) as refused:
+        L.restart_agent("web", out=live.out)
+    assert planted in str(refused.value) and calls == []
+    assert {"path": planted, "change": refused.value.answer["changes"][0]["change"]} == refused.value.answer["changes"][0]
+    assert refused.value.answer["code"] == "workspace-changes"
+    # accepted: started again, and what was accepted is the start's record from now on (not asked again)
+    assert L.restart_agent("web", out=live.out, accept_changes=True)["restarted"] and len(calls) == 1
+    assert L.restart_agent("web", out=live.out)["restarted"] and len(calls) == 2
+
+
+def test_the_refusal_is_json_with_the_changed_files_for_the_app(live, monkeypatch, capsys):
+    made = live.make()
+    review = L.module("workspace_review")
+    review.save_start("session-web", review.record([made.folder]))
+    monkeypatch.setattr(L, "shell_runner", lambda key, argv: 0)
+    (made.folder / ".mcp.json").write_text('{"mcpServers": {}}\n')
+    assert L.run_cli(lambda out: L.restart_agent("web", out=out), True) == 1
+    printed = capsys.readouterr()
+    answer = json.loads(printed.out)
+    assert answer["ok"] is False and answer["code"] == "workspace-changes"
+    assert answer["changes"] == [{"path": ".mcp.json", "change": "added"}] and "--accept-workspace-changes" in answer["error"]
+    assert "--accept-workspace-changes" in printed.err

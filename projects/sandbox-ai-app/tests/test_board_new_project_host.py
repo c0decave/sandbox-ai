@@ -125,7 +125,7 @@ def test_a_host_too_old_is_refused_with_the_update_before_anything_is_chosen(boa
     seen = driven(monkeypatch, wait, lambda dialog: pytest.fail("a folder chosen on a host that is too old"))
     assert board.new_project()
     assert wait(lambda: questions(CREATE), 20)
-    assert "too old" in questions(CREATE)[0] and "Update the host" in questions(CREATE)[0]
+    assert "too old" in questions(CREATE)[0] and backend.too_old_said(questions(CREATE)[0]) == ("lab", False)
     assert seen == [] and board.remote_project is None
     assert "No new project on lab" in board.notice.text()
 

@@ -179,6 +179,26 @@ def test_choose_asks_each_and_the_start_waits_for_what_was_declined(on_lab, plan
     assert "the toolchain go is not in the store: not done" in said and "the image of claude" not in said
 
 
+def test_a_declined_fix_has_a_button_on_the_panel_that_does_it(on_lab, planned, monkeypatch):
+    """Review 2026-12-21 (R2-9): a fix of the launcher's plan unticked was listed with its command only - copy it to
+    a terminal -, while every other row (image, variant, MCP server, Tor) has its button. Do it now runs it there,
+    without asking again."""
+    shown = ready(on_lab, planned)
+    planned.plan = [dict(IMAGE), dict(GO)]
+    answer(planned, monkeypatch)
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", "choose")
+    monkeypatch.setattr(prerequisites, "confirm", lambda parent, title, text, accept, **kw: "toolchain go" not in text)
+    shown.start()
+    panel = shown.preparing_panel
+    row = next(i for i, label in enumerate(panel.labels) if "the toolchain go is not in the store" in label.text())
+    buttons = [b for b in panel.buttons if panel.rows.getItemPosition(panel.rows.indexOf(b))[0] == row]
+    assert [b.text() for b in buttons] == ["Do it now"], [b.text() for b in panel.buttons]
+    questions = len(planned.asked)
+    buttons[0].click()
+    assert ("lab", "toolchain", "add", "go") in ran(planned), ran(planned)
+    assert len(planned.asked) == questions, "not asked again"
+
+
 def test_the_setting_each_asks_one_question_per_item_and_marks_what_is_unsigned(on_lab, planned, monkeypatch):
     shown = ready(on_lab, planned)
     planned.plan, planned.questions = [dict(IMAGE), dict(PULLED)], "each"
@@ -212,10 +232,38 @@ def test_what_sandbox_ai_cannot_do_itself_is_said_with_its_command_and_never_run
     assert not any("pacman" in " ".join(args) or args[1:3] == ("images", "pull") for args in planned.ran)
     assert shown.started == [], "the start still lacks what only the human can do"
     said = "\n".join(text for title, text, _ in widgets.SHOWN if title == "Not started")
-    assert "catatonit is not installed: it needs root: sandbox-ai never runs sudo for you (sudo pacman -S --needed " \
-        "catatonit)" in said
+    assert "catatonit is not installed: Run in a terminal… does it on lab." in said
     assert "not offered in the security mode high" in said and "--mode medium" in said
     assert "sandbox-ai images pull" not in said  # (what the mode does not take is no command to copy)
+
+
+def test_a_fix_that_needs_root_runs_in_a_terminal_tab_on_its_host_and_the_start_goes_on(on_lab, planned, monkeypatch):
+    """(user, 2026-12-23: "Wir wollen immer direkt aus der App eine Lösung haben!") what needs root is no command to
+    copy: its row's button runs it in a terminal tab on that host (sudo asks there), then the start again."""
+    shown = ready(on_lab, planned)
+    planned.plan = [dict(CATATONIT)]
+    rows = []
+    monkeypatch.setattr(shown, "show_missing", lambda title, problems, *a, **k: rows.extend(problems))
+    answer(planned, monkeypatch)
+    shown.start()
+    assert ran(planned) == [] and shown.started == []
+    (text, actions), = [(text, actions) for text, actions in rows if "catatonit" in text]
+    (label, act), = actions
+    assert label == "Run in a terminal…" and "on lab" in text
+    window, tabs = shown.window(), []
+
+    def in_terminal(argv, title, embedded=False, ended=None):
+        tabs.append((argv, title, embedded))
+        planned.plan.clear()  # (installed there)
+        ended(0)
+        return True
+    monkeypatch.setattr(window, "in_terminal", in_terminal, raising=False)
+    act()
+    (argv, title, embedded), = tabs
+    assert embedded and "lab" in title and "catatonit" in title
+    assert argv[-1].endswith("sudo pacman -S --needed catatonit") or "sudo pacman -S --needed catatonit" in argv[-1]
+    assert "ssh" in os.path.basename(argv[0]), argv
+    assert len(shown.started) == 1, (shown.started, widgets.SHOWN)  # (then the start again: nothing lacks now)
 
 
 def test_a_fix_that_fails_is_said_and_not_offered_a_second_time(on_lab, planned, monkeypatch):
@@ -279,6 +327,34 @@ def test_a_host_too_old_is_updated_from_this_machine_and_its_plan_read_again(on_
     shown.start()
     assert updates == [("hosts", "update", "lab")], widgets.SHOWN
     assert planned.plans == 2 and len(shown.started) == 1, widgets.SHOWN  # (read again: it answers now)
+
+
+def test_a_host_too_old_whose_update_wants_the_sudo_password_updates_in_a_terminal_tab_then_starts(
+        on_lab, planned, monkeypatch):
+    """Hosts update with sudo: the update offered for a host too old for the start ran in the background, where sudo
+    there cannot ask - it failed ("wants a password") and Try again failed the same way. Now the host's update opens
+    in a terminal tab, where sudo asks; once it ended well, the plan is read again and the start goes on."""
+    shown = ready(on_lab, planned)
+    planned.plan = None
+    real, updates, tabs = planned.host_run, [], []
+
+    def run(name, *args, **kw):
+        if name == "local" and args == ("hosts", "update", "lab"):
+            updates.append(args)
+            return 1, "", ("lab: not updated: sudo on lab wants a password, and nothing here asks for one: update it "
+                           "in a terminal (sandbox-ai hosts update lab --sudo, there)")
+        return real(name, *args, **kw)
+    monkeypatch.setattr(planned, "host_run", run)
+    monkeypatch.setattr(planned, "host_update_terminal", lambda name, *a: ["ssh", "-tt", name, "sudo", "update"])
+    shown.prerequisite_terminal = lambda: (lambda argv, title, ended: tabs.append((argv, title, ended)) or True)
+    answer(planned, monkeypatch)
+    shown.start()
+    assert updates == [("hosts", "update", "lab")], widgets.SHOWN
+    assert [(argv, title) for argv, title, _ in tabs] == [(["ssh", "-tt", "lab", "sudo", "update"], "lab: update")]
+    assert shown.started == []
+    planned.plan = []  # (updated in the tab: lab knows the plan now)
+    tabs[0][2](0)
+    assert len(shown.started) == 1, widgets.SHOWN
 
 
 def test_an_update_that_fails_is_said_and_nothing_starts(on_lab, planned, monkeypatch):

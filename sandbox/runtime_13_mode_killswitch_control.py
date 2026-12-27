@@ -309,6 +309,7 @@ class RuntimeNetwork:
         # unopened (a public Git host with the privacy check on, a host with rules or a key).
         self.tls = {"no_inspect": [], "upstream_ca": {}}
         self.tls_start, self.tls_watchers, self.tls_check = [], [], None
+        self.tls_notes = None  # hosts -> what an allow of --no-inspect says beside doing it (RunRules.no_inspect_notes)
         self.within = [ipaddress.ip_network(n, strict=False) for n in within] if within is not None else None
         self.once = set()
         self.once_count = {}
@@ -744,8 +745,20 @@ class RuntimeNetwork:
         if follows and self.follow is not None:
             self.follow.change(request.get("op"), request)
         kept = self.end_direct(before, state) if request.get("op") == "revoke" and not self.proxied else None
+        said = self.tls_said(request)
         with self.lock:
-            return {**self.shown(), **({"open_kept": kept} if kept else {})}
+            return {**self.shown(), **({"open_kept": kept} if kept else {}), **({"notes": said} if said else {})}
+
+    def tls_said(self, request):
+        """What the answer to REQUEST says of the hosts it passes unopened ("notes": the package guard no longer sees
+        a registry among them), [] for anything else."""
+        hosts = request.get("no_inspect")
+        notes = getattr(self, "tls_notes", None)
+        if request.get("op") != "allow" or not isinstance(hosts, list) or not hosts or notes is None:
+            return []
+        with contextlib.suppress(ValueError, TypeError):
+            return [str(note) for note in notes([tls_host(host) for host in hosts])]
+        return []
 
     def end_direct(self, before, after):
         """A revoke without the proxy (BEFORE and AFTER: the run's state around it): the open TCP flows to what it took
@@ -1822,6 +1835,9 @@ class RunRules:
         self.public_git = list((proxy_config.get("ssh") or {}).get("public_names", []))
         self.credential_hosts = [str(entry.get("host") or "").lower() for key in ("api_keys", "git_tokens")
                                  for entry in proxy_config.get(key) or [] if isinstance(entry, dict)]
+        # the registries the run's package guard reads (none without it): what no_inspect_notes says of them
+        guard = proxy_config.get("packages")
+        self.package_hosts = package_registry_hosts(guard.get("registries")) if isinstance(guard, dict) else {}
         self.path, self.forbid, self.lock = path, list(forbid), threading.Lock()
 
     def canary_held(self):
@@ -1866,6 +1882,13 @@ class RunRules:
                     return (f"--no-inspect {value}: the HTTP rules of {source['name']} cannot hold for requests the proxy "
                             "does not open")
         return None
+
+    def no_inspect_notes(self, hosts):
+        """What `net allow --no-inspect HOSTS` says beside doing it, as the start says it of its own --no-inspect
+        (package_guard_notes): the package guard does not see downloads from a registry whose TLS passes unopened.
+        Never a refusal - the start refuses it no more, and it is the human's to decide (review 3, B6)."""
+        note = package_unseen_note(self.package_hosts, [str(host) for host in hosts]) if self.package_hosts else None
+        return [note] if note else []
 
     @staticmethod
     def own(name):
@@ -2042,8 +2065,10 @@ class RunDecisions:
     MAX_SCOPE: the widest answer the administrator's policy allows - below "run", an "allow" for the rest of the
     run is held back (the policy wins); the security mode's own cap is not: you chose to allow it."""
 
-    def __init__(self, start, proxy_run, broker, max_scope="always", forbid=(), profile=None, targets=()):
+    def __init__(self, start, proxy_run, broker, max_scope="always", forbid=(), profile=None, targets=(), models=()):
         self.decide = decide_settings(start or {})
+        # (the hosts of the run's model - the provider's, an --llm server's: a change naming one says so, untrusted_warning)
+        self.models = [str(host).lower() for host in models or () if isinstance(host, str)]
         self.profile = profile_check(profile) if profile is not None else None  # (the run's pentest profile)
         # What `approvals all RUN on` takes without a scope (review of ARTEX r5): the last scope a profile of the run
         # had (the start's --pentest-scope first), else the run's own targets (pentest_targets: the launcher's).
@@ -2141,7 +2166,8 @@ class RunDecisions:
             # (a question whose host a more specific decision holds is that one's: not answered by this one)
             answered = self.broker.answer_kind(category, "allow" if yes else "deny",
                                                held=lambda host: decide_scope(decided, kind, host)[0] == category)
-        return {"decide": dict(self.decide), "was": was, "answered": answered}
+        warned = None if reset else untrusted_warning(category, value, self.models)
+        return {"decide": dict(self.decide), "was": was, "answered": answered, **({"warning": warned} if warned else {})}
 
     def profile_control(self, request):
         """The op pentest-profile: {"action": "list"} gives {"profile", "decide"}; "apply" ("profile": a profile, checked) puts

@@ -12,6 +12,7 @@ with before Import is offered."""
 from __future__ import annotations
 
 import os
+import posixpath
 import shlex
 
 from PySide6.QtCore import Qt
@@ -25,6 +26,7 @@ from . import applog
 from . import backend, unlock_offer
 from .files import printable, printable_text
 from .folder_choice import FolderChoice
+from .host_choice import LOCAL, HostChooser
 from .i18n import tr
 from .name_fields import alive
 from .widgets import ask_first, background, explanation, output_text, plain_label, safe_tooltip, set_enabled
@@ -43,7 +45,17 @@ def size_words(value):
 def result_lines(result):
     """What an import (or a duplicate: its import) says it made or would make, in the app's words."""
     lines = []
-    if result.get("imported"):
+    canary = result.get("canary")  # (transfer_canary.arrive: the archive carried a canary's mark - kept, not started)
+    if canary is not None and result.get("imported"):
+        lines.append(tr("Made: {name}, stopped and not started: a canary had paused the session it comes from. Its "
+                        "Resume asks about the canary first.", name=printable(result.get("name"))))
+    elif canary is not None:
+        lines.append(tr("It would be kept here marked: a canary had paused the session it comes from."))
+    if canary:
+        lines.append(tr("Canary: {canary}", canary=printable_text(str(canary))[:300]))
+    if canary is not None and result.get("imported"):
+        pass
+    elif result.get("imported"):
         lines.append(tr("Made: {name}. Continue it with Resume (the agent resumes its conversation).",
                         name=printable(result.get("name"))))
     elif result.get("checked"):
@@ -85,10 +97,12 @@ def result_lines(result):
 class StateDialog(QDialog):
     """The frame of the three: an explanation, the fields of each, a status line and an output area, the buttons."""
 
-    def __init__(self, parent, sai, title, owner=None, succeeded=None):
+    def __init__(self, parent, sai, title, owner=None, succeeded=None, host=LOCAL):
         super().__init__(parent)
         self.sai, self.owner, self.succeeded, self.running = sai, owner, succeeded, False
-        self.setWindowTitle(title)
+        self.host = host or LOCAL   # where the session is (and its command runs): this machine or a host
+        self.setWindowTitle(title if self.host == LOCAL else tr("{title} on {host}", title=title,
+                                                              host=printable(self.host)))
         self.layout_ = QVBoxLayout(self)
         self.status = plain_label("", role="secondary", selectable=True)
         self.output = QPlainTextEdit()
@@ -99,7 +113,7 @@ class StateDialog(QDialog):
         self.output.hide()
         # What the command read was kept in the locked secrets (the logins and keys it takes along): Unlock… right here,
         # then the same command runs again (this machine's secrets: where it reads them).
-        self.unlock_button = unlock_offer.UnlockButton(self, lambda: self.again(), host="local")
+        self.unlock_button = unlock_offer.UnlockButton(self, lambda: self.again(), host=self.host)
         self.buttons = QDialogButtonBox()
         self.close_button = QPushButton(tr("Close"))
         self.close_button.clicked.connect(lambda _=False: self.reject())
@@ -108,6 +122,32 @@ class StateDialog(QDialog):
     def again(self):
         """What Unlock… repeats: the command as the buttons ask it."""
         self.go_button.click()
+
+    def offer_fix(self, said, then=None):
+        """What the command's failure SAID (shown below, in a text field no fix reaches) can be fixed from here - a
+        too-old sandbox-ai, the host's SSH login, a full disk: its button beside the status line, then the command
+        again (THEN: default again()). Audit r3 A6: "… see what sandbox-ai said below." with only Unlock wired."""
+        from . import widgets
+        return widgets.notice_about(self.status, said, then=then or self.again, host=self.host)
+
+    def canary_refused(self, error, words, then=None):
+        """Whether ERROR is sandbox-ai's refusal for a canary's mark on the session (a duplicate, an export, an
+        import's check: `canary-paused`): WORDS in the status line, what it said below without the commands to
+        type, and the canary's own question at once (No first) - on yes the mark is answered on the session's host
+        (`canaries resume NAME`) and the same command runs again; after a no the question stays behind "Answer the
+        canary…" beside the line. THEN: what runs again (default again())."""
+        from PySide6.QtCore import QTimer
+        from . import canary_pause
+        text = printable_text(error)
+        ask = canary_pause.question(self, text, then or self.again, self.host, self.sai)
+        if ask is None:
+            return False
+        self.status.setText(words)
+        self.show_output(canary_pause.shown(text))
+        self.status.offer(tr("Answer the canary…"), ask)
+        if not canary_pause.answered(ask.host, ask.name):
+            QTimer.singleShot(0, lambda: alive(self) and ask())
+        return True
 
     def finish_layout(self):
         self.layout_.addWidget(self.status)
@@ -123,8 +163,17 @@ class StateDialog(QDialog):
         return box
 
     def show_output(self, text):
+        """TEXT below the status line - the launcher's "What fixes it (copy these lines)" folded where its fix is a
+        button beside that line (offer_fix: said_fix; audit r8 A8-16)."""
+        from . import said_fix
+        if said_fix.found(text, self.host) is not None:
+            text = said_fix.shown(text)
         self.output.show()
         self.output.setPlainText(output_text(text))
+
+    def on(self):
+        """The host argument of the dialog's command: none for this machine (as before)."""
+        return {} if self.host == LOCAL else {"host": self.host}
 
     def secrets_asked(self, secrets, what):
         """The question of logins and keys along (SECRETS), as the app's policy asks it; True when it may go on."""
@@ -138,11 +187,22 @@ def grant_text(what):
               "at every start.", what=what)
 
 
+def archive_place(parent, sai, host, name):
+    """Where the archive of NAME is written, chosen by the human ("" when cancelled): a new file of this machine, or -
+    for a start of another host - NAME.tar.gz in a folder chosen there (the export runs on that host)."""
+    if host in (None, LOCAL):
+        from .state import choose_save
+        return choose_save(parent, tr("Export"), f"{name}.tar.gz", tr("Archives (*.tar.gz)"), "session-export")
+    from . import remote_chooser
+    folder = remote_chooser.choose_folder(parent, host, tr("Export"), "session-export", sai=sai)
+    return posixpath.join(folder, f"{name}.tar.gz") if folder else ""
+
+
 class DuplicateDialog(StateDialog):
     """Duplicate…: a second session of this machine from the state of session NAME (sandbox-ai session duplicate)."""
 
-    def __init__(self, parent, sai, name, owner=None, succeeded=None, workspace=""):
-        super().__init__(parent, sai, tr("Duplicate session {name}", name=printable(name)), owner, succeeded)
+    def __init__(self, parent, sai, name, owner=None, succeeded=None, workspace="", host=LOCAL):
+        super().__init__(parent, sai, tr("Duplicate session {name}", name=printable(name)), owner, succeeded, host)
         self.name = name
         self.layout_.addWidget(explanation(tr(
             "A second session from this one's state: its configuration and a copy of its HOME (conversation, memory, "
@@ -155,6 +215,10 @@ class DuplicateDialog(StateDialog):
         form.addRow(tr("Name of the duplicate"), self.new_name)
         self.layout_.addLayout(form)
         self.folders = FolderChoice(workspace, self.new_name.text())
+        self.folders.other_path.set_host(self.host)   # (… lists the folders where the session is)
+        if self.host != LOCAL:
+            self.folders.local = False
+            self.folders.refresh()
         self.new_name.textChanged.connect(self.folders.set_name)
         self.with_workspace = self.folders.copy  # (the radio button of the copy: checked = its files go along)
         self.layout_.addWidget(self.folders)
@@ -200,8 +264,9 @@ class DuplicateDialog(StateDialog):
         set_enabled(self.go_button, False, tr("A command runs."))
         self.status.setText(tr("Duplicating {name}… (a large HOME takes a while)", name=printable(self.name)))
         name = self.name
+        on = self.on()
         background(lambda: self.sai.session_duplicate(name, new, with_workspace=files, include_secrets=secrets,
-                                                      grant=grant, folder=folder or None),
+                                                      grant=grant, folder=folder or None, **on),
                    owner=self.owner, work=True, timeout=backend.TRANSFER_SECONDS + backend.STATE_SECONDS,
                    what=f"sandbox-ai session duplicate {self.name} {new}", done=self.ran)
 
@@ -213,9 +278,13 @@ class DuplicateDialog(StateDialog):
         self.running = False
         self.unlock_button.show_for(error if error is not None else "")
         set_enabled(self.go_button, error is not None, None if error is not None else tr("Done."))
+        if error is not None and self.canary_refused(error, tr("Not duplicated: a canary had paused {name}.",
+                                                               name=printable(self.name))):
+            return
         if error is not None:
             self.status.setText(tr("Not duplicated: see what sandbox-ai said below."))
             self.show_output(printable_text(error))
+            self.offer_fix(printable_text(error))
             return
         self.status.setText(tr("Done: {name} is made.", name=printable(result.get("name"))))
         self.show_output("\n".join(result_lines(result)))
@@ -225,8 +294,9 @@ class StateExportDialog(StateDialog):
     """Export with state…: session NAME of this machine as one archive (sandbox-ai session export) that `session
     import` takes on any machine."""
 
-    def __init__(self, parent, sai, name, owner=None):
-        super().__init__(parent, sai, tr("Export session {name} with its state", name=printable(name)), owner)
+    def __init__(self, parent, sai, name, owner=None, host=LOCAL):
+        super().__init__(parent, sai, tr("Export session {name} with its state", name=printable(name)), owner,
+                         host=host)
         self.name = name
         self.layout_.addWidget(explanation(tr(
             "One archive another machine imports (Import… there, or sandbox-ai session import): configuration, HOME "
@@ -235,7 +305,10 @@ class StateExportDialog(StateDialog):
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
-        self.path = QLineEdit(os.path.join(os.path.expanduser("~"), f"{name}.tar.gz"))
+        # (a host's session: written there, a path of that host - … lists its folders; then the File manager has it)
+        self.path = QLineEdit(os.path.join(os.path.expanduser("~"), f"{name}.tar.gz") if self.host == LOCAL else "")
+        if self.host != LOCAL:
+            self.path.setPlaceholderText(tr("a new file on {host} (/…)", host=printable(self.host)))
         self.path.setAccessibleName(tr("Archive"))
         browse = QToolButton()
         browse.setText("…")
@@ -257,19 +330,19 @@ class StateExportDialog(StateDialog):
         self.finish_layout()
 
     def browse(self):
-        from .state import choose_save
-        path = choose_save(self, tr("Export"), f"{self.name}.tar.gz", tr("Archives (*.tar.gz)"), "session-export")
+        path = archive_place(self, self.sai, self.host, self.name)
         if path:
             self.path.setText(path)
 
     def run(self):
         if self.running:
             return
-        path = os.path.abspath(os.path.expanduser(self.path.text().strip()))
-        if not self.path.text().strip():
+        typed = self.path.text().strip()
+        path = os.path.abspath(os.path.expanduser(typed)) if self.host == LOCAL else typed
+        if not typed or not path.startswith("/"):
             self.status.setText(tr("Choose where the archive is written."))
             return
-        if os.path.lexists(path):
+        if self.host == LOCAL and os.path.lexists(path):
             self.status.setText(tr("{path} is there already: choose a new file (nothing is overwritten).",
                                    path=printable(path)))
             return
@@ -283,7 +356,8 @@ class StateExportDialog(StateDialog):
         set_enabled(self.go_button, False, tr("A command runs."))
         self.status.setText(tr("Writing {path}…", path=printable(path)))
         name = self.name
-        background(lambda: self.sai.session_export(name, path, include_secrets=secrets, with_workspace=files),
+        on = self.on()
+        background(lambda: self.sai.session_export(name, path, include_secrets=secrets, with_workspace=files, **on),
                    owner=self.owner, work=True, timeout=backend.STATE_SECONDS, what="sandbox-ai session export",
                    done=self.ran)
 
@@ -293,6 +367,9 @@ class StateExportDialog(StateDialog):
         self.running = False
         self.unlock_button.show_for(error if error is not None else "")
         set_enabled(self.go_button, True)
+        if error is not None and self.canary_refused(error, tr("Not exported: a canary had paused {name}.",
+                                                               name=printable(self.name))):
+            return
         if error is not None:
             self.status.setText(tr("Not exported: {error}", error=printable_text(error)))
             return
@@ -316,7 +393,7 @@ class ImportDialog(StateDialog):
     """Import…: an archive of `sandbox-ai session export` (of this machine or another) as a stopped session here that
     Resume continues; checked first (--check), then imported."""
 
-    def __init__(self, parent, sai, owner=None, succeeded=None, path=""):
+    def __init__(self, parent, sai, owner=None, succeeded=None, path="", host=LOCAL):
         super().__init__(parent, sai, tr("Import a session"), owner, succeeded)
         self.checked = None  # the --check result of the archive and choices it was made with
         self.last_check = False
@@ -325,6 +402,15 @@ class ImportDialog(StateDialog):
             "continues, conversation and all. The archive is untrusted: its files are checked against its manifest, "
             "its configuration by a dry run, and you see what it starts with before anything is kept.")))
         form = QFormLayout()
+        # Where it becomes a session: this machine, or a host (the archive of this machine is sent to it over SSH).
+        self.where = HostChooser(sai, tr("Where the archive becomes a session: on a host it is sent there over SSH "
+                                         "({command})", command="sandbox-ai hosts run HOST -- session import -"))
+        self.where.set_host(host or LOCAL)
+        self.host = self.where.host() or LOCAL
+        self.unlock_button.host = self.host
+        self.where.changed.connect(self.host_changed)
+        self.where.setVisible(self.where.box.count() > 1)
+        self.layout_.addWidget(self.where)
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
@@ -395,6 +481,13 @@ class ImportDialog(StateDialog):
         self.checked = None  # (another archive or other choices: checked again before Import)
         self.update_buttons()
 
+    def host_changed(self, host):
+        """Another machine: checked again there before Import; Unlock… is that machine's."""
+        self.host = host or LOCAL
+        self.unlock_button.host = self.host
+        self.unlock_button.show_for("")
+        self.changed()
+
     def again(self):
         self.run(check=self.last_check)
 
@@ -423,7 +516,10 @@ class ImportDialog(StateDialog):
             checked = backend.checked_archive(result)  # (the archive this check looked at, no other one since)
             asked = [str(item) for item in result.get("asked") or []]
             if asked and not ask_first(self, "session-import", tr("Import a session"), tr(
-                    "On this machine, its configuration gives the sandbox:\n{items}\nImport it with these options?", items="\n".join(f"  {printable(item)}" for item in asked)), tr("Yes, import")):
+                    "On this machine, its configuration gives the sandbox:\n{items}\nImport it with these options?", items="\n".join(f"  {printable(item)}" for item in asked)) if self.host == LOCAL else tr(
+                    "On {host}, its configuration gives the sandbox:\n{items}\nImport it with these options?",
+                    host=printable(self.host), items="\n".join(f"  {printable(item)}" for item in asked)),
+                    tr("Yes, import")):
                 return
             if grant and result.get("approvals") and not ask_first(
                     self, "session-grant-approvals", tr("Grant network approvals"),
@@ -438,7 +534,7 @@ class ImportDialog(StateDialog):
         self.status.setText(tr("Checking {path}…", path=printable(path)) if check else
                             tr("Importing {path}…", path=printable(path)))
         background(self.sai.session_import, path, name, maps, check, replace, grant, no_workspace, yes, checked,
-                   owner=self.owner, work=not check, timeout=backend.STATE_SECONDS,
+                   *self.on().values(), owner=self.owner, work=not check, timeout=backend.STATE_SECONDS,
                    what=f"sandbox-ai session import {path}" + (" --check" if check else ""),
                    done=lambda result, error: self.ran(check, result, error))
 
@@ -455,6 +551,7 @@ class ImportDialog(StateDialog):
             self.status.setText(tr("Not checked: see what sandbox-ai said below.") if check else
                                 tr("Not imported: see what sandbox-ai said below."))
             self.show_output(printable_text(error))
+            self.offer_fix(printable_text(error))
         else:
             self.checked = result if check else None
             self.status.setText(tr("Checked: it can start here. Import keeps it.") if check else
@@ -463,8 +560,8 @@ class ImportDialog(StateDialog):
         self.update_buttons()
 
 
-def open_import(parent, sai, owner=None, succeeded=None):
-    dialog = ImportDialog(parent, sai, owner=owner, succeeded=succeeded)
+def open_import(parent, sai, owner=None, succeeded=None, host=LOCAL):
+    dialog = ImportDialog(parent, sai, owner=owner, succeeded=succeeded, host=host)
     dialog.exec()
     dialog.deleteLater()
     return dialog

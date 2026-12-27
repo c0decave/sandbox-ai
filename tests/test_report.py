@@ -243,7 +243,7 @@ def test_every_kind_of_event_is_gathered_for_its_run_only(tmp_path):
     assert asked_of_agent["kinds"] == {"elicitation/create": 2, "sampling/createMessage": 1}
     assert data["mcp_dropped"] == {"fetch": 1}
     assert data["pushes"]["checked"] == 1 and data["pushes"]["refused"] == 1
-    assert data["models"] == {"claude-x": 1} and data["tokens"]["output_tokens"] == 20
+    assert data["models"] == {"claude-x": 1} and data["tokens"]["out"] == 20  # (kinds of tokens)
     assert data["processes"] == 1 and data["files"] == {"write": 1}
     toolchains = data["toolchains"]
     assert (toolchains["start"], toolchains["attached"], toolchains["detached"], toolchains["refused"]) == (1, 1, 1, 0)

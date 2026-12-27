@@ -82,6 +82,7 @@ class StatisticsPage(QWidget):
         self.directory.setAccessibleName(tr("Logs"))
         compact_combo(self.directory, 30)  # long log folders: elided here, whole in the list
         self.directory.currentIndexChanged.connect(self.load)
+        self.directory.activated.connect(self.listed_chosen)
         browse = QPushButton(tr("Other folder…"))
         browse.clicked.connect(self.browse)
         refresh = QPushButton(tr("Refresh"))
@@ -122,7 +123,8 @@ class StatisticsPage(QWidget):
             ("refused", tr("Refused connections"), [tr("What"), tr("Count")], (1,)),
             ("programs", tr("Programs started"), [tr("Program"), tr("Count"), ""], (1,)),
             ("tools", tr("MCP tool calls (all servers)"), [tr("Server"), tr("Tool"), tr("Calls"), tr("Refused")], (2, 3)),
-            ("spend", tr("Model spend (sandbox-ai spend)"), [tr("Model"), tr("Cost"), tr("Requests"), ""], (2,)),
+            ("spend", tr("Model spend (sandbox-ai spend)"), [tr("Model"), tr("Cost"), tr("Requests"), tr("Tokens"), ""],
+             (2, 3)),
         )
         # (the counts with their thousands separated - 12.345.678 tokens -, right-aligned and sorted as numbers)
         for index, (key, title, headers, numeric) in enumerate(sections):
@@ -165,8 +167,46 @@ class StatisticsPage(QWidget):
             for widget in self.tables.values():
                 fill(widget, [])
             self.update_report_button()
+            # The project folders of that host's starts, listed as this machine's log folders are (r3 A15).
+            host, token = self.host(), self.generation
+            background(self.sai.host_instances, host, owner=self, timeout=90,
+                       done=lambda found, error: self.host_folders(host, token, found, error))
         else:
             self.refresh_directories()
+
+    def host_folders(self, host, token, found, error):
+        """The project folders of HOST's starts (FOUND: its Instances) into the list, each once; with nothing typed
+        or read meanwhile the first is read at once, as a project folder. A host that did not answer: typing stays."""
+        if error is not None or host != self.host() or not self.directory.isEditable():
+            return
+        folders = list(dict.fromkeys(i.project for i in found or [] if backend.valid_directory(i.project)))
+        if not folders:
+            return
+        typed = self.directory.currentText().strip()
+        first = not typed and token == self.generation
+        self.directory.blockSignals(True)
+        self.project_folder.blockSignals(True)
+        for folder in folders:
+            self.directory.addItem(folder)
+        if first:
+            self.directory.setCurrentIndex(0)
+            self.project_folder.setChecked(True)
+        else:
+            self.directory.setCurrentIndex(-1)
+            self.directory.setEditText(typed)
+        self.project_folder.blockSignals(False)
+        self.directory.blockSignals(False)
+        if first:
+            self.load()
+
+    def listed_chosen(self, index):
+        """A folder chosen from a host's list is a project folder of one of its starts: read as one."""
+        if self.host() != LOCAL and index >= 0:
+            if not self.project_folder.isChecked():
+                self.project_folder.blockSignals(True)
+                self.project_folder.setChecked(True)
+                self.project_folder.blockSignals(False)
+                self.load()
 
     def refresh_directories(self, select=None):
         if self.host() != LOCAL:
@@ -208,9 +248,10 @@ class StatisticsPage(QWidget):
 
     def report_folder(self):
         """(log folder, why none): the folder of this machine whose runs Report… covers."""
-        if self.host() != LOCAL:
-            return None, tr("Only for this machine's logs: on {host}, sandbox-ai report there writes it.",
-                            host=self.hosts.label())
+        if self.host() != LOCAL:  # a folder of that host, typed or chosen: its report is made there
+            folder = self.directory.currentText().strip()
+            return (folder, None) if backend.valid_directory(folder) else \
+                (None, tr("Not an absolute path: {path}", path=printable(folder or "-")))
         directory = self.directory.currentData()
         if not directory or not os.path.isdir(directory):
             return None, tr("No logs yet: they appear once a sandbox has run with its connection proxy.")
@@ -226,6 +267,12 @@ class StatisticsPage(QWidget):
             warn(self, tr("Report"), why, modal=False)
             return None
         from .reports import make_report
+        if self.host() != LOCAL:
+            project = self.project_folder.isChecked()
+            return make_report(self, self.sai, Path(directory).name,
+                               tr("A report of every run that logged into {path}.", path=printable(directory)),
+                               log_dir=None if project else directory, project=directory if project else None,
+                               parts=False, owner=self, source=[self.report_button], host=self.host())
         return make_report(self, self.sai, Path(directory).name,
                            tr("A report of every run that logged into {path}.", path=printable(directory)),
                            log_dir=directory, parts=False, owner=self, source=[self.report_button])
@@ -290,7 +337,7 @@ class StatisticsPage(QWidget):
             fill(self.tables[key], rows)
             bars(self.tables[key], 2, [count for _, count in pairs])
         counted("models", sorted(data.get("model_calls", {}).items(), key=lambda p: -p[1]))
-        counted("tokens", sorted(data.get("tokens", {}).items()))
+        counted("tokens", token_rows(data.get("tokens")))
         counted("hosts", data.get("hosts", []))
         counted("programs", data.get("programs", []))
         fill(self.tables["credentials"], [[*backend.split_credential(entry), count]
@@ -309,14 +356,37 @@ class StatisticsPage(QWidget):
                 tools.append([printable(server), printable(tool), count, refused.get(tool, 0)])
                 colours.append("bad" if refused.get(tool) else None)
         fill(self.tables["tools"], tools, colours)
+        from .monitor_page import spend_cost  # (the cost in the app's words: "USD 0.04 + subscription")
         spend = data.get("spend") if isinstance(data.get("spend"), dict) else {}
         models = [row for row in spend.get("models") or [] if isinstance(row, dict)]
-        fill(self.tables["spend"], [[printable(row.get("key") or "?"), printable(row.get("cost") or "-"),
-                                     row.get("requests") or 0, ""] for row in models])
-        bars(self.tables["spend"], 3, [float(row.get("usd") or 0) for row in models])
+        # A plan login's requests have no price per token: their tokens are counted, their cost says "subscription".
+        fill(self.tables["spend"], [[printable(row.get("key") or "?"), spend_cost(row), row.get("requests") or 0,
+                                     spend_tokens(row), ""] for row in models])
+        bars(self.tables["spend"], 4, [float(row.get("usd") or 0) for row in models])
         if spend.get("total"):
-            self.summary.setText(self.summary.text() + " " + tr("Model spend: {cost}.", cost=printable(
-                spend["total"].get("cost") or "-")))
+            self.summary.setText(self.summary.text() + " " + tr("Model spend: {cost}.", cost=spend_cost(spend["total"])))
+
+
+# The kinds of tokens of `sandbox-ai logs --json` (its "tokens": logs.TOKEN_KINDS, in this order), in words. A host
+# before 0.2.89 sent the API's counters by name (input_tokens, cache_read_input_tokens ...): shown as they came.
+TOKEN_KINDS = {"in": N_("Input (not from the cache)"), "cached": N_("Input read from the cache"),
+               "write": N_("Input written to the cache"), "write_1h": N_("of it kept for 1 hour"),
+               "out": N_("Output"), "reasoning": N_("of it reasoning")}
+
+
+def token_rows(tokens):
+    """[(kind in words, count)] of the "tokens" of `sandbox-ai logs --json`: the kinds in their order, then any other
+    counter as it is named."""
+    tokens = {str(k): v for k, v in (tokens or {}).items() if isinstance(v, int) and not isinstance(v, bool)} \
+        if isinstance(tokens, dict) else {}
+    return [(tr(TOKEN_KINDS[key]), tokens[key]) for key in TOKEN_KINDS if key in tokens] + \
+        sorted((key, value) for key, value in tokens.items() if key not in TOKEN_KINDS)
+
+
+def spend_tokens(row):
+    """The tokens of a row of the Model spend: input (from the cache and written to it too) and output."""
+    return sum(row.get(key) or 0 for key in ("in", "cached", "write", "out")
+               if isinstance(row.get(key) or 0, int) and not isinstance(row.get(key), bool))
 
 
 # The Credentials and Images pages live in their own modules, imported when first used (lazy.py: the app's start

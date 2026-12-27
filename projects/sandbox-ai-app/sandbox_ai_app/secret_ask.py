@@ -349,7 +349,11 @@ class SecretAskDialog(QDialog):
     def __init__(self, strip, parent=None):
         super().__init__(parent)
         self.strip = strip
-        self.setWindowTitle(tr("Keep the secret"))
+        if strip.locked:  # (the system whose secrets the password unlocks, as every unlock's question names it)
+            from .unlock_offer import title
+            self.setWindowTitle(title(strip.host))
+        else:
+            self.setWindowTitle(tr("Keep the secret"))
         self.setModal(True)
         layout = QVBoxLayout(self)
         layout.addWidget(strip)
@@ -434,7 +438,7 @@ class Asker(QObject):
             layout = dialog.layout()
             layout.insertWidget(max(layout.count() - 1, 0), strip)
             request.dialog = dialog
-            dialog.adjustSize()
+            widgets.grow_to_fit(dialog)  # (never smaller than the human made it)
         else:
             window = QApplication.activeWindow()
             request.dialog = SecretAskDialog(strip, None if isinstance(window, SecretAskDialog) else window)
@@ -482,8 +486,7 @@ class Asker(QObject):
             dialog.setParent(None)  # (a question asked while this one goes is no child of it)
             dialog.deleteLater()
         elif dialog is not None:
-            dialog.layout().removeWidget(strip)
-            dialog.adjustSize()
+            dialog.layout().removeWidget(strip)  # (the dialog keeps its size: never shrunk under the human)
         strip.hide()
         strip.setParent(None)
         strip.deleteLater()

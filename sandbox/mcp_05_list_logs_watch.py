@@ -168,6 +168,9 @@ def server_list(served=None):
                       "refused": refused_records(name, 5) if "image" in d or "rootfs" in d else [],
                       # (reached at its endpoint: no container, no network of its own - nothing to release)
                       "endpoint": bool(d.get("endpoint")),
+                      # What it is made for and is not given here (a device, Tor): a word, not a failure.
+                      "needs": server_needs(d, behind=next((vpn_type(i["vpn"]) for i in running if i.get("vpn")),
+                                                           None)),
                       "released": {i: released_of(i) for i in instances(name) if released_of(i)}
                       if "image" in d or "rootfs" in d else {},
                       **origin(name, d)})
@@ -517,6 +520,10 @@ def handshake(sock, timeout=CHECK_SECONDS, popen=None, calls=(), bridge=None):
                 else []
             text = "\n".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
             errored = bool(isinstance(result, dict) and result.get("isError")) and not call.get("expect_error")
+            limited = call.get("upstream_limited") if isinstance(call.get("upstream_limited"), list) else []
+            if (str(call.get("expect", "")) not in text or errored) and \
+                    any(isinstance(marker, str) and marker and marker in text for marker in limited):
+                continue  # (the service's own limit - DuckDuckGo's 202 - as the catalog's CI: not the server's failure)
             if str(call.get("expect", "")) not in text or errored:
                 return None, shown_text(f"tools/call {call['tool']}: expected {call.get('expect', '')!r}, "
                                                   f"got {' '.join(text.split())[:300]!r}")
@@ -545,7 +552,11 @@ def fix_text(fixes):
 def machine_bridge(instance, a):
     """macOS: the bridge to server INSTANCE's socket, which lies in a Podman volume in podman machine's VM (a Unix
     socket does not cross its shared folders): runtime.py's own bridge, run by `podman exec` in the server's container
-    (as machine_ready's probe is)."""
+    (as machine_ready's probe is). An image server has no container of its own there: mcp_bridge.py in the VM, at
+    its socket in the volume (mcp_machine.py)."""
+    vm_socket = (load_state(instance).get("machine") or {}).get("socket")
+    if isinstance(vm_socket, str) and vm_socket.startswith("/"):
+        return machine_module().bridge_command(vm_socket)
     return launcher().machine_exec({"pod": pod_name(instance), "podman_url": a.podman_url},
                                    ["--internal-mcp-bridge", f"{launcher().MCP_SERVE_DIR}/server.sock"])
 
@@ -594,7 +605,10 @@ def check_server_run(name, servers, backend, vpn, timeout, shake, out, calls, ru
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         reason = str(exc)
         return {**row, "seconds": round(time.monotonic() - begun, 1), "reason": shown_text(reason)[:2000],
-                "fix": fix_text(getattr(exc, "fixes", None)) or ("see the server's log: sandbox-ai mcp show " + name)}
+                "fix": fix_text(getattr(exc, "fixes", None)) or ("see the server's log: sandbox-ai mcp show " + name),
+                # (the same as the plan's items: the app's Test offers them as buttons, then tests again)
+                "fixes": launcher().FIXES.plan_json(getattr(exc, "fixes", None) or [],
+                                                    getattr(a, "mode", None) or "medium", "all")["fixes"]}
     instance = (getattr(a, "mcp_instances", None) or {}).get(name, name)
     row.update(instance=instance, started=outcome == "started", log=str(state_dir(instance) / "supervisor.log"))
     try:
@@ -611,7 +625,36 @@ def check_server_run(name, servers, backend, vpn, timeout, shake, out, calls, ru
     if why:
         problem = last_problem(instance)
         return {**row, "reason": why, "fix": (problem or {}).get("fix") or f"read its log: {row['log']}"}
-    return {**row, "result": "ok", "tools": len(tools), "tool_names": tools[:200]}
+    # What it is made for and was not given (a device, Tor): said in a word, by design - not a failure.
+    needs = server_needs(definition, behind=vpn_type(vpn) if vpn else None, given=start_env(a).get(name, {}))
+    return {**row, "result": "ok", "tools": len(tools), "tool_names": tools[:200], **({"needs": needs} if needs else {})}
+
+
+def list_fixes_offered(found, fixes=None):
+    """After `mcp list`'s notes, on a terminal: each one sandbox-ai can do asked once and done right there - limits
+    below the catalog's raised (mcp set NAME --recommended), a newer image of its catalog taken (mcp update NAME),
+    and - No first, they end what they serve now - an instance on an older image restarted, a leftover stopped
+    (dead-end r9 s5a: each was a line to type). The commands that ran."""
+    fixes = fixes or getattr(launcher(), "FIXES", None)
+    if fixes is None or not fixes.on_terminal():
+        return []
+    ran = []
+    for e in found:
+        name = e["name"]
+        if e.get("below_recommended") and fixes.next_offered(
+                f"raise {name}'s limits to its catalog's", ["sandbox-ai", "mcp", "set", name, "--recommended"]) is not None:
+            ran.append(["mcp", "set", name, "--recommended"])
+        if e.get("newer") and fixes.next_offered(f"update {name} to its catalog's newer image",
+                                                 ["sandbox-ai", "mcp", "update", name]) is not None:
+            ran.append(["mcp", "update", name])
+        elif e.get("older") and fixes.choice_asked(f"restart {name} on its new image now (its open connections end)"):
+            ran.append(["mcp", "restart", name])
+            fixes.run_one(["sandbox-ai", "mcp", "restart", name], True)
+        for i in e.get("instances") or []:
+            if i.get("leftover") and fixes.choice_asked(f"stop {i['instance']} ({i['leftover']})"):
+                ran.append(["mcp", "stop", i["instance"]])
+                fixes.run_one(["sandbox-ai", "mcp", "stop", i["instance"]], True)
+    return ran
 
 
 def forget_check_folders(name):
@@ -628,7 +671,8 @@ def check_servers(names=(), backend="podman", vpn=None, timeout=CHECK_SECONDS, o
     servers = definitions()
     unknown = [name for name in names if name not in servers]
     if unknown:
-        raise ValueError(f"Unknown MCP server: {', '.join(unknown)}; defined: {', '.join(sorted(servers)) or 'none'}")
+        raise ValueError(f"Unknown MCP server: {', '.join(unknown)}; defined: {', '.join(sorted(servers)) or 'none'}"
+                         "; add it with sandbox-ai mcp add NAME (sandbox-ai mcp catalog lists the catalogs' servers)")
     rows = []
     for name in list(dict.fromkeys(names)) or sorted(servers):
         out(f"sandbox-ai mcp check: {name} ...")
@@ -638,13 +682,47 @@ def check_servers(names=(), backend="podman", vpn=None, timeout=CHECK_SECONDS, o
     return rows
 
 
+def lacking_offered(work, about, again):
+    """WORK() - a command's own check - and, when it is refused with fixes (fixes.py: an image to build), those
+    offered as a start offers them (launcher.offer_fixes: asked on a terminal, with --fix without asking - never
+    a `sudo ...` line unasked), then WORK() once more. Without fixes, declined or nobody to ask: the refusal."""
+    try:
+        return work()
+    except ValueError as exc:
+        if not getattr(exc, "fixes", None):
+            raise
+        l = launcher()
+        l.offer_fixes(exc, about=f"sandbox-ai {about}", again=again, yes=l.FIXES.assumed(), flag="--fix")
+        return work()
+
+
+def rows_fixed(rows, check_again, offer=None):
+    """`mcp check`'s ROWS after what the failed ones lack was offered (their "fixes": an image to build - asked once
+    on a terminal for all of them, with --fix without asking) and those servers were checked again
+    (CHECK_AGAIN(names) -> rows). Nobody to ask, declined or nothing sandbox-ai can do: ROWS as they are."""
+    l = launcher()
+    failed = [row for row in rows if row["result"] == "failed" and any(
+        item.get("verdict") == "offered" for item in row.get("fixes") or [])]
+    if not failed or not (l.FIXES.on_terminal() or l.FIXES.assumed()):
+        return rows
+    error = ValueError("; ".join(str(row["reason"]) for row in failed))
+    error.fixes = l.FIXES.unique([item for row in failed for item in row["fixes"]])
+    try:
+        (offer or l.offer_fixes)(error, about="sandbox-ai mcp check", again="check again",
+                                 yes=l.FIXES.assumed(), flag="--fix")
+    except ValueError:
+        return rows  # (declined: the rows say what each lacks, with its fix)
+    again = {row["server"]: row for row in check_again([row["server"] for row in failed])}
+    return [again.get(row["server"], row) for row in rows]
+
+
 def check_line(row):
     """One row of `mcp check` as people read it."""
     printable = shown_text
     note = "\n    " + printable(f"note: {row['note']}") if row.get("note") else ""
     if row["result"] == "ok":
         return printable(f"{row['server']}: ok - {row['tools']} tool{'s' if row['tools'] != 1 else ''}, "
-                         f"{row['seconds']:g} s") + note
+                         f"{row['seconds']:g} s" + (f" - needs {row['needs']}" if row.get("needs") else "")) + note
     if row["result"] == "skipped":
         return printable(f"{row['server']}: skipped - {row['reason']}")
     return printable(f"{row['server']}: FAILED - {row['reason']}") + "\n    " + printable(f"fix: {row['fix']}") + note
@@ -671,7 +749,7 @@ def smoke_calls(name, definition, root=None, environ=None):
         except (OSError, ValueError, RecursionError):
             continue
         calls = spec.get("calls") if isinstance(spec, dict) else None
-        return [{key: call[key] for key in ("tool", "arguments", "expect") if key in call}
+        return [{key: call[key] for key in ("tool", "arguments", "expect", "upstream_limited") if key in call}
                 for call in calls or [] if isinstance(call, dict) and isinstance(call.get("tool"), str)
                 and not call.get("expect_error") and "$" not in json.dumps(call)
                 and isinstance(call.get("expect", ""), str)][:3]
@@ -679,7 +757,8 @@ def smoke_calls(name, definition, root=None, environ=None):
 
 
 def selftest_server(name, servers, seconds=SELFTEST_SECONDS, shake=None, backend="podman"):
-    """The selftest of server NAME: {"name", "ok", "seconds", "tools", "reason", "fix"} - check_server's real start
+    """The selftest of server NAME: {"name", "ok", "seconds", "tools", "reason", "fix", "fixes" (the plan's items of
+    what fixes it, for programs)} - check_server's real start
     and handshake (its smoke calls too), at most SECONDS in all: a server that hangs is stopped and reported, the
     rest goes on. Nothing is asked (a target to release is only said)."""
     box = {}
@@ -709,7 +788,9 @@ def selftest_server(name, servers, seconds=SELFTEST_SECONDS, shake=None, backend
     return {"name": name, "ok": ok, "seconds": round(time.monotonic() - begun, 1),
             "tools": row.get("tools") if row["result"] == "ok" else None,
             "reason": None if row["result"] == "ok" else printable(str(row.get("reason") or ""))[:2000] or None,
-            "fix": None if ok else printable(str(row.get("fix") or f"sandbox-ai mcp show {name}"))[:1000]}
+            "fix": None if ok else printable(str(row.get("fix") or f"sandbox-ai mcp show {name}"))[:1000],
+            "fixes": [] if ok else list(row.get("fixes") or []),
+            **({"needs": row["needs"]} if row.get("needs") and row["result"] == "ok" else {})}
 
 
 def selftest_servers(names=(), seconds=SELFTEST_SECONDS, out=print, shake=None, backend="podman"):
@@ -739,7 +820,7 @@ def selftest_line(row):
         return printable(f"{row['name']}: skipped - {row.get('reason') or 'not a server to start'}")
     if row["ok"]:
         return printable(f"{row['name']}: ok - {row['tools']} tool{'s' if row['tools'] != 1 else ''}, "
-                         f"{row['seconds']:g} s")
+                         f"{row['seconds']:g} s" + (f" - needs {row['needs']}" if row.get("needs") else ""))
     return printable(f"{row['name']}: FAILED - {row['reason']}") + "\n    " + printable(f"fix: {row['fix']}")
 
 
@@ -968,7 +1049,8 @@ def endpoint_cli(a):
                 print(f"warning: {warning}")
         return 0
     secret = definition.get("endpoint_token")
-    token = secret_value(secret) if secret else None
+    token = (secret_value if a.json else offered_secret_value(secret_value, f"the token of {a.name}"))(secret) \
+        if secret else None
     if secret and token is None:
         text = f"the secret {secret} is not set: sandbox-ai secrets set {secret} (the token of {E.label(definition)})"
         print(json.dumps({"name": a.name, "ok": False, "error": text}, indent=2) if a.json else f"sandbox-ai mcp: {text}")
@@ -1058,6 +1140,7 @@ def parser():
                             "conversation)")
     start.add_argument("-j", "--json", action="store_true", help="with --for: the result as JSON")
     starts_module().module("sessions").add_again_options(start)  # (with --restart: what the restart does with them)
+    starts_module().module("sessions").add_kept_options(start)  # (so too: what you kept 'always', R2-7)
     attaching = commands.add_parser("attach", help="Connect a server to an agent start (kept for its later starts)",
                                     usage="sandbox-ai mcp attach NAME START [--live | --restart] [--json]\n"
                                           "       sandbox-ai mcp attach --helper AGENT START --live [--json]")
@@ -1081,6 +1164,7 @@ def parser():
                                 "it) or workspace (the start's project); repeatable")
     attaching.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     starts_module().module("sessions").add_again_options(attaching)  # (with --restart: as resume --restart has them)
+    starts_module().module("sessions").add_kept_options(attaching)  # (so too: what you kept 'always', R2-7)
     detaching = commands.add_parser("detach", help="take a server from an agent start",
                                               description="Take a server from an agent start (and with --live from "
                                                           "its running sandbox now).",
@@ -1129,7 +1213,9 @@ def parser():
         "allow", help="Release a target for a running server now (--keep: every start too)",
         description="Open a target for the running server NAME (and its instances) now: its connections and the next "
                     "ones reach it within a second, until it stops. --keep keeps it in its definition for every later "
-                    "start. Never a cloud's metadata service; refused while a start it serves runs in the security "
+                    "start. A cloud's metadata service only as --allow-tcp ADDRESS:PORT, named exactly (with a warning: it hands the "
+                    "server this host's cloud credentials), never as a network or a name; refused while a start it "
+                    "serves runs in the security "
                     "modes high or paranoid. What its rules refused, and the command that opens it: sandbox-ai mcp "
                     "show NAME, sandbox-ai logs.")
     allowing.add_argument("name", metavar="NAME")
@@ -1472,6 +1558,14 @@ def parser():
                          help="a server of your own whose image the target lacks: sent from the source (podman save "
                               "| podman load, its size said); used only if it keeps its pinned digest there")
     resolving(copying)
+    pulling = commands.add_parser("pull", help="pull a server's image again by its digest (Podman lost it)",
+                                  description="Pull the image of an MCP server again by its digest, once Podman no "
+                                              "longer has it (what a start lacks offers it); nothing for one there "
+                                              "already. An image named by a tag or built here is added again "
+                                              "instead (mcp remove, mcp add).")
+    pulling.add_argument("name")
+    pulling.add_argument("--image", metavar="REF@sha256:DIGEST",
+                         help="this image (the start's own: a project file's server), not the one of your mcp.json")
     loading = commands.add_parser("image-load", help="load a server's image from standard input (mcp copy)",
                                   description="Load an image archive from standard input into Podman (what mcp copy "
                                               "--copy-image sends); it counts only when Podman then has REF, the "
@@ -1531,7 +1625,15 @@ def cli(argv):
                   f"{shown(str(entry.get('title', '')))}{state}")
         return 0
     if a.command == "add" and (a.build or a.build_plan):
-        return build_cli(a, sources)
+        try:
+            return build_cli(a, sources)
+        except ValueError as exc:
+            # (published meanwhile: its signed image added instead when asked - dead-end r9 s5a; it named the add)
+            if getattr(exc, "code", None) != "published" or a.build_plan or not launcher().FIXES.step_asked(
+                    f"{shown_text(str(exc).partition(': sandbox-ai mcp add')[0])}: add that one instead",
+                    ["sandbox-ai", "mcp", "add", a.name]):
+                raise
+            return cli([word for word in argv if word not in ("--build", "--yes")])
     if a.command == "add":
         for option, given in (("--commit", a.commit), ("--source-sha256", a.source_sha256), ("--yes", a.yes)):
             if given:
@@ -1545,6 +1647,14 @@ def cli(argv):
                 endpoint=endpoint or None, allow_hosts=a.allow_host, allow_given=a.allow_given,
                 accept_terms=a.accept_terms, confirm_terms=terms_module().terminal_question,
                 tls_check=TLS_CHECK_WORDS[a.tls_check] if a.tls_check else None)
+        except ValueError as exc:
+            if getattr(exc, "code", None) != "build" or not (sys.stdin.isatty() and sys.stderr.isatty()):
+                raise
+            # Not published yet: on a terminal it goes on into the build's own question (what is built, from which
+            # commit, unsigned - No first), as a start does; without one the refusal names --build (audit r2, C18).
+            print(f"sandbox-ai mcp: {shown_text(str(exc).partition(': sandbox-ai mcp add')[0])}", file=sys.stderr)
+            a.build = True
+            return build_cli(a, sources)
         except subprocess.CalledProcessError as exc:
             # Its image could not be pulled (its last lines are said above): nothing is added - a message, never a
             # traceback (the app's Preparing tab shows this).
@@ -1554,6 +1664,13 @@ def cli(argv):
                   file=sys.stderr)
             return 1
         return 0
+    if a.command == "pull":
+        try:
+            return pull_again(a.name, a.image)
+        except subprocess.CalledProcessError as exc:
+            print(f"sandbox-ai mcp: the image of {shown_text(a.name)} was not pulled (exit status {exc.returncode}); "
+                  "check the network and Podman (sandbox-ai doctor)", file=sys.stderr)
+            return 1
     if a.command == "update":
         say = (lambda text: print(text, file=sys.stderr)) if a.json else print
         result = update_servers(a.names, check=a.check, yes=a.yes, pull=not a.no_pull, unsigned=a.unsigned,
@@ -1590,8 +1707,8 @@ def cli(argv):
         rows = [["NAME", "STATUS", "LIMITS", "SERVES", "CATALOG", "COMMAND"]]
         notes = []
         for e in found:
-            rows.append([e["name"], e["status"] + (" (older image)" if e.get("older") else "")
-                         + (" (!)" if e["last_problem"] else ""),
+            rows.append([e["name"], e["status"] + (f" (needs {e['needs']})" if e.get("needs") else "")
+                         + (" (older image)" if e.get("older") else "") + (" (!)" if e["last_problem"] else ""),
                          limits_text(e["limits"]) + (" (below its catalog's)" if e["below_recommended"] else ""),
                          printable(", ".join(e["serves"]) or "-"),
                          printable(e["catalog"] + (", built here, not signed" if e.get("built") else
@@ -1636,6 +1753,7 @@ def cli(argv):
             print()
             for note in notes:
                 print(note)
+        list_fixes_offered(found)
         return 0
     if a.command == "exchange":
         return exchange_cli(a)
@@ -1670,11 +1788,17 @@ def cli(argv):
             raise ValueError("--timeout must be 5 to 3600 seconds")
         say = (lambda text: print(text, file=sys.stderr)) if a.json else print
         rows = check_servers(a.names, a.backend, a.vpn, a.timeout, out=say)
+        rows = rows if a.json else rows_fixed(rows, lambda names: check_servers(names, a.backend, a.vpn, a.timeout,
+                                                                             out=say))
         if a.json:
             print(json.dumps(rows, indent=2))
         else:
             failed = [row["server"] for row in rows if row["result"] == "failed"]
             print(f"{len(rows) - len(failed)} of {len(rows)} ok" + (f"; failed: {', '.join(failed)}" if failed else ""))
+            for row in rows:  # (limits below its catalog's: raised when asked - dead-end r9 s5a)
+                if "--recommended" in str(row.get("note") or ""):
+                    launcher().FIXES.next_offered(f"raise {row['server']}'s limits to its catalog's",
+                                                  ["sandbox-ai", "mcp", "set", row["server"], "--recommended"])
         return 1 if any(row["result"] == "failed" for row in rows) else 0
     if a.command == "start" and a.for_start is None:
         if a.restart or a.json:
@@ -1684,10 +1808,15 @@ def cli(argv):
         if a.name in start_servers(given):
             # What an agent start with --mcp NAME checks first (its image there, its folders, policy, secrets):
             # "started" was said for a server whose every connection would then fail (its image never pulled).
-            problems = [problem for problem in start_problems(given, [a.name])[0]  # (--vpn: in front of its own)
-                        if not (a.vpn and problem.startswith(f"MCP server {a.name}: its VPN: "))]
-            if problems:
-                raise ValueError(problems_text(problems, f"the MCP server {a.name}"))
+            def problems_now():
+                fixes = []
+                problems = [problem for problem in start_problems(given, [a.name], fixes=fixes)[0]
+                            if not (a.vpn and problem.startswith(f"MCP server {a.name}: its VPN: "))]  # (in front)
+                if problems:
+                    raise refused_with(problems, fixes, f"the MCP server {a.name}")
+            # (what it lacks - its image not built - asked about on a terminal and made, with --fix without asking,
+            # then the start: dead-end audit r4, Q4)
+            lacking_offered(problems_now, f"mcp start {a.name}", "start it again")
         ensure_running(a.name, given, a.vpn)
         claim_server(instance_of(given, a.name))  # (it runs already for a start: the person's word makes it theirs)
         return 0
@@ -1700,9 +1829,27 @@ def cli(argv):
             if a.command == "attach" and a.restart:
                 raise ValueError("--live attaches without a restart; --restart restarts: choose one")
             mounts = [word for value in getattr(a, "mount", None) or [] for word in ("--mcp-mount", f"{name}:{value}")]
-            result = (detach(name, target, a.helper, a.live, out=say) if a.command == "detach" else
-                      attach_offered(lambda: attach_live(name, target, a.helper, out=say, extra=mounts),
-                                     f"mcp attach {name}"))
+            try:
+                result = (detach(name, target, a.helper, a.live, out=say) if a.command == "detach" else
+                          attach_offered(lambda: attach_live(name, target, a.helper, out=say, extra=mounts),
+                                         f"mcp attach {name}", as_json=a.json))
+            except ValueError as exc:
+                restart = getattr(exc, "restart", None) or (["resume", target, "--restart", "--mcp", name] if name
+                                                            else None)
+                if not a.json and a.command == "attach" and restart and (
+                        getattr(exc, "code", None) or launcher().LIVE_REASONS.get(getattr(exc, "reason", None))
+                ) == "restart":
+                    # (only a restart gives it: asked on a terminal and done here - audit r2, C14)
+                    print(f"sandbox-ai mcp: {exc}", file=sys.stderr)
+                    status = launcher().FIXES.restart_offered(exc, restart)
+                    if status is not None:
+                        return status
+                    return 1
+                if not a.json or a.command == "detach":
+                    raise
+                # (a restart gives it: the server joins the start's options and its sandbox starts again)
+                print(f"sandbox-ai mcp: {exc}", file=sys.stderr)  # (as without --json; the structure on stdout)
+                return launcher().live_refused(exc, restart=restart)
             if a.json:
                 print(json.dumps(result, indent=2))
             return 0
@@ -1722,18 +1869,46 @@ def cli(argv):
             answer = input(f"{shown_text(question)} [y/N] ")
             return answer.strip().lower() in ("y", "yes", "j", "ja")
         say = (lambda text: print(text, file=sys.stderr)) if a.json else print
-        if (a.again or a.again_only or a.no_again) and not a.restart:
-            raise ValueError("--again, --again-only and --no-again answer the question of a restart: they go with "
-                             "--restart")
-        result = attach_offered(lambda: attach(a.name, a.for_start if a.command == "start" else a.start,
-                                               restart=a.restart, start_server=a.command == "start",
-                                               vpn=getattr(a, "vpn", None), ask=ask if interactive else None,
-                                               out=say, again=starts_module().module("sessions").again_choice(a)),
-                                f"mcp {a.command} {a.name}")
+        if (a.again or a.again_only or a.no_again or a.take_kept or a.no_take_kept) and not a.restart:
+            raise ValueError("--again, --again-only, --no-again, --take-kept and --no-take-kept answer the questions "
+                             "of a restart: they go with --restart")
+        sessions = starts_module().module("sessions")
+        try:
+            result = attach_offered(lambda: attach(a.name, a.for_start if a.command == "start" else a.start,
+                                                   restart=a.restart, start_server=a.command == "start",
+                                                   vpn=getattr(a, "vpn", None), ask=ask if interactive else None,
+                                                   out=say, again=sessions.again_choice(a),
+                                                   take_kept=sessions.kept_choice(a)),
+                                    f"mcp {a.command} {a.name}", as_json=a.json)
+        except ValueError as exc:
+            if not a.json or a.command != "attach":
+                raise
+            print(f"sandbox-ai mcp: {exc}", file=sys.stderr)
+            return launcher().live_refused(exc)
         if a.json:
             print(json.dumps(result, indent=2))
+        elif a.command == "attach" and isinstance(result, dict):
+            return attach_next_offered(a.name, a.start, result) or 0
         return 0
     return stop(a.name)
+
+
+def attach_next_offered(name, start, result, fixes=None):
+    """After `mcp attach NAME START` kept it for START's next start (RESULT): on a terminal what gives it now asked
+    and done right here - for a start that runs, attached to the running sandbox (--live), else (declined) its
+    restart with it; for one that does not run, its start (dead-end r9 s5a: each was a line to type). The exit
+    status of what ran, None when nothing did."""
+    fixes = fixes or getattr(launcher(), "FIXES", None)
+    if fixes is None:
+        return None
+    if result.get("attached") == "after a restart":
+        status = fixes.next_offered("attach it to the running sandbox", ["sandbox-ai", "mcp", "attach", name, start,
+                                                                         "--live"])
+        return status if status is not None else fixes.restart_offered(None, ["mcp", "attach", name, start,
+                                                                              "--restart"])
+    if result.get("attached") == "next start":
+        return fixes.next_offered(f"start {start} with it", ["sandbox-ai", "resume", start])
+    return None
 
 
 # --- what ended a server's process: its container's out-of-memory kills, its process limit, a full /tmp -------------

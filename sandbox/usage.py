@@ -317,6 +317,8 @@ def main(argv, out=print, sleep=time.sleep):
                 records = [orphan]
     except ValueError as exc:
         print(f"sandbox-ai usage: {launcher().printable(exc)}", file=sys.stderr)
+        if args.json:  # (for programs: its code and the start that gives it, as `mode --json` - audit r4, Q12)
+            return launcher().live_refused(exc, out=out)
         return 1
     try:
         while True:

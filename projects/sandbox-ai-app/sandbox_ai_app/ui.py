@@ -90,27 +90,30 @@ from .ui_options import (  # noqa: F401
 )
 from .ui_launch import LaunchPage  # noqa: F401
 from .ui_dialogs import (  # noqa: F401
-    blocked_copy, COPY_CHOICE, DEVICE_EXAMPLE, DeviceDialog, DNS_ONLY_NOTE, given_network, HELPER_TITLES,
-    limit_texts, LimitsDialog, LiveMcpDialog, NetworkDialog, ResumeDialog, size_text, workspace_label,
-    WorkspaceDialog,
+    blocked_copy, by_address, CATALOG_CHOICE, COPY_CHOICE, DEVICE_EXAMPLE, DeviceDialog, DNS_ONLY_NOTE, first_few,
+    given_network, HELPER_TITLES, limit_texts, LimitsDialog, LiveMcpDialog, NetworkDialog, ResumeDialog, SHOWN_PER_KIND,
+    size_text, workspace_label, WorkspaceDialog,
 )
 from .ui_sessions_data import (  # noqa: F401
-    ACTION_TITLES, ACTIVE_STATES, ASKS_SUPERVISOR, attach_why_of, BELONGS_HELP, BULK_ACTIONS, bytes_text,
+    ACTION_TITLES, ACTIVE_STATES, ASKS_SUPERVISOR, attach_fix, attach_why_of,
+    DAMAGED_FOLDER, DAMAGED_MOST, damaged_folders, damaged_lines, remove_damaged, BELONGS_HELP, BULK_ACTIONS, bytes_text,
     CUT_CHOICES, CUT_STATES, DEMO_PORT, detail_lines, EMERGENCY_HELP, EMERGENCY_KEYS, ENDED_BY, ENDED_COLUMN,
     ENDED_STATES, gc_lines, gc_pending_lines, GROUPS_KEPT, HIDDEN_EVERY, history_details, history_time, HOME_KINDS,
     IMAGE_GROUPS, KIND_TITLES, kinds_text, log_instance_changes, NO_AGENT, ORPHANS_HELP, OUTDATED_ASKED,
     OUTDATED_EVERY_SECONDS, OUTDATED_FIRST_SECONDS, OUTDATED_READ_EVERY, PART_TITLES, REMOTE_BACKOFF,
     REMOTE_SECONDS, REMOTE_SHOWN_SECONDS, REMOTE_WAIT, running_session, SESSION_ACTIONS, START_NAME, started_agent,
+    starting_fix,
     STATE_TITLES, STOP_ALL_STATES, STOP_WAIT, storage_cell, STORAGE_EVERY_SECONDS, STORAGE_FIRST_SECONDS,
     storage_notice, storage_of, storage_tip, TERMINAL_ACTIONS, terminal_of, UPDATE_ANNOUNCED, UPDATE_EVERY_SECONDS,
     usage_lines, USAGE_PARTS,
 )
-from .ui_sessions_live import SessionLiveMixin  # noqa: F401
+from .ui_sessions_live import SessionLiveMixin, start_of_plan  # noqa: F401
 from .ui_sessions_actions import ask_artex_data, has_artex, SessionActionsMixin  # noqa: F401
 from .ui_sessions_tools import SessionToolsMixin  # noqa: F401
 from .ui_shell import (  # noqa: F401
     ACTIVE_TAB_STATES, AUTO_CLOSE_MS, BUILD_ORDER, CLOSED_AT_FIRST, COMPACT_NAV_WIDTH, DOCKS, escape_closes,
     FIRST_PAGES, FOLLOWERS, HISTORY_KEPT, InputWatch, instance_entry, KeepFocusOnActivation, KnownProjects,
+    PROJECT_STATE_ACTIONS, StateIcon,
     LAZY_BUSY, LAZY_FALLBACK, LAZY_PATIENCE, LAZY_QUIET, LAZY_START, LAZY_STEP, MAIN_MIN_HEIGHT, MAIN_MIN_WIDTH,
     make_llm_page, make_monitor_page, make_team_page, MENU_LOGO_PX, menu_text, middle, NARROW_NAV_WIDTH,
     NAV_MAX_WIDTH, NAV_WIDTH, NOTIFY_AT_ONCE, OWN_START_WINDOW, PAGE_MIN_HEIGHT, PAGE_MIN_WIDTH, PAGES, PageScroll,
@@ -122,15 +125,18 @@ from .ui_shell import (  # noqa: F401
 )
 from .ui_sessions import SandboxesPage  # noqa: F401
 from .ui_connections import (  # noqa: F401
-    CAPTURE_EXPORTS, CONNECTIONS_LIMIT, ConnectionsPage, EXPORTS, FILTER_PAUSE, log_run, log_summary_lines, METHODS,
-    OUTCOMES, PaneSplit, REMOTE_LOG_SECONDS, SEARCH_MARKS_MOST, UDP_EXPORTS, utf16_offsets,
+    CAPTURE_EXPORTS, CONNECTIONS_LIMIT, ConnectionsPage, EXPORTS, FILTER_PAUSE, log_run, log_summary_lines,
+    matching_record, METHODS, OUTCOMES, PaneSplit, record_seconds, REMOTE_LOG_SECONDS, SEARCH_MARKS_MOST, UDP_EXPORTS,
+    utf16_offsets,
 )
-from .ui_mcp import AddServerDialog, AttachServerDialog, McpPage, McpStartDialog, running, table_menu  # noqa: F401
+from .ui_mcp import (  # noqa: F401
+    AddServerDialog, AttachServerDialog, McpPage, McpStartDialog, running, table_menu, TOKEN_NOT_SET,
+)
 from .ui_system import (  # noqa: F401
     guide_module, PRIVACY_COLUMNS, privacy_rows, PrivacyDialog, PrivacyResults, risk_text, Spotlight, SystemPage,
 )
 from .ui_window_notices import WindowNoticesMixin  # noqa: F401
 from .ui_window_life import WindowLifeMixin  # noqa: F401
-from .ui_window_projects import WindowProjectsMixin  # noqa: F401
+from .ui_window_projects import OPERATOR_START_SECONDS, WindowProjectsMixin  # noqa: F401
 from .ui_window_chrome import WindowChromeMixin  # noqa: F401
 from .ui_window import MainWindow  # noqa: F401

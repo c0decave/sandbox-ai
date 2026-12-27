@@ -415,8 +415,8 @@ def test_a_late_answer_is_dropped_and_an_old_sandbox_ai_said(browser, monkeypatc
     monkeypatch.setattr(page.sai, "has_marketplaces", lambda: False)
     page.refresh()
     assert page.wait(lambda: not widgets.busy(page), 10)
-    assert "sandbox-ai update" in page.market_status.text() and page.market.rowCount() == 0
-    assert not page.fetch_button.isEnabled() and page.table.rowCount() == 3, "the kits are shown as before"
+    assert backend.too_old_said(page.market_status.text()) == ("local", False) and page.market.rowCount() == 0
+    assert widgets.fix_of(page.fetch_button) and page.table.rowCount() == 3, "the kits are shown as before"
 
 
 # -- on a host of sandbox-ai hosts: the same, over SSH; an older host is told to update --
@@ -492,13 +492,15 @@ def test_an_older_host_is_told_to_update_and_its_kits_work_as_before(qapp, remot
     page = on_ct1(sai, qapp)
     asked = [args for host, args in sai.asked if host == "ct1"]
     assert ("plugins", "marketplaces", "--json") not in asked, "said, not sent"
-    assert "Hosts › Update" in page.market_status.text() and page.market.rowCount() == 0
+    assert backend.too_old_said(page.market_status.text()) == ("ct1", False) and page.market.rowCount() == 0
+    update = page.findChild(QtWidgets.QPushButton, "update_button")  # (beside it: Update sandbox-ai on ct1)
+    assert update is not None and not update.isHidden() and update.text() == "Update sandbox-ai on ct1"
     assert page.table.rowCount() == 3, "the kits of that host are shown as before"
-    assert not page.fetch_button.isEnabled() and "Hosts › Update" in page.fetch_button.toolTip()
-    assert not page.plugin_add_button.isEnabled() and "Hosts › Update" in page.plugin_add_button.toolTip()
+    assert widgets.fix_of(page.fetch_button) and "no marketplace browser yet" in page.fetch_button.toolTip()
+    assert widgets.fix_of(page.plugin_add_button) and "no marketplace browser" in page.plugin_add_button.toolTip()
     # what came with 0.1.78 is refused before it is sent; what an older host knows goes as before
     status, _, err = sai.host_kit_command("ct1", "add-plugin", "default", "x@acme", options=["--agent=claude"])
-    assert status == 2 and "Hosts › Update" in err
+    assert status == 2 and backend.too_old_said(err) == ("ct1", False)
     status, _, err = sai.host_kit_command("ct1", "disable-plugin", "mine", "x@acme")
     assert status == 2 and "--marketplaces-only" in err
     assert sai.host_kit_command("ct1", "add-plugin", "mine", "x@acme")[0] == 0

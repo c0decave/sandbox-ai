@@ -54,6 +54,8 @@ def prose(text):
     text = re.sub(r"(?<![\w-])--?[A-Za-z][\w-]*", " ", text)
     text = re.sub(r"\{[^}]*\}", " ", text)
     text = text.replace("Session HOST Shell", " ")  # (a name, the same in every language - user 2026-12-10)
+    # (a file's name is a path without its folder: "seine session.json ist nicht lesbar" names the file, round 4)
+    text = re.sub(r"(?<![\w/])[\w.-]+\.json\b", " ", text)
     return re.sub(r"\S*/\S*", " ", text)
 
 
@@ -70,6 +72,12 @@ def test_the_german_texts_say_sie_never_du():
     found = [f"{where}: {match.group(0)!r} in {text[:120]!r}" for where, text in german_texts()
              for match in LINT_WORDS.finditer(prose(text))]
     assert not found, "du-forms in German texts (Sie everywhere):\n" + "\n".join(found)
+
+
+def test_the_german_lint_leaves_a_files_name_alone_and_finds_the_word():
+    assert not ANGLICISMS.search(prose("der beschädigte Sitzungsordner {path} (seine session.json ist nicht lesbar)"))
+    for bad in ("die Session", "der Sessionordner (session.json)", "alle Sandboxes", "session.json der Session"):
+        assert ANGLICISMS.search(prose(bad)), bad
 
 
 def test_the_german_texts_say_sitzung_and_sandboxen():

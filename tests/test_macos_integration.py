@@ -309,11 +309,18 @@ def test_mcp_readiness_is_asked_in_the_vm(mac):
     assert mcp.machine_ready("files", SimpleNamespace(backend="bwrap", podman_url=None)) == {}
 
 
-def test_catalog_servers_are_refused_on_a_mac(mac, monkeypatch, tmp_path):
+def test_catalog_servers_run_in_the_vm_of_a_mac_and_are_refused_when_it_lacks_what_they_need(mac, monkeypatch,
+                                                                                               tmp_path):
+    """0.2.89: an image server runs in podman machine's VM (tests/test_mcp_macos_images.py); a VM without python3,
+    nft or nsenter is said before anything is started."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(mcp, "definitions", lambda document=None: {"hub": {"image": "ghcr.io/x/y@sha256:" + "0" * 64,
                                                                            "network": "none"}})
     monkeypatch.setattr(mcp.launcher(), "mcp_gateway", lambda a, name, approvals, definition=None: None)
+    monkeypatch.setattr(mcp.machine_module(), "tools_problem", lambda runner=None: "podman machine's VM has no nft")
+    started = []
+    monkeypatch.setattr(mcp, "start_logged", lambda *args, **kwargs: started.append(args))
     a = s.parse_args(["claude", "--workspace", str(tmp_path)])
-    with pytest.raises(ValueError, match="not supported yet"):
+    with pytest.raises(ValueError, match="podman machine's VM has no nft"):
         mcp.ensure_running_locked("hub", a)
+    assert started == []

@@ -15,7 +15,9 @@ the nftables table vpn_runtime.egress_rules writes, loaded into its network name
                           in the table and its /etc/hosts, answers in your network too - you named it); no DNS of its
                           own, nothing else. The server's own target (a device, your Gitea, your cluster).
   --allow-private CIDR and --allow-tcp IP:PORT (mcp add/set) open a part of your network to a server of any kind; the
-  clouds' metadata services are refused before anything is opened, whatever was.
+  clouds' metadata services are refused before anything else is opened, whatever was - only one you name exactly as
+  --allow-tcp ADDRESS:PORT is opened (with a warning: it hands this host's cloud credentials to the server), never by
+  a network, a name, a pin or a redirect.
 
 What every kind refuses is recorded (TCP and UDP: address, protocol, port; vpn_runtime's refused sets) and read by
 each connection's watch (Watch: vpn_runtime.py egress-watch in its namespace): one line per destination in the
@@ -34,8 +36,8 @@ Where it is loaded (one table, the same rules everywhere):
             the server never has), then the server starts.
   VPN/Tor   the VPN container of the server loads it into its namespace, which the server's containers join
             (vpn_runtime.load_mcp_egress; each connection checks it again, vpn.mcp_guard).
-macOS: catalog servers do not run there yet (mcp.py says so); a server defined with a command is a sandbox of the
-launcher with the start's own firewall.
+macOS: the same, in podman machine's VM - the Linux host of the server's containers, where its bridge, this guard and
+nft run (mcp_machine.py); a server defined with a command is a sandbox of the launcher with the start's own firewall.
 
   mcp_egress.py --internal-egress-guard CONFIG -- podman run ... IMAGE   (CONFIG: base64 JSON, egress_config;
                                                                          its "link": --mcp-service, mcp_link.py)
@@ -171,17 +173,17 @@ def egress_config(definition, hosts_file=None, network=None, server=None, state=
     instance's name) and STATE (its state directory): where its refused connections are logged (REFUSED_LOG) and
     what you release while it runs is read (RELEASED_FILE). SESSION: the start whose agent the server serves (a
     "full" server's kind "session": {"key", "kind"}; none: a server started on its own, which asks into its own
-    queue). VPN: the server runs behind a VPN container (no stub there yet: kind "hosts" with no hosts, which reaches
-    only what you release for it, mcp allow --allow-host)."""
+    queue). VPN: the server runs behind a VPN container: a "session" server asks there as anywhere - the container's
+    table redirects its lookups to the stub of each connection's watch (vpn_runtime.egress_rules dns "stub",
+    vpn.guarded_start), whose gate looks the names up through the tunnel; no TLS name check there (its relay is not)."""
     kind = KINDS.get(definition.get("network", "none"))
     if kind is None:
         return None
     hosts = definition.get("hosts") if kind == "hosts" else definition.get("allow_hosts") if kind == "targets" else []
-    if kind == "session" and vpn:
-        # (no stub behind a VPN: only what you release, or - where your default says internet and the server did not
-        # choose its session - the internet; read when this plan is made, a VPN's rules load with the container)
-        kind, hosts = ("internet", []) if definition.get("scope") != "session" and settings()["egress"] == "internet" \
-            else ("hosts", [])
+    if kind == "session" and vpn and definition.get("scope") != "session" and settings()["egress"] == "internet":
+        # (where your default says internet and the server did not choose its session: the internet, through the VPN;
+        # read when this plan is made - a VPN's rules load with the container)
+        kind = "internet"
     config = {"kind": kind, "hosts": list(hosts or []),
               "allow_private": list(definition.get("allow_private") or []),
               "allow_tcp": list(definition.get("allow_tcp") or [])}
@@ -194,7 +196,9 @@ def egress_config(definition, hosts_file=None, network=None, server=None, state=
         config["session"] = {key: (session or {}).get(key) for key in ("key", "kind") if (session or {}).get(key)}
         if definition.get("scope") == "session":
             config["scope"] = "session"  # (kept to its session whatever your default says: mcp set NAME --network session)
-        if isinstance(definition.get("tls_check"), bool):
+        if vpn:
+            config["tls_check"] = False  # (its relay is not behind a VPN)
+        elif isinstance(definition.get("tls_check"), bool):
             config["tls_check"] = definition["tls_check"]  # (absent: your default mcp_tls_check, resolved)
         with contextlib.suppress(Exception):
             # (where your defaults are, said here by the launcher: each connection's guard reads that file, resolved)
@@ -700,7 +704,8 @@ def refusal(config, address, protocol, port, own=()):
     kind = config.get("kind")
     ip = ipaddress.ip_address(address)
     if rt.egress_metadata(ip):
-        why = "a cloud's metadata service (instance credentials): never reached"
+        why = ("a cloud's metadata service (instance credentials): refused unless you name it exactly (--allow-tcp "
+               "ADDRESS:PORT)")
     elif port == 53 and kind == "session":
         why = "a DNS lookup of its own: its only resolver is the stub of its namespace"
     elif port == 53 and kind in PINNED:

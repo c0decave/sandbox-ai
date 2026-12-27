@@ -484,14 +484,24 @@ def ask_variable(p, question, default):
         return name
 
 
-def ask_secret_name(p, label, default):
-    """The name of a secret kept with `sandbox-ai secrets set NAME` that holds the token for LABEL."""
+def ask_secret_name(p, label, default, pending=None):
+    """The name of a secret kept with `sandbox-ai secrets set NAME` that holds the token for LABEL. One that is not
+    kept yet is offered to be typed now (PENDING: kept as that secret with the configuration, as an entered token)."""
     while True:
         name = p.ask(f"Name of the secret with the token for {label} (keep it with: sandbox-ai secrets set NAME)",
                      default)
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name or ""):
-            return name
+            break
         p.out("  A secret name has letters, digits and _, and does not start with a digit")
+    kept = True
+    with contextlib.suppress(Exception):  # (not readable now - locked: the start says so, and unlocks it)
+        kept = launcher().load_secret_store_module().get(name, ask=False) is not None
+    if not kept and pending is not None and all(secret != name for secret, _ in pending) and \
+            p.yes(f"There is no secret {name} yet: enter its token now (kept as {name})", True):
+        token = ask_token(p, label, launcher().GIT_TOKEN)
+        if token:
+            pending.append((name, token))
+    return name
 
 
 def git_credentials_path():
@@ -585,7 +595,7 @@ def ask_git(p, a, project, pending=None, current=None):
         options += ["--git-token-env", f"https://github.com={name}"]
         done.add("https://github.com")
     elif how == "secret":
-        options += ["--git-token-secret", f"https://github.com={ask_secret_name(p, 'github.com', 'GH_PUSH')}"]
+        options += ["--git-token-secret", f"https://github.com={ask_secret_name(p, 'github.com', 'GH_PUSH', pending)}"]
         done.add("https://github.com")
     # The origin comes from the agent-writable .git/config: offer it only behind an explicit yes
     # (default no), never as a default value that an empty answer would accept.
@@ -635,7 +645,7 @@ def ask_git(p, a, project, pending=None, current=None):
             pending.append((name, token))
             options += ["--git-token-secret", f"{url}={name}"]
         elif how == "secret":
-            options += ["--git-token-secret", f"{url}={ask_secret_name(p, url, 'GIT_PUSH')}"]
+            options += ["--git-token-secret", f"{url}={ask_secret_name(p, url, 'GIT_PUSH', pending)}"]
         else:
             name = ask_variable(p, f"Host variable with the token for {url}", "SANDBOX_GIT_TOKEN")
             options += ["--git-token-env", f"{url}={name}"]
@@ -1320,6 +1330,15 @@ def ask_new(p, project, fetch, tokens):
     return answers
 
 
+REPLACE = "replace"  # load_existing's answer for a file that cannot be edited and is to be replaced (replaced_asked)
+
+
+def replaced_asked(p):
+    """A configuration that cannot be edited (no JSON, invisible characters, not one of ours): asked once whether a
+    new one replaces it - REPLACE on a yes (the questions of a new one follow, then it is written), else None."""
+    return REPLACE if p.yes("Replace it with a new one now", False) else None
+
+
 def load_existing(p, target):
     """(answers, document) of the configuration at TARGET for editing, or None. A file that is not trusted
     (new, or changed since: the agent can write it) is shown in full and used only after a yes."""
@@ -1330,14 +1349,14 @@ def load_existing(p, target):
         document = json.loads(text)
     except (ValueError, RecursionError):
         p.out(f"{l.printable(target)} is not valid UTF-8 JSON; create a new one instead (sandbox-ai wizard new)")
-        return None
+        return replaced_asked(p)
     if not all(c in "\n\t" or c.isprintable() for c in text):
         p.out(f"{l.printable(target)} contains control or invisible characters; create a new one instead")
-        return None
+        return replaced_asked(p)
     problem = config_problem(document)
     if problem:
         p.out(f"{l.printable(target)}: {problem}; create a new one instead (sandbox-ai wizard new)")
-        return None
+        return replaced_asked(p)
     trusted = trusted_store().get(str(l.config_key(target)))
     if trusted != hashlib.sha256(data).hexdigest():
         state = "changed since it was trusted" if trusted else "not trusted"
@@ -1549,8 +1568,11 @@ def run(prompt=None, out=print, fetch=None, secret=None, project=None, mode=None
     target = project / launcher().CONFIG_NAME
     refuse_symlink(target)
     if mode == "edit" and not target.exists():
-        out(f"No configuration at {target}; create one with: sandbox-ai wizard new")
-        return None
+        # (asked here, and made right away: not only "create one with: sandbox-ai wizard new")
+        if not p.yes(f"No configuration at {target}: create one now", True):
+            out(f"No configuration at {target}; create one with: sandbox-ai wizard new")
+            return None
+        mode = "new"
     if target.exists() and mode != "edit":
         mode = p.choose(f"{target} exists: edit it, replace it with a new one, or cancel",
                         ["edit", "new", "cancel"], "edit")
@@ -1563,6 +1585,9 @@ def run(prompt=None, out=print, fetch=None, secret=None, project=None, mode=None
         if loaded is None:
             out("Cancelled; nothing written.")
             return None
+        if loaded == REPLACE:  # (a file that cannot be edited: replaced by a new one, after the yes)
+            answers = ask_new(p, project, fetch, tokens)
+            return finish(p, project, target, answers, tokens, old)
         answers, old = loaded
         if not edit_menu(p, answers, project, fetch, tokens):
             out("Cancelled; nothing written.")
@@ -1657,6 +1682,8 @@ def finish(p, project, target, answers, tokens, old=None):
     out(f"Wrote and trusted {target}")
     out(f"Start with: sandbox-ai {agent} --workspace {shlex.quote(str(project))}")
     out(f"Change it later with: sandbox-ai wizard edit {shlex.quote(str(project))}")
+    # (the start it names, asked once on a terminal and run here - not a line to copy)
+    launcher().FIXES.next_offered("start it", ["sandbox-ai", agent, "--workspace", str(project)])
     return target
 
 
@@ -1710,7 +1737,19 @@ def trust(path, yes=False, prompt=None, out=print, digest=None):
         out("--digest is a SHA-256 in hex (64 characters 0-9, a-f)")
         return 2
     # Trust exactly the bytes shown, even if the file changes during the prompt.
-    path, data, document, problem = review(path)
+    try:
+        path, data, document, problem = review(path)
+    except FileNotFoundError:  # (in words, with the way on - not "[Errno 2] No such file or directory")
+        out(f"no configuration at {launcher().printable(path)} (a project's is the .sandbox-ai.json in its folder: "
+            "sandbox-ai wizard new writes one)")
+        # (this folder's not written yet: the wizard writes it right here, asked once on a terminal - wizard new
+        # writes the current folder's, so only for that one)
+        folder = Path(path).expanduser().parent
+        if digest is None and folder.resolve() == Path.cwd().resolve():
+            written = launcher().FIXES.next_offered("write one", ["sandbox-ai", "wizard", "new"])
+            if written is not None:
+                return written
+        return 1
     if problem:
         out(problem)
         return 1
@@ -1966,8 +2005,9 @@ if __name__ == "__main__":
     except (OSError, ValueError) as exc:
         print(f"sandbox-ai wizard: {exc}", file=sys.stderr)
         sys.exit(1)
-    except EOFError:  # Ctrl-D
-        print("\nCancelled; nothing written.", file=sys.stderr)
+    except EOFError:  # Ctrl-D, or no terminal to answer on
+        print("\nCancelled; nothing written." if sys.stdin.isatty() else
+              "sandbox-ai wizard: its questions need a terminal (this run has none); nothing written.", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         print("\nCancelled; nothing written.", file=sys.stderr)

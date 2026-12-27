@@ -400,8 +400,10 @@ def test_an_smb_secret_that_is_not_set_is_named(host):
     host.add_sudo()
     done = host.run("claude", "--no-tmux", "--workspace", "smb://alice@nas/share?secret=MISSING",
                     env={"FAKE_PODMAN_RUN": "0:0", "SANDBOX_AI_SECRETS": "file"})
-    assert done.returncode != 0 and "the secret MISSING is not set (sandbox-ai secrets set MISSING)" in done.stderr
+    assert done.returncode != 0 and "no secret MISSING; keep one with: sandbox-ai secrets set MISSING" in done.stderr
     assert sudo_calls(host) == []
+    # (dead-end round 9: worded as the start's other secrets, its fix plan offers it - kept right there on a terminal)
+    assert "sandbox-ai asks there, then does it" in done.stderr, done.stderr
 
 
 def test_fuse_nfs_is_started_and_waited_for_until_the_folder_is_mounted(tmp_path, monkeypatch):

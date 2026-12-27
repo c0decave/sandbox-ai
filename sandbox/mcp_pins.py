@@ -54,6 +54,21 @@ LIST_KINDS = ("prompts", "resources", "resourceTemplates", "instructions")
 KINDS = ("tools",) + LIST_KINDS
 
 
+_fixes = []
+
+
+def fixes_module():
+    """fixes.py (choice_asked): loaded only when `mcp tools` asks something."""
+    if not _fixes:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_mcp_pins",
+                                                      Path(__file__).resolve().parent / "fixes.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _fixes.append(loaded)
+    return _fixes[0]
+
+
 def state_root():
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai"
 
@@ -480,6 +495,12 @@ def main(argv, out=print):
                 out(f"The list seen last ({seen['seen']}) differs: "
                     + ", ".join(f"{printable(c['tool'])} {c['change']}" for c in differ[:20])
                     + f" (pin it: sandbox-ai mcp tools {a.name} --repin)")
+                # (the re-pin asked right here - No first: what is trusted is the human's choice - dead-end r9)
+                if fixes_module().choice_asked(f"pin the list seen last for {a.name} now (it is what is trusted "
+                                               "from then on)"):
+                    repin(project, a.name)
+                    out(f"MCP server {a.name}: the list seen last ({len(load(project, a.name)['tools'])} tool(s)) "
+                        f"pinned for {project}")
             for kind in LIST_KINDS:  # what else the server lists, pinned the same way
                 found_pin = load(project, a.name, kind)
                 if found_pin is None:

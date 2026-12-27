@@ -30,12 +30,13 @@ def home(tmp_path, monkeypatch):
     monkeypatch.delenv("SANDBOX_AI_SOURCE", raising=False)
     monkeypatch.setenv("SANDBOX_AI_OSV_DUMPS", "http://127.0.0.1:9")  # (a mirror that is not there: no real dump)
     _plenty_of_room(monkeypatch)
+    monkeypatch.setattr(pk, "OLD_DAYS", 10 ** 6)  # (how old a signed copy may be: its own test, test_packages_format2)
     return tmp_path
 
 
 def dump_zips():
     """{OSV ecosystem name: the bytes of its all.zip} for ADVISORIES: what OSV's dump of each ecosystem holds."""
-    names = {"npm": "npm", "PyPI": "pypi", "crates.io": "crates", "Go": "go"}
+    names = {theirs: ours for ours, theirs in pk.OSV_NAMES.items()}
     result = {}
     for theirs in names:
         buffer = io.BytesIO()
@@ -48,13 +49,21 @@ def dump_zips():
     return result
 
 
+# Datadog's manifests as its repository has them: a package made to be malware (null), a compromised one's versions.
+DATADOG = {"npm": {"evil-pkg": None, "dd-only-evil": None, "left-pad": ["1.3.1", "1.3.9"], "bad name": None},
+           "pypi": {"reqeusts": None, "requests": ["2.99.0", "2.98.0"], "dd-only": None}}
+
+
 class FakeDumps:
     """A download that serves dump_zips() (or fails), and remembers what it was asked for."""
 
     def __init__(self, fail=None):
-        self.zips, self.asked, self.fail, self.paths = dump_zips(), [], fail, []
+        self.zips, self.asked, self.fail, self.paths, self.datadog = dump_zips(), [], fail, [], []
 
-    def __call__(self, url, limit, into, progress=None, timeout=None):
+    def __call__(self, url, limit, into=None, progress=None, timeout=None):
+        if url.endswith("/manifest.json"):  # (Datadog's manifests: scripts/publish_osv.py asks for them)
+            self.datadog.append(url)
+            return json.dumps(DATADOG[url.rsplit("/", 2)[-2]]).encode()
         self.asked.append(url)
         if self.fail:
             raise ValueError(f"{url}: {self.fail}")
@@ -77,8 +86,8 @@ def no_osv(*args, **kwargs):
 def test_the_osv_build_shows_progress_and_deletes_the_dumps(home):
     said, dumps = [], FakeDumps()
     info = pk.sync_osv(out=said.append, download=dumps, progress=True)
-    assert info["present"] and not info["signed"] and info["total"] == 8
-    assert len(dumps.asked) == 4 and all(url.startswith(pk.osv_dumps()) for url in dumps.asked)
+    assert info["present"] and not info["signed"] and info["total"] == 9
+    assert len(dumps.asked) == 8 and all(url.startswith(pk.osv_dumps()) for url in dumps.asked)
     assert any(line.strip().startswith("npm: ") and "KiB" in line and "%" in line for line in said), said
     # the dumps are temporary: nothing but the copy is left beside it, and every dump was gone when the next came
     assert sorted(path.name for path in pk.data_dir().parent.iterdir()) == ["osv-malicious"]
@@ -134,7 +143,7 @@ def test_a_running_guard_keeps_the_lists_it_mapped_when_the_copy_is_replaced(hom
         archive.writestr("MAL-2026-1.json", json.dumps(ADVISORIES[0] | {"id": "MAL-2026-1", "affected": [
             {"package": {"ecosystem": "npm", "name": "another-evil"}, "versions": ["1.0.0"]}]}))
     replacement.zips["npm"] = extra.getvalue()
-    pk.sync_osv(out=lambda line: None, download=replacement)
+    pk.sync_osv(out=lambda line: None, download=replacement, shrink=True)  # (far smaller: said to be wanted)
     assert guard_lists["npm"].find("evil-pkg") == [("MAL-2025-1", None)]          # it still reads its own, whole
     assert rt.open_package_lists(pk.data_dir())["npm"].find("another-evil")        # the next start sees the new one
     assert rt.open_package_lists(pk.data_dir())["npm"].find("evil-pkg") == []
@@ -166,12 +175,17 @@ def test_the_refresh_takes_the_signed_copy_when_the_source_publishes_a_newer_one
     said = []
     result = pk.refresh(out=said.append, source=folder, download=no_osv, now=T0)
     assert result["ok"] and result["via"] == "signed" and pk.status()["signed"]
-    assert said == ["sandbox-ai: the known malicious packages: 8 entries, made 2026-11-17T00:00:00Z, signed by a "
+    assert said == ["sandbox-ai: the known malicious packages: 9 entries, made 2026-11-17T00:00:00Z, signed by a "
                     "release key"]
-    # the same copy again is not newer: the day after, OSV's dumps give a fresher one (nobody signs those)
+    # the same copy again is not newer - and a signed copy that is not old is not replaced by a build nobody signed
+    # (O10: the signature lasted a day; the build would also lose what only the signed copy holds)
+    kept = pk.refresh(out=said.append, source=folder, download=no_osv, now=T0 + DAY + 60)
+    assert kept["ok"] and kept["via"] == "signed" and pk.status()["signed"] and "it is kept" in said[-1]
+    assert pk.next_try(now=T0 + DAY + 60) == T0 + 2 * DAY + 60                       # asked again a day later
+    # once it is two weeks old and the source still has no newer one, OSV's dumps give a fresher copy (said: not signed)
     dumps = FakeDumps()
-    again = pk.refresh(out=said.append, source=folder, download=dumps, now=T0 + DAY + 60)
-    assert again["ok"] and again["via"] == "osv" and not pk.status()["signed"] and len(dumps.asked) == 4
+    again = pk.refresh(out=said.append, source=folder, download=dumps, now=T0 + 15 * DAY)
+    assert again["ok"] and again["via"] == "osv" and not pk.status()["signed"] and len(dumps.asked) == 8
     # a policy that demands signatures never takes OSV's copy: the signed one stays, said once
     monkeypatch.setattr(pk, "signatures_required", lambda: True)
     held = pk.refresh(out=said.append, source=folder, download=no_osv, now=T0 + 3 * DAY)
@@ -182,7 +196,7 @@ def test_the_refresh_builds_from_osv_when_the_source_publishes_nothing(tmp_path,
     (tmp_path / "nothing").mkdir()
     said, dumps = [], FakeDumps()
     result = pk.refresh(out=said.append, source=tmp_path / "nothing", download=dumps, now=T0)
-    assert result["ok"] and result["via"] == "osv" and result["status"]["total"] == 8
+    assert result["ok"] and result["via"] == "osv" and result["status"]["total"] == 9
     assert any("built from OSV's dumps" in line and "not signed" in line for line in said), said
     record = json.loads((pk.data_dir().parent / "osv-malicious-sync.json").read_text())
     assert record["attempt"] == record["ok"] == T0 and record["via"] == "osv" and record["error"] is None
@@ -450,9 +464,14 @@ def test_update_mode_off_keeps_the_timer_for_the_daily_refresh_unless_packages_s
     assert timer_files(home) == ["sandbox-ai-update.service", "sandbox-ai-update.timer"]
     U.set_mode("off", info=installed, out=said.append, run=run)
     assert timer_files(home) == ["sandbox-ai-update.service", "sandbox-ai-update.timer"]
-    assert any("copy of the known malicious packages" in line and "asks nothing else" in line for line in said)
+    # (the images in use are refreshed by it too since 0.2.89's images_refresh: a build asks the network, so mode off
+    # no longer "asks nothing else")
+    assert any("copy of the known malicious packages" in line and "images_refresh off" in line for line in said)
     assert not any(call[:3] == ["systemctl", "--user", "disable"] for call in calls)
     U.save_settings({"packages_sync": "off"})
+    U.set_mode("off", info=installed, out=said.append, run=run)
+    assert timer_files(home) == ["sandbox-ai-update.service", "sandbox-ai-update.timer"]  # images_refresh daily
+    U.save_settings({"images_refresh": "off"})
     U.set_mode("off", info=installed, out=said.append, run=run)
     assert timer_files(home) == []
     assert ["systemctl", "--user", "disable", "--now", "sandbox-ai-update.timer"] in calls
@@ -466,6 +485,9 @@ def test_keep_timer_makes_it_for_daily_and_takes_it_away_for_off_in_mode_off(hom
     assert timer_files(home) == ["sandbox-ai-update.service", "sandbox-ai-update.timer"]
     assert U.keep_timer(installed, run, said.append) is True               # there already
     U.save_settings({"packages_sync": "off"})
+    assert U.keep_timer(installed, run, said.append, ensure=False) is True  # images_refresh daily (the default)
+    assert timer_files(home) == ["sandbox-ai-update.service", "sandbox-ai-update.timer"]
+    U.save_settings({"images_refresh": "off"})
     assert U.keep_timer(installed, run, said.append, ensure=False) is False
     assert timer_files(home) == []
     # update mode notify wants its timer however packages_sync is set; ensure=False never makes one

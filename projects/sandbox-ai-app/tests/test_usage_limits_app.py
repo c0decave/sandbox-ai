@@ -78,13 +78,13 @@ def test_a_refused_request_is_said_with_its_limit_and_reset_in_every_language():
 
 
 def test_the_labels_of_an_account():
-    assert limits_text.label(ACCOUNT) == "Anthropic plan login"
+    assert limits_text.label(ACCOUNT) == "Claude plan login"
     assert limits_text.label({"provider": "openrouter", "kind": "key", "alias": "work"}) == "OpenRouter key work"
     assert limits_text.label({"provider": "openai", "kind": "api", "alias": "key-1a2b3c4d"}) == "OpenAI API key key-1a2b3c4d"
     assert limits_text.label({"provider": "llm:mine", "kind": "key", "alias": "mine"}) == "mine (LLM server)"
     try:
         i18n.set_language("de")
-        assert limits_text.label(ACCOUNT) == "Anthropic Plan-Anmeldung" and limits_text.label(
+        assert limits_text.label(ACCOUNT) == "Claude Plan-Anmeldung" and limits_text.label(
             {"provider": "llm:mine"}) == "mine (LLM-Server)"
     finally:
         i18n.set_language("en")

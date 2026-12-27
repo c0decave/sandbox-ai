@@ -197,7 +197,8 @@ def test_the_first_setup_of_toolchains_offers_the_hosts_toolchains(qapp, window,
     board.add_node("toolchains", guided=True)
     values = dict((value, label) for label, value in seen["items"])
     assert values["go"] == "go 1.27.3 (in the store)"
-    assert values["jdk@17"] == "jdk 17.0.21+9 (add it first: sandbox-ai toolchain add jdk@17)", "NAME@VERSION lines"
+    # (round 3, A8: no command to copy - the start adds a toolchain that is not in the store, asked first)
+    assert values["jdk@17"] == "jdk 17.0.21+9 (not in the store: the start adds it, asked first)", "NAME@VERSION lines"
     assert "rust" in values and "jdk" in values
     assert "go: opened at the start: proxy.golang.org, sum.golang.org, GitHub" in seen["note"]
     assert "jdk@17: opened at the start: repo.maven.apache.org" in seen["note"]

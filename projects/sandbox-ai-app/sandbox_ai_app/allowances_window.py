@@ -151,6 +151,9 @@ def start_hint(row):
     if row.get("start") and source == "approved":
         return tr("{what}: it is approved always for the project. Approvals › Inspection › Remembered › Forget… takes "
                   "it back for the next start.", what=where)
+    if row.get("start") and source == "again":
+        return tr("{what}: released again at its resume, for this run only. Untick it at the next Release again (or "
+                  "Resume without them) and it is closed from the next start.", what=where)
     if row.get("start") and source == "policy":
         return tr("{what}: the administrator's policy opens it. Only your administrator changes that.", what=where)
     if row.get("start"):
@@ -167,6 +170,9 @@ def why_not_revoked(row):
     if row.get("by_name"):
         return tr("Passed by name, not released by you: revoke its name instead (every connection there proves it "
                   "again).")
+    if row.get("start") and row.get("source") == "again":
+        return tr("Released again at its resume: a running sandbox cannot take it back. Untick it at the next Release "
+                  "again.")
     if row.get("start"):
         source = row.get("source") or ""
         label = tr(REACH_SOURCES[source]) if source in REACH_SOURCES else source or tr("unknown")
@@ -477,7 +483,7 @@ class AllowancesPanel(AllowedSection):
         if self.ended or not rows or target is None:
             return
         host, session = target[0], self.owner.session
-        paths = sorted({row["reach"]["detail"] for row in rows if self.is_project_row(row) and host == LOCAL and
+        paths = sorted({row["reach"]["detail"] for row in rows if self.is_project_row(row) and
                         row["reach"].get("detail")})
         saved = bool(session) and any(self.is_option_row(row) for row in rows)
         if not paths and not saved:
@@ -489,12 +495,12 @@ class AllowancesPanel(AllowedSection):
                    done=lambda result, error: self.next_read(rows, target, result, error))
 
     def read_next(self, paths, host, session):
-        """In a thread: the project files of PATHS (this machine's: the app's own review, no link followed) and the saved
-        options of SESSION on HOST."""
+        """In a thread: the project files of PATHS (this machine's: the app's own review, no link followed; a host's: as
+        its sandbox-ai reads it, host_project.review) and the saved options of SESSION on HOST."""
         found = {"files": {}, "options": None, "error": None}
         for path in paths:
             try:
-                found["files"][path] = ("ok", self.sai.review_project(os.path.dirname(path)))
+                found["files"][path] = ("ok", self.review_file(host, path))
             except (OSError, ValueError) as exc:
                 found["files"][path] = ("error", printable_text(exc))
         if session:
@@ -503,6 +509,12 @@ class AllowancesPanel(AllowedSection):
             except ValueError as exc:
                 found["error"] = printable_text(exc)
         return found
+
+    def review_file(self, host, path):
+        if host == LOCAL:
+            return self.sai.review_project(os.path.dirname(path))
+        from . import host_project
+        return host_project.review(self.sai, host, os.path.dirname(path))
 
     def next_read(self, rows, target, result, error):
         """Where the rows come from is read: ask what can be taken out, say what cannot."""
@@ -524,10 +536,6 @@ class AllowancesPanel(AllowedSection):
             what, reach = printable(row["destination"]), row.get("reach") or {}
             if self.is_project_row(row):
                 path = reach.get("detail")
-                if host != LOCAL:
-                    left.append(tr("{what}: it comes from the project file on {host}: change it there (the Board of this "
-                                   "machine writes this machine's files only).", what=what, host=printable(host)))
-                    continue
                 state, review = files.get(path, ("error", tr("not read")))
                 if not path:
                     left.append(start_hint(row))
@@ -614,9 +622,13 @@ class AllowancesPanel(AllowedSection):
         for entry in plan["projects"]:
             what = ", ".join(nxt.words(o, v) for o, v in entry["found"])
             try:
-                if self.sai.review_project(entry["directory"]).digest != entry["review"].digest:
+                if self.review_file(plan["host"], entry["path"]).digest != entry["review"].digest:
                     raise ValueError(tr("{path} changed meanwhile: look at it again.", path=printable(entry["path"])))
-                self.sai.write_project(entry["directory"], entry["document"])
+                if plan["host"] == LOCAL:
+                    self.sai.write_project(entry["directory"], entry["document"])
+                else:  # written over that host's SFTP and trusted by its sandbox-ai
+                    from . import host_project
+                    host_project.write(self.sai, plan["host"], entry["directory"], entry["document"])
                 done.append(tr("Removed from {path}: {what}", path=printable(entry["path"]), what=what))
             except (OSError, ValueError) as exc:
                 errors.append(tr("Not removed from {path}: {error}", path=printable(entry["path"]),

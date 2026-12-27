@@ -7,7 +7,7 @@ import shlex
 import time
 
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QToolButton,
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QToolButton,
     QVBoxLayout, QWidget,
 )
 from PySide6.QtCore import Qt, Signal
@@ -200,6 +200,8 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         self.line_note = plain_label(role="secondary", selectable=True)
         self.line_note.setAccessibleName(tr("What is wrong with the command line or the start"))
         self.line_note.hide()
+        # (after the fix of what it says - the Board's verdict - the Board's check again: audit r6 F3)
+        self.line_note.update_then = lambda: self.link is not None and self.link.board_page.read_again()
         self.line_text = ""  # the line as typed while it cannot be read (update_preview leaves it to the human)
         self.board_button = QPushButton(tr("Show on the Board"))
         self.board_button.setToolTip(tr("Switch to the Board view of this start: its parts, every finding, and what a "
@@ -288,8 +290,9 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             text = self.link.command()
         else:
             text = self.preview.toPlainText()
-        QApplication.clipboard().setText(text)
-        short_notice(self, tr("Command line"), tr("Copied: {command}", command=printable(text)[:300]))
+        from .widgets import copy_to_clipboard, not_copied
+        short_notice(self, tr("Command line"), tr("Copied: {command}", command=printable(text)[:300])
+                     if copy_to_clipboard(text) else not_copied())
         return text
 
     def show_line_note(self, text, role="secondary", whole=None, board=False):
@@ -440,7 +443,7 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             return None
         preset, values = chosen
         self.refresh_presets()
-        return self.apply_preset(preset, values or {})
+        return self.apply_preset(preset, values or {}, start=True)  # (Create: prepared and started, as on the Board)
 
     def policy_or_empty(self):
         try:
@@ -496,17 +499,19 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         else:
             widget.setText(str(value or ""))
 
-    def apply_preset(self, preset, values=None):
+    def apply_preset(self, preset, values=None, start=False):
         """PRESET into the form, its placeholders asked for first (the fill-in form, with what the chosen host has).
         sandbox-ai's: --preset NAME and --preset-value NAME=VALUE (the launcher there applies the preset itself, its
         ruleset and MCP servers too). The app's own and yours: their options replace the form's (the workspace stays);
-        MCP servers they define and a ruleset of the project need its file (the Board). True if applied."""
+        MCP servers they define and a ruleset of the project need its file (the Board). START (the gallery's Create):
+        in the window it is prepared and started at once; picked in the chooser, Start starts it. True if applied."""
         from .preset_gallery import PlaceholderForm
         from . import board as B
         from . import widgets
         host = self.host()
         if values is None and preset.placeholders:
-            form = PlaceholderForm(self.sai, preset, self, agent=self.agent.currentText(), host=host)
+            form = PlaceholderForm(self.sai, preset, self, agent=self.agent.currentText(), host=host,
+                                   folder=self.project if host == LOCAL and self.project else None)
             if widgets.AUTO_ANSWER is None and widgets.exec_dropped(form) != QDialog.DialogCode.Accepted:
                 return False
             values = form.values() or {}
@@ -515,7 +520,7 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             # In the window: the preset becomes the start of both views, as the Board's New from preset makes it (its
             # parts, its own MCP servers and ruleset, what is left to fill in asked by name at the start).
             self.link.flush()
-            board = self.link.board_page.new_from_preset(preset, values)
+            board = self.link.board_page.new_from_preset(preset, values, start=start)
             if board is None:
                 return False
             left = [marker for marker, _ in B.placeholders(board)]
@@ -637,9 +642,6 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             self.refresh_presets()
         if self.choices_host is not None and self.choices_host != host:
             self.read_host_choices()
-        set_enabled(self.write_button, not remote, tr("It writes the project file on this machine; on {host} a "
-                                                      "project's file is written there (sandbox-ai wizard).",
-                                                      host=printable(host)))
         self.host_note.setVisible(remote)
         self.show_host_note()
         if self.llm_host != host:  # the Model choice: that host's model servers, not this machine's
@@ -704,11 +706,12 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             missing = known is not None and long not in known
             if missing:
                 self.host_greyed.setdefault(long, (widget.isEnabled(), widget.toolTip()))
-                widget.setEnabled(False)
-                widget.setToolTip(safe_tooltip(tr("The sandbox-ai on {host} does not know {option}", host=printable(host),
-                                     option=long)))
+                # (a too-old host: greyed, and a click on it offers that host's update - widgets.set_enabled)
+                widgets.set_enabled(widget, False, tr("The sandbox-ai on {host} does not know {option}",
+                                                      host=printable(host), option=long))
             elif long in self.host_greyed:
                 enabled, tip = self.host_greyed.pop(long)
+                widgets.set_enabled(widget, True)  # (its click fix goes)
                 widget.setEnabled(enabled)
                 widget.setToolTip(tip)  # as it was (escaped when it was set)
 
@@ -749,12 +752,15 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         self.use_cases = found
         fill_use_cases(self.use_case_choice, found or [], current)
         knows = UC.OPTION in self.form.widgets and found is not None
-        self.use_case_choice.setEnabled(knows)
-        self.use_case_choice.setToolTip(safe_tooltip(
-            self.use_case_tip if knows else
-            tr("No LLM server of yours read yet (LLM servers page), or this sandbox-ai has no use cases "
-               "(sandbox-ai llm recommend)") if UC.OPTION in self.form.widgets else
-            tr("This sandbox-ai has no use cases yet (sandbox-ai llm recommend): update it")))
+        # (too old for it: greyed, and a click on the field offers the update - widgets.set_enabled)
+        from . import go_to  # (no server read yet: a click opens the LLM servers page of the start's host)
+        host = self.host()
+        widgets.set_enabled(self.use_case_choice, knows,
+                            tr("No LLM server of yours read yet (LLM servers page), or this sandbox-ai has no use cases "
+                               "(sandbox-ai llm recommend)") if UC.OPTION in self.form.widgets else
+                            tr("This sandbox-ai has no use cases yet (sandbox-ai llm recommend): update it"),
+                            fix=(lambda: go_to.open(self.use_case_choice, "llm", host=host))
+                            if UC.OPTION in self.form.widgets else None, tooltip=safe_tooltip(self.use_case_tip))
         chosen = next((entry for entry in found or [] if entry["use_case"] == current), None)
         text = UC.choice_text(chosen) if chosen else ""
         choice = (chosen or {}).get("choice")
@@ -1141,19 +1147,34 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         values = without_file_values(self.options, self.form.values(), self.applied_file())
         return backend.argv_for_host(self.options, values, self.known_options())
 
-    def refused_options(self, title):
+    def refused_options(self, title, again=None):
         """True (and said) when options set in the form are unknown to the chosen host's launcher: they would be left
-        out, and leaving out a restrictive one (--workspace-ro, --no-provider-defaults) starts a weaker sandbox."""
+        out, and leaving out a restrictive one (--workspace-ro, --no-provider-defaults) starts a weaker sandbox. The
+        warning has "Update sandbox-ai on HOST" beside OK (as the Board's start has it: update_offer); once updated,
+        the host's options are read again and AGAIN (the start or dry run) runs."""
         dropped = backend.dropped_options(self.options, self.form.values(), self.known_options())
         if not dropped:
             return False
-        warn(self, title, tr("The sandbox-ai on {host} does not know these options: {list}. Clear them, or update "
-                             "sandbox-ai there; none is left out without a word.", host=printable(self.host()),
-                             list=", ".join(dropped)) + " " + tr(
-            "Its options are read again now: if it was updated meanwhile, try once more."))
+        host, agent = self.host(), self.agent.currentText()
+
+        def updated():  # (the options the updated host takes, then the start again)
+            self.host_known.pop((host, agent), None)
+            getattr(self.sai, "forget_host_options", lambda name: None)(host)
+
+            def read(found, error):
+                if alive(self):
+                    self.host_options_read(host, agent, found, error)
+                    if again is not None:
+                        again()
+            background(self.sai.host_launch_options, host, agent, timeout=90, done=read,
+                       what=f"reading which options the sandbox-ai on {host} takes after its update")
+        warn(self, title, backend.too_old(tr("The sandbox-ai on {host} does not know these options: {list}. Clear "
+                                             "them, or update sandbox-ai there; none is left out without a word.",
+                                             host=printable(host), list=", ".join(dropped)), host),
+             unlock=updated)
         # (what was read may be from before an update there: read again, for the next try)
-        self.host_known.pop((self.host(), self.agent.currentText()), None)
-        getattr(self.sai, "forget_host_options", lambda name: None)(self.host())
+        self.host_known.pop((host, agent), None)
+        getattr(self.sai, "forget_host_options", lambda name: None)(host)
         self.read_host_options()
         return True
 
@@ -1223,10 +1244,19 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
                             image=printable(image), mine=B.your_images_text(mine))
                          for label, image in images_named if image not in mine and image not in templates]
             if problems:
-                applog.log("INFO", "start", "not started: a service's image is none of yours: "
+                applog.log("INFO", "start", "not started yet: a service's image is none of yours: "
                            + "; ".join(applog.redact(text)[:200] for text in problems))
-                if confirm(self, title, "\n".join(problems), tr("Open the Images page"), reject=tr("Close")):
-                    self.images_wanted.emit()
+                from . import fix_step
+                missing = [image for image in B.service_images(self.sai, specs) if image not in mine
+                           and image not in templates] + \
+                    [image for _label, image in images_named if image not in mine and image not in templates]
+
+                def again():  # (added: read once more - the next one is offered then - and the start goes on)
+                    if alive(self) and not self.services_unchecked(title, then):
+                        then()
+                fix_step.offer_images(self, self.sai, host, title, "\n".join(problems), missing, again,
+                                      open_images=self.images_wanted.emit,
+                                      runner=lambda *args, **kwargs: background(*args, **kwargs))
                 return
             self.services_checked = wanted
             then()
@@ -1448,7 +1478,7 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         if self.link is not None:
             self.link.flush()
             return self.link.board_page.dry_run(also=self.dry_button)
-        if self.refused_options(tr("Dry run")) or not self.require_workspace(tr("Dry run")):
+        if self.refused_options(tr("Dry run"), self.dry_run) or not self.require_workspace(tr("Dry run")):
             return
         asked = self.dry_run_asked()
         background(self.sai.host_dry_run, self.host(), self.agent.currentText(), self.argv(), owner=self,
@@ -1543,7 +1573,8 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             return self.link.start(embedded=embedded, session=session)
         self.log_start(session, embedded)
         self.starting_session = session or None  # (the login check asks whether that session has a login of its own)
-        if self.refused_options(tr("Not started")) or not self.require_workspace(tr("Not started")):
+        if self.refused_options(tr("Not started"), lambda: self.start(session, embedded)) or \
+                not self.require_workspace(tr("Not started")):
             applog.log("INFO", "start", "not started: the options or the workspace are refused (the message says why)")
             return False
         if self.services_unchecked(tr("Not started"), lambda: self.start(session, embedded)):
@@ -1612,17 +1643,19 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         if self.link is not None:  # the board's Apply: the same file, shown with what changes, written and trusted
             self.link.flush()
             return self.link.board_page.apply()
-        if self.host() != LOCAL:
-            return
         document, main = self.sai.project_document(self.agent.currentText(), self.options, self.form.values(),
                                                    self.agent_arguments())
         if not main:
             widgets.inform(self, tr("Project configuration"), tr("Choose a workspace first: the file is written there."))
             return
-        if not self.folder_made(self.write_project):
+        if self.host() == LOCAL and not self.folder_made(self.write_project):
             return
         intro = tr("Write {path} with this content and trust exactly it? The details show the changes against the "
                    "version you trusted last, and the whole file.", path=f"{main}/.sandbox-ai.json")
+        if self.host() != LOCAL:  # written and trusted on that host (its SFTP, its `wizard trust`)
+            from . import host_project
+            host_project.ask_and_write(self, self.sai, self.host(), main, document, intro, source=self.write_button)
+            return
         question, details = PT.question(self.sai, main, document, intro)
         # Trusted, the file's options apply at every start there without a question: asked first (the policy of
         # project-trust), Cancel the default.

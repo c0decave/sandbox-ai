@@ -5,7 +5,9 @@ import re
 
 from PySide6.QtWidgets import QDialog, QInputDialog
 
-from . import applog, backend, board_follow, device_picker as DP, drafts, host_shell, stop_keep, widgets
+from . import (
+    applog, backend, board_follow, canary_pause, device_picker as DP, drafts, host_shell, live_fixes, stop_keep, widgets,
+)
 from .reviews import home_review, restorable_paths, REVIEW_PATHS, review_refusal
 from .host_choice import on_host
 from .widgets import outcome
@@ -144,10 +146,19 @@ class SessionLiveMixin:
         self.update_buttons()
         remote = host != "local"
         key = ("device", host, run)  # a path typed and not sent: filled in again (drafts.py)
+        instance = self.current()
+        session = instance is not None and instance.kind == "session" and backend.valid_run(instance.name or "")
         dialog = late("DeviceDialog")(self, candidates, tr("Add device to {run} on {host}", run=printable(run),
                                                    host=printable(host)) if remote else None, added=added, draft=key,
-                              host=host, **(found or {}))
+                              host=host, restart=bool(session), **(found or {}))
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted or not dialog.path():
+            return
+        if session and dialog.gpu():
+            # (a GPU's driver libraries are set when the container is made: the one restart question, then the
+            # session restarts with it on its host - never "set it on the part and start again")
+            from . import restart_question
+            restart_question.restart_option(self, self.sai, host, instance.name, "--gpu", dialog.gpu(),
+                                            title=dialog.windowTitle())
             return
         self.device_for(host, run, dialog.path())
 
@@ -161,13 +172,9 @@ class SessionLiveMixin:
                 warn(self, tr("Not added"), tr("A device is a path under /dev/, or usb:VENDOR:PRODUCT[:SERIAL]."))
                 return
             title = tr("Add device on {host}", host=printable(host))
-            if ask_first(self, "device-add", title, tr("Give {path} of {host} to {run} until it ends? Devices weaken "
-                                                       "the isolation; sandbox-ai there checks the device as at a "
-                                                       "start.", path=printable(path), host=printable(host),
-                                                       run=printable(run)), tr("Add")):
-                background(self.on_host(host, self.sai.add_device, run, path), owner=self, source=self.run_buttons,
-                           work=True, timeout=150,
-                           done=lambda result, error: self.device_done(title, result, error, draft=key))
+            self.device_add_now(host, run, path, title, key, tr(
+                "Give {path} of {host} to {run} until it ends? Devices weaken the isolation; sandbox-ai there checks "
+                "the device as at a start.", path=printable(path), host=printable(host), run=printable(run)))
             return
         background(self.sai.device_check, path, owner=self, source=self.run_buttons, timeout=30,
                    done=lambda result, error: self.confirm_device(run, path, result, error))
@@ -181,10 +188,21 @@ class SessionLiveMixin:
         resolved, notes = result
         text = "\n".join([tr("Give {path} to {run} until it ends? Devices weaken the isolation.",
                              path=printable(resolved), run=printable(run)), ""] + [printable(n) for n in notes])
-        if ask_first(self, "device-add", tr("Add device"), text, tr("Add")):
-            background(self.sai.add_device, run, path, owner=self, work=True, source=self.run_buttons, timeout=150,
-                       done=lambda result, error: self.device_done(tr("Add device"), result, error,
-                                                                   draft=("device", LOCAL, run)))
+        self.device_add_now(LOCAL, run, path, tr("Add device"), ("device", LOCAL, run), text)
+
+    def device_add_now(self, host, run, path, title, draft, question):
+        """`devices add RUN PATH` on HOST, asked first (device-add: QUESTION); what it lacks offered and done there,
+        then added again without asking again (live_fixes); a node your user cannot open: its udev rule offered in a
+        terminal there (audit G1 C3)."""
+        if not ask_first(self, "device-add", title, question, tr("Add")):
+            return
+
+        def now():
+            background(self.on_host(host, self.sai.add_device, run, path), owner=self, source=self.run_buttons,
+                       work=True, timeout=150,
+                       done=lambda result, error: self.device_done(title, result, error, draft=draft, host=host,
+                                                                   again=now))
+        now()
 
     def remove_device(self):
         target = self.target()
@@ -242,13 +260,26 @@ class SessionLiveMixin:
         background(self.on_host(host, self.sai.remove_device, run, ident), owner=self, source=self.run_buttons,
                    work=True, timeout=150, done=lambda result, error_: self.device_done(title, result, error_))
 
-    def device_done(self, title, result, error, draft=None):
-        """What a change of the devices or workspaces did; taken, the DRAFT it was typed in is done with."""
+    def device_done(self, title, result, error, draft=None, host=None, again=None):
+        """What a change of the devices or workspaces did; taken, the DRAFT it was typed in is done with. Refused with
+        what fixes it (a live action's --json: live_fixes), that is offered on HOST and AGAIN() done after it; done
+        with a fix of its own (a device's udev rule), that is offered after the notice."""
+        refused = live_fixes.refusal(result, error)
+        self.update_buttons()
+        if host is not None and again is not None and live_fixes.handled(self, self.sai, host, refused, again, title):
+            return
+        if refused is not None:  # (no way on from here: its words, never its JSON)
+            warn(self, title, printable_text(str(refused)), modal=False)
+            self.load_devices()
+            return
         if draft is not None and outcome(result, error)[0] == 0:
             drafts.drop(draft)
         report(self, title, result, error)
-        self.update_buttons()
         self.load_devices()
+        fixes = list(getattr(result, "fixes", ()) or ()) if error is None else []
+        if fixes and host is not None:
+            live_fixes.offer(self, self.sai, host, (outcome(result, error)[1] or "").strip(), fixes, self.load_devices,
+                             title)
 
     # -- build toolchains of a running sandbox (sandbox-ai toolchain attach, detach) --
 
@@ -285,10 +316,25 @@ class SessionLiveMixin:
         # every version of a toolchain not attached (one version of a toolchain per sandbox): the store's, then the
         # signed catalog's others, each by what `toolchain attach` and `add` take for it (jdk, jdk@17)
         choices = backend.toolchain_choices(found, attached=set(have))
+        unavailable = next((item for item in found.get("elsewhere") or [] if value is not None
+                            and item["name"] == str(value).partition("@")[0]), None)
+        if unavailable is not None:  # (audit 5 F3: pyside6 on an arm64 Mac - said as that, not "attached already")
+            inform(self, title, tr("{name} is not available for this machine ({arch}): the signed catalog has it for "
+                                   "{arches} only.", name=printable(unavailable["name"]),
+                                   arch=found.get("arch") or "?", arches=", ".join(unavailable["arch"])))
+            return
+        if found.get("unverified") and not found["catalog"] and self.catalog_unverified(host, run, value, found, title,
+                                                                                         choices):
+            return
         if not choices:
-            inform(self, title, tr("Every toolchain of the store is attached to it already.") if found["installed"]
-                   else tr("No toolchain is in the store, and the signed catalog offers none ({problem}). In a "
-                           "terminal: sandbox-ai toolchain catalog", problem=found.get("problem") or tr("it is empty")))
+            if found["installed"]:
+                short_notice(self, title, tr("Every toolchain of the store is attached to it already."))
+            else:
+                # (never "In a terminal": why, and Check again - audit 5 F1)
+                if widgets.choose(self, title, tr("No toolchain is in the store, and the signed catalog offers none "
+                                                  "({problem}).", problem=found.get("problem") or tr("it is empty")),
+                                  [("again", tr("Check again"))]) == "again":
+                    self.toolchain_for(host, run, value)
             return
         labels = {}
         for choice in choices:
@@ -342,7 +388,79 @@ class SessionLiveMixin:
                     return status, out, err
             return self.sai.toolchain_attach(run, value, host=host)
         background(work, owner=self, source=self.run_buttons, work=True, timeout=3900,
-                   done=lambda result, error: self.device_done(title, result, error))
+                   done=lambda result, error: self.toolchain_attached(host, run, value, title, result, error))
+
+    def catalog_unverified(self, host, run, value, found, title, choices):
+        """The signed catalog of HOST could not be verified (FOUND: host_toolchains - its .sig not reachable, no
+        trusted key, no ssh-keygen): said with why and how many it has (audit 5 F1: the whole catalog went, then "In a
+        terminal: ..."), with what makes the check possible done there (ssh-keygen's package, in a terminal) or Check
+        again; then the choice anew. True when it was said here (nothing else to offer: no CHOICES of the store)."""
+        if choices or found["installed"]:  # (the store's are there: "attached already" says it, as before)
+            return False
+        why = {"reason": printable_text(found.get("problem") or "")[:300], "count": found["unverified"]}
+        text = tr("The toolchain catalog of this machine could not be verified ({reason}), so its {count} toolchains "
+                  "are not offered.", **why) if host == LOCAL else \
+            tr("The toolchain catalog of {host} could not be verified ({reason}), so its {count} toolchains are not "
+               "offered.", host=printable(host), **why)
+        again = lambda: self.toolchain_for(host, run, value)  # noqa: E731 - read anew, then the choice
+        if found.get("fixes") and live_fixes.offer(self, self.sai, host, text, list(found["fixes"]), again, title):
+            return True
+        if widgets.choose(self, title, text, [("again", tr("Check again"))]) == "again":
+            again()
+        return True
+
+    def toolchain_attached(self, host, run, value, title, result, error, offered=False):
+        """What `toolchain attach` of VALUE did. Refused for a toolchain the store of HOST lacks after all (its list
+        was older, or one it requires is not there): the app builds what it needs (user report 2026-12-25: only
+        the lines to copy were shown) - asked once, added on HOST from the signed catalog, then attached again.
+        Kept for the next start instead (a Mac: a running sandbox takes none), the restart that gives it is offered."""
+        status, out, err = outcome(result, error)
+        refused = live_fixes.refusal(result, error)
+        if refused is not None and refused.code in ("fixes", "paused") and not offered and live_fixes.handled(
+                self, self.sai, host, refused, lambda: self.toolchain_attach_again(host, run, value, title), title):
+            self.update_buttons()  # (what it lacks - not in the store, another version attached - done, then again)
+            return
+        lacking = backend.toolchains_lacking(f"{err}\n{out}") if status != 0 and not offered else []
+        restart = backend.toolchain_restart(f"{err}\n{out}") if status != 0 else None
+        if restart and ask_first(self, "start-restart", title, (out + err).strip() + "\n\n" + tr(
+                "Restart {start} now so that it has {name}? Its sandbox ends and starts again with it; its HOME and "
+                "conversation are kept.", start=printable(restart), name=printable(value)),
+                tr("Restart the start (its sandbox starts again)")):
+            self.update_buttons()
+            self.restart_agent(host, restart, title)  # (a host where only a new start takes it: a Mac)
+            return
+        if not lacking:
+            self.device_done(title, result, error)
+            return
+        names = ", ".join(lacking)
+        asked = tr("{names} is not in the store of this machine. Add it from the signed catalog now (a download, its "
+                   "signature and SHA-256 checked), then attach it to {run}?", names=printable(names),
+                   run=printable(run)) if host == LOCAL else \
+            tr("{names} is not in the store of {host}. Add it there from the signed catalog now (a download, its "
+               "signature and SHA-256 checked), then attach it to {run}?", names=printable(names),
+               host=printable(host), run=printable(run))
+        if not ask_first(self, "toolchain-add", title, asked, tr("Add and attach")):
+            self.device_done(title, result, error)
+            return
+
+        def work():
+            for name in lacking:
+                status, out, err = self.sai.toolchain_add(name, host=host)
+                if status != 0:  # (the error first, then what it printed before it)
+                    said = "\n".join(part.strip() for part in (err, out) if part.strip())
+                    not_added = tr("{name} was not added on this machine, so it was not attached.", name=name) \
+                        if host == LOCAL else tr("{name} was not added on {host}, so it was not attached.",
+                                                 name=name, host=printable(host))
+                    return status, "", not_added + ("\n" + said if said else "")
+            return self.sai.toolchain_attach(run, value, host=host)
+        background(work, owner=self, source=self.run_buttons, work=True, timeout=3900,
+                   done=lambda result, error: self.toolchain_attached(host, run, value, title, result, error, True))
+
+    def toolchain_attach_again(self, host, run, value, title):
+        """`toolchain attach RUN VALUE` on HOST once more, after what it lacked was done (live_fixes)."""
+        background(lambda: self.sai.toolchain_attach(run, value, host=host), owner=self, source=self.run_buttons,
+                   work=True, timeout=3900,
+                   done=lambda result, error: self.toolchain_attached(host, run, value, title, result, error, True))
 
     def remove_toolchain(self):
         """Remove toolchain…: one attached during the run, chosen from what its host lists."""
@@ -446,9 +564,13 @@ class SessionLiveMixin:
             return
         background(self.on_host(host, self.sai.add_workspace, run, directory, read_only, *([name] if name else [])),
                    owner=self, work=True, source=self.run_buttons, timeout=150,
-                   done=lambda result, error: self.workspace_added(title, result, error, draft=key))
+                   done=lambda result, error: self.workspace_added(title, result, error, draft=key, host=host, again=(
+                       lambda: background(self.on_host(host, self.sai.add_workspace, run, directory, read_only,
+                                                       *([name] if name else [])),
+                                          owner=self, work=True, source=self.run_buttons, timeout=150,
+                                          done=lambda r, e: self.workspace_added(title, r, e, draft=key)))))
 
-    def workspace_added(self, title, result, error, draft=None):
+    def workspace_added(self, title, result, error, draft=None, host=None, again=None):
         """The outcome of `sandbox-ai workspace add`: added with a warning (a folder you chose with a risk: HOME,
         sandbox-ai's own folders, a kernel tree...) is shown as a warning that stays, with what the launcher said;
         else as any change of a running sandbox (device_done)."""
@@ -456,7 +578,7 @@ class SessionLiveMixin:
         status, out, err = outcome(result, error)
         said = B.launcher_warnings(f"{err}\n{out}") if status == 0 else []
         if not said:
-            self.device_done(title, result, error, draft=draft)
+            self.device_done(title, result, error, draft=draft, host=host, again=again)
             return
         drafts.drop(draft)
         warn(self, title, B.path_warnings(said) + "\n\n" + printable_text(out.strip()), modal=False)
@@ -561,7 +683,35 @@ class SessionLiveMixin:
         if kind == "copy":
             self.copy_mcp(host, start)
             return
+        if kind == "catalog":
+            self.catalog_mcp(host, start, [server for server, _status in servers])
+            return
         self.mcp_for(host, start, kind, value, dialog.folder_value())
+
+    def catalog_mcp(self, host, start, defined):
+        """From the catalog…: the servers of HOST's catalogs not DEFINED there yet (`sandbox-ai mcp catalog` there, in
+        the background), one chosen, then attached as any server: what it lacks - added from its catalog first, the
+        catalog asked where two have it - is offered and done there (live_fixes), then attached (audit 5 F12)."""
+        title = tr("Add MCP server on {host}", host=printable(host)) if host != LOCAL else tr("Add MCP server")
+
+        def done(result, error):
+            self.update_buttons()
+            entries, problems = result if error is None else ([], [printable_text(error)])
+            names = {}
+            for _prefix, entry in entries or []:
+                name = str(entry.get("name") or "") if isinstance(entry, dict) else ""
+                if re.fullmatch(backend.MCP_NAME, name) and name not in defined and name not in names:
+                    about = printable(entry.get("title") or "")[:80]
+                    names[name] = f"{printable(name)} - {about}" if about else printable(name)
+            if not names:
+                warn(self, title, tr("The catalogs there offer no server that is not added already.")
+                     + ("\n" + "\n".join(printable_text(problem)[:300] for problem in problems[:5]) if problems else ""))
+                return
+            chosen = widgets.choose_in_list(self, title, tr("Which server of the catalog?"), sorted(names.items()),
+                                            tr("Add and attach"))
+            if chosen:
+                self.mcp_for(host, start, "server", chosen)
+        background(lambda: self.sai.host_mcp_catalog(host), owner=self, source=self.run_buttons, timeout=180, done=done)
 
     def mcp_for(self, host, start, kind, value, folder=""):
         """The MCP server (KIND "server") or helper agent (KIND "helper") VALUE for the running START on HOST, chosen
@@ -582,9 +732,13 @@ class SessionLiveMixin:
                 "Give {start} the tools of {what} now, while it runs, and at its later starts?", start=printable(start),
                 what=what), tr("Attach")):
             return
-        background(lambda: self.sai.host_mcp_attach_live(host, start, server, helper, folder), owner=self, work=True,
-                   source=self.run_buttons,
-                   timeout=630, done=lambda result, error_: self.live_mcp_done(host, start, title, result, error_))
+
+        def now():  # (what it lacks - the server not added there, the start paused, only a restart gives it - offered
+            # and done there, then attached again: live_fixes)
+            background(lambda: self.sai.host_mcp_attach_live(host, start, server, helper, folder), owner=self,
+                       work=True, source=self.run_buttons, timeout=630, done=lambda result, error_: self.live_mcp_done(
+                           host, start, title, result, error_, again=now))
+        now()
 
     def copy_mcp(self, host, start):
         """From another host…: a server of another host chosen and checked (McpCopyDialog), asked first (mcp-copy;
@@ -628,7 +782,7 @@ class SessionLiveMixin:
             return
         self.live_mcp_done(host, start, title, first, None)
 
-    def live_mcp_done(self, host, start, title, result, error):
+    def live_mcp_done(self, host, start, title, result, error, again=None):
         """What sandbox-ai said of the attach, as it said it; where the agent needs (or may need) a restart to see
         the server, the offer to restart it now: inside its sandbox where sandbox-ai says that gives it the server
         (restart_in_place: `sandbox-ai kits restart-agent START`, asked as agent-restart - the sandbox goes on), else
@@ -641,6 +795,9 @@ class SessionLiveMixin:
         applog.log("INFO" if error is None else "WARNING", "sandboxes", f"add MCP server (live) to {printable(start)} "
                    f"on {printable(host)}: " + (f"attached, agent restart {result.get('agent_restart') or 'not needed'}"
                                                if error is None else f"not attached: {applog.error_text(error)}"))
+        if error is not None and again is not None and live_fixes.handled(
+                self, self.sai, host, live_fixes.refusal(error=error), again, title, start=start):
+            return
         if error is not None:
             warn(self, title, tr("The MCP server was not attached: {reason}", reason=printable_text(error)[:1500]), modal=False)
             return
@@ -654,11 +811,9 @@ class SessionLiveMixin:
                         "does now ends; its conversation continues, the sandbox, its network and MCP servers stay.",
                         start=printable(start)), tr("Start the agent again")):
                     # (kits restart-agent: its agent again in its tmux window, the sandbox goes on)
-                    from .kits_live_view import restarted
-                    background(lambda: self.sai.host_agent_restart(host, start), owner=self, work=True,
-                               source=self.run_buttons, timeout=150,
-                               done=lambda done_, failed: (restarted(self, title, done_, failed),
-                                                           self.after_live_change(host)))
+                    from .kits_live_view import restart
+                    restart(self, title, lambda accept: self.sai.host_agent_restart(host, start, accept=accept),
+                            source=self.run_buttons, after=lambda: self.after_live_change(host))
                 return
             if ask_first(self, "start-restart", title, text + "\n\n" + hint + " " + tr(
                     "The agent of {start} cannot be started again inside its sandbox so that it sees the server: the "
@@ -687,8 +842,11 @@ class SessionLiveMixin:
             if self.secrets_first(host, start, lambda: restart_with(again)):
                 return  # (the secrets its saved options name that the host lacks: asked about first)
             args = backend.resume_args(start, restart=True, again=again)
-            background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self, work=True,
-                       source=self.run_buttons, timeout=330, done=done)
+            from . import fix_step  # (what its new start lacks: asked once and made there first, then the restart)
+            fix_step.before(self, self.sai, [(host, lambda: self.sai.resume_fix_plan(host, start, args))],
+                            lambda: background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self,
+                                               work=True, source=self.run_buttons, timeout=330, done=done),
+                            tr("the restart of {name}", name=printable(start)))
         # (no terminal to ask on: what the run released for the run is asked about here, the answer goes on)
         stop_keep.again_before(self, self.sai, host, start, restart_with, source=self.run_buttons,
                                runner=background, kept=True)
@@ -770,11 +928,14 @@ class SessionLiveMixin:
         if not servers and not live:
             short_notice(self, title, tr("{start} has no MCP server in its options.", start=printable(start)))
             return
+        if not servers and error is not None:
+            # (a failed read is said as one, with its fix - the update, the unlock - and then read again: audit r5 S9
+            # - it said "reaches no MCP server now" in a plain box)
+            warn(self, title, tr("The servers there could not be read: {error}", error=printable_text(error)[:300]),
+                 modal=False)
+            return
         if not servers:
-            (inform if error is not None else short_notice)(self, title, tr(
-                "{start} reaches no MCP server now.", start=printable(start)) + (
-                " " + tr("The servers there could not be read: {error}", error=printable_text(error)[:300])
-                if error is not None else ""), modal=False)
+            short_notice(self, title, tr("{start} reaches no MCP server now.", start=printable(start)))
             return
         labels = [tr("{agent} as a helper ({name})", agent=HELPER_TITLES[backend.helper_of(s)], name=s)
                   if backend.helper_of(s) else s for s in servers]
@@ -1126,6 +1287,15 @@ class SessionLiveMixin:
         instance = instance or self.current()
         if instance is not None:
             self.log_asked(action, instance)
+        if action == "resume" and instance is not None and canary_pause.by_canary(instance):
+            self.canary_resume(instance)  # a canary paused it: its own question, never the plain resume
+            return
+        if action == "resume" and instance is not None and canary_pause.marked(instance) and \
+                not canary_pause.answered(getattr(instance, "host", LOCAL) or LOCAL, instance.name):
+            # it was stopped with the canary unanswered: the canary's question first - its yes takes the mark off
+            # (`canaries resume NAME` there starts nothing) - then this resume itself
+            self.canary_marked(instance, lambda: self.session("resume", instance))
+            return
         if instance is not None and getattr(instance, "host", "local") != "local":
             host = printable(instance.host)
             if action in ("attach", "attach-app"):
@@ -1158,7 +1328,8 @@ class SessionLiveMixin:
             title = tr(ACTION_TITLES.get(action, action))
             background(self.sai.call, action, instance.name, owner=self, work=True,
                        source=[self.stop_button, *self.session_buttons.values()], timeout=150,
-                       done=lambda result, error: self.command_done(title, result, error))
+                       done=lambda result, error: self.canary_refused(instance, action, result, error)
+                       or self.command_done(title, result, error))
             return
         if instance is None or instance.kind != "session":
             applog.log("INFO", "sandboxes", f"{action}: not done - "
@@ -1192,7 +1363,8 @@ class SessionLiveMixin:
             background(self.sai.call, "session", action, *again, name,
                        *(["--yes", *artex] if action == "delete" else []),
                        owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()], timeout=150,
-                       done=lambda result, error: self.command_done(title, result, error))
+                       done=lambda result, error: self.canary_refused(instance, action, result, error)
+                       or self.command_done(title, result, error))
         if action == "resume" and instance.state == "stopped":
             # (no terminal to ask on: what the last run released for the run is asked about here - as Resume of
             # several does - and the answer goes to the command)
@@ -1201,6 +1373,45 @@ class SessionLiveMixin:
                 source=[self.stop_button, *self.session_buttons.values()], runner=background, kept=True))
             return
         go()
+
+    def canary_resume(self, instance, run=None):
+        """Resume of INSTANCE, which a canary paused (canary_pause.resume: asked with the canary named, then
+        `sandbox-ai canaries resume -- RUN` on its host)."""
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        title = tr("Resume") if host == LOCAL else tr("{action} on {host}", action=tr("Resume"), host=printable(host))
+
+        def done(result, error):
+            self.command_done(title, result, error)
+            if host != LOCAL:
+                self.refresh_remote([host])
+        canary_pause.resume(self, self.sai, host, instance.name, run or instance.run, done,
+                            canary=canary_pause.what(instance),
+                            source=[self.stop_button, *self.session_buttons.values()])
+
+    def canary_marked(self, instance, then, what=None):
+        """The canary's question for INSTANCE, which does not run and carries a canary's mark; on yes the mark is
+        taken off on its host (`canaries resume NAME`) and THEN() runs - what was asked for, itself."""
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        canary_pause.STOPPED.add((host, instance.name))
+        canary_pause.answer(self, self.sai, host, instance.name, then,
+                            what=canary_pause.what(instance) if what is None else what, run=instance.name)
+
+    def canary_refused(self, instance, action, result, error):
+        """True when RESULT is sandbox-ai's refusal of INSTANCE's plain resume for a canary's pause (its entry did
+        not say it): the canary's question follows instead of a box with the refusal. Of a start that does not run
+        ("was paused by a canary": only its mark is left) the answer takes the mark off, and the resume follows."""
+        if action != "resume" or not canary_pause.refused(result, error):
+            return False
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        text = str(error) if error is not None else "\n".join(str(part or "") for part in (result or ())[1:3])
+        if instance.state != "paused" and canary_pause.stopped(host, instance.name, text):
+            if canary_pause.answered(host, instance.name):
+                return False  # (its mark answered with yes just now and refused again: shown, never a loop)
+            found = canary_pause.said(text)
+            self.canary_marked(instance, lambda: self.session("resume", instance), what=found[1] if found else "")
+            return True
+        self.canary_resume(instance, canary_pause.run_in(result, error, instance.run or instance.name))
+        return True
 
     def open_shell(self, instance):
         """A new terminal tab running `sandbox-ai shell NAME` for the running start INSTANCE (here, or on its host over
@@ -1229,9 +1440,24 @@ class SessionLiveMixin:
             return
         host, name = self.start_host(instance)
         if host != LOCAL:  # the MCP servers defined on that host (sandbox-ai mcp list --json there), then the dialog
-            background(self.sai.host_mcp_servers, host, owner=self, source=[self.resume_with_button], timeout=90,
-                       done=lambda rows, error: self.resume_dialog(instance, host, name, sorted(
-                           row[0] for row in rows or []) if error is None else []))
+            # (and what it was created with, read there - `session new-from NAME --json`, the plan only - for "On
+            # the Board page…": a host's session had it greyed, audit r3 A12)
+            def read():
+                try:
+                    rows = self.sai.host_mcp_servers(host)
+                except Exception as exc:  # noqa: BLE001 - not read: the servers are typed in then
+                    applog.swallowed("ui", "SandboxesPage.resume_with: the host's MCP servers are not read", exc)
+                    rows = []
+                try:  # (`session new-from NAME --json` there: the plan only)
+                    plan = self.sai.session_new_from(name, host)
+                except Exception as exc:  # noqa: BLE001 - not known then: "On the Board page…" says so
+                    applog.swallowed("ui", f"resume_with: {printable(name)} on {printable(host)} is not read", exc)
+                    plan = None
+                return rows, start_of_plan(plan)
+            background(read, owner=self, source=[self.resume_with_button], timeout=120,
+                       done=lambda found, error: self.resume_dialog(
+                           instance, host, name, sorted(row[0] for row in (found or ([], None))[0]),
+                           start=(found or ([], None))[1]))
             return
         servers = []
         try:
@@ -1241,13 +1467,14 @@ class SessionLiveMixin:
             servers = []
         self.resume_dialog(instance, host, name, servers)
 
-    def resume_dialog(self, instance, host, name, servers):
+    def resume_dialog(self, instance, host, name, servers, start=None):
         """Resume with…'s dialog for INSTANCE (NAME on HOST) with the MCP servers SERVERS of its host, then the
         questions and `sandbox-ai resume` there."""
         self.update_buttons()
         key = ("resume", host, name)  # what was typed and not sent: filled in again (drafts.py)
-        start = self.sai.session_start(getattr(instance, "ident", None)) if host == LOCAL and \
-            hasattr(self.sai, "session_start") else None
+        if start is None:
+            start = self.sai.session_start(getattr(instance, "ident", None)) if host == LOCAL and \
+                hasattr(self.sai, "session_start") else None
         dialog = ResumeDialog(self, name, host, instance.state in ("running", "paused"), servers, draft=key,
                               start=start)
         title = tr("Resume {name} on {host}", name=printable(name), host=printable(host)) if host != LOCAL else \
@@ -1317,7 +1544,7 @@ class SessionLiveMixin:
                                    source=[self.stop_button, *self.session_buttons.values(), self.resume_with_button],
                                    runner=background, kept=True)
         if instance.state == "stopped":
-            self.resume_checked(instance, ask_again_then_go)
+            self.resume_checked(instance, ask_again_then_go, words=args)
             return
         if restart:
             ask_again_then_go()
@@ -1326,12 +1553,15 @@ class SessionLiveMixin:
 
     def transfer(self, move=False, instance=None):
         """Copy to host… (MOVE: Move to host…): the selected session of this machine to a host of sandbox-ai hosts, in
-        SessionTransferDialog (`sandbox-ai session copy|move`; a move is asked first there). The lists are read again
-        after it, here and on that host."""
+        SessionTransferDialog (`sandbox-ai session copy|move`; a move is asked first there) - or a host's session to
+        another host or to this machine (`session copy|move HOST:NAME TARGET`, relayed here). The lists are read again
+        after it, here and on those hosts."""
         instance = instance or self.current()
-        if instance is None or instance.kind != "session" or not instance.session or \
-                getattr(instance, "host", LOCAL) != LOCAL:
-            widgets.inform(self, tr("Sessions"), tr("Select a session of this machine first."))
+        source = getattr(instance, "host", LOCAL) or LOCAL
+        name = None if instance is None or instance.kind != "session" else \
+            instance.session or (instance.name if source != LOCAL else None)
+        if not name:
+            widgets.inform(self, tr("Sessions"), tr("Select a session first."))
             return
         title = tr("Move to host") if move else tr("Copy to host")
         self.log_asked("move to host" if move else "copy to host", instance)
@@ -1349,8 +1579,10 @@ class SessionLiveMixin:
         def succeeded(host):
             if alive(self):
                 self.refresh_soon(again=True)
-                self.refresh_remote([host])
-        dialog = SessionTransferDialog(self, self.sai, instance.session, move=move, owner=self, succeeded=succeeded)
+                self.refresh_remote([one for one in (host, source) if one != LOCAL])
+        dialog = SessionTransferDialog(self, self.sai, name, move=move, owner=self, succeeded=succeeded,
+                                       ident=getattr(instance, "ident", None),
+                                       **({} if source == LOCAL else {"source": source}))
         dialog.exec()
         dialog.deleteLater()  # a command still running reports to the page only (succeeded)
 
@@ -1363,38 +1595,48 @@ class SessionLiveMixin:
             return False
 
     def session_state(self, key, instance=None):
-        """Duplicate… (KEY duplicate), Export with state… (export-state) of the selected session of this machine, or
-        Import… (import): session_state_dialogs, the lists read again after it."""
+        """Duplicate… (KEY duplicate), Export with state… (export-state) of the selected session - of this machine or
+        of a host: the command runs where the session is -, or Import… (import: on the machine chosen in its dialog,
+        the selected start's host first): session_state_dialogs, the lists read again after it."""
         from . import session_state_dialogs as SSD
 
         def made():
             if alive(self):
                 self.refresh_soon(again=True)
+        instance = instance or self.current()
+        host = getattr(instance, "host", LOCAL) or LOCAL
         if key == "import":
             self.log_asked("import a session", None)
-            SSD.open_import(self, self.sai, owner=self, succeeded=made)
+            SSD.open_import(self, self.sai, owner=self, succeeded=made, host=host)
             return
-        instance = instance or self.current()
-        if instance is None or instance.kind != "session" or not instance.session or \
-                getattr(instance, "host", LOCAL) != LOCAL:
-            widgets.inform(self, tr("Sessions"), tr("Select a session of this machine first."))
+        name = None if instance is None or instance.kind != "session" else \
+            instance.session or (instance.name if host != LOCAL else None)
+        if not name:
+            widgets.inform(self, tr("Sessions"), tr("Select a session first."))
             return
         self.log_asked("duplicate" if key == "duplicate" else "export with state", instance)
-        dialog = (SSD.DuplicateDialog(self, self.sai, instance.session, owner=self, succeeded=made,
-                                       workspace=str(instance.project or ""))
-                  if key == "duplicate" else SSD.StateExportDialog(self, self.sai, instance.session, owner=self))
+        dialog = (SSD.DuplicateDialog(self, self.sai, name, owner=self, succeeded=made,
+                                       workspace=str(instance.project or ""), host=host)
+                  if key == "duplicate" else SSD.StateExportDialog(self, self.sai, name, owner=self, host=host))
         dialog.exec()
         dialog.deleteLater()
 
-    def resume_checked(self, instance, go):
+    def resume_checked(self, instance, go, words=None):
         """Before a stopped kept start starts again (GO): what changed in the start files of its HOME since its last
         start (`sandbox-ai resume NAME --review-home --json`, in the background), shown in a question when anything
-        did or not every file could be checked. Whatever wrote there - the agent too - runs at the next start."""
+        did or not every file could be checked. Whatever wrote there - the agent too - runs at the next start. Then
+        what its start lacks on its host (`resume NAME --fix-plan`, WORDS: the resume's own), asked once and made
+        there (fix_step) - not the launcher's "What fixes it (copy these lines)" afterwards."""
         host = getattr(instance, "host", "local")
         name = instance.session if host == "local" and instance.session else instance.name
+        from . import fix_step
+
+        def planned():
+            fix_step.before(self, self.sai, [(host, lambda: self.sai.resume_fix_plan(host, name, words))], go,
+                            tr("the resume of {name}", name=printable(name)))
         background(self.sai.review_home, name, host, owner=self,
                    source=[self.stop_button, *self.session_buttons.values()], timeout=150,
-                   done=lambda result, error: self.home_reviewed(host, name, result, error, go))
+                   done=lambda result, error: self.home_reviewed(host, name, result, error, planned))
 
     def home_reviewed(self, host, name, result, error, go):
         self.update_buttons()
@@ -1449,3 +1691,14 @@ class SessionLiveMixin:
                 lines.append(tr("Left as it is: {path} ({reason})", path=printable(entry.get("path")),
                                 reason=printable(entry.get("reason"))))
         (inform if result.get("skipped") else short_notice)(self, title, "\n".join(lines[:40]))
+
+
+def start_of_plan(plan):
+    """(agent, launcher options, agent arguments) a host's session was created with, from what its host says
+    (`sandbox-ai session new-from NAME --json`: the PLAN, nothing made), or None (an older sandbox-ai there, a host
+    that did not answer: "On the Board page…" says so)."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("agent"), str) or \
+            not isinstance(plan.get("options"), list):
+        return None
+    arguments = plan.get("agent_args") if isinstance(plan.get("agent_args"), list) else []
+    return plan["agent"], [str(option) for option in plan["options"]], [str(argument) for argument in arguments]

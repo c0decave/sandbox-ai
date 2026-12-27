@@ -524,7 +524,10 @@ def test_the_checkpoints_card_lists_compares_previews_restores_takes_and_deletes
     previewed, sent, asked = result["preview"]
     assert previewed == ["/api/hosts/ct1/checkpoints/20261117-120000-abcdef/restore"] and sent == []
     assert "1 changed files get their content of then back, 1 files added since are removed and 1 deleted files are put back" in asked and "web runs" in asked
-    assert result["restored"] == [["/api/hosts/ct1/checkpoints/20261117-120000-abcdef/restore", {"confirm": True}]]
+    # (a start that runs is paused for it and goes on afterwards, its resume through the plan: dead-end round 3, W9)
+    restored = result["restored"]
+    assert restored[0] == ["/api/hosts/ct1/starts/web/pause", {}] and restored[-1] == ["/api/hosts/ct1/starts/web/resume", {}]
+    assert ["/api/hosts/ct1/checkpoints/20261117-120000-abcdef/restore", {"confirm": True}] in restored[1:-1], restored
     assert result["taken"] == [["/api/hosts/ct1/starts/web/checkpoints", {"label": "before the refactoring"}]]
     assert "What only it holds is gone for good" in result["deleteAsk"]
     assert result["deleted"] == [["/api/hosts/ct1/checkpoints/20261117-120000-abcdef/delete", {"confirm": True}]]

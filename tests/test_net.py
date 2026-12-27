@@ -307,12 +307,16 @@ def test_stop_refusals(child, monkeypatch, capsys):
     # A PID given out again after the run ended (another start time) is no running sandbox at all any more: its
     # stale entry goes, so nothing is ever signalled (net.alive).
     expected = {"claude-reused": "no start named claude-reused",
-                "claude-other": "does not run a sandbox-ai launcher",
-                "web": "use: sandbox-ai stop web",
-                "mcp-ddg": "use: sandbox-ai mcp stop ddg"}
+                "claude-other": "does not run a sandbox-ai launcher"}
     for name, message in expected.items():
         assert net.main(["stop", name, "--wait", "0"], out=lambda line: None) == 1
         assert message in capsys.readouterr().err
+    # A session's run and an MCP server's are stopped the way they are, right here (round 9), never signalled.
+    ran = []
+    monkeypatch.setattr(net.fixes_module(), "run_one", lambda command, terminal=False: ran.append(command) or (0, []))
+    for name in ("web", "mcp-ddg"):
+        assert net.main(["stop", name, "--wait", "0"], out=lambda line: None) == 0
+    assert ran == [["sandbox-ai", "stop", "web"], ["sandbox-ai", "mcp", "stop", "ddg"]]
     record = {"run": "claude-1", "pid": process.pid, "pid_start": start, "started": now()}
     with monkeypatch.context() as patched:
         patched.setattr(net.os, "getuid", lambda: os.geteuid() + 4242)

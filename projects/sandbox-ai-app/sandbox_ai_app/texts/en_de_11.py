@@ -7,9 +7,6 @@ TEXTS = {
     '--gpu cannot change while it runs: set it on the part and start again': {
         'en': '--gpu cannot change while it runs: set it on the part and start again',
         'de': '--gpu kann sich während des Laufs nicht ändern: Stellen Sie sie am Teil ein und starten Sie neu'},
-    'A GPU (--gpu) cannot be given while it runs: set it on the part and start again (a restart takes it).': {
-        'en': 'A GPU (--gpu) cannot be given while it runs: set it on the part and start again (a restart takes it).',
-        'de': 'Eine GPU (--gpu) kann nicht während des Laufs übergeben werden: Stellen Sie sie am Teil ein und starten Sie neu (ein Neustart übernimmt sie).'},
     'A device is a path under /dev or usb:VENDOR:PRODUCT[:SERIAL]: {value}': {
         'en': 'A device is a path under /dev or usb:VENDOR:PRODUCT[:SERIAL]: {value}',
         'de': 'Ein Gerät ist ein Pfad unter /dev oder usb:HERSTELLER:PRODUKT[:SERIENNUMMER]: {value}'},
@@ -124,12 +121,6 @@ TEXTS = {
     'restart needed': {
         'en': 'restart needed',
         'de': 'Neustart nötig'},
-    'sandbox-ai on {host} cannot list its devices yet (update it there): type a path or usb:VENDOR:PRODUCT[:SERIAL].': {
-        'en': 'sandbox-ai on {host} cannot list its devices yet (update it there): type a path or usb:VENDOR:PRODUCT[:SERIAL].',
-        'de': 'Das sandbox-ai auf {host} kann seine Geräte noch nicht auflisten (aktualisieren Sie es dort): Geben Sie einen Pfad oder usb:HERSTELLER:PRODUKT[:SERIENNUMMER] ein.'},
-    'sandbox-ai on this computer cannot list its devices yet (update it): type a path or usb:VENDOR:PRODUCT[:SERIAL].': {
-        'en': 'sandbox-ai on this computer cannot list its devices yet (update it): type a path or usb:VENDOR:PRODUCT[:SERIAL].',
-        'de': 'Das sandbox-ai auf diesem Rechner kann seine Geräte noch nicht auflisten (aktualisieren Sie es): Geben Sie einen Pfad oder usb:HERSTELLER:PRODUKT[:SERIENNUMMER] ein.'},
     'unplugged': {
         'en': 'unplugged',
         'de': 'ausgesteckt'},
@@ -931,9 +922,6 @@ TEXTS = {
     "The app was closed while the board's bridges waited for their sessions: they wait again, until {time} ({list}); you confirm each.": {
         'en': "The app was closed while the board's bridges waited for their sessions: they wait again, until {time} ({list}); you confirm each.",
         'de': 'Die App wurde geschlossen, während die Brücken des Boards auf ihre Sitzungen warteten: Sie warten wieder, bis {time} ({list}); Sie bestätigen jede.'},
-    "The app was closed while the board's bridges waited for their sessions, and their wait is over: {list} not made. Make them on the Sessions page (New bridge…).": {
-        'en': "The app was closed while the board's bridges waited for their sessions, and their wait is over: {list} not made. Make them on the Sessions page (New bridge…).",
-        'de': 'Die App wurde geschlossen, während die Brücken des Boards auf ihre Sitzungen warteten, und ihre Wartezeit ist vorbei: {list} nicht erstellt. Erstellen Sie sie auf der Seite Sitzungen (Neue Brücke…).'},
     "Bridge waits kept from the app's last start could not be used and were dropped: {list}": {
         'en': "Bridge waits kept from the app's last start could not be used and were dropped: {list}",
         'de': 'Vom letzten Start der App aufbewahrte Wartevorgänge von Brücken waren nicht verwendbar und wurden verworfen: {list}'},
@@ -1212,9 +1200,6 @@ TEXTS = {
     'Select a pair first': {
         'en': 'Select a pair first',
         'de': 'Wählen Sie zuerst ein Paar'},
-    'No model of this server to pair: add or load one on the server (LLM servers page).': {
-        'en': 'No model of this server to pair: add or load one on the server (LLM servers page).',
-        'de': 'Kein Modell dieses Servers für ein Paar: Fügen Sie auf dem Server eines hinzu oder laden Sie eines (Seite LLM-Server).'},
     'Use an unsafe pair?': {
         'en': 'Use an unsafe pair?',
         'de': 'Ein unsicheres Paar nehmen?'},
@@ -1524,9 +1509,6 @@ TEXTS = {
     '{name} {version} (in the store)': {
         'en': '{name} {version} (in the store)',
         'de': '{name} {version} (im Lager)'},
-    '{name} {version} (add it first: sandbox-ai toolchain add {value})': {
-        'en': '{name} {version} (add it first: sandbox-ai toolchain add {value})',
-        'de': '{name} {version} (erst hinzufügen: sandbox-ai toolchain add {value})'},
     'No toolchain in the store or the catalog ({problem})': {
         'en': 'No toolchain in the store or the catalog ({problem})',
         'de': 'Keine Toolchain im Lager oder im Katalog ({problem})'},
@@ -1578,9 +1560,6 @@ TEXTS = {
     'Every toolchain of the store is attached to it already.': {
         'en': 'Every toolchain of the store is attached to it already.',
         'de': 'Jede Toolchain des Lagers ist bereits eingehängt.'},
-    'No toolchain is in the store, and the signed catalog offers none ({problem}). In a terminal: sandbox-ai toolchain catalog': {
-        'en': 'No toolchain is in the store, and the signed catalog offers none ({problem}). In a terminal: sandbox-ai toolchain catalog',
-        'de': 'Im Lager liegt keine Toolchain, und der signierte Katalog bietet keine an ({problem}). Im Terminal: sandbox-ai toolchain catalog'},
     '{name} is still in use in {run}: a program of it runs or has one of its files open. Detach it anyway? What is open stays usable until it is closed.': {
         'en': '{name} is still in use in {run}: a program of it runs or has one of its files open. Detach it anyway? What is open stays usable until it is closed.',
         'de': '{name} wird in {run} noch benutzt: Ein Programm daraus läuft oder hat eine ihrer Dateien offen. Trotzdem trennen? Was offen ist, bleibt nutzbar, bis es geschlossen wird.'},
@@ -1857,12 +1836,6 @@ TEXTS = {
     'Remove {host} from the list afterwards': {
         'en': 'Remove {host} from the list afterwards',
         'de': '{host} danach aus der Liste entfernen'},
-    "This machine's sandbox-ai is the one the app runs from: remove it in a terminal with sandbox-ai uninstall (--purge: also its data).": {
-        'en': "This machine's sandbox-ai is the one the app runs from: remove it in a terminal with sandbox-ai uninstall (--purge: also its data).",
-        'de': 'Das sandbox-ai dieses Rechners ist das, aus dem die App läuft: Entfernen Sie es in einem Terminal mit sandbox-ai uninstall (--purge: auch seine Daten).'},
-    "This machine's sandbox-ai is the one the app runs from: remove it in a terminal with sandbox-ai uninstall.": {
-        'en': "This machine's sandbox-ai is the one the app runs from: remove it in a terminal with sandbox-ai uninstall.",
-        'de': 'Das sandbox-ai dieses Rechners ist das, aus dem die App läuft: Entfernen Sie es in einem Terminal mit sandbox-ai uninstall.'},
     'This sandbox-ai cannot uninstall on hosts yet: update it.': {
         'en': 'This sandbox-ai cannot uninstall on hosts yet: update it.',
         'de': 'Dieses sandbox-ai kann auf Hosts noch nicht deinstallieren: Aktualisieren Sie es.'},
@@ -1947,9 +1920,6 @@ TEXTS = {
     'Asking {host} once more which options it takes…': {
         'en': 'Asking {host} once more which options it takes…',
         'de': '{host} wird noch einmal gefragt, welche Optionen es nimmt…'},
-    'Its options are read again now: if it was updated meanwhile, try once more.': {
-        'en': 'Its options are read again now: if it was updated meanwhile, try once more.',
-        'de': 'Seine Optionen werden jetzt neu gelesen: Wurde es inzwischen aktualisiert, versuchen Sie es noch einmal.'},
     '{kind} installation': {
         'en': '{kind} installation',
         'de': '{kind}-Installation'},
@@ -2447,9 +2417,6 @@ TEXTS = {
     'Nothing shown yet.': {
         'en': 'Nothing shown yet.',
         'de': 'Noch nichts angezeigt.'},
-    'Only for a start of this machine.': {
-        'en': 'Only for a start of this machine.',
-        'de': 'Nur für einen Start dieses Rechners.'},
     'The newest {count} lines: only the last {limit} MiB of its {size} MiB are read; the oldest lines go once {kept} are shown.': {
         'en': 'The newest {count} lines: only the last {limit} MiB of its {size} MiB are read; the oldest lines go once {kept} are shown.',
         'de': 'Die neuesten {count} Zeilen: nur die letzten {limit} MiB seiner {size} MiB werden gelesen; die ältesten Zeilen gehen, sobald {kept} angezeigt sind.'},
@@ -2601,6 +2568,12 @@ TEXTS = {
     'Its model: {where}.': {
         'en': 'Its model: {where}.',
         'de': 'Sein Modell: {where}.'},
+    'its own provider ({hosts})': {
+        'en': 'its own provider ({hosts})',
+        'de': 'sein eigener Anbieter ({hosts})'},
+    'the LLM server {server}': {
+        'en': 'the LLM server {server}',
+        'de': 'der LLM-Server {server}'},
     "Your choice: it uses its own provider - what it reads of the workspace and what it is told goes to that provider, although the team uses its local LLM server; behind Tor or a VPN your account's login names you to that provider.": {
         'en': "Your choice: it uses its own provider - what it reads of the workspace and what it is told goes to that provider, although the team uses its local LLM server; behind Tor or a VPN your account's login names you to that provider.",
         'de': 'Ihre Wahl: Er nutzt seinen eigenen Anbieter - was er aus dem Arbeitsordner liest und was man ihm sagt, geht an diesen Anbieter, obwohl das Team seinen lokalen LLM-Server nutzt; hinter Tor oder einem VPN nennt die Anmeldung Ihres Kontos Sie diesem Anbieter.'},
@@ -2682,9 +2655,6 @@ TEXTS = {
     'restart: {name}': {
         'en': 'restart: {name}',
         'de': 'Neustart: {name}'},
-    '{start} leads no team: Agents › Make it a team… first.': {
-        'en': '{start} leads no team: Agents › Make it a team… first.',
-        'de': '{start} leitet kein Team: Wählen Sie zuerst Agenten › Ein Team daraus machen…'},
     'The team {team} was started by an older sandbox-ai: its members are fixed.': {
         'en': 'The team {team} was started by an older sandbox-ai: its members are fixed.',
         'de': 'Das Team {team} wurde von einem älteren sandbox-ai gestartet: seine Mitglieder stehen fest.'},
@@ -2857,9 +2827,6 @@ TEXTS = {
     'Restart without it': {
         'en': 'Restart without it',
         'de': 'Ohne ihn neu starten'},
-    'Its tasks not done yet are closed on the task board. Its session {session} and its HOME are kept, stopped: `sandbox-ai delete {session} --yes` deletes them.': {
-        'en': 'Its tasks not done yet are closed on the task board. Its session {session} and its HOME are kept, stopped: `sandbox-ai delete {session} --yes` deletes them.',
-        'de': 'Seine offenen Aufgaben werden auf dem Aufgaben-Board geschlossen. Seine Sitzung {session} und sein HOME bleiben, angehalten: `sandbox-ai delete {session} --yes` löscht sie.'},
     'Remove from {start}': {
         'en': 'Remove from {start}',
         'de': 'Aus {start} entfernen'},

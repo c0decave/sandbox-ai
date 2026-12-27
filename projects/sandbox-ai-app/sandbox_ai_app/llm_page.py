@@ -57,7 +57,7 @@ import re
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -1090,8 +1090,7 @@ class LlmPage(QWidget):
                            self.params_button, self.loaded_button, self.share_button):
                 set_enabled(button, False, tr("Acts on one row: {count} are selected.", count=len(keys)))
         if keys and self.params_missing(self.host()):
-            set_enabled(self.params_button, False, tr("The sandbox-ai of {host} has no model parameters yet "
-                                                      "(sandbox-ai llm params): update it there.",
+            set_enabled(self.params_button, False, tr("The sandbox-ai of {host} has no model parameters yet.",
                                                       host=self.host_label()))
         if keys and self.models_of and self.models_of != (self.host(), keys[0]):
             self.models_box.hide()  # the models shown are another server's
@@ -1351,8 +1350,8 @@ class LlmPage(QWidget):
             if status == 2 and "invalid choice" in (err or ""):
                 self.params_old.add(host)
                 self.update_buttons()
-                self.status.setText(tr("The sandbox-ai of {host} has no model parameters yet (sandbox-ai llm "
-                                       "params): update it there.", host=self.host_label(host)))
+                self.status.setText(backend.too_old(tr("The sandbox-ai of {host} has no model parameters yet.",
+                                                       host=self.host_label(host)), host))
             else:
                 self.status.setText(tr("Could not read the parameters: {error}", error=failure(failed, None)))
             return
@@ -1581,8 +1580,9 @@ class LlmPage(QWidget):
         if model is None:
             return
         value = WL.llm_value(self.models_of[1], model)
-        QApplication.clipboard().setText(value)
-        self.status.setText(tr("Copied {value}: start with --llm {value}", value=value))
+        from .widgets import copy_to_clipboard, not_copied
+        self.status.setText(tr("Copied {value}: start with --llm {value}", value=value) if copy_to_clipboard(value)
+                            else not_copied())
 
     def use_model(self):
         """The selected model as the server's default: `llm add NAME ... --model MODEL --replace` with every other
@@ -1763,7 +1763,9 @@ class LlmPage(QWidget):
             self.status.setText(tr("{name} is managed from {origin} (shared from there): share it there.", name=name,
                                    origin=printable(origin)[:64]))
             return
-        dialog = ShareDialog(self, entry, self.host_label(host), self.share_hosts(host, entry))
+        # (a host of this machine's list whose store is locked is unlocked from the dialog - audit r2, A10)
+        dialog = ShareDialog(self, entry, self.host_label(host), self.share_hosts(host, entry), unlock=(
+            lambda there, then: unlock_offer.offer(dialog, self.sai, there, then)) if host == LOCAL else None)
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return

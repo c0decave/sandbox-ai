@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n, widgets
-from .files import printable, printable_text
+from .files import error_words, printable, printable_text
 from .i18n import N_, tr
 from .name_fields import alive
 from .widgets import background, explanation, plain_label, set_enabled
@@ -255,7 +255,7 @@ class ProfilePanel(QWidget):
             old = result and result[0] == 2 and error is None and re.search(
                 r"invalid choice|unrecognized arguments|the following arguments are required", text)
             self.too_old = tr("The sandbox-ai on {host} cannot list pentest profiles (it needs 0.2.77 or later): update the "
-                              "host (Hosts › Update sandbox-ai). {error}", host=printable(self.owner.host),
+                              "host. {error}", host=printable(self.owner.host),
                               error=text[-200:]) if old else None
             self.unread = None if old else tr("Cannot read the pentest profiles on {host}: {error}",
                                               host=printable(self.owner.host), error=text[-200:])
@@ -514,7 +514,7 @@ class ProfilePanel(QWidget):
             try:
                 Path(target).write_text(out if out.endswith("\n") else out + "\n", encoding="utf-8")
             except OSError as exc:
-                self.owner.say(tr("Not done: {error}", error=printable_text(exc.strerror or str(exc))))
+                self.owner.say(tr("Not done: {error}", error=error_words(exc, named=False)))
                 return
             self.owner.say(tr("Written: {file}", file=printable(target)))
         self.send(["approvals", "profiles", "export", entry["id"]], written)
@@ -530,7 +530,7 @@ class ProfilePanel(QWidget):
                 raise OSError(tr("larger than {size} KiB: no profile", size=FILE_LIMIT >> 10))
             text = data.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            self.owner.say(tr("Not done: {error}", error=printable_text(getattr(exc, "strerror", None) or str(exc))))
+            self.owner.say(tr("Not done: {error}", error=error_words(exc, named=False)))
             return
         self.busy = True
         self.owner.say(tr("Working…"))

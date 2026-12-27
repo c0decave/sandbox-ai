@@ -164,7 +164,9 @@ def load(name):
     try:
         data = json.loads(record_path(name).read_text())
     except FileNotFoundError:
-        raise ValueError(f"no team {name}; see: sandbox-ai team list") from None
+        have = [other for other in names() if other != name][:12]  # (named right here, as vpn and llm do)
+        raise ValueError(f"no team {name}; " + (f"there is: {', '.join(have)}; " if have else "")
+                         + "see: sandbox-ai team list") from None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"the record of team {name} cannot be read: {exc}") from None
     members = data.get("members") if isinstance(data, dict) else None
@@ -304,7 +306,7 @@ def prompt_args(agent, prompt):
     preset's first task): the text is an option's own value where the agent has one, so it is never read as an
     option. Each stays interactive after it, so that you can attach and talk to it."""
     if agent in ("opencode", "opencode2"):
-        return ["--prompt", prompt]
+        return ["--prompt", " " + prompt if prompt.startswith("-") else prompt]  # (never read as its options)
     if agent == "hermes":
         return ["chat", "--query=" + prompt]  # Hermes' chat seeds its interactive session with the query
     if agent == "qwen":
@@ -335,7 +337,7 @@ def prompt_args(agent, prompt):
         # sandbox-ai's chat for DSH (DSH has no chat in the terminal of its own): the prompt is its first message,
         # then the chat waits for yours; its runs have the board as their MCP server (dsh.mcp_rows).
         return ["chat", "--prompt=" + prompt]
-    return [prompt]
+    return [" " + prompt if prompt.startswith("-") else prompt]
 
 
 def lead_only(data, agent, options):
@@ -564,8 +566,11 @@ def check_member_options(member_options):
     return checked
 
 
-TEAM_CHOSEN = ("--session", "--name", "--project-name", "--workspace", "--mcp-socket-dir",
-               "--tmux-socket-dir", "--pod-name", "--start-id", "--helper-of", "--config", "--team-member")
+INTERNAL_OPTIONS = load_module("sandbox_ai_hidden_options_for_team", "hidden_options.py").INTERNAL_OPTIONS
+# (the launcher's own options of one start: hidden_options, R1-3 - --workspaces-as-given is the app's word for the
+# workspace it chose, which the team passes on to every member)
+TEAM_CHOSEN = ("--session", "--name", "--project-name", "--workspace", "--config") + tuple(
+    option for option in INTERNAL_OPTIONS if option != "--workspaces-as-given")
 # (--no-config is the team's to choose: every member starts without the workspace's project file then - the app's Board
 # passes it, as its start of one sandbox does)
 
@@ -589,7 +594,7 @@ def existing_sessions(name, agents):
 
 def start(name, agents, workspace, options, out=print, run=subprocess.run, taken=None, vpn=None, member_vpn=None,
           shared_openvpn=False, holder=None, roles=None, member_options=None, dry_run=False, ask=None, log_in=None,
-          tty=None, login_question=True, check=None):
+          tty=None, login_question=True, check=None, fix=False):
     """Start team NAME: AGENTS (the first leads) on WORKSPACE with the launcher OPTIONS for every member, its VPNs
     (VPN, MEMBER_VPN, SHARED_OPENVPN), each member's role (ROLES {agent: text}) and own launcher options
     (MEMBER_OPTIONS {agent: {--model/--llm/--mode: value}}). DRY_RUN: every check, then each member's start as the
@@ -603,8 +608,15 @@ def start(name, agents, workspace, options, out=print, run=subprocess.run, taken
     Before a member starts, the logins its agents lack here are asked for on a terminal (ASK, LOG_IN: the tests'),
     else - or without LOGIN_QUESTION (--no-login-question: the desktop app asked already) - named (logins_first)."""
     tty = tty if tty is not None else (lambda: sys.stdin.isatty() and sys.stdout.isatty())
-    found = existing(name, agents, options, {"workspace": workspace, "vpn": vpn, "member_vpn": member_vpn,
-                                             "roles": roles, "member_options": member_options})
+    given = {"workspace": workspace, "vpn": vpn, "member_vpn": member_vpn, "roles": roles,
+             "member_options": member_options}
+    try:
+        found = existing(name, agents, options, given)
+    except Exists as exc:
+        # What a failed start left of the name: removed after one question (FIX: unasked), then this start.
+        if dry_run or not leftover_removed(name, exc, out, fix, run):
+            raise
+        found = existing(name, agents, options, given)
     if found is not None:
         return start_existing(found, out, run, dry_run, ask, log_in, tty, login_question)
     try:
@@ -623,8 +635,19 @@ def start(name, agents, workspace, options, out=print, run=subprocess.run, taken
         try:
             dry_run_members(data, lambda line: None, check)
         except ValueError as exc:
-            out(f"sandbox-ai team: no member of {name} was started: {exc}")
-            return 1
+            # What a member lacks is offered and made first (asked once, or --fix), then every member is checked
+            # again - never only its refusal with lines to copy.
+            try:
+                made = lacking_made(data, f"sandbox-ai team: no member of {name} was started: {exc}", fix, check)
+                if made:
+                    dry_run_members(data, lambda line: None, check)
+            except ValueError as refused:
+                out(str(refused) if str(refused).startswith("sandbox-ai team:") else
+                    f"sandbox-ai team: no member of {name} was started: {refused}")
+                return 1
+            if not made:
+                out(f"sandbox-ai team: no member of {name} was started: {exc}")
+                return 1
     logins_first(data, data["members"], out, ask, log_in, tty if login_question else (lambda: False))
     directory = teams_dir() / name
     try:
@@ -656,7 +679,14 @@ def start(name, agents, workspace, options, out=print, run=subprocess.run, taken
             return 1
         out(f"sandbox-ai team: {member_name(name, agent)} started" + (" (leads)" if agent == data["lead"] else ""))
     out(f"sandbox-ai team: talk to the lead with: sandbox-ai attach {member_name(name, data['lead'])}")
+    talk_offered(member_name(name, data["lead"]))
     return 0
+
+
+def talk_offered(session, what="talk to the lead"):
+    """The attach a team command names after its start: asked once on a terminal and done here (fixes.next_offered)
+    - a command that does it, not a line to copy."""
+    return load_module("sandbox_ai_fixes_for_team", "fixes.py").next_offered(what, ["sandbox-ai", "attach", session])
 
 
 def discard(name, run=subprocess.run):
@@ -827,6 +857,7 @@ def start_existing(found, out=print, run=subprocess.run, dry_run=False, ask=None
             return 1
         out(f"sandbox-ai team: {session_of(data, agent)} continued" + (" (leads)" if agent == data["lead"] else ""))
     out(f"sandbox-ai team: talk to the lead with: sandbox-ai attach {lead}")
+    talk_offered(lead)
     return 0
 
 
@@ -1021,6 +1052,116 @@ def dry_run_argv(data, agent):
 
 
 DRY_RUN_SECONDS = 120
+
+
+def fix_plan_argv(data, agent):
+    """AGENT's start of team DATA as the launcher's --fix-plan: its options without the board (made by the start), no
+    first prompt."""
+    argv = dry_run_argv(data, agent)
+    return [*argv[:argv.index("--dry-run")], "--fix-plan"]
+
+
+def member_fix_plan(data, agent, run=subprocess.run):
+    """What AGENT's start of team DATA lacks: the launcher's --fix-plan ({"fixes", "questions", "mode"}); ValueError
+    naming the member when the launcher refuses with nothing to fix."""
+    try:
+        done = run(fix_plan_argv(data, agent), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                   timeout=DRY_RUN_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{member_name(data['name'], agent)}: the launcher's --fix-plan did not answer within "
+                         f"{DRY_RUN_SECONDS} s") from None
+    try:
+        found = json.loads(done.stdout) if done.returncode == 0 else None
+    except (ValueError, RecursionError):
+        found = None
+    if not isinstance(found, dict):
+        raise ValueError(f"{member_name(data['name'], agent)}: {refusal_of(done)}")
+    return found
+
+
+def members_plan(data, members, run=subprocess.run):
+    """(fixes, questions, mode) of what the starts of MEMBERS of team DATA lack: each member's launcher --fix-plan
+    (member_fix_plan), a fix several members need listed once, its "members" naming them."""
+    fixes, by_id, questions, mode = [], {}, None, None
+    for agent in members:
+        plan = member_fix_plan(data, agent, run)
+        questions, mode = questions or plan.get("questions"), mode or plan.get("mode")
+        for item in plan.get("fixes") or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("id") in by_id:
+                by_id[item["id"]]["members"].append(agent)
+                continue
+            by_id[item.get("id")] = item = {**item, "members": [agent]}
+            fixes.append(item)
+    return fixes, questions, mode
+
+
+def lacking_made(data, refusal, fix=False, run=subprocess.run, terminal=None, read=None, run_command=None):
+    """After a member's dry run refused the start of team DATA (REFUSAL: what was said): what the members lack - an
+    image not built, an MCP server not added - as one plan (members_plan), asked about once on a terminal or made
+    without asking (FIX: --fix), as one start's own (fixes.resolve). True: made - the members are checked again.
+    False: no member lacks anything sandbox-ai makes (REFUSAL stands). ValueError: declined, or no terminal and no
+    --fix: REFUSAL with the commands and the flag (dead-end audit r2, C10)."""
+    fixes = load_module("sandbox_ai_fixes_for_team", "fixes.py")
+    try:
+        items, questions, mode = members_plan(data, data["members"], run)
+    except (OSError, ValueError):
+        return False
+    # (a change of one member's own options - a way to start - is not the team's to make)
+    items = [item for item in items if not item.get("options")]
+    if not any(item.get("needed") and item.get("verdict") == "offered" for item in items):
+        return False
+    fixes.resolve(str(refusal), items, mode=mode or "medium", questions=questions or "all", fix_all=fix,
+                  terminal=terminal, read=read, printable=printable, about=f"the team {data['name']}",
+                  again="start it again", **({"run_command": run_command} if run_command else {}))
+    return True
+
+
+def leftover_removed(name, exc, out, yes=False, run=subprocess.run, terminal=None, read=None):
+    """A start of team NAME met what an earlier, failed start left (EXC: Exists "without its record", or a record
+    that cannot be read): on a terminal asked once (No first: its members of that name and their HOMEs go), with
+    YES (--fix) without asking - removed (delete), and the start goes on. False: not this case, no terminal, or
+    declined: EXC stands, with its command (dead-end audit r2, C23)."""
+    if "without its record" not in str(exc) and "remove it with: sandbox-ai team delete" not in str(exc):
+        return False
+    fixes = load_module("sandbox_ai_fixes_for_team", "fixes.py")
+    if not yes:
+        if not (fixes.on_terminal() if terminal is None else terminal):
+            return False
+        if fixes.answer(f"{printable(exc).split(': remove it with')[0].split('; remove it with')[0]}. Remove what is "
+                        "left of it now (every member of its name, with its HOME) and start? [y/N]",
+                        read) not in fixes.YES[1:5]:
+            return False
+    return delete(name, True, out, run) == 0
+
+
+def fix_plan_json(a, out=print):
+    """`team start ... --fix-plan`: what the members' starts lack, as one start's plan ({"fixes", "questions",
+    "mode"}; a fix several members need listed once, its "members" naming them) - for the app and the web, which make
+    it on the host before the start (the start's own --fix-plan). A team that runs or is refused lacks nothing here
+    (the start says it); a member the launcher refuses with nothing to fix: {"fixes": [], "error"}, exit 1. Nothing
+    is made."""
+    agents = a.agents.split(",")
+    try:
+        found = existing(a.name, agents, a.options, {
+            "workspace": a.workspace, "vpn": a.vpn, "member_vpn": parse_member_vpn(a.member_vpn),
+            "roles": parse_member_values(a.role, "--role"), "member_options": member_options_of(a)})
+        if found is not None and found["verdict"] != "continue":
+            data, members = None, []
+        elif found is not None:
+            data, members = found["data"], found["waiting"]
+        else:
+            data = prepare(a.name, agents, a.workspace, a.options, lambda line: None, vpn=a.vpn,
+                           member_vpn=parse_member_vpn(a.member_vpn), shared_openvpn=a.allow_shared_openvpn,
+                           roles=parse_member_values(a.role, "--role"), member_options=member_options_of(a))
+            members = data["members"]
+        fixes, questions, mode = members_plan(data, members)
+    except (OSError, ValueError) as exc:
+        out(json.dumps({"fixes": [], "error": printable(exc)}, indent=1))
+        return 1
+    out(json.dumps({"fixes": fixes, "questions": questions, "mode": mode}, indent=1))
+    return 0
 
 
 def refusal_of(done):
@@ -1267,6 +1408,36 @@ def team_of_session(session):
     return None, None
 
 
+def remedied(error, question, words):
+    """ERROR with what removes its cause (WORDS after sandbox-ai, QUESTION: what it does, in words) - main asks for it
+    on a terminal (No first: it deletes) and goes on with the command (dead-end r9)."""
+    error.remedy = (question, list(words))
+    return error
+
+
+def offered(call):
+    """CALL() of a team command; its refusal that carries a remedy (remedied) or a restart (TooOld of an older
+    start) is offered on a terminal - the remedy asked with No first and run here, then CALL once more; the restart
+    asked so too and run here (its terminal is the start's then). Otherwise the refusal as it was."""
+    try:
+        return call()
+    except (OSError, ValueError, RuntimeError) as exc:
+        fixes = cached_module("sandbox_ai_fixes_for_team", "fixes.py")
+        remedy = getattr(exc, "remedy", None)
+        if remedy and fixes.on_terminal():
+            print(f"sandbox-ai team: {printable(exc)}", file=sys.stderr)
+            if fixes.choice_asked(remedy[0]) and fixes.run_one(["sandbox-ai", *remedy[1]], True)[0] == 0:
+                return call()
+            raise ValueError("not done (it stays as it is)") from None
+        if getattr(exc, "restart", None) and fixes.on_terminal():
+            print(f"sandbox-ai team: {printable(exc)}", file=sys.stderr)
+            status = fixes.restart_offered(exc)
+            if status is not None:
+                return status
+            raise ValueError("not restarted (it stays as it is)") from None
+        raise
+
+
 def team_words(exc, start):
     """mcp.live_target's refusal EXC (NotLive: an attach's words, of MCP servers and --live) for making START a team's
     lead, in the words of a team: the start's real state, and what works (TooOld for a run of an older sandbox-ai)."""
@@ -1278,6 +1449,10 @@ def team_words(exc, start):
     again = f"sandbox-ai team from-session {shown}"
     if reason == "server":
         return ValueError(f"{shown} is an MCP server's sandbox: a team is made of an agent's start")
+    fixes = mcp_module().launcher().FIXES
+    if reason == "paused" and fixes.paused_by_canary(entry.get("directory") or ""):
+        # (a canary's pause is the human's alone to lift: weekly review 2026-12-27, B22)
+        return fixes.canary_refusal(entry["directory"], shown, "resume it and make the team")
     if reason == "paused":
         return ValueError(f"{shown} is paused: a team is made of a running start - resume it (sandbox-ai resume "
                           f"{shown}), then: {again}")
@@ -1290,8 +1465,10 @@ def team_words(exc, start):
                           f"members with: a team comes only with a new start - end it (sandbox-ai stop {shown}) and "
                           f"start a team: sandbox-ai team start NAME --agents LEAD,MEMBER")
     if reason == "too-old":
-        return TooOld(f"{shown} was started by an older sandbox-ai, which cannot lead a team while it runs: start it "
-                      f"again (sandbox-ai resume {shown} --restart; its conversation continues), then: {again}")
+        old = TooOld(f"{shown} was started by an older sandbox-ai, which cannot lead a team while it runs: start it "
+                     f"again (sandbox-ai resume {shown} --restart; its conversation continues), then: {again}")
+        old.restart = ["resume", entry["name"], "--restart"]  # (main offers it: asked, No first, run here - r9)
+        return old
     if reason == "remote":
         return ValueError(f"{shown} runs on another machine (--podman-url): the team's board on this host does not "
                           f"reach it while it runs - start a team instead: sandbox-ai team start NAME --agents "
@@ -1377,9 +1554,7 @@ NOT_CARRIED = {
                              "--gui-wayland", "--audio", "--service", "--publish", "--tmux", "--no-tmux", "--keep",
                              "--no-keep", "--state-dir", "--log-dir", "--name-style", "--kit-dir"),
     "the team's own choice": ("--session", "--name", "--project-name", "--workspace", "--workspaces-as-given",
-                              "--workspace-name", "--mode", "--vpn", "--vpn-check", "--team-member", "--config",
-                              "--mcp-socket-dir", "--tmux-socket-dir", "--pod-name", "--start-id", "--helper-of",
-                              "--vpn-lent-by", "--mcp-approvals-dir"),
+                              "--workspace-name", "--mode", "--vpn", "--vpn-check", "--config") + tuple(INTERNAL_OPTIONS),
     "the words of one start": ("--dry-run", "--fix", "--fix-only", "--fix-plan", "--yes", "--preset",
                                "--preset-value", "--probe"),
 }
@@ -1430,7 +1605,13 @@ def lead_inherited(data, record=None, llm=None, agent=None):
         try:
             _entry, record, kept = mcp_module().live_target(session_of(data, data["lead"]))
         except (ValueError, OSError):
-            return []
+            # (paused - by you or a canary -, stopped, ended: its kept start's options, never none - the member was
+            # started without the lead's read-only workspace, --offline, --hide ...: weekly review 2026-12-27, R2-B)
+            try:
+                kept = sessions_module().load(session_of(data, data["lead"]))
+            except (ValueError, OSError):
+                return []
+            record = {}
     # (a run of a sandbox-ai before 0.2.30 has no start_options: the lead's saved options then, as it keeps them)
     given = record.get("start_options") if isinstance(record.get("start_options"), list) else \
         (kept or {}).get("options") if isinstance((kept or {}).get("options"), list) else []
@@ -1588,12 +1769,21 @@ def add_member(name, agent, role=None, own=None, vpn=None, out=print, run=subpro
     taken = existing_sessions(name, [agent])
     if taken:
         seen = {session: member_seen(session) for session in taken}
-        raise Taken(f"{taken[0]} is in use already (a member removed before keeps its session): remove it first "
-                    f"with sandbox-ai delete {taken[0]} --yes", seen)
+        raise remedied(Taken(f"{taken[0]} is in use already (a member removed before keeps its session): remove it "
+                             f"first with sandbox-ai delete {taken[0]} --yes", seen),
+                       f"delete {taken[0]} (the session and HOME a member removed before left) and add {agent}",
+                       ["delete", taken[0], "--yes"])
     roles = check_roles({agent: role}) if role is not None else {}
     member_options = check_member_options({agent: dict(own)}) if own else {}
     if vpn is not None:
         vpn_module().check_name(vpn)
+    # A lead a canary paused: the new member is a new run with its settings, on its workspace - the canary's question
+    # first, as for session new-from --start (transfer_canary.fresh; refused without a terminal: canary-paused).
+    said = cached_module("transfer_canary_for_team", "transfer_canary.py").fresh(
+        sessions_module(), session_of(data, data["lead"]), not dry_run)
+    if said is not None:
+        out("sandbox-ai team: " + cached_module("transfer_canary_for_team", "transfer_canary.py").note(
+            printable(session_of(data, data["lead"])), said))
     new = copy.deepcopy(data)
     inherited = lead_inherited(data, llm=(own or {}).get("--llm"), agent=agent)
     llm = team_llm(data, inherited)
@@ -1671,6 +1861,7 @@ def add_member(name, agent, role=None, own=None, vpn=None, out=print, run=subpro
                          "unchanged)" + (f"; remove what its start left with: sandbox-ai delete {session} --yes"
                                          if kept else "; the team is as it was"))
     out(f"sandbox-ai team: {session} joined team {name}; talk to it with: sandbox-ai attach {session}")
+    talk_offered(session, "talk to it")
     return {**result, "started": True}
 
 
@@ -1865,6 +2056,11 @@ def main(argv, out=print):
     begin.add_argument("--dry-run", action="store_true",
                        help="check the start (each member's as the launcher's dry run); nothing starts")
     begin.add_argument("--json", action="store_true", help="with --dry-run: the plan or the refusal as JSON")
+    begin.add_argument("--fix-plan", action="store_true",
+                       help="what the members' starts lack, as JSON (each member's launcher --fix-plan); nothing starts")
+    begin.add_argument("--fix", action="store_true",
+                       help="what the members' starts lack (an image not built, an MCP server not added) is made "
+                            "first, without asking; what an earlier failed start left of the name is removed")
     begin.add_argument("--no-login-question", action="store_true",
                        help="name the members' missing logins instead of asking for them on the terminal (the "
                             "desktop app asked before)")
@@ -1924,16 +2120,22 @@ def main(argv, out=print):
     argv, options = start_options(list(argv))
     # The options after -- are the namespace's "options" as they always were (front ends read it so).
     a = parser.parse_args(argv, namespace=argparse.Namespace(options=options))
+    if a.command == "start" and a.fix_plan and (a.dry_run or a.json):
+        raise ValueError("--fix-plan goes without --dry-run and --json")
     try:
+        if a.command == "start" and a.fix_plan:
+            return fix_plan_json(a, out)
         if a.command == "start" and a.json and not a.dry_run:
             raise ValueError("--json goes with --dry-run")
         if a.command == "start" and a.json:
             return dry_run_json(a, out)
         if a.command == "start":
-            return start(a.name, a.agents.split(","), a.workspace, a.options, out, vpn=a.vpn,
-                         member_vpn=parse_member_vpn(a.member_vpn), shared_openvpn=a.allow_shared_openvpn,
-                         roles=parse_member_values(a.role, "--role"), member_options=member_options_of(a),
-                         dry_run=a.dry_run, login_question=not a.no_login_question)
+            started = lambda: start(  # noqa: E731
+                a.name, a.agents.split(","), a.workspace, a.options, out, vpn=a.vpn,
+                member_vpn=parse_member_vpn(a.member_vpn), shared_openvpn=a.allow_shared_openvpn,
+                roles=parse_member_values(a.role, "--role"), member_options=member_options_of(a),
+                dry_run=a.dry_run, login_question=not a.no_login_question, fix=a.fix)
+            return started() if a.dry_run else offered(started)  # (a dry run changes nothing: nothing offered)
         if a.command == "list":
             if not names():  # (on standard error: the app and the web read standard output as the list)
                 print("no teams; start one with: sandbox-ai team start NAME --agents claude,codex", file=sys.stderr)
@@ -1952,7 +2154,8 @@ def main(argv, out=print):
         if a.command == "stop":
             return stop(a.name, out, keep=a.keep)
         if a.command in ("from-session", "add-member", "remove-member"):
-            return live_command(a, out)
+            return live_command(a, out) if a.json or getattr(a, "dry_run", False) else \
+                offered(lambda: live_command(a, out))
         return delete(a.name, a.yes, out)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"sandbox-ai team: {printable(exc)}", file=sys.stderr)

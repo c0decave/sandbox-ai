@@ -13,7 +13,7 @@ from .decide_field import DecideField as DecideFieldType
 from .i18n import N_, tr
 from . import backend, labels, remote_chooser as RC, widgets
 from .widgets import plain_label, safe_tooltip
-from .files import printable
+from .files import printable, printable_text
 
 from .ui_common import LOCAL, set_accessible
 
@@ -78,19 +78,44 @@ class DeviceField(QWidget):
         self.pick = QToolButton()
         self.pick.setText("+")
         self.pick.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(self.pick)
-        for path, kind, label in found:
-            menu.addAction(f"{path}  ·  {tr(kind)}" + (f"  ·  {label}" if label else ""),
-                           lambda p=path: self.add(p))
-        if not found:
-            menu.addAction(tr("No devices found on this computer")).setEnabled(False)
-        self.pick.setMenu(menu)
+        self.found, self.host, self.token = list(found), LOCAL, 0
+        self.pick.setMenu(QMenu(self.pick))
+        self.fill([(path, tr(kind), label) for path, kind, label in self.found])
         self.pick.setToolTip(tr("Add a device this computer has"))
         layout.addWidget(self.pick, alignment=Qt.AlignmentFlag.AlignTop)
 
-    def set_local(self, local):
-        """LOCAL False: the devices are another host's, typed in (this computer's are not offered)."""
-        self.pick.setEnabled(local)
+    def fill(self, rows, none=None):
+        """The + menu: ROWS [(value, what it is, its name)], or the one line NONE."""
+        menu = self.pick.menu()
+        menu.clear()
+        for path, kind, label in rows:
+            menu.addAction(f"{path}  ·  {kind}" + (f"  ·  {label}" if label else ""), lambda p=path: self.add(p))
+        if not rows:
+            menu.addAction(none or tr("No devices found on this computer")).setEnabled(False)
+
+    def set_host(self, host, sai=None):
+        """The devices of HOST in the + menu: this computer's as found at the start, another host's as its sandbox-ai
+        lists them (`devices scan --json` there, read in the background; until then, and without an answer, typed)."""
+        self.host = host or LOCAL
+        self.token += 1
+        if self.host == LOCAL:
+            self.fill([(path, tr(kind), label) for path, kind, label in self.found])
+            return
+        from . import device_picker as DP
+        from .name_fields import alive
+        token, sai = self.token, sai or backend.SandboxAI()
+        self.fill([], tr("Reading…"))
+
+        def read(entries, error):
+            if token != self.token or not alive(self):
+                return
+            if error is not None:
+                self.fill([], " ".join(printable_text(str(error)).split())[:200])  # (one line of the + menu)
+                return
+            self.fill([(entry["value"], printable(str(entry.get("kind") or "")), printable(str(entry.get("label") or "")))
+                       for entry in entries if entry.get("option") != "--gpu" and not entry.get("refused")],
+                      tr("No devices found"))
+        widgets.background(lambda: DP.scan(sai, self.host), owner=self, timeout=90, done=read)
 
     def add(self, path):
         if path not in self.value():
@@ -122,7 +147,8 @@ class RulesField(QWidget):
         self.tools = rules_tools.RulesetTools(
             backend.SandboxAI(), self.field.value, lambda path: self.field.add(path),
             lambda: values().get("--workspace") or [],
-            local=lambda: getattr(form, "host", LOCAL) in (None, "", LOCAL))
+            local=lambda: getattr(form, "host", LOCAL) in (None, "", LOCAL),
+            host=lambda: getattr(form, "host", LOCAL) or LOCAL)
         column.addWidget(self.tools)
 
     def value(self):
@@ -174,11 +200,15 @@ class ListField(QWidget):
         for name in names or []:
             menu.addAction(name, lambda n=name: self.add(n))
         if not names:
-            hint = OptionsForm.NONE_YET.get(self.option)
+            from .name_fields import go_add
+            kind = OptionsForm.NONE_YET.get(self.option)
             text = (tr("Could not be read: {error}", error=problem) if problem else
                     tr("Reading…") if names is None else
-                    f"{none_text(host)} - {tr(hint)}" if hint else none_text(host))
-            menu.addAction(text).setEnabled(False)
+                    f"{none_text(host)}: {tr('add one…')}" if kind else none_text(host))
+            if kind and not problem and names is not None:
+                menu.addAction(text, lambda: go_add(self, kind, host))
+            else:
+                menu.addAction(text).setEnabled(False)
         self.pick.setToolTip(safe_tooltip(
             (tr("Add a service of one of your images on this computer") if host == LOCAL else
              tr("Add a service of one of your images on {host}", host=printable(host)))
@@ -461,12 +491,23 @@ class OptionsForm(QTabWidget):
     HOST_CHOICES = ("--vpn", "--kit", "--identity", "--mcp", "--image-variant", "--image", "--service", "--secret-env",
                     "--api-key", "--git-token-secret")
     # Where one is added, for a chooser whose host has none yet.
-    NONE_YET = {"--service": N_("the Images page, Your images, adds one"),
-                "--image-variant": N_("the Images page, New variant, makes one"),
-                "--image": N_("the Images page builds the agents' images"),
-                "--vpn": N_("Credentials › VPN adds one"), "--mcp": N_("the MCP servers page adds one"),
-                "--kit": N_("the Kits & plugins page adds one"), "--identity": N_("Credentials › Identities adds one")}
+    # (the kind of name_fields.ADD_PLACES: its entry "None yet: add one…" opens where one is added - audit r8 A8-25)
+    NONE_YET = {"--service": "image", "--image-variant": "variant", "--image": "agent_image", "--vpn": "vpn",
+                "--mcp": "mcp", "--kit": "kit", "--identity": "identity"}
     SECRET_CHOICES = ("--secret-env", "--api-key", "--git-token-secret")  # their values name a secret of that host
+
+    def add_entry(self, widget, index):
+        """"None yet: add one…" of WIDGET chosen: the text as it was, the place where one is added opened."""
+        from .name_fields import ADD_ROLE, go_add
+        kind = widget.itemData(index, ADD_ROLE)
+        if kind:
+            widget.blockSignals(True)
+            try:
+                widget.setCurrentIndex(0)
+                widget.setEditText("")
+            finally:
+                widget.blockSignals(False)
+            go_add(self, kind, widget.property("choices_host"))
 
     def widget_for(self, option):
         from . import hardware
@@ -614,8 +655,8 @@ class OptionsForm(QTabWidget):
                 widget.set_choices(names if names is not None or long not in problems else [], host,
                                    problems.get(long))
             elif isinstance(widget, QComboBox) and widget.isEditable():
-                greyed = f"{none_text(host)} - {tr(self.NONE_YET[long])}" if names == [] and long in self.NONE_YET \
-                    else None  # none there: where one is added (greyed)
+                greyed = f"{none_text(host)}: {tr('add one…')}" if names == [] and long in self.NONE_YET \
+                    else None  # none there: chosen, it opens where one is added (add_entry)
                 wanted = ["", *(names or []), *([greyed] if greyed else [])]
                 if names is None and long not in problems and widget.property("choices_host") == host:
                     wanted = [widget.itemText(i) for i in range(widget.count())]  # (the same host read again: what
@@ -629,7 +670,11 @@ class OptionsForm(QTabWidget):
                         if hasattr(widget, "completions"):
                             widget.completions.setStringList(list(names or []))
                         if greyed:
-                            widgets.set_row_enabled(widget, widget.count() - 1, False)
+                            from .name_fields import ADD_ROLE
+                            widget.setItemData(widget.count() - 1, self.NONE_YET[long], ADD_ROLE)
+                            if not widget.property("add_wired"):
+                                widget.setProperty("add_wired", True)
+                                widget.activated.connect(lambda index, w=widget: self.add_entry(w, index))
                         widget.setCurrentText(current)  # what was typed or chosen stays, also a name it lacks
                     finally:
                         widget.blockSignals(False)

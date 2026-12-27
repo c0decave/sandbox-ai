@@ -13,6 +13,10 @@ Andere Rechner und LXC-Container über SSH verwalten.
 **Auf einen Blick**
 
 - **Host hinzufügen:** `sandbox-ai hosts add NAME user@host`, dann prüft `sandbox-ai hosts test NAME` SSH, die sandbox-ai-Version und den Doctor des Hosts.
+- **Ein Host, der nicht antwortet:** `sandbox-ai hosts test NAME` nennt, woran es liegt (ein abgelehnter oder gesperrter Schlüssel, ein geänderter oder unbekannter Host-Schlüssel, kein sandbox-ai dort); im Terminal fragt es einmal, behebt es und testet erneut, `--fix` tut es ungefragt, `--json` trägt die Behebung.
+- **Jeder Befehl, der einen Host erreicht, tut dasselbe:** `hosts run`, `hosts update`, `session copy|move`, `presets`, `mcp copy`, `secrets send`, `login`, `kits`, `monitor` fragen einmal, beheben die Verbindung (Schlüssel, Host-Schlüssel, sandbox-ai dort) und laufen erneut; `hosts run NAME --fix -- …` tut es ungefragt. Ein Host ohne sandbox-ai heißt „nicht installiert“, nicht SSH-Fehler.
+- **Seine Schlüssel:** `sandbox-ai hosts trust-key NAME` zeigt den Fingerabdruck des alten und des neuen Host-Schlüssels und fragt (`--seen FINGERPRINT` vertraut genau dem, den Sie gesehen haben, `--json` zeigt nur); `sandbox-ai hosts key NAME` entsperrt Ihren Schlüssel oder bringt ihn auf den Host.
+- **Was einem Host fehlt:** `hosts run NAME -- AGENT …`, `session copy` und `session move` (`--fix` ungefragt) stellen es dort her - ein Image, eine Toolchain, einen MCP-Server, eine Identität - und senden ein Geheimnis erst nach dessen eigener Frage; `secrets send` setzt das Hauptpasswort des Hosts an Ort und Stelle.
 - **Dort arbeiten:** `sandbox-ai hosts run NAME -- list` führt jeden `sandbox-ai`-Befehl dort aus, `attach` und `shell` öffnen ein Terminal über SSH.
 - **Installieren und aktualisieren:** `sandbox-ai hosts install NAME` bringt sandbox-ai auf den Host, `sandbox-ai hosts update NAME` (oder `--all`) aktualisiert ihn ([Die Hosts aktualisieren](#die-hosts-aktualisieren)).
 - **Die App und die Weboberfläche** zeigen Sitzungen und Freigaben jedes Hosts neben Ihren eigenen.
@@ -103,6 +107,31 @@ Konfiguration, wie vor 0.1.193: dort neu gestartet, ein neues Gespräch, nichts
 aus ihrem HOME (`session plan NAME --json` zeigt, womit sie startet und welche
 Pfade dieses Rechners sie nennt); ein Start dort, der scheitert, hinterlässt
 keine Sitzung.
+
+Wohin ihre Ordner dort kommen, wird geklärt, bevor etwas gesendet wird (0.2.87):
+
+- Der Zielhost wird zu jedem Ordner gefragt, den die Sitzung nennt (`session import - --place`, nichts wird angelegt).
+- Ein Ordner, der dort nicht an seinem Pfad liegen kann (keine solche Platte, nicht schreibbar), bekommt einen Platz unter dem HOME dieses Benutzers: derselbe Pfad unter HOME, wenn er unter Ihrem lag, sonst seine letzten Teile; ein Ordner dort mit Dateien wird für `--with-workspace` nie genommen - ein freier daneben (`NAME-2`) wird vorgeschlagen.
+- Am Terminal: eine Frage mit allen Plätzen, Enter übernimmt sie, oder ein getippter `PFAD` wählt einen anderen (auf dem Host erneut geprüft).
+- Ohne Terminal: ein eindeutiger, schreibbarer Platz wird genommen und in einer Zeile gesagt; sonst wird nichts gesendet und das eine `--map` genannt.
+- `--plan-folders` gibt nur den Plan als JSON aus; `--map` legt einen Ordner vorab fest (Skripte).
+- Dieselbe Kopie oder Verschiebung noch einmal (nach einem Abbruch oder mit `--replace`) geht an den Ort, den ihr erster Lauf angelegt hat, nie in einen zweiten Ordner daneben: der Import merkt sich den Ort (`transfer-places.json` im Zustandsordner); `--replace` ersetzt dort die Dateien des Arbeitsordners, schlägt es fehl, kommen die vorigen zurück; ein Ordner mit anderem Inhalt wird nie befüllt.
+- Die Zeitpläne des Arbeitsordners (`sandbox-ai schedule`, workdir darin oder darunter) gehen mit, sobald die Sitzung dort läuft: ein Verschieben legt sie dort an und pausiert sie hier (ein pausierter bleibt pausiert), ein Kopieren legt sie pausiert an; einer dieses Namens dort bleibt; einer eines Boards, eines Presets oder einer, der auf Pushes anderswo wartet, wird genannt, mit dem, was ihn anlegt; ein Timer, der dort aus ist, wird mit `--fix` oder einem Ja eingeschaltet.
+- Die Dateien eines Arbeitsordners behalten, wer sie lesen und ausführen darf (nie setuid, innerhalb Ihrer umask dort; sie gehören dem Benutzer, der importiert); eine Datei mit Löchern (ein Disk-Image) bleibt eine.
+- Ein Host, dessen sandbox-ai dafür zu alt ist (bis 0.2.86 ohne `session export -`/`import -`), wird an Ort und Stelle aktualisiert: eine Frage am Terminal, `--fix` ohne, dann geht dieselbe Kopie oder Verschiebung weiter; die App und die Weboberfläche bieten dort Aktualisieren an.
+- Netzwerkfreigaben, die erneut erteilt werden sollen, stehen in der Frage; was dort erneut gefragt wird (Antworten "für den Lauf"), wird gesagt.
+- Ein zu kleiner Datenträger sagt, was nicht passte, wie viel frei ist und was es weglässt (`--map PFAD=ORDNER`, `--no-checkpoints`).
+- Eine Sitzung dieses Namens dort: am Terminal gefragt (anderer Name oder ersetzen); ohne Terminal abgelehnt, bevor etwas gesendet wird (`--as`, `--replace`).
+- `session move --delete-source` löscht die Sitzung hier, sobald sie dort läuft (jede Datei wurde dort geprüft); am Terminal wird am Ende gefragt, Nein zuerst; ein Skript lässt sie hier gestoppt.
+- Links, die im Workspace oder im HOME bleiben, gehen als Links mit; einer, der nach außen zeigt, eine unlesbare Datei und ein Name, den die Platte des Ziels nicht von einem anderen unterscheidet (macOS: `Case.txt`, `case.txt`), werden genannt.
+- `session move --delete-source` behält ein HOME, dessen Einträge nicht alle mitgingen: am Terminal mit diesem Hinweis gefragt, ohne Terminal gestoppt und behalten.
+- Ihre Kits (`--kit NAME`) gehen mit: gepackt, wo die Sitzung ist (`kits pack NAME --json`), vom Ziel behalten (`kits receive --json`); ein Kit dieses Namens dort mit anderem Inhalt bleibt und wird genannt.
+- `HOST:NAME`: Ein Secret, das nur der Host der Sitzung hält, wird nach eigener Frage von dort gesendet (`secrets send NAME ZIEL --from HOST`: eine Pipe dieser Maschine zwischen `secrets relay NAME` dort und `secrets set` am Ziel - nie Platte, Argumente oder Logs dieser Maschine). Ein gesperrter Speicher dort und ein fehlendes Primärpasswort am Ziel werden vom Senden gefragt und erledigt.
+- Ein gesperrter Secret-Speicher am Ziel wird geöffnet, bevor etwas gesendet wird (Passwort hier getippt, in jenen Host); ohne Terminal: abgelehnt mit dem `secrets unlock` jenes Hosts.
+- Ein weitergereichtes Verschieben hält die Sitzung auf ihrem Host pausiert, bis sie dort gestoppt wird (`session export NAME - --hold`); schlägt etwas fehl, läuft sie wieder.
+- Älteres sandbox-ai: Eine Quelle vor 0.2.87 kann keinen Zustand senden und wird abgelehnt, bevor etwas läuft (`hosts update HOST`); ein älteres Ziel behält den Zustand, legt aber keine Links an - wird gesagt.
+- Was der Host sagt, während die Sitzung dort startet (ein Image wird zuerst gebaut), wird laufend weitergegeben.
+- App: Die Felder des Dialogs zeigen die vorgeschlagenen Plätze, änderbar oder aus den Ordnern des Hosts gewählt (…). Verschieben bietet *Danach hier löschen*. Web: Starts, Auf Host… - derselbe Plan, ein Feld je Ordner mit Wählen… (Ordner des Ziels), dann Kopieren oder Verschieben; fehlende Secrets, ein gesperrter Speicher und ein älterer Host werden in der Karte behoben, dann geht es weiter.
 
 **Läuft eine Sandbox auf einem Host weiter, wenn die App weg ist?** Ja. Ein Start auf einem Host (der Terminal-Tab
 der App ist `ssh -tt HOST sandbox-ai AGENT ...`, eine Kopie oder Verschiebung setzt ihn mit `session resume` fort)
@@ -196,7 +225,10 @@ und *Importieren…*; die Weboberfläche bei einem Start *Duplizieren* und
 sandbox-ai session move web ct1 --map /home/ich/src=/srv/src  # Gespräch, Gedächtnis, Checkpoints dort; hier gestoppt
 sandbox-ai session copy web ct1 --with-workspace --check     # ihre Dateien auch mit: nur geprüft
 sandbox-ai session copy web ct1 --config-only                # nur ihre Konfiguration, ein neues Gespräch dort
+sandbox-ai session copy ct1:web local                        # die Sitzung eines Hosts auf diesen Rechner (hier vermittelt: Export dort | Import hier)
+sandbox-ai session move ct1:web ct2 --as web2                # Host zu Host über diesen Rechner: keiner braucht den Schlüssel des anderen
 sandbox-ai session export web ~/web.tar.gz --with-workspace
+sandbox-ai session export web - | ssh box sandbox-ai session import -   # AUS -: das Archiv auf der Standardausgabe
 sandbox-ai session import ~/web.tar.gz --as web --map /home/ich/src=/srv/src --check
 sandbox-ai session import ~/web.tar.gz --as web --yes --checked SHA256   # genau das Archiv, das die Prüfung las (ihr manifest_sha256)
 sandbox-ai session import ~/web.tar.gz --as web --map /home/ich/src=/srv/src --grant-approvals
@@ -228,7 +260,8 @@ gesagt und im Preset vermerkt. Beide nehmen `--host HOST` (die Sitzung dort, die
 neue Sitzung oder das Preset dort) und `--json`. In der Desktop-App hat der
 Rechtsklick auf eine Sitzung (Seite Sitzungen) oder einen Terminal-Tab *Neu aus
 dieser Sandbox*: dieselben beiden, ein neues Projekt auf dem Board mit ihrem Start
-und *Als Vorlage speichern…*.
+und *Als Vorlage speichern…*. Die Weboberfläche hat *Neu daraus…* in der Zeile einer Sitzung:
+zuerst ihre Kommandozeile, dann *Starten* (ihre Workspaces oder ein Ordner dort) oder *Als Vorlage speichern*.
 
 ```bash
 sandbox-ai session new-from web --workspace ~/src/other --name web-other      # eine Zeile zum Ausführen, oder --start
@@ -456,7 +489,8 @@ Installation.
 |---|---|
 | install.sh für einen Benutzer (`~/.local/share/sandbox-ai`) | `sandbox-ai update --user` als dieser Benutzer |
 | install.sh als root (`PREFIX/lib/sandbox-ai`) | `sudo -n sandbox-ai update --system --prefix PREFIX` mit `--sudo` oder der Einstellung des Hosts (`hosts set NAME --update-sudo on`, oder `hosts add ... --update-sudo`); ohne sie sagt es das |
-| ein Checkout, pip, ein Paket (pyz, AppImage) | nichts: es nennt die Installation und den Weg, sie zu aktualisieren (git, pip, die Release-Seite), oder sie mit install.sh zu installieren |
+| ein Git-Checkout | `sandbox-ai update --yes` dort, als dessen Benutzer: `git pull --ff-only`, dann `./install.sh --from .` (kein `--version`: ein Checkout folgt seinem Branch) |
+| pip, ein Paket (pyz, AppImage), das sich selbst ersetzt | sein eigenes `sandbox-ai update`; eines, das das nicht tut: nichts - es nennt die Installation und den Weg, sie zu aktualisieren (pip, die Release-Seite), oder sie mit install.sh zu installieren |
 
 `sudo -n` fragt nie nach einem Passwort. Will sudo dort eines, sagt `hosts
 update` das und führt das Update aus einem Terminal heraus dort mit `ssh -t
@@ -473,6 +507,14 @@ Präfix, mit sudo wie oben): für einen Host, der den Release-Server nicht
 erreicht, oder bevor ein Release veröffentlicht ist. Es nimmt kein
 `--version` (es ist die Version dieser Maschine); `hosts install NAME
 --from-here` tut dasselbe für einen Host ohne sandbox-ai.
+
+Auf einem Terminal fragt `hosts update` einmal und macht weiter, wenn der Host
+sudo braucht (`--sudo`) oder kein veröffentlichtes Release zu nehmen hat
+(`--from-here`); `--mode` auf einem Host ohne Update-Modi aktualisiert ihn
+zuerst. `hosts install` installiert nach einer Frage die Werkzeuge, die dem
+Host fehlen (bash, tar, gzip, python3), mit seinem Paketmanager; `hosts test`
+und `hosts add` bieten die Korrekturen an, die der Doctor des Hosts fand,
+`hosts list` die der SSH-Probleme, die es zeigt.
 
 ### Auf einem Host deinstallieren
 

@@ -91,9 +91,6 @@ TEXTS = {
     'Nothing of what you chose can be kept:': {
         'en': 'Nothing of what you chose can be kept:',
         'de': 'Nichts von dem, was Sie gewählt haben, lässt sich behalten:'},
-    "{what}: it comes from the project file on {host}: change it there (the Board of this machine writes this machine's files only).": {
-        'en': "{what}: it comes from the project file on {host}: change it there (the Board of this machine writes this machine's files only).",
-        'de': '{what}: es kommt aus der Projektdatei auf {host}: ändern Sie sie dort (das Board dieses Rechners schreibt nur die Dateien dieses Rechners).'},
     'not read': {
         'en': 'not read',
         'de': 'nicht gelesen'},
@@ -327,9 +324,6 @@ TEXTS = {
     'Started: {name}. It is in the list of sessions.': {
         'en': 'Started: {name}. It is in the list of sessions.',
         'de': 'Gestartet: {name}. Sie steht in der Liste der Sitzungen.'},
-    'The session {name} runs: sandbox-ai attach {name}': {
-        'en': 'The session {name} runs: sandbox-ai attach {name}',
-        'de': 'Die Sitzung {name} läuft: sandbox-ai attach {name}'},
     'New sandbox from {name}': {
         'en': 'New sandbox from {name}',
         'de': 'Neue Sandbox aus {name}'},
@@ -607,18 +601,21 @@ TEXTS = {
     'Release': {
         'en': 'Release',
         'de': 'Freigeben'},
-    "The server reaches only what you release (and never a cloud's metadata service). A running server reaches it within a second, until it stops; Keep puts it into its definition for every start.": {
-        'en': "The server reaches only what you release (and never a cloud's metadata service). A running server reaches it within a second, until it stops; Keep puts it into its definition for every start.",
-        'de': 'Der Server erreicht nur, was Sie freigeben (und nie den Metadatendienst einer Cloud). Ein laufender Server erreicht es binnen einer Sekunde, bis er stoppt; Behalten schreibt es für jeden Start in seine Definition.'},
+    "The server reaches only what you release (a cloud's metadata service only as an address and port you name). A running server reaches it within a second, until it stops; Keep puts it into its definition for every start.": {
+        'en': "The server reaches only what you release (a cloud's metadata service only as an address and port you name). A running server reaches it within a second, until it stops; Keep puts it into its definition for every start.",
+        'de': 'Der Server erreicht nur, was Sie freigeben (den Metadatendienst einer Cloud nur als Adresse und Port, die Sie nennen). Ein laufender Server erreicht es binnen einer Sekunde, bis er stoppt; Behalten schreibt es für jeden Start in seine Definition.'},
+    "Warning: {target} is a cloud's metadata service: the server can take this host's cloud credentials there (its instance role, tokens).": {
+        'en': "Warning: {target} is a cloud's metadata service: the server can take this host's cloud credentials there (its instance role, tokens).",
+        'de': 'Warnung: {target} ist der Metadatendienst einer Cloud: der Server kann dort die Cloud-Zugangsdaten dieses Rechners nehmen (seine Instanzrolle, Tokens).'},
     'Released while it runs': {
         'en': 'Released while it runs',
         'de': 'Freigegeben, solange er läuft'},
     'Release a target…': {
         'en': 'Release a target…',
         'de': 'Ziel freigeben…'},
-    'Let the server reach an address, a name or a network you name: now, while it runs, and with Keep at every start (sandbox-ai mcp allow); what it was refused is in sandbox-ai logs and sandbox-ai mcp show': {
-        'en': 'Let the server reach an address, a name or a network you name: now, while it runs, and with Keep at every start (sandbox-ai mcp allow); what it was refused is in sandbox-ai logs and sandbox-ai mcp show',
-        'de': 'Den Server eine Adresse, einen Namen oder ein Netzwerk erreichen lassen, das Sie nennen: jetzt, während er läuft, und mit Behalten bei jedem Start (sandbox-ai mcp allow); was ihm verweigert wurde, steht in sandbox-ai logs und sandbox-ai mcp show'},
+    'Let the server reach an address, a name or a network you name: now, while it runs, and with Keep at every start (sandbox-ai mcp allow); what it was refused: Log…': {
+        'en': 'Let the server reach an address, a name or a network you name: now, while it runs, and with Keep at every start (sandbox-ai mcp allow); what it was refused: Log…',
+        'de': 'Den Server eine Adresse, einen Namen oder ein Netzwerk erreichen lassen, das Sie nennen: jetzt, während er läuft, und mit Behalten bei jedem Start (sandbox-ai mcp allow); was ihm verweigert wurde: Protokoll…'},
     'Released.': {
         'en': 'Released.',
         'de': 'Freigegeben.'},
@@ -650,9 +647,6 @@ TEXTS = {
     'Updated what runs here': {
         'en': 'Updated what runs here',
         'de': 'Aktualisiert, was hier läuft'},
-    'Update now: {list}? MCP servers get the newer image their catalog pins, toolchains the newest version of their line (each signature checked again).': {
-        'en': 'Update now: {list}? MCP servers get the newer image their catalog pins, toolchains the newest version of their line (each signature checked again).',
-        'de': 'Jetzt aktualisieren: {list}? MCP-Server bekommen das neuere Image, das ihr Katalog pinnt, Toolchains die neueste Version ihrer Linie (jede Signatur erneut geprüft).'},
     'runs an older image': {
         'en': 'runs an older image',
         'de': 'läuft mit einem älteren Image'},
@@ -680,9 +674,6 @@ TEXTS = {
     'auto - taken in the update window when nothing uses it': {
         'en': 'auto - taken in the update window when nothing uses it',
         'de': 'auto - im Update-Fenster genommen, wenn nichts es nutzt'},
-    '{kind} {name}: {what} - {command}': {
-        'en': '{kind} {name}: {what} - {command}',
-        'de': '{kind} {name}: {what} - {command}'},
     'as the catalogs were read {when}': {
         'en': 'as the catalogs were read {when}',
         'de': 'so, wie die Kataloge am {when} gelesen wurden'},
@@ -698,6 +689,114 @@ TEXTS = {
     'Update all…': {
         'en': 'Update all…',
         'de': 'Alle aktualisieren…'},
+    'Update everything…': {
+        'en': 'Update everything…',
+        'de': 'Alles aktualisieren…'},
+    'Update everything': {
+        'en': 'Update everything',
+        'de': 'Alles aktualisieren'},
+    'Also on these hosts': {
+        'en': 'Also on these hosts',
+        'de': 'Auch auf diesen Hosts'},
+    'Newest agent releases': {
+        'en': 'Newest agent releases',
+        'de': 'Neueste Agenten-Releases'},
+    'Claude Code, Codex, OpenCode and team at the newest npm release instead of the one sandbox-ai reviewed (sandbox-ai build --newest)': {
+        'en': 'Claude Code, Codex, OpenCode and team at the newest npm release instead of the one sandbox-ai reviewed (sandbox-ai build --newest)',
+        'de': 'Claude Code, Codex, OpenCode und team im neuesten npm-Release statt in dem, das sandbox-ai geprüft hat (sandbox-ai build --newest)'},
+    'Reading what is here…': {
+        'en': 'Reading what is here…',
+        'de': 'Lese, was hier ist…'},
+    'Restart them': {
+        'en': 'Restart them',
+        'de': 'Neu starten'},
+    'Updating everything…': {
+        'en': 'Updating everything…',
+        'de': 'Aktualisiere alles…'},
+    'Left on their older image: {list}': {
+        'en': 'Left on their older image: {list}',
+        'de': 'Bleiben auf ihrem älteren Image: {list}'},
+    'Restarting: {list}': {
+        'en': 'Restarting: {list}',
+        'de': 'Neustart läuft: {list}'},
+    'These still run an older image: {list}. Restart them now?': {
+        'en': 'These still run an older image: {list}. Restart them now?',
+        'de': 'Diese laufen noch mit einem älteren Image: {list}. Jetzt neu starten?'},
+    'Not restarted: {list}': {
+        'en': 'Not restarted: {list}',
+        'de': 'Nicht neu gestartet: {list}'},
+    'Restarted: {list}': {
+        'en': 'Restarted: {list}',
+        'de': 'Neu gestartet: {list}'},
+    'Failed: {list}': {
+        'en': 'Failed: {list}',
+        'de': 'Fehlgeschlagen: {list}'},
+    'Updated: {list}': {
+        'en': 'Updated: {list}',
+        'de': 'Aktualisiert: {list}'},
+    'Left: {list}': {
+        'en': 'Left: {list}',
+        'de': 'Ausgelassen: {list}'},
+    'Nothing needed an update.': {
+        'en': 'Nothing needed an update.',
+        'de': 'Nichts brauchte ein Update.'},
+    'sandbox-ai: {what}': {
+        'en': 'sandbox-ai: {what}',
+        'de': 'sandbox-ai: {what}'},
+    '{kind} {name} ({what})': {
+        'en': '{kind} {name} ({what})',
+        'de': '{kind} {name} ({what})'},
+    '{label}: {why} (used by {names})': {
+        'en': '{label}: {why} (used by {names})',
+        'de': '{label}: {why} (genutzt von {names})'},
+    'Not read: {problem}': {
+        'en': 'Not read: {problem}',
+        'de': 'Nicht gelesen: {problem}'},
+    'Not rebuilt: {list}': {
+        'en': 'Not rebuilt: {list}',
+        'de': 'Nicht neu gebaut: {list}'},
+    'Running on an image that changes: {list}': {
+        'en': 'Running on an image that changes: {list}',
+        'de': 'Laufen mit einem Image, das sich ändert: {list}'},
+    'image {name}': {
+        'en': 'image {name}',
+        'de': 'Image {name}'},
+    'not built here': {
+        'en': 'not built here',
+        'de': 'hier nicht gebaut'},
+    'sandbox-ai builds it from other files now': {
+        'en': 'sandbox-ai builds it from other files now',
+        'de': 'sandbox-ai baut es jetzt aus anderen Dateien'},
+    'its base image was rebuilt': {
+        'en': 'its base image was rebuilt',
+        'de': 'sein Basis-Image wurde neu gebaut'},
+    'its extension changed': {
+        'en': 'its extension changed',
+        'de': 'seine Erweiterung hat sich geändert'},
+    'always the newest browser': {
+        'en': 'always the newest browser',
+        'de': 'immer der neueste Browser'},
+    'built again (unchanged layers are reused)': {
+        'en': 'built again (unchanged layers are reused)',
+        'de': 'neu gebaut (unveränderte Schichten werden wiederverwendet)'},
+    'the newest release (--newest)': {
+        'en': 'the newest release (--newest)',
+        'de': 'das neueste Release (--newest)'},
+    'the newest releases (--newest)': {
+        'en': 'the newest releases (--newest)',
+        'de': 'die neuesten Releases (--newest)'},
+    'its patches or pinned build changed': {
+        'en': 'its patches or pinned build changed',
+        'de': 'seine Patches oder sein festgelegter Build haben sich geändert'},
+    'its extension has errors (sandbox-ai images check)': {
+        'en': 'its extension has errors (sandbox-ai images check)',
+        'de': 'seine Erweiterung hat Fehler (sandbox-ai images check)'},
+    'no Podman here: no images': {
+        'en': 'no Podman here: no images',
+        'de': 'kein Podman hier: keine Images'},
+    'its sandbox-ai is updated first; what it runs is looked at after that': {
+        'en': 'its sandbox-ai is updated first; what it runs is looked at after that',
+        'de': 'sein sandbox-ai wird zuerst aktualisiert; was dort läuft, wird danach angesehen'},
     'Reading the MCP servers of {host}…': {
         'en': 'Reading the MCP servers of {host}…',
         'de': 'Die MCP-Server von {host} werden gelesen…'},
@@ -728,9 +827,6 @@ TEXTS = {
     'Read the catalogs now (each signature checked): sandbox-ai outdated --refresh': {
         'en': 'Read the catalogs now (each signature checked): sandbox-ai outdated --refresh',
         'de': 'Die Kataloge jetzt lesen (jede Signatur geprüft): sandbox-ai outdated --refresh'},
-    'Take what can be taken now: MCP servers, toolchains, the Burp jar (sandbox-ai outdated --update); images are only named': {
-        'en': 'Take what can be taken now: MCP servers, toolchains, the Burp jar (sandbox-ai outdated --update); images are only named',
-        'de': 'Jetzt nehmen, was sich nehmen lässt: MCP-Server, Toolchains, das Burp-Jar (sandbox-ai outdated --update); Images werden nur genannt'},
     'Could not read what is outdated: {error}': {
         'en': 'Could not read what is outdated: {error}',
         'de': 'Was veraltet ist, konnte nicht gelesen werden: {error}'},
@@ -985,9 +1081,6 @@ TEXTS = {
     "Write the extension jar of the selected Burp server's signed image for your own Burp and show its path and SHA-256 (sandbox-ai mcp burp extension); in Burp: Extensions, Add, Java, that file, then its MCP tab": {
         'en': "Write the extension jar of the selected Burp server's signed image for your own Burp and show its path and SHA-256 (sandbox-ai mcp burp extension); in Burp: Extensions, Add, Java, that file, then its MCP tab",
         'de': 'Das Erweiterungs-Jar des signierten Images des gewählten Burp-Servers für Ihr eigenes Burp schreiben und Pfad und SHA-256 zeigen (sandbox-ai mcp burp extension); in Burp: Extensions, Add, Java, diese Datei, dann sein MCP-Tab'},
-    'Select the Burp server first (sandbox-ai mcp add burp).': {
-        'en': 'Select the Burp server first (sandbox-ai mcp add burp).',
-        'de': 'Wählen Sie zuerst den Burp-Server aus (sandbox-ai mcp add burp).'},
     '{path}\n\nSHA-256 {sha256}\nFrom {image}\n\nIn Burp: Extensions, Add, Extension type Java, this file; then its MCP tab: Enabled, Server host 127.0.0.1.': {
         'en': '{path}\n\nSHA-256 {sha256}\nFrom {image}\n\nIn Burp: Extensions, Add, Extension type Java, this file; then its MCP tab: Enabled, Server host 127.0.0.1.',
         'de': '{path}\n\nSHA-256 {sha256}\nAus {image}\n\nIn Burp: Extensions, Add, Extension type Java, diese Datei; dann sein MCP-Tab: Enabled, Server host 127.0.0.1.'},
@@ -1187,9 +1280,6 @@ TEXTS = {
     '--llm': {
         'en': '--llm',
         'de': '--llm'},
-    'Allowed already during this run (What it may reach… lists everything): {what}': {
-        'en': 'Allowed already during this run (What it may reach… lists everything): {what}',
-        'de': 'Während dieses Laufs schon erlaubt (Was sie erreichen darf… zeigt alles): {what}'},
     'Allow always…': {
         'en': 'Allow always…',
         'de': 'Immer erlauben…'},
@@ -1274,9 +1364,6 @@ TEXTS = {
     'Nothing of {name} can be saved: {why}': {
         'en': 'Nothing of {name} can be saved: {why}',
         'de': 'Von {name} kann nichts gespeichert werden: {why}'},
-    '{name}: saved into {path}: {what}. To take it back: edit the file, then trust it again (`sandbox-ai wizard trust`).': {
-        'en': '{name}: saved into {path}: {what}. To take it back: edit the file, then trust it again (`sandbox-ai wizard trust`).',
-        'de': '{name}: in {path} gespeichert: {what}. Zurücknehmen: die Datei bearbeiten, dann ihr wieder vertrauen (`sandbox-ai wizard trust`).'},
     'Saved for later starts': {
         'en': 'Saved for later starts',
         'de': 'Für spätere Starts gespeichert'},
@@ -1385,12 +1472,18 @@ TEXTS = {
     "{host}: this host's sandbox-ai cannot say it - update it (sandbox-ai hosts update {host}): {error}": {
         'en': "{host}: this host's sandbox-ai cannot say it - update it (sandbox-ai hosts update {host}): {error}",
         'de': '{host}: das sandbox-ai dieses Hosts kann es nicht sagen - aktualisieren Sie es (sandbox-ai hosts update {host}): {error}'},
-    '[sandbox-ai: it ended: {why} - {evidence}. More: sandbox-ai why {name}]': {
-        'en': '[sandbox-ai: it ended: {why} - {evidence}. More: sandbox-ai why {name}]',
-        'de': '[sandbox-ai: sie endete: {why} - {evidence}. Mehr: sandbox-ai why {name}]'},
-    'Why it ended: {why} - {evidence}. More: sandbox-ai why {name}': {
-        'en': 'Why it ended: {why} - {evidence}. More: sandbox-ai why {name}',
-        'de': 'Warum sie endete: {why} - {evidence}. Mehr: sandbox-ai why {name}'},
+    "This machine's sandbox-ai cannot say it - update it (sandbox-ai update): {error}": {
+        'en': "This machine's sandbox-ai cannot say it - update it (sandbox-ai update): {error}",
+        'de': 'Das sandbox-ai dieses Rechners kann es nicht sagen - aktualisieren Sie es (sandbox-ai update): {error}'},
+    '{host} cannot be reached: {error}': {
+        'en': '{host} cannot be reached: {error}',
+        'de': '{host} ist nicht erreichbar: {error}'},
+    '[sandbox-ai: it ended: {why} - {evidence}. More: right-click › Why…]': {
+        'en': '[sandbox-ai: it ended: {why} - {evidence}. More: right-click › Why…]',
+        'de': '[sandbox-ai: sie endete: {why} - {evidence}. Mehr: Rechtsklick › Warum…]'},
+    'Why it ended: {why} - {evidence}. More: right-click › Why…': {
+        'en': 'Why it ended: {why} - {evidence}. More: right-click › Why…',
+        'de': 'Warum sie endete: {why} - {evidence}. Mehr: Rechtsklick › Warum…'},
     'Why {name} ended': {
         'en': 'Why {name} ended',
         'de': 'Warum {name} endete'},
@@ -1418,9 +1511,9 @@ TEXTS = {
     '{state}: {why}': {
         'en': '{state}: {why}',
         'de': '{state}: {why}'},
-    'Why it ended: {evidence}. More: sandbox-ai why {name}': {
-        'en': 'Why it ended: {evidence}. More: sandbox-ai why {name}',
-        'de': 'Warum sie endete: {evidence}. Mehr: sandbox-ai why {name}'},
+    'Why it ended: {evidence}. More: Why…': {
+        'en': 'Why it ended: {evidence}. More: Why…',
+        'de': 'Warum sie endete: {evidence}. Mehr: Warum…'},
     '{name} (not resolved yet)': {
         'en': '{name} (not resolved yet)',
         'de': '{name} (noch nicht aufgelöst)'},
@@ -1645,9 +1738,6 @@ TEXTS = {
     'On the Board page…': {
         'en': 'On the Board page…',
         'de': 'Auf der Seite Board…'},
-    'The options this session was created with are not known here (a session of another host, or one made by an older sandbox-ai)': {
-        'en': 'The options this session was created with are not known here (a session of another host, or one made by an older sandbox-ai)',
-        'de': 'Die Optionen, mit denen diese Sitzung angelegt wurde, sind hier nicht bekannt (eine Sitzung eines anderen Hosts oder eine von einem älteren sandbox-ai angelegte)'},
     "Show this session's whole start on the Board page, with what is added here: as a board or as fields and its command line, to look at, change and start as a new start. The session itself is not changed (only OK does that); Take out is not applied there.": {
         'en': "Show this session's whole start on the Board page, with what is added here: as a board or as fields and its command line, to look at, change and start as a new start. The session itself is not changed (only OK does that); Take out is not applied there.",
         'de': 'Den ganzen Start dieser Sitzung auf der Seite Board zeigen, mit dem, was hier hinzugefügt ist: als Board oder als Felder und Befehlszeile, zum Ansehen, Ändern und Starten als neuer Start. Die Sitzung selbst wird nicht geändert (das tut nur OK); Herausnehmen gilt dort nicht.'},
@@ -1769,9 +1859,6 @@ TEXTS = {
     'This server needs no key.': {
         'en': 'This server needs no key.',
         'de': 'Dieser Server braucht keinen Schlüssel.'},
-    'No host in sandbox-ai hosts yet: a host added later gets the copy (and its key once it is ticked here).': {
-        'en': 'No host in sandbox-ai hosts yet: a host added later gets the copy (and its key once it is ticked here).',
-        'de': 'Noch kein Host in sandbox-ai hosts: ein später hinzugefügter Host bekommt die Kopie (und den Schlüssel, sobald er hier angehakt ist).'},
     'gets the copy when it is shared': {
         'en': 'gets the copy when it is shared',
         'de': 'bekommt die Kopie, sobald er geteilt wird'},
@@ -2102,23 +2189,10 @@ TEXTS = {
     '{name} has been idle for {duration} and holds {memory} GiB': {
         'en': '{name} has been idle for {duration} and holds {memory} GiB',
         'de': '{name} ist seit {duration} untätig und belegt {memory} GiB'},
-    'Stop idle session {name}: {memory} GiB for {duration}; it is kept: sandbox-ai resume {name} starts it again': {
-        'en': 'Stop idle session {name}: {memory} GiB for {duration}; it is kept: sandbox-ai resume {name} starts it '
-              'again',
-        'de': 'Untätige Sitzung {name} stoppen: {memory} GiB seit {duration}; sie bleibt erhalten: sandbox-ai resume '
-              '{name} startet sie wieder'},
     'Stop idle run {name}: {memory} GiB for {duration}; it is not kept: what runs in it ends for good': {
         'en': 'Stop idle run {name}: {memory} GiB for {duration}; it is not kept: what runs in it ends for good',
         'de': 'Untätigen Lauf {name} stoppen: {memory} GiB seit {duration}; er wird nicht aufbewahrt: was darin läuft, '
               'endet endgültig'},
-    'An MCP server waits between calls: if no running sandbox uses it any more, stop it with sandbox-ai mcp stop {server} (that ends it for every sandbox that uses it)': {
-        'en': 'An MCP server waits between calls: if no running sandbox uses it any more, stop it with sandbox-ai mcp stop {server} (that ends it for every sandbox that uses it)',
-        'de': 'Ein MCP-Server wartet zwischen Aufrufen: Nutzt ihn keine laufende Sandbox mehr, beendet sandbox-ai mcp stop {server} ihn (für jede Sandbox, die ihn nutzt)'},
-    'A helper waits for its session\'s tasks between them: it ends with {session} (sandbox-ai stop {session})': {
-        'en': 'A helper waits for its session\'s tasks between them: it ends with {session} (sandbox-ai stop '
-              '{session})',
-        'de': 'Ein Helfer wartet zwischen den Aufgaben seiner Sitzung: Er endet mit {session} (sandbox-ai stop '
-              '{session})'},
     'Stop idle run {name}: {memory} GiB for {duration}': {
         'en': 'Stop idle run {name}: {memory} GiB for {duration}',
         'de': 'Untätigen Lauf {name} stoppen: {memory} GiB seit {duration}'},
@@ -2206,9 +2280,6 @@ TEXTS = {
     'Stop {name}? What runs in it ends.': {
         'en': 'Stop {name}? What runs in it ends.',
         'de': '{name} stoppen? Was darin läuft, endet.'},
-    'The sandbox-ai there does not have the system monitor yet: update it (sandbox-ai hosts update).': {
-        'en': 'The sandbox-ai there does not have the system monitor yet: update it (sandbox-ai hosts update).',
-        'de': 'Das sandbox-ai dort hat den Systemmonitor noch nicht: aktualisieren Sie es (sandbox-ai hosts update).'},
     'Could not read what runs: {error}': {
         'en': 'Could not read what runs: {error}',
         'de': 'Was läuft, konnte nicht gelesen werden: {error}'},
@@ -2425,10 +2496,9 @@ TEXTS = {
     'its broker had ended without closing it (killed, or the machine restarted)': {
         'en': 'its broker had ended without closing it (killed, or the machine restarted)',
         'de': 'ihr Vermittler hatte geendet, ohne sie zu schließen (beendet oder der Rechner wurde neu gestartet)'},
-    'its broker is gone without closing it: sandbox-ai bridge revoke {id} closes what it left': {
-        'en': 'its broker is gone without closing it: sandbox-ai bridge revoke {id} closes what it left',
-        'de': 'ihr Vermittler ist weg, ohne sie zu schließen: sandbox-ai bridge revoke {id} schließt, was er '
-              'hinterlassen hat'},
+    'its broker is gone without closing it: Revoke… closes what it left': {
+        'en': 'its broker is gone without closing it: Revoke… closes what it left',
+        'de': 'ihr Vermittler ist weg, ohne sie zu schließen: Zurücknehmen… schließt, was er hinterlassen hat'},
     'nothing was heard from {host} for {n} s (the connection is gone)': {
         'en': 'nothing was heard from {host} for {n} s (the connection is gone)',
         'de': 'von {host} kam {n} s lang nichts (die Verbindung ist weg)'},
@@ -2777,4 +2847,49 @@ TEXTS = {
     'No agent any more: its tmux session has ended (the agent and its shell window), its sandbox has not. Stop it, then resume it.': {
         'en': 'No agent any more: its tmux session has ended (the agent and its shell window), its sandbox has not. Stop it, then resume it.',
         'de': 'Kein Agent mehr: Seine tmux-Sitzung ist beendet (der Agent und sein Shell-Fenster), seine Sandbox nicht. Stoppen Sie sie, dann setzen Sie sie fort.'},
+    '{kind} {name}: {what}': {
+        'en': '{kind} {name}: {what}',
+        'de': '{kind} {name}: {what}'},
+    'Take these updates now: {list}?': {
+        'en': 'Take these updates now: {list}?',
+        'de': 'Diese Updates jetzt nehmen: {list}?'},
+    'Each image listed is built again (it takes a while); a session that runs keeps its image until it is restarted.': {
+        'en': 'Each image listed is built again (it takes a while); a session that runs keeps its image until it is restarted.',
+        'de': 'Jedes aufgeführte Image wird neu gebaut (das dauert eine Weile); eine laufende Sitzung behält ihr Image, bis sie neu gestartet wird.'},
+    'Take everything listed now: MCP servers, toolchains, the Burp jar, and each image built again (sandbox-ai outdated --update)': {
+        'en': 'Take everything listed now: MCP servers, toolchains, the Burp jar, and each image built again (sandbox-ai outdated --update)',
+        'de': 'Alles Aufgeführte jetzt nehmen: MCP-Server, Toolchains, das Burp-Jar, und jedes Image neu bauen (sandbox-ai outdated --update)'},
+    'Built again: {list}': {
+        'en': 'Built again: {list}',
+        'de': 'Neu gebaut: {list}'},
+    'Still on their older image until restarted: {list}': {
+        'en': 'Still on their older image until restarted: {list}',
+        'de': 'Bis zum Neustart noch auf ihrem älteren Image: {list}'},
+    'On their older image until they end: {list}': {
+        'en': 'On their older image until they end: {list}',
+        'de': 'Auf ihrem älteren Image, bis sie enden: {list}'},
+    '{instances} run {runs}, the definition names {defined}': {
+        'en': '{instances} run {runs}, the definition names {defined}',
+        'de': '{instances} laufen mit {runs}, die Definition nennt {defined}'},
+    "the jar written for your Burp is of {written}, the server's image now {source}": {
+        'en': "the jar written for your Burp is of {written}, the server's image now {source}",
+        'de': 'das für Ihr Burp geschriebene Jar stammt aus {written}, das Image des Servers ist jetzt {source}'},
+    '{version} rebuilt in the catalog': {
+        'en': '{version} rebuilt in the catalog',
+        'de': '{version} im Katalog neu gebaut'},
+    "built from other files of sandbox-ai than this version's (its base, pinned tools or guards changed)": {
+        'en': "built from other files of sandbox-ai than this version's (its base, pinned tools or guards changed)",
+        'de': 'aus anderen Dateien von sandbox-ai gebaut als denen dieser Version (Basis, festgelegte Werkzeuge oder Schutzmechanismen geändert)'},
+    'its base image was rebuilt since': {
+        'en': 'its base image was rebuilt since',
+        'de': 'sein Basis-Image wurde seitdem neu gebaut'},
+    'its extension changed since it was built': {
+        'en': 'its extension changed since it was built',
+        'de': 'seine Erweiterung hat sich seit dem Bau geändert'},
+    "built from other files than this version's (ARTEX's security patches or its pinned build changed): --artex refuses it until it is built again": {
+        'en': "built from other files than this version's (ARTEX's security patches or its pinned build changed): --artex refuses it until it is built again",
+        'de': "aus anderen Dateien gebaut als denen dieser Version (ARTEX' Sicherheits-Patches oder sein festgelegter Build geändert): --artex lehnt es ab, bis es neu gebaut ist"},
+    '(UNSIGNED catalog)': {
+        'en': '(UNSIGNED catalog)',
+        'de': '(UNSIGNIERTER Katalog)'},
 }

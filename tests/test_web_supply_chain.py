@@ -235,7 +235,7 @@ def test_the_projects_page_checks_the_supply_chain_of_a_project(tmp_path):
     project has a Supply chain button of its own; an older sandbox-ai and a clean project are said."""
     result = T.run_driver(tmp_path, DRIVER, "supply")
     assert result["hasCard"] and result["initialResult"] == 0 and result["noFolder"] == 0
-    assert result["trustedButtons"] == ["Review", "Supply chain", "Forget…"]
+    assert result["trustedButtons"] == ["Review", "Check rulesets", "Supply chain", "Forget…"]
     assert result["offline"] == [["/api/hosts/ct1/supply-chain", {"path": "/srv/app"}]]
     assert result["summary"].startswith("1 blocking, 2 warnings, 1 notes in 124 packages of 3 files")
     assert "offline: nothing left this host" in result["summary"]

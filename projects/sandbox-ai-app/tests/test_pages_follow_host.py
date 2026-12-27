@@ -23,7 +23,6 @@ pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not ba
 # runs, and keep it with the project: they do not follow).
 FOLLOWERS = {
     "approvals": lambda page: page.host_filter,
-    "terminals": lambda page: page.host,
     "kits": lambda page: page.hosts.box,
     "mcp": lambda page: page.host_choice,
     "llm": lambda page: page.host_box,
@@ -35,6 +34,7 @@ FOLLOWERS = {
     "traffic": lambda page: page.hosts.box,
     "statistics": lambda page: page.hosts.box,
     "monitor": lambda page: page.hosts.box,
+    "prompts": lambda page: page.hosts.box,   # (a start on a host reads that host's library: P6)
     "files": lambda page: page.host_box,  # (whose sandboxes the left pane offers)
 }
 # Who looks at the hosts whatever page is shown (the Sessions page's list, the questions, the Hosts page's fleet).
@@ -197,7 +197,7 @@ def test_every_page_with_a_host_chooser_follows_the_sandboxes_page(qapp, window,
     assert page_calls(sai, "ct1") == [], "a hidden page reads nothing of the host it is given"
     assert chosen(window, "credentials") == "local", "it takes the host when it is shown"
     readers = ("CredentialsPage", "VpnBox", "IdentitiesBox", "KitsPage", "TeamPage", "LlmPage", "McpPage",
-               "ImagesPage", "TerminalsPage", "ActivityPage", "TrafficPage", "ConnectionsPage", "FilesPage")
+               "ImagesPage", "ActivityPage", "TrafficPage", "ConnectionsPage", "FilesPage")
     # The first time each page is shown, then again (each page was shown before: its own reads on a show and on a host
     # change meet) with ct2 chosen on the Sessions page.
     for host in ("ct1", "ct2"):
@@ -255,10 +255,6 @@ def test_a_host_chosen_on_the_page_holds_until_the_sandboxes_page_changes(qapp, 
 LOGINS = {"ct1": [("agent-of-ct1", "login", None, "/x")], "ct2": [("agent-of-ct2", "login", None, "/y")]}
 
 
-def started(window):
-    return [entry.get("name") for entry in window.terminals.entries]
-
-
 def rows(table):
     return [table.item(r, 0).text() for r in range(table.rowCount()) if table.item(r, 0) is not None]
 
@@ -274,12 +270,8 @@ def test_a_late_answer_of_the_host_before_is_never_shown(qapp, window, sai, monk
     for host in ("ct1", "ct2"):
         sai.answers[(host, ("llm", "list"))] = (0, json.dumps([{"name": f"lm-of-{host}", "kind": "vllm",
                                                                  "url": "http://203.0.113.5:8000"}]), "")
-        sai.answers[(host, ("list", "--json"))] = (0, json.dumps([{"name": f"s-of-{host}", "kind": "session",
-                                                                    "id": "s-2", "state": "running",
-                                                                    "agent": "claude"}]), "")
-        sai.gates[("ct1", ("llm", "list"))] = sai.gates[("ct1", ("list", "--json"))] = gate
-    window.terminals.sessions_fold.setChecked(True)
-    pages = ("credentials", "llm", "terminals")
+        sai.gates[("ct1", ("llm", "list"))] = gate
+    pages = ("credentials", "llm")
     try:
         on_sandboxes(qapp, window, "ct1")
         for key in pages:  # each reads ct1, whose answers wait
@@ -296,11 +288,9 @@ def test_a_late_answer_of_the_host_before_is_never_shown(qapp, window, sai, monk
         assert wait_for(qapp, lambda: rows(window.llm.servers) == ["lm-of-ct2"])
     finally:
         gate.set()  # ct1 answers now, late
-    # The Sessions list reads one host at a time: ct2's once ct1's (dropped) is back, not at a look minutes later.
-    assert wait_for(qapp, lambda: started(window) == ["s-of-ct2"], 3)
     settle(qapp, 0.6)
     assert rows(window.credentials.logins) == ["agent-of-ct2"], "nothing of ct1's under ct2"
-    assert rows(window.llm.servers) == ["lm-of-ct2"] and started(window) == ["s-of-ct2"]
+    assert rows(window.llm.servers) == ["lm-of-ct2"]
     assert note(window, "llm").text() == "ct2, as on the Sessions page"
 
     # The same on a page that is shown when the host changes (it takes it at once, and the rows of the host before go).

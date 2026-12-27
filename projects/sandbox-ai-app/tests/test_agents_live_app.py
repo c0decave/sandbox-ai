@@ -75,8 +75,12 @@ def test_the_buttons_follow_a_running_session(ui, sai, monkeypatch):
     assert all(page.run_named[key].isEnabled() for key in AGENT_KEYS)
     page = page_on(ui, sai, monkeypatch, session("stopped"))
     page.update_buttons()
-    assert not any(page.run_named[key].isEnabled() for key in AGENT_KEYS)
-    assert "Not while its state is" in page.run_named["agents-add"].toolTip()
+    # (round 3, A5: a stopped session's buttons stay pressable - marked, a click asks once, resumes it and goes on;
+    # before: greyed with "Not while its state is stopped.")
+    assert all(page.run_named[key].isEnabled() and page.run_named[key].property("fix") == "true"
+               for key in AGENT_KEYS)
+    assert widgets.fix_of(page.run_named["agents-add"]) is not None
+    assert "Not while its state is stopped." in page.run_named["agents-add"].toolTip()
 
 
 def test_add_a_companion_said_first_then_its_terminal(ui, sai, monkeypatch):
@@ -201,11 +205,27 @@ def test_make_it_a_team_then_add_and_remove_a_member(ui, sai, monkeypatch):
     assert [action for action, *_ in ui.asked][-1] == "team-member-remove"
 
 
-def test_add_member_needs_a_team_the_session_leads(ui, sai, monkeypatch):
+def test_add_member_makes_the_session_a_team_first_and_goes_on(ui, sai, monkeypatch):
+    """Dead-end audit r2, A16: "{start} leads no team: Agents › Make it a team… first." [OK] - now Make it a team is
+    asked and done here, then the member is chosen. Remove member… of a start without a team still says so."""
     page = page_on(ui, sai, monkeypatch, session())
+    team = {"name": "api", "role": "lead", "members": ["claude"], "sessions": {"claude": "api"}, "live_members": True}
     sai.answers[("agents", "list")] = answer(listed())
+
+    def made(host, args):
+        sai.answers[("agents", "list")] = answer(listed(team))
+        return 0, json.dumps({"ok": True, "team": "api", "prompt": "You lead the team api."}), ""
+    sai.answers[("team", "from-session")] = made
+    chosen_for = []
+    monkeypatch.setattr(page.agents, "choose_member", lambda host, start, team: chosen_for.append((host, start,
+                                                                                                    team["name"])))
     page.agents.add_member(session())
-    assert ran(sai, "local", "team") is None
+    assert ran(sai, "local", "team", "from-session") is not None
+    assert [action for action, *_ in ui.asked][-1] == "team-from-session"
+    assert chosen_for == [("local", "api", "api")], "the member is chosen right after"
+    assert not any("leads no team" in text for _, text, _ in widgets.SHOWN)
+    sai.answers[("agents", "list")] = answer(listed())
+    page.agents.remove_member(session())
     assert any("leads no team" in text for _, text, _ in widgets.SHOWN)
 
 
@@ -245,7 +265,8 @@ def test_swap_agent_is_offered_for_a_stopped_session_too(ui, sai, monkeypatch):
     page = page_on(ui, sai, monkeypatch, session("stopped"))
     page.update_buttons()
     assert page.run_named["agents-swap"].isEnabled()
-    assert not page.run_named["agents-add"].isEnabled()
+    # (round 3, A5: Add agent on a stopped session is no greyed button - marked, its click resumes and goes on)
+    assert page.run_named["agents-add"].property("fix") == "true"
 
 
 def test_a_companion_with_a_terminal_of_its_own_opens_it_from_its_row(ui, sai, monkeypatch):
@@ -284,3 +305,91 @@ def test_the_swap_question_says_the_companions_conversations_go_with_the_parked_
     assert sentence in agents_live_view.swap_question("api", "claude", "codex", plan)
     for language in ("de", "pl", "fi"):
         assert i18n.text_in(language, sentence) != sentence
+
+
+RELEASED = {"start": "api", "setting": "ask", "items": [
+    {"id": "host:cdn.example.net", "kind": "host", "value": "cdn.example.net", "source": "approval", "scope": "run",
+     "option": ["--allow-host", "cdn.example.net"], "offered": True, "why": None}]}
+KEPT = {"start": "api", "items": [{"id": "host:api.example.org", "kind": "host", "value": "api.example.org",
+                                   "source": "approval", "option": ["--allow-host", "api.example.org"],
+                                   "applied": False, "offered": True, "why": "started with --no-config"}]}
+
+
+def asked_again_and_kept(sai, monkeypatch, again=(["host:cdn.example.net"], True), kept=True):
+    """The restart's two questions (stop_keep.ask_again, ask_kept) answered so; what each was asked about."""
+    from sandbox_ai_app import stop_keep
+    sai.answers[("keep", "api", "--last-run")] = (0, json.dumps(RELEASED), "")
+    sai.answers[("keep", "api", "--kept-always")] = (0, json.dumps(KEPT), "")
+    seen = []
+    monkeypatch.setattr(stop_keep, "ask_again", lambda parent, found, run=None, restart=False: seen.append(
+        ("again", sorted(found), restart)) or (None if again is None else {key: again for key in found}))
+    monkeypatch.setattr(stop_keep, "ask_kept", lambda parent, found, run=None, restart=False: seen.append(
+        ("kept", sorted(found), restart)) or {(*key, "kept"): kept for key in found})
+    return seen
+
+
+def test_a_restart_with_an_agent_asks_what_was_released_and_kept_first(ui, sai, monkeypatch):
+    """Review 2026-12-21 R2-2: as every restart, Add agent with a restart asks first (what the run released for the
+    run, what you kept 'always' its start does not read) and hands the answers to `agents add --restart`."""
+    page = page_on(ui, sai, monkeypatch, session())
+    terminals = opened(page, monkeypatch)
+    sai.answers[("agents", "list")] = answer(listed())
+    seen = asked_again_and_kept(sai, monkeypatch)
+    chosen(monkeypatch, agents_live_view.AddAgentDialog,
+           lambda dialog: dialog.agent.setCurrentIndex(dialog.agent.findData("hermes")))
+    page.agents.add_agent(session())
+    assert seen == [("again", [("local", "api")], True), ("kept", [("local", "api")], True)]
+    # exactly what the question showed (review r5 M1: "--again" released what the dialog never listed)
+    assert terminals[0][0][-8:] == ["agents", "add", "--restart", "--again-only=host:cdn.example.net", "--take-kept",
+                                    "--", "api", "hermes"]
+    # Cancel at the question: nothing restarts.
+    terminals.clear()
+    asked_again_and_kept(sai, monkeypatch, again=None)
+    page.agents.add_agent(session())
+    assert terminals == []
+
+
+def older_here(sai, monkeypatch):
+    """This machine's sandbox-ai as 0.2.85: no answers of a restart with agents add|swap (bug class B2)."""
+    monkeypatch.delattr(sai.module("hosts"), "RESTART_ANSWERS_SINCE", raising=False)
+    monkeypatch.setattr(sai, "version", lambda: "0.2.85")
+
+
+def test_on_an_older_sandbox_ai_the_restart_and_the_swap_run_as_before_and_its_terminal_asks(ui, sai, monkeypatch):
+    """Coordinator 2026-12-21 (B2): `agents add --restart` and `agents swap` of 0.2.85 know none of the answer words -
+    sent there, sandbox-ai refused the restart. Such a host gets the command as before, in its terminal tab, where
+    that sandbox-ai asks its own questions; the app asks nothing and says briefly that the host is older."""
+    from sandbox_ai_app import stop_keep
+    page = page_on(ui, sai, monkeypatch, session())
+    terminals = opened(page, monkeypatch)
+    older_here(sai, monkeypatch)
+    said = []
+    monkeypatch.setattr(stop_keep, "short_notice", lambda parent, title, text, **kw: said.append(text))
+    sai.answers[("agents", "list")] = answer(listed())
+    seen = asked_again_and_kept(sai, monkeypatch)
+    chosen(monkeypatch, agents_live_view.AddAgentDialog,
+           lambda dialog: dialog.agent.setCurrentIndex(dialog.agent.findData("hermes")))
+    page.agents.add_agent(session())
+    assert seen == [] and terminals[0][0][-6:] == ["agents", "add", "--restart", "--", "api", "hermes"]
+    sai.answers[("agents", "swap")] = answer({"ok": True, "dry_run": True, "start": "api", "from": "claude",
+                                              "agent": "codex", "state": "running", "back": False,
+                                              "parked_options": [], "message": "x"})
+    chosen(monkeypatch, agents_live_view.SwapDialog,
+           lambda dialog: dialog.agent.setCurrentIndex(dialog.agent.findData("codex")))
+    page.agents.swap_agent(session())
+    assert seen == [] and terminals[1][0][-6:] == ["agents", "swap", "--yes", "--", "api", "codex"]
+    assert len(said) == 2 and all("0.2.85" in text for text in said), said
+
+
+def test_a_swap_asks_what_was_released_and_kept_first(ui, sai, monkeypatch):
+    page = page_on(ui, sai, monkeypatch, session())
+    terminals = opened(page, monkeypatch)
+    sai.answers[("agents", "swap")] = answer({"ok": True, "dry_run": True, "start": "api", "from": "claude",
+                                              "agent": "codex", "state": "running", "back": False,
+                                              "parked_options": [], "message": "x"})
+    seen = asked_again_and_kept(sai, monkeypatch, again=([], False), kept=False)
+    chosen(monkeypatch, agents_live_view.SwapDialog,
+           lambda dialog: dialog.agent.setCurrentIndex(dialog.agent.findData("codex")))
+    page.agents.swap_agent(session())
+    assert [what for what, *_ in seen] == ["again", "kept"]
+    assert terminals[0][0][-8:] == ["agents", "swap", "--yes", "--no-again", "--no-take-kept", "--", "api", "codex"]

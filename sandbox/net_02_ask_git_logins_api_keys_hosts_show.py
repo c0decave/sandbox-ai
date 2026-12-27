@@ -6,25 +6,100 @@ def ask(directory, request, timeout=ASK_SECONDS, fds=()):
     """The supervisor's answer to REQUEST on the run's control socket; ValueError when it refuses, does not answer
     (paused, or busy longer than TIMEOUT) or the socket fails. FDS: descriptors handed over with it (SCM_RIGHTS;
     sandbox-ai mcp attach --live hands over an MCP server's socket directory)."""
-    if (Path(directory) / "paused").exists():
+    marked = directory if (Path(directory) / "paused").exists() else None
+    record = None
+    if marked is None:
+        # A session paused (`sandbox-ai pause NAME`) is marked in its start's folder, not the run's: its supervisor is
+        # frozen with it - on Linux a request waited ASK_SECONDS for no answer, through podman machine `podman exec`
+        # failed ("cannot create exec session as container ... is paused", live round 6, G4; weekly review
+        # 2026-12-27, B22). Its start's paused file says so first, and the resume is offered as below.
+        with contextlib.suppress(OSError, ValueError, AttributeError, RecursionError):
+            record = json.loads((Path(directory) / "run.json").read_text())
+            if isinstance(record.get("start"), str) and \
+                    (sessions_module().session_dir(record["start"]) / "paused").exists():
+                marked = sessions_module().session_dir(record["start"])
+    if marked is not None:
+        # (whose paused file says who paused it: the run's own, or its kept start's)
         try:
             record = json.loads((Path(directory) / "run.json").read_text())
             name = launcher().printable(str(label(record.get("run") or Path(directory).name, record)))
+            if marked == directory and isinstance(record.get("start"), str) and \
+                    not fixes_module().paused_by_canary(directory):
+                marked = sessions_module().session_dir(record["start"])
         except (OSError, ValueError, AttributeError, RecursionError):
             name = "NAME"
-        raise ValueError(f"the sandbox is paused: resume it first (sandbox-ai resume {name}), then change it")
-    if sys.platform == "darwin":  # podman machine: the control socket is in its VM
-        try:
-            record = json.loads((Path(directory) / "run.json").read_text())
-        except (OSError, ValueError, RecursionError):
-            record = {}
+        # (asked once on a terminal, or the command's --fix: resumed here, and the change goes on - audit r4, Q7)
+        if name != "NAME" and fixes_module().resume_offered(
+                name, "paused", "go on with the change", directory=marked) and \
+                not (Path(directory) / "paused").exists() and not (Path(marked) / "paused").exists():
+            return ask(directory, request, timeout, fds)
+        # (the app reads these words of the human's pause, live_fixes.PAUSED_SAID; a canary's: its own code)
+        raise fixes_module().paused_refusal(marked, name, "change it", subject="the sandbox")
+    if sys.platform == "darwin" or os.environ.get(MACHINE_SIDE_ENV) == "1":  # podman machine: in its VM (asked from
+        # the Mac, or from the VM by an MCP server's bridge there, which reaches the agent's container as the Mac does)
+        if record is None:
+            try:
+                record = json.loads((Path(directory) / "run.json").read_text())
+            except (OSError, ValueError, RecursionError):
+                record = {}
         if launcher().machine_record(record):
-            return ask_machine(directory, record, request, timeout, fds)
+            return supervisor_up(directory, lambda: ask_machine(directory, record, request, timeout, fds))
     try:
-        return ask_socket(directory, request, timeout, fds)
+        return supervisor_up(directory, lambda: ask_socket(directory, request, timeout, fds))
     except (OSError, TimeoutError) as exc:  # socket.timeout is an OSError
         raise ValueError(f"the sandbox did not answer ({getattr(exc, 'strerror', None) or exc or 'timed out'}); "
                          "see sandbox-ai net show") from None
+
+
+def start_going_on(record):
+    """The run RECORD (run.json) is one whose start still goes on: its launcher runs, and its kept start's folder
+    has no START_DONE yet (sessions.start_done: its terminal was ready once - written at every start's end of
+    starting, removed as one begins). A run without a kept start: False (nothing says it is starting)."""
+    start = record.get("start")
+    if not isinstance(start, str) or not alive(record.get("pid"), record.get("pid_start")):
+        return False
+    try:
+        folder = sessions_module().session_dir(start)
+        return folder.is_dir() and not (folder / sessions_module().START_DONE).exists()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
+class NotUp(ValueError):
+    """The run is registered, its supervisor does not listen yet (its control socket is not there, or not up in
+    podman machine's VM): its start goes on - its pod, its sandbox, its supervisor - or it has ended."""
+
+
+def supervisor_up(directory, asking, seconds=None, sleep=time.sleep, clock=time.monotonic):
+    """ASKING() (the request to the supervisor of the run in DIRECTORY) - and while it finds no supervisor (NotUp)
+    and the run's start still goes on (start_going_on), again every half second, up to SECONDS (STARTING_SECONDS),
+    said once on standard error: a start's run is registered before its pod and its supervisor are up
+    (launcher.register_run), and a command in that window said "try again once it is up" (weekly review 2026-12-27,
+    B22). After the wait: refused with code "starting"; a run whose start is over (or that has none) as before."""
+    deadline, said = None, False
+    while True:
+        try:
+            return asking()
+        except NotUp:
+            try:
+                record = json.loads((Path(directory) / "run.json").read_text())
+            except (OSError, ValueError, RecursionError):
+                record = {}
+            if not isinstance(record, dict) or not start_going_on(record):
+                raise
+            name = launcher().printable(str(label(record.get("run") or Path(directory).name, record)))
+            wait = STARTING_SECONDS if seconds is None else seconds
+            deadline = clock() + wait if deadline is None else deadline
+            if clock() >= deadline:
+                error = ValueError(f"{name} is still starting: its supervisor does not answer yet (waited {wait} s); "
+                                   "see sandbox-ai list")
+                error.code = "starting"
+                raise error from None
+            if not said:
+                print(f"sandbox-ai: {name} is still starting: waiting for its supervisor (up to {wait} s)…",
+                      file=sys.stderr, flush=True)
+                said = True
+            sleep(0.5)
 
 
 def ask_machine(directory, record, request, timeout, fds=(), runner=None):
@@ -48,8 +123,8 @@ def ask_machine(directory, record, request, timeout, fds=(), runner=None):
     except OSError as exc:
         raise ValueError(f"podman exec did not run ({exc.strerror or exc})") from None
     lines = (done.stdout or "").strip().splitlines()
-    if done.returncode == launcher().RUNTIME.CONTROL_NOT_UP:  # (as ask_socket says it: the caller may try again)
-        raise ValueError("the sandbox does not answer yet: its control socket is not there - it is still starting "
+    if done.returncode == launcher().RUNTIME.CONTROL_NOT_UP:  # (as ask_socket says it: supervisor_up waits)
+        raise NotUp("the sandbox does not answer yet: its control socket is not there - it is still starting "
                          "(try again once it is up) or has ended (sandbox-ai list)")
     if done.returncode != 0 or not lines:
         why = launcher().printable((done.stderr or "").strip().splitlines()[-1][:300]) if (done.stderr or "").strip() \
@@ -76,8 +151,8 @@ def ask_socket(directory, request, timeout, fds=()):
         try:
             client.connect(f"/proc/self/fd/{fd}/control.sock")
         except FileNotFoundError:
-            # (registered, its supervisor not listening yet - a start still coming up - or gone since)
-            raise ValueError(f"the sandbox does not answer yet: its control socket {path} is not there - it is still "
+            # (registered, its supervisor not listening yet - a start still coming up - or gone since: supervisor_up)
+            raise NotUp(f"the sandbox does not answer yet: its control socket {path} is not there - it is still "
                              "starting (try again once it is up) or has ended (sandbox-ai list)") from None
         except OSError as exc:
             raise ValueError(f"the sandbox does not answer on {path}: {exc.strerror or exc}") from None
@@ -297,6 +372,18 @@ def api_keys_lock(record):
         os.close(fd)
 
 
+def restart_refusal(message, record, options):
+    """The refusal MESSAGE whose fix is a new start of the run RECORD with the start OPTIONS (what this command would
+    have given it during the run): its .restart - the words after sandbox-ai, `resume START --restart OPTIONS` - which
+    net's main offers on a terminal (fixes.restart_offered: asked once, the start run right here); round 9: "start it
+    again with ..." was only named. No .restart for a run of no kept start."""
+    error = ValueError(message)
+    start = record.get("start") or record.get("name") if isinstance(record, dict) else None
+    if isinstance(start, str) and start and options:
+        error.restart = ["resume", start, "--restart", *[str(word) for word in options]]
+    return error
+
+
 def write_api_keys(record, entries):
     """Give the run's proxy ENTRIES (the whole list) through its supervisor (control op "api-keys": the proxy runs
     as a user of its own, which reads them in its run directory), then keep the list here: 0600, written whole and
@@ -309,8 +396,11 @@ def write_api_keys(record, entries):
                                                                  for entry in entries]})
     except ValueError as exc:
         if "op" in str(exc) and "allow" in str(exc):  # a supervisor before 0.1.92 knows no "api-keys"
-            raise ValueError(f"{launcher().printable(record.get('run', '?'))} takes no API key during the run: it "
-                             "was started by a sandbox-ai older than 0.1.92; start it again with --api-key") from None
+            raise restart_refusal(f"{launcher().printable(record.get('run', '?'))} takes no API key during the run: "
+                                  "it was started by a sandbox-ai older than 0.1.92; start it again with --api-key",
+                                  record, [word for entry in entries if isinstance(entry, dict) for word in (
+                                      "--api-key", "=".join(str(entry[key]) for key in ("host", "name", "secret")
+                                                            if entry.get(key)))]) from None
         raise
     temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -339,14 +429,15 @@ def api_key_requests(args, record):
         return [(None, name, None) for name in names]
     keys = l.api_key_values(argparse.Namespace(api_key=args.api_key))
     run = l.printable(record.get("run", args.run))
+    again = [word for value in args.api_key for word in ("--api-key", value)]
     if not record.get("proxy") or api_keys_file(record) is None:
-        raise ValueError(f"{run} takes no API key during the run: it runs without the connection proxy (which puts "
-                         "keys in on the wire); start it again with --api-key")
+        raise restart_refusal(f"{run} takes no API key during the run: it runs without the connection proxy (which "
+                              "puts keys in on the wire); start it again with --api-key", record, again)
     version = re.findall(r"\d+", str(record.get("version") or "0"))
     if tuple(int(v) for v in version[:3]) < (0, 1, 92):
         # Refused before anything changes (its supervisor knows no "api-keys"; the host would be opened for nothing).
-        raise ValueError(f"{run} takes no API key during the run: it was started by a sandbox-ai older than 0.1.92; "
-                         "start it again with --api-key")
+        raise restart_refusal(f"{run} takes no API key during the run: it was started by a sandbox-ai older than "
+                              "0.1.92; start it again with --api-key", record, again)
     uninspected = [host for host, _, _ in keys
                    if any(l.host_matches_any(host, value) for value in record.get("no_inspect") or [])]
     if uninspected:
@@ -415,7 +506,12 @@ def git_network(args, logins):
     notes = []
     for _, credential in logins:
         if credential["loopback"]:
-            if credential["port"] not in (getattr(args, "allow_host_port", None) or []):
+            if credential["port"] not in (getattr(args, "allow_host_port", None) or []) and \
+                    isinstance(getattr(args, "allow_host_port", None), list) and fixes_module().choice_asked(
+                        f"{credential['url']} is on the host's loopback: relay its port {credential['port']} to the "
+                        "sandbox too (--allow-host-port)"):
+                args.allow_host_port.append(credential["port"])  # (round 9: what the note named, done here)
+            elif credential["port"] not in (getattr(args, "allow_host_port", None) or []):
                 notes.append(f"{credential['url']} is on the host's loopback: the sandbox reaches it if it was started "
                              f"with --allow-host-port {credential['port']} (or a login for it), or relay it now: "
                              f"sandbox-ai net allow --allow-host-port {credential['port']}")

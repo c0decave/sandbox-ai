@@ -146,18 +146,23 @@ def test_the_dialog_lists_compares_previews_restores_deletes_and_takes(qapp, rec
     assert "M /work/src/a.py" in shown and "A /work/new.txt" in shown and "D /work/old.txt" in shown
     # Restore…: the preview first (a dry run), then asked, then the restore - with the paths chosen.
     dialog.paths.setText("src/a.py, /work/old.txt")
-    recorded.answers += [(0, json.dumps(CHANGES), ""), (0, json.dumps({**CHANGES, "before": "20261117-130000-fedcba",
-                                                                        "restored": True}), ""),
-                         (0, json.dumps(LISTED), "")]
+    recorded.answers += [(0, json.dumps(CHANGES), ""), (0, "", ""),
+                         (0, json.dumps({**CHANGES, "before": "20261117-130000-fedcba", "restored": True}), ""),
+                         (0, "", ""), (0, json.dumps(LISTED), "")]
     dialog.restore_button.click()
-    assert recorded.calls[-3:] == [
+    # (round 3, A7: the start that runs is paused for the restore and resumed after it)
+    assert recorded.calls[-5:] == [
         ("checkpoint", "restore", ID, "--dry-run", "--json", "--path=src/a.py", "--path=/work/old.txt"),
+        ("pause", "web"),
         ("checkpoint", "restore", ID, "--yes", "--json", "--path=src/a.py", "--path=/work/old.txt"),
-        ("checkpoint", "list", "web", "--json")], "the preview, then the restore, then the list read again"
+        ("resume", "web"),
+        ("checkpoint", "list", "web", "--json")], "the preview, then pause, the restore, resume, then the list again"
     [(action, text)] = asked
     # (each count says what happens to its files: "1 changed, 1 added and 1 deleted files are replaced or removed"
     # said deleted files were removed - they are put back; audit 2026-11-20)
-    assert action == "checkpoint-restore" and "pause it first" in text
+    # (round 3, A7: a running start is paused for the restore and resumed after it - never "pause it first")
+    assert action == "checkpoint-restore" and "pause it first" not in text
+    assert "it is paused while the restore runs" in text
     assert "Files changed since then: 1 (their content of then comes back); added since: 1 (removed); deleted " \
         "since: 1 (put back)" in text, text
     assert "20261117-130000-fedcba" in dialog.status.text()

@@ -9,7 +9,7 @@
 # (DEBIAN_IMAGE=docker.io/library/debian@sha256:...) and labels the image with it.
 # uv ships as a static binary in its official image; COPY --from takes only it, in the build stage. Pinned: it also
 # decides the CPython build.
-ARG UV_VERSION=0.13.5
+ARG UV_VERSION=0.13.13
 ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-slim
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 

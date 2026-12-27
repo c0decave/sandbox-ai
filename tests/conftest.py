@@ -66,6 +66,8 @@ def pytest_configure(config):
         os.environ.setdefault("SANDBOX_AI_MCP_NO_IMAGE_CHECK", "1")
         # A start builds no missing image of its own (the tests that check it turn it on).
         os.environ.setdefault("SANDBOX_AI_NO_AUTO_BUILD", "1")
+        # A start fetches no copy of the known malicious packages (test_package_guard_start.py turns it on).
+        os.environ.setdefault("SANDBOX_AI_NO_PACKAGES_FETCH", "1")
         # Secrets kept in private files by the tests need no primary password (plain files, the choice a machine
         # without anyone to ask makes; test_secrets_primary_password.py turns it off).
         os.environ.setdefault("SANDBOX_AI_SECRETS_PLAIN", "1")

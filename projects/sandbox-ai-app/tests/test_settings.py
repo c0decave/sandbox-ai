@@ -298,10 +298,12 @@ def test_extra_preset_directories_are_managed_through_sandbox_ai(qapp, env, monk
     monkeypatch.setattr("sandbox_ai_app.state.run_dialog", lambda dialog: ["/tmp/x"])
     box.add()
     assert wait(lambda: widgets.SHOWN and "cannot hold presets" in widgets.SHOWN[-1][1], 10)
-    # A sandbox-ai without the command: said, nothing to press.
+    # A sandbox-ai without the command: said; the buttons say it too and a click offers the update (audit r5 S14:
+    # they were greyed without a word).
     older = type("Old", (), {"has_preset_dirs": lambda self: False})()
     box = settings.PresetDirs(older)
-    assert "update it" in box.status.text() and not box.add_button.isEnabled()
+    assert "update it" in box.status.text() and "update it" in box.add_button.toolTip()
+    assert widgets.fix_of(box.add_button) is not None
 
 
 def test_preset_dir_commands_are_checked_before_they_run(env):

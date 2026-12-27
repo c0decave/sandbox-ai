@@ -82,13 +82,13 @@ class Item:
 
     def __init__(self, kind, name, in_tab=False):
         self.kind, self.name, self.in_tab = kind, str(name), in_tab
-        self.state = "waiting"  # running, done, failed
+        self.state = "waiting"  # running, done, failed, skipped (not tried: an earlier step failed)
         self.begun = self.took = self.status = None
         self.stage = self.step = None
         self.detail = ""  # the last line of its output (what it does now)
 
     def fraction(self):
-        if self.state in ("done", "failed"):
+        if self.state in ("done", "failed", "skipped"):
             return 1.0
         if self.state != "running":
             return 0.0
@@ -126,7 +126,7 @@ class Preparation:
         return next((item for item in self.items if item.state == "failed"), None)
 
     def finished(self):
-        return all(item.state in ("done", "failed") for item in self.items) or self.failed() is not None
+        return all(item.state in ("done", "failed", "skipped") for item in self.items) or self.failed() is not None
 
     def current(self):
         """The item that runs, else the next one to run (else None)."""
@@ -148,6 +148,12 @@ class Preparation:
             item.begun = self.clock() if now is None else now
         item.state, item.status = ("done" if ok else "failed"), status
         item.took = (self.clock() if now is None else now) - item.begun
+
+    def not_tried(self, index):
+        """The item at INDEX never began: an earlier step failed (shown as not tried, never "waiting" for good)."""
+        item = self.items[index]
+        if item.state == "waiting":
+            item.state = "skipped"
 
     def line(self, index, text):
         """A line of the output of the item at INDEX: its stage and step, when it says them; what it does now."""
@@ -337,7 +343,7 @@ def make_panel():
             self.overall.setFormat(f"{preparation.number()}/{len(preparation.items)}  %p%")
             for item, label, bar in zip(preparation.items, self.labels, self.bars):
                 state = {"waiting": tr("waiting"), "running": tr("running"), "done": tr("done"),
-                         "failed": tr("failed")}[item.state]
+                         "failed": tr("failed"), "skipped": tr("not tried")}[item.state]
                 label.setText(f"{printable(thing(item.kind, item.name))}: {state}")
                 share = item.fraction()
                 if share is None:  # running, nothing known of how far: a busy bar

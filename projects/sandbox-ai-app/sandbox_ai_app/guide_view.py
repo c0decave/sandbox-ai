@@ -17,7 +17,7 @@ from .board_view import VALUE_NAMES, PathEdit
 from .files import printable
 from .widgets import safe_tooltip
 from .i18n import tr
-from .widgets import plain_label
+from .widgets import explanation, plain_label
 
 
 class TourPanel(QFrame):
@@ -281,8 +281,8 @@ class NodeGuide(QDialog):
         heading.addWidget(plain_label(tr(B.KINDS[node.kind].title), role="section"), 1)
         intro_layout.addLayout(heading)
         intro_layout.addWidget(plain_label(tr(B.KINDS[node.kind].help)))
-        intro_layout.addWidget(plain_label(tr("{count} question(s); each can be changed later in the inspector.",
-                                              count=len(self.asked)), role="secondary"))
+        intro_layout.addWidget(explanation(tr("{count} question(s); each can be changed later in the inspector.",
+                                              count=len(self.asked))))
         intro_layout.addStretch(1)
         self.pages.addWidget(intro)
         for question in self.asked:

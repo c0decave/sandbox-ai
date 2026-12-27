@@ -183,7 +183,7 @@ def test_the_mcp_conversation(agents):
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3, 4, 5, None]  # the notification gets no reply
     assert replies[0]["result"]["serverInfo"]["name"] == "sandbox-ai-helper-codex"
-    assert [t["name"] for t in replies[1]["result"]["tools"]] == ["ask"]
+    assert [t["name"] for t in replies[1]["result"]["tools"]] == ["ask", "answer_part"]
     assert replies[2]["result"] == {"content": [{"type": "text", "text": "codex did: fix it"}], "isError": False}
     assert replies[3]["result"]["isError"] and "Unknown tool" in replies[3]["result"]["content"][0]["text"]
     assert replies[4]["error"]["code"] == -32601 and replies[5]["error"]["code"] == -32700

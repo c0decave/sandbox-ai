@@ -116,9 +116,20 @@ class AgentsRefused(ValueError):
         self.restart = [str(word) for word in restart] if isinstance(restart, list) else None
 
 
+class WorkspaceChanged(ValueError):
+    """`kits restart-agent` refused: files its agent runs or reads at a start changed in the workspace since the start
+    (sandbox-ai's JSON code "workspace-changes", security review G-02). FILES: "PATH (added|changed|removed)" each;
+    the human may look at them and start it again with --accept-workspace-changes."""
+
+    def __init__(self, text, files):
+        super().__init__(text)
+        self.files = list(files)
+
+
 class HostTooOld(ValueError):
     """The sandbox-ai on HOST does not know OPTIONS of COMMAND yet (require_options): told as an update to do. NEEDS
-    (a version, this machine's: the command that has it): said with the update from here (too_old_text)."""
+    (a version, this machine's: the command that has it): updated from here then (hosts update --from-here). Its words
+    name no command to copy: the warning that shows them offers the update itself (update_offer, too_old_said)."""
 
     def __init__(self, host, command, missing, needs=None):
         super().__init__(host, command, missing)
@@ -127,13 +138,68 @@ class HostTooOld(ValueError):
     def __str__(self):
         from .i18n import tr
         if self.needs is not None:
-            return tr("The sandbox-ai on {host} does not know `sandbox-ai {command}` yet: it needs a newer version "
-                      "(this machine has {version}). Update it from here: sandbox-ai hosts update {host} --from-here "
-                      "(Hosts › Update from this machine's copy), then try again.", host=printable(self.host),
-                      command=" ".join(self.command), version=printable(str(self.needs or "?")))
-        return tr("The sandbox-ai on {host} is too old for this: `sandbox-ai {command}` there does not know {options}. "
-                  "Update the host (Hosts › Update sandbox-ai), then try again.", host=printable(self.host),
-                  command=" ".join(self.command), options=", ".join(self.missing))
+            text = tr("The sandbox-ai on {host} does not know `sandbox-ai {command}` yet: it needs a newer version "
+                      "(this machine has {version}).", host=printable(self.host), command=" ".join(self.command),
+                      version=printable(str(self.needs or "?")))
+        else:
+            text = tr("The sandbox-ai on {host} is too old for this: `sandbox-ai {command}` there does not know "
+                      "{options}.", host=printable(self.host), command=" ".join(self.command),
+                      options=", ".join(self.missing))
+        return too_old(text, self.host, from_here=self.needs is not None)
+
+
+# The words of "this host's sandbox-ai is too old" said lately ({words: (host, from_here)}, the newest last): a warning
+# whose text holds them offers "Update sandbox-ai on HOST" right there (update_offer.box_button) - in any language,
+# whoever put the message together around them.
+TOO_OLD_SAID = {}
+TOO_OLD_KEPT = 256
+
+
+def too_old(text, host, from_here=False):
+    """TEXT (what a page says: HOST's sandbox-ai - "local": this machine's; None: that of the host the page showing it
+    works on - is too old for what was asked), noted so that the warning showing it offers the update (too_old_said);
+    FROM_HERE: updated with this machine's copy (it has what HOST lacks). Returns TEXT. The app's own texts are noted
+    by tr() itself (too_old_texts.TEXTS)."""
+    text = str(text)
+    if text.strip() and (host is None or isinstance(host, str) and host):
+        TOO_OLD_SAID.pop(text, None)
+        TOO_OLD_SAID[text] = (host, bool(from_here))
+        while len(TOO_OLD_SAID) > TOO_OLD_KEPT:
+            TOO_OLD_SAID.pop(next(iter(TOO_OLD_SAID)))
+    return text
+
+
+def local_too_old(what):
+    """ "This sandbox-ai has no WHAT yet: update it." in the app's language - what a method of SandboxAI raises where
+    this machine's sandbox-ai lacks something (a default's key, a command). tr() notes it as too old
+    (too_old_texts.TEXTS), so the warning that shows it has "Update sandbox-ai" beside OK (audit r3 A10: the
+    backend's own English "…yet; update it" was neither recognised nor translated)."""
+    from .i18n import tr
+    return tr("This sandbox-ai has no {what} yet: update it.", what=what)
+
+
+def local_cannot_forward():
+    from .i18n import tr
+    return tr("This sandbox-ai cannot forward a socket of another host yet: update it.")
+
+
+# The command an older text names for the update (the same in every language): another host's, this machine's.
+UPDATE_HOST_NAMED = re.compile(r"sandbox-ai hosts update ([a-z0-9][A-Za-z0-9_.-]{0,62})(?![A-Za-z0-9_.-])")
+UPDATE_HERE_NAMED = re.compile(r"(?<![\w-])sandbox-ai update(?![\w-]| --| mode)")
+
+
+def too_old_said(text):
+    """(host, from_here) when TEXT holds words too_old noted (the newest such words first), or names the update's
+    command (sandbox-ai hosts update HOST; sandbox-ai update: this machine), else None. HOST None: the host the page
+    that shows TEXT works on (update_offer.host_for)."""
+    said = str(text or "")
+    for words, found in reversed(list(TOO_OLD_SAID.items())):
+        if words in said:
+            return found
+    named = UPDATE_HOST_NAMED.search(said)
+    if named and named.group(1) not in ("local",):
+        return named.group(1), False
+    return ("local", False) if UPDATE_HERE_NAMED.search(said) else None
 
 
 class ProjectReview:
@@ -157,7 +223,8 @@ def remembered_rows(known):
     """[(project, entry, kind)] of approvals.remembered()'s {project: {"hosts", "tcp", "mcp_requests" (an MCP
     server's request allowed always: mcp:SERVER:METHOD[@HOST]), "privacy_warnings" (privacy:RULE@HOST), "push_warnings"
     (a push's warning allowed always: push:RULE@REPOSITORY), "kept_domains"
-    (domain:D: a domain released always from a question, kept in the project file), "blocked_hosts", "blocked_tcp"}} (also another host's
+    (domain:D: a domain released always from a question, kept in the project file), "mcp_egress" (egress:SERVER:
+    NAME-or-ADDRESS:PORT: an MCP server's destination allowed always), "blocked_hosts", "blocked_tcp"}} (also another host's
     JSON: only strings are taken, sorted)."""
     rows = []
     for project, entry in sorted((known if isinstance(known, dict) else {}).items()):
@@ -165,7 +232,7 @@ def remembered_rows(known):
             continue
         for kind, field in (("host", "hosts"), ("tcp", "tcp"), ("mcp-request", "mcp_requests"),
                             ("privacy-warning", "privacy_warnings"), ("push-warning", "push_warnings"),
-                            ("domain", "kept_domains"),
+                            ("domain", "kept_domains"), ("mcp-egress", "mcp_egress"),
                             ("blocked-host", "blocked_hosts"), ("blocked-tcp", "blocked_tcp")):
             values = entry.get(field)
             rows += [(str(project), value, kind) for value in (values if isinstance(values, list) else [])
@@ -327,6 +394,19 @@ def mode_answer(result, host="local", refusals=False):
     with contextlib.suppress(ValueError, RecursionError):
         data = json.loads(out) if (out or "").strip().startswith("{") else None
     if isinstance(data, dict) and isinstance(data.get("error"), str):
+        if data.get("code") == "canary-paused":  # (a canary paused it: the canary's own question - canary_pause)
+            refused = AgentsRefused(printable_text(data["error"])[:2000], "canary-paused")
+            refused.fixes = ()
+            refused.resume = data["resume"] if isinstance(data.get("resume"), str) and valid_run(data["resume"]) \
+                else None
+            refused.canary = printable_text(str(data.get("canary") or ""))[:300]
+            raise refused
+        if data.get("code") == "paused" and isinstance(data.get("resume"), str) and valid_run(data["resume"]):
+            # (a paused sandbox: with the start to resume, so that the app resumes it after a yes and changes the
+            # mode - live_fixes.handled; round 3, R6)
+            refused = AgentsRefused(printable_text(data["error"])[:2000], "paused")
+            refused.fixes, refused.resume = (), data["resume"]
+            raise refused
         raise ValueError(printable_text(data["error"])[:2000])
     if isinstance(data, dict) and (status == 0 or "refused" in data):
         return data
@@ -455,6 +535,40 @@ def valid_toolchain(value):
                                                         value)) and value.partition("@")[0] != "bin"
 
 
+# A refusal of `toolchain attach` (or of a start) that names a toolchain its host's store lacks: "the toolchain go,
+# python is not in the store: sandbox-ai toolchain add go python", "the toolchain jdk 17 is not in the store
+# (installed: 21.0.9): sandbox-ai toolchain add jdk@17" - the names after "toolchain add", each on its own line.
+LACKING_TOOLCHAINS = re.compile(
+    r"is not in the store(?: \([^()\n]{0,400}\))?: sandbox-ai toolchain add ([^\n]{1,400})$", re.MULTILINE)
+
+
+def toolchains_lacking(text):
+    """The toolchains (NAME or NAME@VERSION, each once) a host's refusal TEXT says its store lacks and that `sandbox-ai
+    toolchain add NAME` adds there (user report 2026-12-25: the app builds what it needs - asked once, added on that
+    host, then attached). [] when it names none, or anything that is no toolchain's name (nothing else is run)."""
+    found = []
+    for match in LACKING_TOOLCHAINS.finditer(str(text or "")):
+        names = match[1].split()
+        if not names or not all(valid_toolchain(name) for name in names):
+            return []
+        found += [name for name in names if name not in found]
+    return found
+
+
+# A host where a running sandbox takes no toolchain (a Mac: podman machine's VM) keeps it for the next start and says
+# so (toolchains.refuse_live): "--toolchain go is kept in the session's options: its next start has it - restart it
+# now with: sandbox-ai resume NAME --restart".
+KEPT_TOOLCHAIN = re.compile(r"is kept in the session's options: its next start has it - restart it now with: "
+                            r"sandbox-ai resume (\S{1,200}) --restart")
+
+
+def toolchain_restart(text):
+    """The session a host's answer TEXT to `toolchain attach` says gets the toolchain only by a restart (`resume NAME
+    --restart`), or None."""
+    match = KEPT_TOOLCHAIN.search(str(text or ""))
+    return match[1] if match and valid_run(match[1]) else None
+
+
 def toolchain_version_key(version):
     """VERSION for ordering as sandbox-ai orders them (toolchains.version_key): its numbers first, then its text."""
     return [int(part) for part in re.findall(r"[0-9]+", str(version))][:8], str(version)
@@ -562,8 +676,10 @@ NEEDS_CONFIRM = {
                      "and proxy); where the agent drives it (control agent or both), the agent gets a browser",
     "service-add": "a service beside a running start: a container of its own on the agent's network, which the agent "
                    "reaches by its name",
-    "mcp-allow": "the MCP server reaches that target now, until it stops (keep: at every start too); never a "
-                 "cloud's metadata service, and refused while a start it serves runs in the modes high or paranoid",
+    "mcp-allow": "the MCP server reaches that target now, until it stops (keep: at every start too); a cloud's "
+                 "metadata service only as the address and port you name - it hands the server this host's cloud "
+                 "credentials - never as a network or a name; refused while a start it serves runs in the modes high "
+                 "or paranoid",
     "team-from-session": "the running start leads a team: its task board is attached to it now and kept for its "
                          "later starts",
     "team-member-add": "a new member gets a sandbox of its own on the team's workspace, its login and the board",
@@ -578,6 +694,12 @@ NEEDS_CONFIRM = {
     "storage-apply": "the chosen items of the storage check run: caches, build output, toolchains or old transcripts "
                      "removed for good, transcripts compacted, HOMEs packed - as each one says",
     "gc": "gc removes the leftovers of ended starts, and kept starts unused for that long with their HOME, for good",
+    "session-transfer": "the session is sent to the other host and started there with its options - the folders, "
+                        "secrets and network allowances they name are that host's then, and what it lacks for the "
+                        "start is made there; a move stops it at its own host (deleted there only when chosen), "
+                        "replace deletes a session of that name at the target first",
+    "approval-keep": "a package or a kind of value to a host allowed in every run of the project that asked (its "
+                     "allow-list: packages allow, secret-guard allow), not asked about again",
     "approval-forget": "forgetting a remembered answer changes what every later start of that project gets (a "
                        "forgotten block is asked again)",
     "defaults-lower": "this lowers the protection of every later start on that host",
@@ -694,14 +816,28 @@ NEEDS_CONFIRM = {
     "mcp-instance-restart": "restarting an MCP server's running instances ends their open connections now (a tool call "
                             "under way fails); the starts they serve reach the new image with their next connection",
     "outdated-update": "what runs there and has an update is taken now: MCP servers get the newer image their catalog "
-                       "pins, toolchains the newest version of their line (each signature checked again); images are "
-                       "only named",
+                       "pins, toolchains the newest version of their line (each signature checked again), each image "
+                       "listed is built again (a running session keeps its image until it is restarted)",
     "outdated-mode": "the update mode of what runs decides what that host does by itself: off says nothing, notify "
                      "tells, ask asks, auto takes a signed update in the update window when nothing uses it (never in "
                      "the modes high and paranoid)",
     "update-mode": "the update mode decides what that host's sandbox-ai does by itself: off checks nothing, notify "
                    "announces a newer signed release, download also fetches and checks it, auto also installs it in "
                    "its window while nothing runs (a timer as that host's user)",
+    # ssh-keys kill RUN SESSION (the Sessions page's SSH sessions: End session; the web interface's too)
+    "ssh-session-end": "ending a live SSH session cuts what the agent runs through it at once (a shell, a transfer, "
+                       "a forward)",
+    # the Prompts page (the web interface's too): Import over a prompt of that name, Delete of one of your own
+    "prompt-replace": "the prompt of that name in the library is written over: its text is gone",
+    "prompt-delete": "the prompt is deleted from the library of that host: a start that names it does not start "
+                     "until it names another",
+    # the web interface's upload into a sandbox's folder (the app's Files page asks with its own files-replace)
+    "file-replace": "the file of that name in the sandbox's folder is written over: what it held is gone (a "
+                    "checkpoint of the workspace, if there is one, still has it)",
+    # sandbox-ai packages allow (the web interface's button; no page of the app does it yet)
+    "package-allow": "an allowed package passes the package guard's age check and its new-name check in every run "
+                     "of that project (or, an exact version, of every project): a version too young to have been "
+                     "reported, or a name somebody just registered, is then downloaded without a question",
     # sandbox-ai spend raise (the System monitor page; the web interface's too)
     "spend-raise": "raising a budget lets the running start's model requests cost that much more (its refused "
                    "requests go again)",
@@ -719,6 +855,9 @@ NEEDS_CONFIRM = {
     # sandbox-ai supply-chain check --online: the project's package names and versions leave the host
     "supply-chain-online": "the online check sends the names and versions of the project's packages to their "
                            "registries and to osv.dev: they learn what the project uses",
+    # sandbox-ai browser stop START: the browser of a running start ends (the web interface's DELETE .../browser asks
+    # the same since 0.2.89)
+    "browser-stop": "stopping the browser ends its open pages, and with a fresh profile its cookies and history go",
 }
 APP_NEEDS_CONFIRM = {
     # Settings › Updates: sandbox-ai update --apply and --rollback (the web interface has neither)
@@ -726,8 +865,9 @@ APP_NEEDS_CONFIRM = {
                     "(what runs now goes on with its version)",
     "update-rollback": "rolling back switches this installation to the version kept before (what runs now goes on "
                        "with its version)",
-    # the Sessions page's SSH sessions: End session ends one session of the agent's ssh at once (the web interface has no route)
-    "ssh-kill": "ending a session closes the agent's ssh connection at once: what it was doing there is cut off",
+    # kits restart-agent --accept-workspace-changes (the app's Accept and restart; security review G-02): always asked
+    "workspace-changes-accept": "accepting starts the agent again with what changed in its workspace since the start "
+                                "(hooks, MCP servers, agent settings, Git hooks, instructions): it runs or reads them",
     # the Approvals page's Allowed now: Revoke takes back what was allowed during the run, at once
     "net-revoke": "revoking takes back what the running sandbox may reach, at once (open connections to it end)",
     # the Approvals page's Allow all open questions…: many questions answered with one click
@@ -745,17 +885,12 @@ APP_NEEDS_CONFIRM = {
     "pentest-profile-delete": "deleting a pentest profile of your own removes it for good: starts that name it will "
                               "not find it (export it first to keep a copy)",
     "preset-delete": "deleting a preset of your own removes it for good (export it first to keep a copy)",
-    # the Prompts page: Delete removes a prompt of your own from the library (the built-in templates stay)
-    "prompt-delete": "deleting a prompt of your own removes it for good: a start that names it will not find it (export "
-                     "it first to keep a copy)",
     "preset-replace": "replacing a preset of your own overwrites it with the board shown now (export it first to keep "
                       "a copy)",
     # sandbox-ai llm unload (and a load that replaces what is loaded): no route of the web interface does it
     "llm-unload": "unloading a model takes it from the server's memory: a running sandbox that uses it waits for it to "
                   "load again at its next request (or fails)",
     "files-delete": "deleting removes the files or folders for good (there is no wastebasket)",
-    # sandbox-ai browser stop START: the browser of a running start ends (the web interface has no such route)
-    "browser-stop": "stopping the browser ends its open pages, and with a fresh profile its cookies and history go",
     "files-replace": "replacing overwrites what is there now with what is copied or moved",
     # a use case's pair the local-model research marks unsafe for it (use_case_view.PairList): asked, never hidden
     "unsafe-pair": "the research marks this model unsafe for the use case: it followed an instruction planted in the "
@@ -1759,7 +1894,7 @@ def write_private_text(path, text):
 # The commands of sandbox-ai a fix may be (fixes.COMMANDS): what the app runs of a plan a host answered - never
 # anything else that answer names (a host's answer is its text, not this machine's instructions).
 FIX_COMMANDS = ("build", "images", "mcp", "toolchain", "identities", "login", "vpn", "plugins", "kits", "hosts", "llm",
-                "secrets", "publish-logins", "folder")
+                "secrets", "publish-logins", "folder", "wizard", "workspace")
 FIX_VERDICTS = ("offered", "manual", "refused")
 
 

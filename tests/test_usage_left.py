@@ -100,8 +100,8 @@ def staged(tmp_path, record, seen, settings=None):
 
 
 @pytest.mark.parametrize("settings, first, bar", [
-    (None, "Anthropic plan login: 5h 37% left, weekly 15% left", "  [####--------]  37 % left  5h  resets in 2 h "),
-    ({"show": "used"}, "Anthropic plan login: 5h 63% used, weekly 85% used", "  [########----]  63 % used  5h  resets in 2 h ")])
+    (None, "Claude plan login: 5h 37% left, weekly 15% left", "  [####--------]  37 % left  5h  resets in 2 h "),
+    ({"show": "used"}, "Claude plan login: 5h 63% used, weekly 85% used", "  [########----]  63 % used  5h  resets in 2 h ")])
 def test_llm_limits_through_the_entry_point_follows_the_setting(tmp_path, settings, first, bar):
     now = time.time()
     record = {"provider": "anthropic", "kind": "subscription", "alias": "login", "status": "ok",

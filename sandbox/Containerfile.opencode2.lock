@@ -1,7 +1,7 @@
 # OpenCode 2's binary packages from npm's registry, as the image checks them (sandbox/Containerfile.opencode2):
-# the reviewed release only (sandbox/opencode2.py: VERSION 2.2.5, PLATFORMS; docs/OPENCODE2_REVIEW.md),
+# the reviewed release only (sandbox/opencode2.py: VERSION 2.5.1, PLATFORMS; docs/OPENCODE2_REVIEW.md),
 # each the registry's sha512 integrity of the package's tarball. Do not edit by hand: a new release is
 # reviewed, then this is made anew by scripts/opencode2_lock.py (which refuses a release younger than 14 days).
-sha512-BkHAfTqNsg/qphyHNrnH+DGkOxZsGjamNpM5DvwoEvz7ZAPNw8mEbMXGTCDOAH+/+40Eqeie6KNZBZZQwPCjaA==  @opencode/cli-linux-x64@2.2.5  amd64
-sha512-oPOT+EMmdz56HnSFPRVwZ0QTVL5defhOacnwzazu0XOuCWUtEKh8icIn323SdCLtqZtzjuU1mt6p2/13V93WWg==  @opencode/cli-linux-x64-baseline@2.2.5  amd64-baseline
-sha512-O4qOy/WRYQmhClMB/5qBaoYfzaDK1+PJRQOfU80ixyj5ruQbCxraH+VW2UyHb6RWOlUv41fec+isd62LvCuwuA==  @opencode/cli-linux-arm64@2.2.5  arm64
+sha512-U0NG5ofVscMnoZoDas9NUfZ+6dDc26Tm1yhBBpcR2LioteLzy4dyKjxYVFTFjS0UinqiKLn0iJfbDzG4XUONjg==  @opencode/cli-linux-x64@2.5.1  amd64
+sha512-JxxfupVb7E9XwWRkvL8XMy918o0NuBDyoZnEgaBbpjrNiOG6rx4+QNyyNb+iQbFRwuNIGNLCDVzrT6sVQ68Cvg==  @opencode/cli-linux-x64-baseline@2.5.1  amd64-baseline
+sha512-2CZ0V0Fd5be4B1K+eh9B8UISg+LxifXlwsiOMGCCgZswYeqVrPLu7XbXA0+WYk/sAAC6sydUer8YJxoEJJwMpA==  @opencode/cli-linux-arm64@2.5.1  arm64

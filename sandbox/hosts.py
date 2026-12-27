@@ -601,23 +601,37 @@ NEUTRAL_PLAIN = frozenset(chr(code) for code in range(32, 127)) - set("'\"\\$`!"
 
 NEUTRAL_HEAD, NEUTRAL_TAIL = "/bin/sh -c 'v=$(printf %b \"", "X\"); eval \"${v%X}\"'"
 
+# What every script for a host begins with: the folders tools are usually in, behind the PATH the command got (never
+# before it: what was found stays the one found), each only when it exists and is not there yet. A command over SSH
+# reads no login file: on macOS its PATH is /usr/bin:/bin:/usr/sbin:/sbin, without Homebrew (~/.zprofile adds it for
+# login shells only) - sandbox-ai there said "Podman: not found" beside a running podman machine, and a fix the app
+# ran there (`brew install ...`, `podman machine start`) ended in "command not found" (live audit 2026-12-25, R2).
+# The same folders as main.USUAL_FOLDERS (sandbox-ai itself, however it was started).
+PATH_HEAD = ('for d in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin "$HOME/.local/bin"; do '
+             'case ":$PATH:" in *":$d:"*) ;; *) if [ -d "$d" ]; then PATH="$PATH:$d"; fi ;; esac; done; export PATH; ')
+
 
 def neutral_command(script):
-    """The line for ssh that runs the POSIX sh SCRIPT on the remote host whatever the login shell there is."""
+    """The line for ssh that runs the POSIX sh SCRIPT on the remote host whatever the login shell there is, with
+    the usual tool folders on its PATH (PATH_HEAD)."""
+    if script.startswith(PATH_HEAD):
+        script = script[len(PATH_HEAD):]
     encoded = "".join(char if char in NEUTRAL_PLAIN else
                       "".join(f"\\0{byte:03o}" for byte in char.encode("utf-8", "surrogateescape"))
-                      for char in script)
+                      for char in PATH_HEAD + script)
     # (X: command substitution drops the script's last line breaks, never the X after them.)
     return f"{NEUTRAL_HEAD}{encoded}{NEUTRAL_TAIL}"
 
 
-def neutral_script(line):
-    """The script of a LINE neutral_command made (what the remote sh runs), or None for another line."""
+def neutral_script(line, head=False):
+    """The script of a LINE neutral_command made (what the remote sh runs; with its PATH_HEAD only when HEAD), or
+    None for another line."""
     if not (line.startswith(NEUTRAL_HEAD) and line.endswith(NEUTRAL_TAIL)):
         return None
     encoded = line[len(NEUTRAL_HEAD):len(line) - len(NEUTRAL_TAIL)].encode("utf-8", "surrogateescape")
-    return re.sub(rb"\\0([0-7]{3})", lambda match: bytes([int(match.group(1), 8)]), encoded).decode(
+    script = re.sub(rb"\\0([0-7]{3})", lambda match: bytes([int(match.group(1), 8)]), encoded).decode(
         "utf-8", "surrogateescape")
+    return script[len(PATH_HEAD):] if script.startswith(PATH_HEAD) and not head else script
 
 
 # The sandbox-ai a host's commands run when its entry names none (--command): the SSH user's own installation
@@ -633,8 +647,12 @@ EXECUTABLE = re.compile(r"/[^\0\n\r]{1,400}/current/sandbox-ai")
 
 # The variables a command line for a host may carry to its sandbox-ai there (ssh passes none): the desktop app's
 # tag of the terminal tab a start runs in, by which it finds the start's session (run.json app_tab).
-REMOTE_ENV = frozenset({"SANDBOX_AI_APP_TAB"})
+# ... and the name `hosts run` knows this host by (via_host.py: the host's sandbox-ai then names its hint commands as
+# this machine types them, `sandbox-ai hosts run NAME -- ...`).
+VIA_HOST_ENV = "SANDBOX_AI_VIA_HOST"
+REMOTE_ENV = frozenset({"SANDBOX_AI_APP_TAB", VIA_HOST_ENV})
 REMOTE_ENV_VALUE = re.compile(r"[A-Za-z0-9]{1,64}")
+REMOTE_ENV_VALUES = {VIA_HOST_ENV: re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")}  # (a host's name: no shell word)
 
 
 def remote_exports(env):
@@ -642,7 +660,8 @@ def remote_exports(env):
     another name or a value that is not letters and digits."""
     words = ""
     for name, value in sorted((env or {}).items()):
-        if name not in REMOTE_ENV or not isinstance(value, str) or not REMOTE_ENV_VALUE.fullmatch(value):
+        if name not in REMOTE_ENV or not isinstance(value, str) or \
+                not REMOTE_ENV_VALUES.get(name, REMOTE_ENV_VALUE).fullmatch(value):
             raise ValueError(f"not a variable for a host's command: {printable(str(name))[:80]}")
         words += f"export {name}={value}; "
     return words
@@ -901,6 +920,61 @@ def end_group(process, grace=3):
 STREAM_OUTPUT_LIMIT = 4 << 20  # bytes of a host's standard output, and of its standard error, a streamed command keeps
 
 
+def run_lines(name, args, on_line, timeout=900, path=None, popen=subprocess.Popen):
+    """(exit status, stdout, stderr) of `sandbox-ai ARGS` on host NAME, each line of its standard error given to
+    ON_LINE(text) as it comes (a start there that builds a missing image: minutes of work that is said, not waited
+    out in silence). A connection of its own; 124 when it did not end within TIMEOUT seconds, 127 without ssh. An
+    exception from outside (a cancel) ends the connection and what it started, and raises on."""
+    begun = time.monotonic()
+    command = argv(name, args, path=path)
+    try:
+        process = popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        start_new_session=True)
+    except OSError as exc:
+        text = f"{command[0]}: {exc.strerror or exc}"
+        ran(name, f"sandbox-ai {LOG.command_line(args)}", begun, 127, text)
+        return 127, "", text
+    out, err, kept = [], collections.deque(), [0, 0]
+
+    def read_out():
+        for chunk in iter(lambda: process.stdout.read(65536), b""):
+            if kept[0] < STREAM_OUTPUT_LIMIT:
+                out.append(chunk[:STREAM_OUTPUT_LIMIT - kept[0]])
+                kept[0] += len(chunk)
+
+    def read_err():
+        for line in iter(lambda: process.stderr.readline(65536), b""):
+            text = line.decode("utf-8", "replace")
+            err.append(text)
+            kept[1] += len(line)
+            while kept[1] > STREAM_OUTPUT_LIMIT and len(err) > 1:
+                kept[1] -= len(err.popleft().encode("utf-8", "replace"))
+            with contextlib.suppress(Exception):  # noqa: BLE001 - a listener never ends the command
+                on_line(text.rstrip("\r\n"))
+    readers = [threading.Thread(target=target, daemon=True) for target in (read_out, read_err)]
+    for thread in readers:
+        thread.start()
+    late = False
+    try:
+        try:
+            process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            late = True
+            end_group(process)
+    except BaseException:
+        end_group(process)
+        raise
+    finally:
+        for thread in readers:
+            thread.join(10)
+    stdout, stderr = b"".join(out).decode("utf-8", "replace"), "".join(err)
+    status = process.returncode
+    if late:
+        status, stderr = 124, (stderr + "\n" if stderr else "") + f"sandbox-ai on {name}: no answer within {timeout} s"
+    ran(name, f"sandbox-ai {LOG.command_line(args)}", begun, status, stderr)
+    return status, stdout, stderr
+
+
 def run_with_stream(name, args, writer, timeout=3600, idle=600, on_event=None, path=None, popen=subprocess.Popen):
     """(exit status, stdout, stderr) of `sandbox-ai ARGS` on host NAME while WRITER(stream) writes its standard input
     - a session's state, packed as it is sent: no archive is kept here, and none needs the room. A connection of its
@@ -1116,14 +1190,16 @@ def run_fixing(name, args, timeout=30, path=None, runner=subprocess.run, sudo=No
 
 def test(name, path=None, runner=subprocess.run):
     """{"name", "ssh", "version", "doctor": [...], "error", "fixed": [...], "warnings": [...]}: whether NAME
-    answers and how its sandbox-ai is; "fixed": the key files made private on the way (protect_keys)."""
+    answers and how its sandbox-ai is; "fixed": the key files made private on the way (protect_keys); "problem" (when
+    it did not answer): what ssh_failure found - host-key-changed, key-refused, not-installed -, "unreachable" (no
+    connection: refused, timed out, no route) or None."""
     result = {"name": name, "ssh": False, "version": None, "doctor": None, "error": None}
     status, out, err, result["fixed"], result["warnings"] = run_fixing(name, ["--version"], path=path,
                                                                         runner=runner)
     if status != 0:
-        result["error"] = printable((err or out).strip()[-500:]) or f"exit status {status}"
-        if status == 255:
-            result["error"] += " (SSH: is the key in ~/.ssh/authorized_keys there, and the host reachable?)"
+        result["problem"], result["error"] = ssh_failure(name, status, out, err)
+        if result["problem"] is None and status in (124, 255):  # (for programs: never only a text - audit r3, C11)
+            result["problem"] = "unreachable"
         return result
     result["ssh"], result["version"] = True, out.strip()
     try:
@@ -1133,14 +1209,381 @@ def test(name, path=None, runner=subprocess.run):
     return result
 
 
-def failure(status, out, err):
-    """What a failed remote sandbox-ai said, in one short printable piece (with the SSH hint for status 255)."""
+def failure(status, out, err, name=None):
+    """What a failed remote sandbox-ai said, in one short printable piece (ssh_failure: what ssh said cleaned up,
+    with the SSH hint where it fits); NAME: the host, for its words."""
+    return ssh_failure(name or "the host", status, out, err)[1]
+
+
+# --- what ssh said when it failed, and the fixes from here (direct-fix audit 5, F8-F10) -----------------------
+# A changed host key, a key the host refuses and a host without sandbox-ai were shown as ssh's raw text: its banner cut
+# at 500 characters from the end (mid-word), its carriage returns as "\x0d", its `ssh-keygen -R` line and an
+# authorized_keys hint that did not fit. ssh_failure says what it is, short; the app offers the fix right there:
+# review_host_key / trust_host_key, key_state / add_to_agent / install_key, and hosts install.
+
+HOST_KEY_CHANGED = re.compile(r"REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for \S{1,300} has changed|"
+                              r"Host key verification failed")
+KEY_REFUSED = re.compile(r"Permission denied \((?:publickey|password|keyboard-interactive|gssapi-[a-z-]+|hostbased)"
+                         r"(?:,[a-z@.-]+)*\)")
+# The remote sh found no sandbox-ai to run (dash: "exec: sandbox-ai: not found", bash and zsh: "command not found",
+# a --command that names no file: "No such file or directory"); 127 is its status (macOS's sh: 126 for a path).
+NOT_INSTALLED = re.compile(r"sandbox-ai: (?:not found|No such file or directory|command not found)")
+SSH_HINT = " (SSH: is the key in ~/.ssh/authorized_keys there, and the host reachable?)"
+
+
+def ssh_lines(text):
+    """TEXT's lines without carriage returns or empty lines, each stripped (ssh ends its lines with \r\n)."""
+    return [line.strip() for line in str(text or "").replace("\r", "\n").splitlines() if line.strip()]
+
+
+def tail_words(text, limit=500):
+    """The end of TEXT in at most LIMIT characters, cut at a word boundary (never mid-word), "…" in front when cut."""
+    text = str(text or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = text[-(limit - 1):]
+    space = re.search(r"\s", cut)
+    if space and space.start() < limit // 2:
+        cut = cut[space.end():]
+    return "…" + cut.lstrip()
+
+
+def ssh_problem(status, err):
+    """What a failed command on a host is, from its exit STATUS and what ssh or the remote shell said (ERR):
+    "host-key-changed" (the host shows another key than the one known: ssh refused before sending anything),
+    "key-refused" (the host did not take the key: not in its authorized_keys, or a key with a passphrase that is not
+    in the agent), "not-installed" (the remote shell found no sandbox-ai there) or None."""
+    text = str(err or "")
+    if status == 255 and HOST_KEY_CHANGED.search(text):
+        return "host-key-changed"
+    if status == 255 and KEY_REFUSED.search(text):
+        return "key-refused"
+    if status in (126, 127) and NOT_INSTALLED.search(text):  # (126: macOS's sh for a path that is no file)
+        return "not-installed"
+    return None
+
+
+def ssh_failure(name, status, out, err, limit=500):
+    """(problem, text) of a failed command on host NAME: PROBLEM as ssh_problem says it, TEXT what happened in one
+    short printable line - no carriage returns, never cut mid-word, no banner, no command to copy (the fix is
+    offered where it is shown)."""
+    problem = ssh_problem(status, err)
+    lines = ssh_lines(err or out)
+    who = printable(str(name))[:80]
+    if problem == "host-key-changed":
+        said = "\n".join(lines)
+        found = re.search(r"The fingerprint for the (\S{1,40}) key sent by the remote host is\s+(SHA256:[A-Za-z0-9+/=]{1,100})",
+                          said)
+        now = f" (it shows {printable(found[1])} {printable(found[2])})" if found else ""
+        return problem, (f"the SSH host key of {who} changed{now}: this can be an attack (someone between this machine "
+                         f"and the host); nothing was sent there")
+    if problem == "key-refused":
+        found = KEY_REFUSED.search(str(err or ""))
+        return problem, (f"{who} refused the SSH key ({found[0]}): it is not in ~/.ssh/authorized_keys there, or "
+                         f"its passphrase is not in the ssh-agent")
+    if problem == "not-installed":
+        found = next((line for line in lines if NOT_INSTALLED.search(line)), "")
+        return problem, f"sandbox-ai is not installed on {who} ({printable(tail_words(found, 200))})"
     # One line for the lists and the app: the remote's lines joined by "; " (not escaped: they showed as "\x0a").
-    said = "; ".join(line.strip() for line in (err or out).strip()[-500:].splitlines() if line.strip())
-    text = printable(said) or f"exit status {status}"
+    text = printable(tail_words("; ".join(lines), limit)) or f"exit status {status}"
     if status == 255:
-        text += " (SSH: is the key in ~/.ssh/authorized_keys there, and the host reachable?)"
-    return text
+        text += SSH_HINT
+    return None, text
+
+
+def ssh_home():
+    """The home folder ssh means by ~ (the user's entry in the password database, not $HOME)."""
+    import pwd
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        return Path.home()
+
+
+def probe_host_key(entry, runner=subprocess.run):
+    """[(name, type, key, fingerprint, label)] the host of ENTRY shows now, read by an ssh connection of its own (ENTRY's
+    port, identity and your ssh configuration - a ProxyJump, a HostName - as for its commands) into a known_hosts of its
+    own that is thrown away; nothing logs in there (every way to authenticate off). NAME: the name ssh looks the host
+    up by ("[127.0.0.1]:2222"); LABEL: its type as ssh-keygen -l says it (ED25519). ValueError: no key read."""
+    base = ssh_base(entry)
+    with tempfile.TemporaryDirectory(prefix="sandbox-ai-hostkey-") as folder:
+        known = Path(folder) / "known_hosts"
+        options = [f'UserKnownHostsFile="{known}"' if word.startswith("UserKnownHostsFile=") else word
+                   for word in base[2:-2]]
+        argv = ["ssh", "-T", *options, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HashKnownHosts=no",
+                "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "PubkeyAuthentication=no",
+                "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+                "-o", "GSSAPIAuthentication=no", "-o", "HostbasedAuthentication=no", "--", entry["ssh"], "true"]
+        result = runner(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=CONNECT_TIMEOUT + 20)
+        lines = known.read_text(errors="replace").splitlines() if known.exists() else []
+        keys = [line.split()[:3] for line in lines if len(line.split()) >= 3 and not line.startswith("#")]
+        if not keys:
+            raise ValueError(f"{printable(entry['ssh'])}: its host key could not be read ("
+                             f"{printable(tail_words('; '.join(ssh_lines(result.stderr)), 300)) or 'no answer'})")
+        prints = fingerprints(known, runner)
+    return [(name, kind, key, *(prints.get(key) or ("?", kind))) for name, kind, key in keys]
+
+
+def fingerprints(path, runner=subprocess.run):
+    """{key (base64): ("SHA256:...", its type as ssh-keygen says it: ED25519)} of the keys in the known_hosts file
+    PATH (ssh-keygen -l)."""
+    found = {}
+    lines = [line.split() for line in Path(path).read_text(errors="replace").splitlines()]
+    result = runner(["ssh-keygen", "-l", "-E", "sha256", "-f", str(path)], stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=30)
+    prints = [(line.split()[1], line.split()[-1].strip("()")) for line in result.stdout.splitlines()
+              if len(line.split()) >= 3]
+    keys = [words[2] for words in lines if len(words) >= 3 and not words[0].startswith("#")]
+    for key, value in zip(keys, prints):
+        found[key] = value
+    return found
+
+
+def known_keys(host, runner=subprocess.run):
+    """[{"file", "line", "type", "fingerprint", "mine"}] of what the known_hosts files ssh reads for the hosts (this
+    sandbox-ai's own, "mine", and yours) hold for the name HOST (ssh-keygen -F: hashed names too)."""
+    found = []
+    for path, mine in ((known_hosts_file(), True), (ssh_home() / ".ssh" / "known_hosts", False)):
+        if not path.is_file():
+            continue
+        result = runner(["ssh-keygen", "-l", "-E", "sha256", "-F", host, "-f", str(path)], stdin=subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=30)
+        line = None
+        for said in result.stdout.splitlines():
+            at = re.match(r"# Host .* found: line ([0-9]+)", said)
+            if at:
+                line = int(at[1])
+                continue
+            words = said.split()
+            if len(words) >= 3 and words[2].startswith("SHA256:"):
+                found.append({"file": str(path), "line": line, "type": printable(words[1])[:40],
+                              "fingerprint": printable(words[2])[:100], "mine": mine})
+    return found
+
+
+def review_host_key(name, path=None, runner=subprocess.run):
+    """What the human decides on when host NAME's key changed: {"name", "host" (the name ssh knows it by), "old":
+    known_keys (the keys known for it), "new": [{"type", "fingerprint"}] (what it shows now), "known" (True: what it
+    shows is known already - nothing to trust)}."""
+    entry = load(path).get(name)
+    if entry is None:
+        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
+    shown = probe_host_key(entry, runner)
+    host = shown[0][0]
+    old = known_keys(host, runner)
+    new = [{"type": printable(label)[:40], "fingerprint": printable(value)[:100]} for *_, value, label in shown]
+    known = {key["fingerprint"] for key in old}
+    return {"name": name, "host": printable(host), "old": old, "new": new,
+            "known": any(key["fingerprint"] in known for key in new)}
+
+
+def trust_host_key(name, seen, path=None, runner=subprocess.run):
+    """Trust what host NAME shows now, for that host only, after the human saw it: SEEN, the fingerprints the review
+    showed - when the host shows another key now, nothing is trusted (ValueError). The old entries for it go from this
+    sandbox-ai's own known_hosts (ssh-keygen -R; yours, ~/.ssh/known_hosts, is never written: a key known in either
+    file is accepted), the keys it shows now are added there, its shared connection is closed. Returns {"name",
+    "host", "trusted": [fingerprint]}."""
+    entry = load(path).get(name)
+    if entry is None:
+        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
+    shown = probe_host_key(entry, runner)
+    now = sorted(value for *_, value, _label in shown)
+    if not seen or now != sorted(seen):
+        raise ValueError(f"{printable(name)} shows another key now than the one you saw ({', '.join(now)}): nothing "
+                         f"was trusted; look at it again")
+    host = shown[0][0]
+    known = known_hosts_file()
+    known.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with hosts_file_lock(path):
+        if known.is_file():
+            result = runner(["ssh-keygen", "-R", host, "-f", str(known)], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=30)
+            if result.returncode != 0:
+                raise ValueError(f"{known}: the old key of {printable(host)} was not removed: "
+                                 f"{printable(tail_words(' '.join(ssh_lines(result.stderr)), 300))}")
+            with contextlib.suppress(FileNotFoundError):
+                Path(f"{known}.old").unlink()  # (ssh-keygen's copy with the old key)
+        before = known.read_bytes() if known.is_file() else b""
+        fd = os.open(known, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a") as file:
+            file.write(("\n" if before and not before.endswith(b"\n") else "")
+                       + "".join(f"{host_name} {kind} {key}\n" for host_name, kind, key, *_ in shown))
+        known.chmod(0o600)  # (ssh-keygen -R writes it anew with the umask's mode: which hosts you use is yours)
+    stop_master(entry)
+    LOG.info("hosts", f"{name}: the host key it shows now is trusted ({', '.join(now)}; {host})")
+    return {"name": name, "host": printable(host), "trusted": now}
+
+
+def identities(entry, runner=subprocess.run):
+    """The private key files ssh tries for ENTRY that exist: its identity, else what your ssh configuration says
+    (ssh -G: IdentityFile, the defaults among them)."""
+    if entry.get("identity"):
+        return [Path(os.path.expanduser(entry["identity"]))]
+    try:
+        result = runner(["ssh", "-T", "-G", "-p", str(entry["port"]), "--", entry["ssh"]], stdin=subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    home, found = ssh_home(), []
+    for line in result.stdout.splitlines():
+        words = line.split(None, 1)
+        if len(words) == 2 and words[0].lower() == "identityfile":
+            value = words[1].strip().replace("%d", str(home))
+            value = str(home) + value[1:] if value.startswith("~/") else value
+            if "%" not in value and Path(value).is_file() and Path(value) not in found:
+                found.append(Path(value))
+    return found
+
+
+def agent_keys(runner=subprocess.run, environ=None):
+    """The fingerprints of the keys in the ssh-agent, or None when no agent answers."""
+    environ = os.environ if environ is None else environ
+    if not environ.get("SSH_AUTH_SOCK"):
+        return None
+    try:
+        result = runner(["ssh-add", "-l", "-E", "sha256"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                        timeout=15, env=dict(environ))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode not in (0, 1):
+        return None
+    return {line.split()[1] for line in result.stdout.splitlines() if len(line.split()) >= 2}
+
+
+def key_state(name, path=None, runner=subprocess.run, environ=None):
+    """How host NAME's key stands here: {"identity" (the key file, or None: there is none - install_key with CREATE
+    makes ~/.ssh/id_ed25519), "locked" (it has a passphrase and the agent does not hold it: add_to_agent is the fix),
+    "public" (its public key can be read: install_key can put it there)}."""
+    entry = load(path).get(name)
+    if entry is None:
+        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
+    held = agent_keys(runner, environ)
+    first = None
+    for key in [key for key in identities(entry, runner) if key.is_file()]:
+        public = Path(f"{key}.pub")
+        encrypted = runner(["ssh-keygen", "-y", "-P", "", "-f", str(key)], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30).returncode != 0
+        mark = None
+        if public.is_file():
+            said = runner(["ssh-keygen", "-l", "-E", "sha256", "-f", str(public)], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=30).stdout.split()
+            mark = said[1] if len(said) >= 2 else None
+        state = {"identity": str(key), "locked": encrypted and not (held and mark in held),
+                 "public": public.is_file() or not encrypted}
+        if state["locked"]:
+            return state
+        first = first or state
+    return first or {"identity": None, "locked": False, "public": False}
+
+
+@contextlib.contextmanager
+def askpass(secret, environ=None):
+    """The environment for an ssh, ssh-add that asks for a password or passphrase: the answer is SECRET, given ONCE by
+    a helper of its own (SSH_ASKPASS, forced: no terminal needed) - a second question (a wrong one) gets none, so it
+    ends instead of asking again. SECRET is in that environment only (never in a file, never an argument)."""
+    folder = tempfile.mkdtemp(prefix="sandbox-ai-askpass-")
+    try:
+        helper = Path(folder) / "askpass"
+        helper.write_text('#!/bin/sh\n[ -e "$0.used" ] && exit 1\n: > "$0.used"\n'
+                          'printf \'%s\\n\' "$SANDBOX_AI_ASKPASS"\n')
+        helper.chmod(0o700)
+        env = dict(os.environ if environ is None else environ)
+        env.update({"SSH_ASKPASS": str(helper), "SSH_ASKPASS_REQUIRE": "force", "SANDBOX_AI_ASKPASS": secret,
+                    "DISPLAY": env.get("DISPLAY") or ":0"})
+        yield env
+    finally:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def start_agent(runner=subprocess.run, environ=None):
+    """An ssh-agent for this process and what it starts (its SSH_AUTH_SOCK, SSH_AGENT_PID set in ENVIRON, default
+    os.environ) when none answers. True when one answers now."""
+    environ = os.environ if environ is None else environ
+    if agent_keys(runner, environ) is not None:
+        return True
+    result = runner(["ssh-agent", "-s"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    for variable in ("SSH_AUTH_SOCK", "SSH_AGENT_PID"):
+        found = re.search(rf"{variable}=([^;\s]+)", result.stdout or "")
+        if found:
+            environ[variable] = found[1]
+    return agent_keys(runner, environ) is not None
+
+
+def add_to_agent(key, passphrase, runner=subprocess.run, environ=None):
+    """The key file KEY into the ssh-agent with its PASSPHRASE (asked by the app, never kept): ssh then uses it for
+    every host that takes it. An agent is started when none answers. ValueError: not added (a wrong passphrase)."""
+    environ = os.environ if environ is None else environ
+    if not start_agent(runner, environ):
+        raise ValueError("no ssh-agent answers, and none could be started (ssh-agent)")
+    with askpass(passphrase, environ) as env:
+        result = runner(["ssh-add", str(key)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                        env=env, start_new_session=True)
+    if result.returncode != 0:
+        said = "; ".join(ssh_lines(result.stderr))
+        raise ValueError("wrong passphrase" if re.search(r"passphrase|incorrect", said, re.I) or not said else
+                         printable(tail_words(said, 300)))
+    LOG.info("hosts", f"{printable(str(key))}: added to the ssh-agent")
+    return True
+
+
+AUTHORIZE_SCRIPT = ('umask 077; k=$(cat); [ -n "$k" ] || exit 2; mkdir -p "$HOME/.ssh" && touch '
+                    '"$HOME/.ssh/authorized_keys" || exit 1; grep -qxF -- "$k" "$HOME/.ssh/authorized_keys" && exit 0; '
+                    '[ -z "$(tail -c 1 "$HOME/.ssh/authorized_keys")" ] || echo >> "$HOME/.ssh/authorized_keys"; '
+                    'printf \'%s\\n\' "$k" >> "$HOME/.ssh/authorized_keys"')
+
+
+def public_key(key, runner=subprocess.run):
+    """The public key line of the private key file KEY (KEY.pub, else read from KEY itself), or None."""
+    public = Path(f"{key}.pub")
+    if public.is_file():
+        line = next((line.strip() for line in public.read_text(errors="replace").splitlines() if line.strip()), "")
+    else:
+        result = runner(["ssh-keygen", "-y", "-P", "", "-f", str(key)], stdin=subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=30)
+        line = result.stdout.strip() if result.returncode == 0 else ""
+    return line if re.fullmatch(r"(?:ssh|ecdsa|sk)-[A-Za-z0-9@.-]{1,60} [A-Za-z0-9+/=]{20,16000}(?: [^\n]{0,400})?",
+                                line) else None
+
+
+def install_key(name, password, path=None, runner=subprocess.run, environ=None, create=False):
+    """Key login on host NAME: its key's public part (key_state's identity) appended to ~/.ssh/authorized_keys there
+    (once; as ssh-copy-id does), over one ssh login with the user's PASSWORD there (asked by the app, used for this
+    login only, never kept). CREATE: this machine has no key for it yet - ~/.ssh/id_ed25519 is made (no passphrase;
+    one of the keys ssh tries by itself) when the host names no key file. Returns the key file. ValueError: not done
+    (no key here, a wrong password)."""
+    entry = load(path).get(name)
+    if entry is None:
+        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
+    key = key_state(name, path, runner, environ).get("identity")
+    if key is None and create and not entry.get("identity"):
+        made = ssh_home() / ".ssh" / "id_ed25519"
+        if not made.exists():
+            made.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            result = runner(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C",
+                             f"{os.environ.get('USER') or 'user'}@{socket.gethostname()}", "-f", str(made)],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            if result.returncode != 0:
+                raise ValueError(f"{made}: no key made: {printable(tail_words(' '.join(ssh_lines(result.stderr)), 300))}")
+            LOG.info("hosts", f"{made}: made (an SSH key for {name})")
+        key = str(made)
+    line = public_key(key, runner) if key else None
+    if line is None:
+        raise ValueError(f"no SSH key here whose public part can be read for {printable(name)} ("
+                         f"{printable(str(key)) if key else 'none of ~/.ssh/id_*'})")
+    base = ssh_base(entry)
+    options = ["BatchMode=no" if word == "BatchMode=yes" else word for word in base[2:-2]]
+    argv = ["ssh", "-T", *options, "-o", "PubkeyAuthentication=no", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+            "-o", "PreferredAuthentications=keyboard-interactive,password", "-o", "NumberOfPasswordPrompts=1",
+            "--", entry["ssh"], neutral_command(AUTHORIZE_SCRIPT)]
+    with askpass(password, environ) as env:
+        result = runner(argv, input=line + "\n", capture_output=True, text=True, timeout=CONNECT_TIMEOUT + 60,
+                        env=env, start_new_session=True)
+    if result.returncode != 0:
+        problem, text = ssh_failure(name, result.returncode, result.stdout, result.stderr)
+        raise ValueError("wrong password" if problem == "key-refused" else text)
+    LOG.info("hosts", f"{name}: the key {printable(str(key))} is in ~/.ssh/authorized_keys there now")
+    return key
 
 
 # --- the sandbox-ai of a host: its version, its kind of installation, its update -------------------------
@@ -1152,6 +1595,13 @@ def version_key(version):
 
 
 AS_GIVEN_SINCE = (0, 1, 78)  # the launcher's --workspaces-as-given (and the rule it switches off) came with it
+
+
+# The release mode --restart and mcp attach|start --restart take --take-kept, --no-take-kept in, and agents add
+# --restart and agents swap every answer of a restart (--again, --again-only, --no-again, --take-kept, --no-take-kept;
+# review 2026-12-21 R2-2, R2-7) - set by the lead at the merge. Its presence marks a copy that takes them all (the
+# app asks this machine's so); another host's kept version is compared with it (bug class B2).
+RESTART_ANSWERS_SINCE = (0, 2, 89)
 
 
 def known_version(name, path=None):
@@ -1168,39 +1618,50 @@ def known_version(name, path=None):
     return (version, key) if key else (None, None)
 
 
-def older_than(name, since, path=None):
+def older_than(name, since, path=None, verify=False):
     """The version of the sandbox-ai on host NAME when its last status found one older than SINCE (a version key),
-    else None (newer, the same, not known, or this machine)."""
-    version, key = known_version(name, path)
+    else None (newer, the same, not known, or this machine). VERIFY (a worker or a request's thread: SSH): a kept
+    status older than STATUS_TTL that says older is asked again first (verified_version, R2B-2)."""
+    version, key = verified_version(name, since, path) if verify else known_version(name, path)
     return version if key and key < since else None
 
 
-def ask_version(name, path=None, command=None, timeout=30):
-    """(the version text, its key) of the sandbox-ai on host NAME: its last status's, else asked now (a short
-    `sandbox-ai version --verbose` over SSH, never the slow update check). What is asked is kept as a status that
-    hosts list still refreshes (checked 0: as old as can be), so a host just added is known at its first start.
-    COMMAND(name, args, timeout) -> (status, out, err): how it is asked (default: run). (None, None) when the host
-    does not answer or this is this machine."""
+def ask_version(name, path=None, command=None, timeout=30, refresh=False):
+    """(the version text, its key) of the sandbox-ai on host NAME: its last status's, else (or with REFRESH) asked
+    now (a short `sandbox-ai version --verbose` over SSH, never the slow update check). What is asked is kept: a new
+    status that hosts list still refreshes (checked 0: as old as can be), so a host just added is known at its first
+    start; in a kept status its version (and when it was read: version_checked), the rest as it was. COMMAND(name,
+    args, timeout) -> (status, out, err): how it is asked (default: run). The kept version ((None, None) without
+    one) when the host does not answer; (None, None) for this machine."""
     version, key = known_version(name, path)
-    if key or name == LOCAL:
+    if (key and not refresh) or name == LOCAL:
         return version, key
     try:
         status, out, _ = (command or (lambda host, args, timeout: run(host, args, timeout=timeout, path=path)))(
             name, ["version", "--verbose"], timeout)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return None, None
+        return version, key
     info = installation(out) if status == 0 else {}
-    key = version_key(info["version"]) if isinstance(info.get("version"), str) else None
-    if not key:
-        return None, None
+    found = version_key(info["version"]) if isinstance(info.get("version"), str) else None
+    if not found:
+        return version, key
     entry = load(path).get(name)
     if entry is not None:
-        kept = load_statuses()
-        kept[name] = {"name": name, **{field: info.get(field) for field in ("version", "kind", "path", "prefix")},
-                      "available": None, "update": None, "error": None, "fixed": [], "checked": 0,
-                      "ssh": entry["ssh"], "port": entry["port"]}
-        save_statuses(kept)
-    return info["version"], key
+        with status_lock():
+            kept = load_statuses()
+            old = kept.get(name)
+            asked = {field: info.get(field) for field in ("version", "kind", "path", "prefix")}
+            if isinstance(old, dict) and old.get("ssh") == entry["ssh"] and old.get("port") == entry["port"]:
+                new = {**old, **asked, "version_checked": int(time.time())}
+                available = version_key(old.get("available")) if isinstance(old.get("available"), str) else None
+                if available:  # (what its last update check offered, judged against the version it runs now)
+                    new.update(update=available > found, ahead=found > available)
+            else:
+                new = {"name": name, **asked, "available": None, "update": None, "error": None, "fixed": [],
+                       "checked": 0, "version_checked": int(time.time()), "ssh": entry["ssh"], "port": entry["port"]}
+            kept[name] = new
+            save_statuses(kept)
+    return info["version"], found
 
 
 def knows_workspaces_as_given(name, path=None, ask=False):
@@ -1248,1739 +1709,32 @@ def installation(text):
     return info
 
 
-# --- every sandbox-ai on a host: install.sh's (the user's own, a system one), pip, pipx, a package ------------
-#
-# One shell script over SSH (no sandbox-ai needed there, python3 is - install.sh's own requirement): the command a
-# terminal there finds (the user's login shell, interactive: `$SHELL -lic 'command -v sandbox-ai'`, which reads
-# ~/.bashrc and its PATH block), the one the app's commands run (OWN_COMMAND), and every sandbox-ai in ~/.local/bin,
-# ~/.bin, the user's install.sh data folder, /usr/local/bin, /usr/bin and on PATH: an install.sh installation by its
-# folder (DATA/versions/X, the version read from its file), any other by its own `version --verbose`.
-INSTALLATIONS_PY = r"""
-import json, os, re, subprocess, sys
-home = os.path.expanduser("~")
-data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
-names = [n for n in sys.argv[1:4] if n.startswith("/")]
-names += [os.path.join(home, ".local/bin/sandbox-ai"), os.path.join(home, ".bin/sandbox-ai"),
-          os.path.join(data, "sandbox-ai/current/sandbox-ai"), "/usr/local/bin/sandbox-ai", "/usr/bin/sandbox-ai"]
-names += [os.path.join(d, "sandbox-ai") for d in os.environ.get("PATH", "").split(":") if d.startswith("/")]
-found, seen = [], {}
-for name in names:
-    if not (os.path.isfile(name) and os.access(name, os.X_OK)):
-        continue
-    real = os.path.realpath(name)
-    match = re.fullmatch(r"(/.*)/versions/([^/]+)/sandbox-ai", real)
-    key = match.group(1) if match else real
-    if key in seen:
-        seen[key]["links"].append(name)
-        continue
-    item = {"links": [name], "real": real, "data": None, "tree": os.path.dirname(real), "version": None,
-            "verbose": None}
-    if match:
-        item["data"] = match.group(1)
-        try:
-            with open(os.path.join(item["tree"], "sandbox", "agent_sandbox.py")) as stream:
-                for line in stream:
-                    if line.startswith("__version__ = "):
-                        item["version"] = line.split('"')[1]
-                        break
-        except (OSError, IndexError, UnicodeDecodeError):
-            pass
-    else:
-        try:
-            item["verbose"] = subprocess.run([name, "version", "--verbose"], capture_output=True, text=True,
-                                             stdin=subprocess.DEVNULL, timeout=30).stdout[:4000]
-        except (OSError, subprocess.SubprocessError):
-            pass
-    seen[key] = item
-    found.append(item)
-uid = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4].isdigit() else str(os.getuid())
-print(json.dumps({"uid": int(uid), "home": home, "terminal": sys.argv[1], "commands": sys.argv[2],
-                  "plain": sys.argv[3], "installations": found}))
-"""
-INSTALLATIONS_SH = (
-    'own="$HOME/.local/bin/sandbox-ai"; plain=$(command -v sandbox-ai 2>/dev/null); '
-    'if [ -x "$own" ]; then commands=$own; else commands=$plain; fi; '
-    'login=${SHELL:-}; case $login in */bash|*/zsh|*/ksh|*/mksh|*/dash|*/sh) ;; '
-    '*) login=$(command -v bash 2>/dev/null) ;; esac; terminal=; '
-    'if [ -n "$login" ]; then t=; command -v timeout >/dev/null 2>&1 && t="timeout 20"; '
-    "terminal=$($t \"$login\" -lic 'printf \"\\nSANDBOX_AI_FOUND=%s\\n\" \"$(command -v sandbox-ai)\"' "
-    "</dev/null 2>/dev/null | sed -n 's/^SANDBOX_AI_FOUND=//p' | tail -n 1); fi; "
-    'case $terminal in /*) ;; *) terminal= ;; esac; '
-    'exec python3 -I -c "$py" "$terminal" "$commands" "$plain" "$(id -u)"')
-
-
-def installation_of(item):
-    """{"kind", "version", "path", "prefix", "data", "links", "executable"} of one sandbox-ai the probe found: an
-    install.sh installation (kind user or system, EXECUTABLE its own DATA/current/sandbox-ai), else what its
-    `version --verbose` said (pip, package, checkout, unknown)."""
-    if item.get("data"):
-        info = installation(f"sandbox-ai {item.get('version') or '?'}\ninstalled in: {item.get('tree')}\n")
-        executable = f"{item['data']}/current/sandbox-ai"
-        info.update(data=item["data"], executable=executable if EXECUTABLE.fullmatch(executable) else None)
-    else:
-        # (a wrapper that runs an install.sh installation says that one's place: named, never run as one here)
-        info = installation(item.get("verbose") or "")
-        info.update(data=None, executable=None)
-    info["links"] = [printable(link) for link in item.get("links") or [] if isinstance(link, str)][:8]
-    info["version"] = printable(info["version"]) if info.get("version") else None
-    info["path"] = printable(info["path"]) if info.get("path") else printable(item.get("real") or "") or None
-    return {key: info.get(key) for key in ("kind", "version", "path", "prefix", "data", "links", "executable",
-                                           "package")}
-
-
-def installations(name, path=None, runner=subprocess.run):
-    """{"installations": [installation_of ..., "terminal": a terminal there runs it, "commands": the app's commands
-    run it], "terminal", "commands": the sandbox-ai each one finds, "differ": both found and not the same one,
-    "uid", "error"} of host NAME (one SSH command, INSTALLATIONS_SH)."""
-    result = {"installations": [], "terminal": None, "commands": None, "differ": False, "uid": None, "error": None}
-    entry = load(path).get(name)
-    if entry is None:
-        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
-    script = f"py={shlex.quote(INSTALLATIONS_PY)}; {INSTALLATIONS_SH}"
-    if entry.get("command"):  # (the host's own command: what the app's commands run)
-        script = script.replace('if [ -x "$own" ]; then commands=$own; else commands=$plain; fi',
-                                f"commands={command_word(entry['command'])}", 1)
-    status, out, err = remote_shell(entry, script, timeout=CONNECT_TIMEOUT + 60, runner=runner)
-    try:
-        found = json.loads(out.decode("utf-8", "replace")) if status == 0 else None
-    except (ValueError, RecursionError):
-        found = None
-    if not isinstance(found, dict) or not isinstance(found.get("installations"), list):
-        result["error"] = failure(status, "", err) if status != 0 else "the host's answer was not understood"
-        return result
-    result["uid"] = found.get("uid") if isinstance(found.get("uid"), int) else None
-    items = [item for item in found["installations"][:16] if isinstance(item, dict)]
-
-    def owner(command):
-        """The item of the probe a found COMMAND (a path) runs, by its links (or its folder)."""
-        if not isinstance(command, str) or not command.startswith("/"):
-            return None
-        for index, item in enumerate(items):
-            if command in (item.get("links") or []) or command == item.get("real"):
-                return index
-        return None
-    terminal, commands = owner(found.get("terminal")), owner(found.get("commands"))
-    for index, item in enumerate(items):
-        info = installation_of(item)
-        info["terminal"], info["commands"] = index == terminal, index == commands
-        result["installations"].append(info)
-    for key, command in (("terminal", found.get("terminal")), ("commands", found.get("commands"))):
-        result[key] = printable(command) if isinstance(command, str) and command else None
-    result["differ"] = terminal is not None and commands is not None and terminal != commands
-    return result
-
-
-def installations_text(found, running=None):
-    """The other installations of a host beside the one RUNNING (its version) in a few words: "; system 0.1.236",
-    and a warning when a terminal there runs another one than the app's commands."""
-    items = (found or {}).get("installations") or []
-    if not isinstance(items, list):
-        return ""
-    words = [f"{printable(item.get('kind') or '?')} {printable(item.get('version') or '?')}"
-             for item in items if isinstance(item, dict) and not item.get("commands")]
-    text = "".join(f"; {word}" for word in words)
-    if (found or {}).get("differ"):
-        terminal = next((item for item in items if isinstance(item, dict) and item.get("terminal")), {})
-        commands = next((item for item in items if isinstance(item, dict) and item.get("commands")), {})
-        text += (f"; a terminal there runs {printable(terminal.get('kind') or '?')} "
-                 f"{printable(terminal.get('version') or '?')}, the app's commands "
-                 f"{printable(commands.get('kind') or '?')} {printable(commands.get('version') or running or '?')}")
-    return text
-
-
-def chosen_installation(found, kind, name="the host"):
-    """The installation of FOUND (installations()) of KIND: "user", "system" (the first one), or a data folder; a
-    ValueError naming those there are when there is none."""
-    items = [item for item in (found or {}).get("installations") or [] if isinstance(item, dict)]
-    for item in items:
-        if item.get("executable") and (item.get("kind") == kind or item.get("data") == kind):
-            return item
-    there = ", ".join(f"{printable(item.get('kind'))} {printable(item.get('version') or '?')} "
-                      f"({printable(item.get('path') or '?')})" for item in items) or "none"
-    raise ValueError(f"{name} has no install.sh installation of the kind {printable(kind)} (there: {there})")
-
-
-def not_updatable(name, info):
-    """Why the sandbox-ai of host NAME (INSTALLATION info) is not updated over SSH, with the way to do it, or None."""
-    where = printable(info.get("path") or "?")
-    if info.get("self_update") and info["kind"] in ("pip", "package"):
-        return None  # (its own `sandbox-ai update` replaces it with the release's file, signed)
-    if info["kind"] == "checkout":
-        return f"{name}: sandbox-ai there is a checkout ({where}): update it with git there (git pull), or {INSTALL_HINT}"
-    if info["kind"] == "pip":
-        return (f"{name}: sandbox-ai there is a pip installation that does not replace itself (0.1.98 or older, or "
-                f"in a folder its user cannot write): pip install -U sandbox-ai-app there, or {INSTALL_HINT}")
-    if info["kind"] == "package":
-        return (f"{name}: sandbox-ai there runs from a package ({printable(info.get('package'))}) that does not "
-                "replace itself (0.1.98 or older, or its file is not writable there): download the new one from "
-                f"the release page there, or {INSTALL_HINT}")
-    return None
-
-
-# The first release without the old single commands (claude-sandbox, codex-sandbox, ...): the installer of a
-# sandbox-ai before it requires them in every tree it installs, so its own `update` refuses every release from this one
-# on ("not a sandbox-ai tree: claude-sandbox missing"; said after its try: which release it takes is its own business,
-# an older one it may still install). This machine's copy (--from-here) brings the new installer.
-NEW_LAYOUT = (0, 1, 92)
-OLD_LAYOUT_REFUSAL = re.compile(r"not a sandbox-ai tree: (?:claude|codex|opencode)-sandbox|not a sandbox-ai tree: "
-                                r"sandbox-(?:session|mcp|wizard|build-image)")
-
-
-def old_layout_hint(name, before):
-    """Why host NAME's own update cannot install the releases since NEW_LAYOUT, and the way that works."""
-    key, since = version_key(before), ".".join(map(str, NEW_LAYOUT))
-    who = (f"sandbox-ai {printable(before)} on {name} is older than {since}" if key and key < NEW_LAYOUT
-           else f"the installer of sandbox-ai on {name} is older than {since}")
-    return (f"{who}: its installer still requires the old single commands (claude-sandbox "
-            f"...), which the releases since then no longer have, so its own update refuses them; update it with this "
-            f"machine's copy instead: sandbox-ai hosts update {name} --from-here")
-
-
-def update_args(info, version=None):
-    """`sandbox-ai update ...` for an installation (INSTALLATION info): the same kind of installation as before
-    (a user one stays the user's, even for root; a system one keeps its prefix)."""
-    if version is not None and not VERSION.fullmatch(version):
-        raise ValueError("--version expects X.Y.Z")
-    mode = (["--user"] if info["kind"] == "user" else ["--system", "--prefix", info["prefix"]]
-            if info["kind"] == "system" else [])
-    return ["update", *(["--version", version] if version else []), *mode]
-
-
-def not_installed(status, err):
-    """Whether a remote command's (STATUS, ERR) says the shell found no sandbox-ai there (sh: exec: ...: not found)."""
-    return status == 127 and bool(re.search(r"sandbox-ai[^\n]*(?:not found|No such file)", err or ""))
-
-
-def host_status(name, path=None, runner=subprocess.run, check=True):
-    """{"name", "version", "kind", "path", "prefix", "available", "update", "error", "fixed", "checked",
-    "installations", "differ", "missing"}: the sandbox-ai of host NAME (the one its commands run), every installation
-    there (installations(): which one a terminal there runs, "differ" when that is another one) and, with CHECK,
-    whether a newer release is there (its own `update --check`: the release it would install, checked as it would
-    check it). "missing": the host answers but has no sandbox-ai where its commands look."""
-    result = {"name": name, "version": None, "kind": None, "path": None, "prefix": None, "available": None,
-              "update": None, "update_mode": None, "outdated": None, "error": None, "fixed": [],
-              "checked": int(time.time()),
-              "installations": None, "differ": False, "missing": False}
-    status, out, err, result["fixed"], _ = run_fixing(name, ["version", "--verbose"], path=path, runner=runner)
-    if status != 255:
-        try:
-            found = installations(name, path, runner)
-        except Exception as exc:  # noqa: BLE001 - only more to say: the version stands without it
-            LOG.debug("hosts", f"{name}: its installations were not read: {exc}")
-            found = {"error": str(exc)}
-        if not found.get("error"):
-            result["installations"], result["differ"] = found["installations"], found["differ"]
-    if status != 0:
-        result["missing"] = not_installed(status, err)
-        result["error"] = (f"no sandbox-ai there (install it: sandbox-ai hosts install {name})" if result["missing"]
-                           else failure(status, out, err))
-        return result
-    info = installation(out)
-    result.update({key: info.get(key) for key in ("version", "kind", "path", "prefix", "update_mode", "outdated")})
-    if not check or info["kind"] == "checkout" or (info["kind"] == "pip" and not info.get("self_update")):
-        return result
-    # As your user `update --check` of a system installation reads none (it would install for you): only the
-    # newest release it names counts; the installed version is the one --verbose said.
-    status, out, err = run(name, ["update", "--check"], timeout=120, path=path, runner=runner)
-    found = re.search(r"^available: (\S+)", out, re.M)
-    if found and VERSION.fullmatch(found.group(1)):
-        result["available"] = found.group(1)
-        if version_key(result["version"]) and version_key(result["available"]):
-            # (an update only of a release signed by a key the host trusts - what its update would take; a host
-            # too old to say a signature is taken at its word; a host newer than the newest release has nothing to
-            # update, and says so)
-            line = re.search(r"^signature: (.*)$", out, re.M)
-            signed = line is None or line.group(1).startswith("good")
-            result["update"] = signed and version_key(result["available"]) > version_key(result["version"])
-            result["ahead"] = version_key(result["version"]) > version_key(result["available"])
-    else:
-        result["error"] = "update check: " + failure(status, out, err)
-    return result
-
-
-def keep_status(name, path=None, runner=subprocess.run, newest=False):
-    """Host NAME's status read again now and kept (after an update, an installation or an uninstall: the Hosts page
-    and hosts list --cached show the version there at once, never an empty column): its version and installations;
-    whether an update is there from its last update check (NEWEST: the newest release was just installed); the
-    update check itself waits for the next hosts list after STATUS_TTL. The status, or None for a host not listed."""
-    entry = load(path).get(name)
-    if entry is None:
-        return None
-    before = load_statuses().get(name) or {}
-    result = host_status(name, path, runner, check=False)
-    available = before.get("available") if isinstance(before.get("available"), str) else None
-    if newest and version_key(result["version"]) and (not version_key(available) or
-                                                      version_key(result["version"]) > version_key(available)):
-        available = result["version"]
-    if version_key(result["version"]) and version_key(available):
-        result["available"] = available
-        result["update"] = version_key(available) > version_key(result["version"])
-        result["ahead"] = version_key(result["version"]) > version_key(available)
-    with STATUS_LOCK:  # (hosts update --jobs N: each host's status kept, none lost to another's write)
-        kept = load_statuses()
-        kept[name] = {**result, "ssh": entry["ssh"], "port": entry["port"]}
-        save_statuses(kept)
-    return result
-
-
-STATUS_LOCK = threading.Lock()
-
-
-def status_file():
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "sandbox-ai" / "hosts-status.json"
-
-
-def load_statuses():
-    try:
-        fd = os.open(status_file(), os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as stream:
-            data = json.loads(stream.read(LIMIT).decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
-        return {}
-    return {name: value for name, value in data.items() if isinstance(value, dict)} if isinstance(data, dict) else {}
-
-
-def save_statuses(data):
-    path = status_file()
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(prefix=".hosts-status-", dir=path.parent)
-        try:
-            with os.fdopen(fd, "w") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                json.dump(data, stream, indent=1)
-            os.replace(temporary, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(temporary)
-            raise
-    except OSError:
-        pass  # a cache: without it the hosts are asked again next time
-
-
-def statuses(names, refresh=False, cached=False, path=None, runner=subprocess.run, jobs=8):
-    """{name: host_status} of the hosts NAMES, asked at most every STATUS_TTL seconds (REFRESH: now; CACHED: never,
-    None for a host not asked yet), several at a time."""
-    hosts, kept, now = load(path), load_statuses(), time.time()
-    found, todo = {}, []
-    for name in names:
-        entry, old = hosts.get(name), kept.get(name)
-        valid = (entry is not None and isinstance(old, dict) and old.get("ssh") == entry["ssh"]
-                 and old.get("port") == entry["port"] and isinstance(old.get("checked"), (int, float)))
-        if valid and (cached or (not refresh and 0 <= now - old["checked"] < STATUS_TTL)):
-            found[name] = old
-        elif cached or entry is None:
-            found[name] = None
-        else:
-            todo.append(name)
-    if todo:
-        with concurrent.futures.ThreadPoolExecutor(max(1, min(jobs, len(todo)))) as pool:
-            for name, result in zip(todo, pool.map(lambda n: host_status(n, path, runner), todo)):
-                found[name] = kept[name] = {**result, "ssh": hosts[name]["ssh"], "port": hosts[name]["port"]}
-        save_statuses({name: value for name, value in kept.items() if name in hosts})
-    return found
-
-
-def forget_status(name):
-    with STATUS_LOCK:
-        kept = load_statuses()
-        if kept.pop(name, None) is not None:
-            save_statuses(kept)
-
-
-def status_text(info):
-    """One short column for hosts list: the version, whether an update is there, and the host's own update mode
-    (sandbox-ai update mode there; 0.1.122 on)."""
-    if not info:
-        return "?"
-    version = printable(info.get("version") or "?")
-    others = installations_text(info, info.get("version"))
-    if not info.get("version"):
-        if info.get("missing"):
-            return "not installed" + others
-        return "unreachable" if info.get("error") else "?"
-    mode = f"; updates: {info['update_mode']}" if info.get("update_mode") in UPDATE_MODES else ""
-    if isinstance(info.get("outdated"), int) and info["outdated"] > 0:  # (sandbox-ai hosts run NAME -- outdated)
-        mode += f"; outdated: {info['outdated']}"
-    # (the kind of installation is named when there are several: which one this is)
-    kind = f" ({info['kind']})" if info.get("kind") in ("user", "system") and others else ""
-    if info.get("kind") in ("checkout", "pip", "package"):
-        return f"{version} ({info['kind']}){mode}{others}"
-    if info.get("update"):
-        return f"{version}{kind}, update: {printable(info.get('available'))}{mode}{others}"
-    if info.get("ahead"):
-        return f"{version}{kind}, newer than the newest release {printable(info.get('available'))}{mode}{others}"
-    if info.get("update") is False:
-        return f"{version}{kind}, up to date{mode}{others}"
-    return f"{version}{kind}, update unknown{mode}{others}"
-
-
-UPDATE_MODES = ("off", "notify", "download", "auto")  # updates.py MODES: a host's own update mode
-
-
-def update_mode(name, mode, at=None, path=None, runner=subprocess.run):
-    """Host NAME's own update mode (`sandbox-ai update mode MODE [--at WINDOW] --json` there, as its SSH user: its
-    timer runs as that user): {"name", "mode", "error", "status"} - status: what `update mode --json` said there."""
-    if mode not in UPDATE_MODES:
-        raise ValueError(f"--mode is one of {', '.join(UPDATE_MODES)}")
-    if at is not None and (mode != "auto" or not re.fullmatch(r"[0-9]{2}:[0-9]{2}(-[0-9]{2}:[0-9]{2})?", at)):
-        raise ValueError("--at HH:MM[-HH:MM] is the window of --mode auto")
-    status, out, err = run(name, ["update", "mode", mode, *(["--at", at] if at else []), "--json"], timeout=180,
-                           path=path, runner=runner)
-    result = {"name": name, "mode": None, "error": None, "status": None}
-    try:
-        found = json.loads(out) if status == 0 else None
-    except (ValueError, RecursionError):  # (deep nesting from the host: damaged too)
-        found = None
-    if isinstance(found, dict) and found.get("mode") in UPDATE_MODES:
-        result.update(mode=found["mode"], status={key: found.get(key) for key in (
-            "mode", "window", "kind", "manual", "last_check", "next_check", "timer", "installed")})
-        kept = load_statuses()
-        if name in kept and isinstance(kept[name], dict):
-            kept[name]["update_mode"] = found["mode"]
-            save_statuses(kept)
-    elif status == 2 and ("Usage: install.sh" in (err or "") or "unknown" in (err or "")):
-        result["error"] = (f"{name}: the sandbox-ai there has no update mode yet (0.1.122 or later): update it first "
-                           f"(sandbox-ai hosts update {name})")
-    else:
-        result["error"] = f"{name}: " + failure(status, out, err)
-    return result
-
-
-def update(name, version=None, sudo=None, path=None, runner=subprocess.run, from_here=False, terminal=False,
-           installation_=None):
-    """Update sandbox-ai on host NAME with its own `sandbox-ai update` (install.sh's signed update), as the same
-    kind of installation. SUDO (None: the host's update_sudo): as `sudo -n`, which never asks for a password.
-    {"name", "before", "after", "changed", "kind", "installation", "sudo", "error", "needs_sudo", "needs_password",
-    "output", "notes", "fixed"}; "needs_password": sudo wants one (update_terminal asks in a terminal);
-    "installation": {"kind", "path", "prefix"} of the one updated. FROM_HERE: this machine's copy of sandbox-ai is
-    installed there instead (hosts install), as the same kind of installation (the user's own, or for every user in
-    its prefix): for a host that cannot reach the release server, or before a release is published. INSTALLATION_:
-    "user", "system" (or an installation's data folder) of installations(): that one, run by its own command; None:
-    the one the host's commands run (OWN_COMMAND: the user's own first, as a terminal there finds it)."""
-    entry = {} if name == LOCAL else load(path).get(name)
-    if entry is None:
-        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
-    result = {"name": name, "before": None, "after": None, "changed": False, "kind": None, "installation": None,
-              "sudo": False, "error": None, "needs_sudo": False, "needs_password": False, "output": "", "notes": [],
-              "fixed": []}
-    executable = None
-    if installation_ is not None:
-        if name == LOCAL:
-            raise ValueError("this machine updates the installation it runs from: sandbox-ai update")
-        found = installations(name, path, runner)
-        if found["error"]:
-            result["error"] = found["error"]
-            return result
-        try:
-            executable = chosen_installation(found, installation_, name)["executable"]
-        except ValueError as exc:
-            result["error"] = str(exc)
-            return result
-    status, out, err, result["fixed"], warnings = run_fixing(name, ["version", "--verbose"], path=path, runner=runner,
-                                                             executable=executable)
-    result["notes"] += warnings
-    if status != 0:
-        result["error"] = (f"no sandbox-ai there to update: install it (sandbox-ai hosts install {name})"
-                           if not_installed(status, err) else failure(status, out, err))
-        return result
-    info = installation(out)
-    result["before"], result["kind"] = info["version"], info["kind"]
-    result["installation"] = {key: info.get(key) for key in ("kind", "path", "prefix")}
-    why = not_updatable(name, info)
-    if why:
-        result["error"] = why
-        return result
-    if from_here:
-        if name == LOCAL:
-            raise ValueError("--from-here is for another host (this machine updates with: sandbox-ai update)")
-        if version is not None:
-            raise ValueError("--from-here installs this machine's version; --version is for the signed release")
-        if info["kind"] in ("pip", "package"):
-            what = "a pip installation" if info["kind"] == "pip" else f"a package ({printable(info.get('package'))})"
-            result["error"] = (f"{name}: sandbox-ai there is {what}, which --from-here does not replace (it installs "
-                               f"with install.sh): its own signed update is sandbox-ai hosts update {name}; to move "
-                               f"it to install.sh's installation: sandbox-ai hosts install {name}")
-            return result
-        mode = "system" if info["kind"] == "system" else "user"
-        done = install(name, mode, info.get("prefix") if mode == "system" else None,
-                       (bool(entry.get("update_sudo")) or None) if sudo is None else sudo, "here", None, path, runner,
-                       terminal=terminal)
-        result.update(sudo=done.get("sudo", False), error=done.get("error"), output=done.get("output", ""),
-                      needs_password=done.get("needs_password", False), after=done.get("after"),
-                      changed=bool(done.get("after")) and done.get("after") != result["before"],
-                      from_here=True, mode=mode, prefix=done.get("prefix") or (info.get("prefix") if mode == "system" else None))
-        result["notes"] += ["from this machine's copy (hosts install --from-here)", *done.get("notes", [])]
-        return result
-    args = update_args(info, version)
-    use_sudo = bool(entry.get("update_sudo")) if sudo is None else bool(sudo)
-    if use_sudo and str(entry.get("ssh", "")).startswith("root@"):
-        use_sudo = False
-        result["notes"].append("without sudo: the SSH user is root")
-    if use_sudo and info["kind"] == "user":
-        use_sudo = False
-        result["notes"].append("without sudo: the installation there is the user's own (as root it would become "
-                               "root's)")
-    result["sudo"] = use_sudo
-    status, out, err = run(name, args, timeout=UPDATE_TIMEOUT, path=path, runner=runner,
-                           sudo="batch" if use_sudo else None, executable=executable)
-    said = f"{err}\n{out}"
-    result["output"] = printable(said.strip()[-3000:])
-    if status != 0:
-        if use_sudo and any(text in said for text in SUDO_PASSWORD):
-            result["needs_password"] = True
-            result["error"] = (f"sudo on {name} wants a password, and nothing here asks for one: update it in a "
-                               f"terminal (sandbox-ai hosts update {name} --sudo, there), or allow it without one "
-                               "(sudoers NOPASSWD for sandbox-ai's update)")
-        elif use_sudo and any(text in said for text in SUDO_REFUSED):
-            result["error"] = f"{name}: this user may not use sudo there: {printable(said.strip()[-300:])}"
-        elif info["kind"] == "system" and not use_sudo and ("needs root" in said or "Permission denied" in said):
-            result["needs_sudo"] = True
-            result["error"] = (f"the installation in {printable(info['prefix'])}/lib/sandbox-ai on {name} belongs to "
-                               f"root: update it with --sudo (or for good: sandbox-ai hosts set {name} --update-sudo "
-                               "on)")
-        elif OLD_LAYOUT_REFUSAL.search(said):
-            result["error"] = f"{failure(status, out, err)}; {old_layout_hint(name, result['before'])}"
-        else:
-            result["error"] = failure(status, out, err)
-            if "no published release" in said:
-                # Nothing to download yet (or the host cannot reach the release server): this machine's copy.
-                result["error"] += (f"; update it with this machine's copy instead: sandbox-ai hosts update {name} "
-                                    "--from-here")
-        return result
-    return finish_update(name, result, path, runner, newest=version is None, executable=executable)
-
-
-def finish_update(name, result, path=None, runner=subprocess.run, newest=False, executable=None):
-    """RESULT with the version host NAME has now ("after", "changed"; EXECUTABLE: of that installation); its status
-    is read again and kept (keep_status; NEWEST: the newest release was installed): the Hosts page and hosts list
-    show the new version at once."""
-    status, out, err = run(name, ["--version"], timeout=30, path=path, runner=runner, executable=executable)
-    found = VERSION.search(out) if status == 0 else None
-    result["after"] = found.group(0) if found else None
-    result["changed"] = bool(result["after"]) and result["after"] != result["before"]
-    if status != 0:
-        result["error"] = "updated, but the version could not be read afterwards: " + failure(status, out, err)
-    refresh_status(name, path, runner, newest)
-    return result
-
-
-def refresh_status(name, path=None, runner=subprocess.run, newest=False):
-    """keep_status after a change on host NAME; when that cannot be read, the kept status is forgotten (asked anew
-    by the next hosts list) - never left as it was before the change."""
-    try:
-        if keep_status(name, path, runner, newest) is not None:
-            return
-    except Exception as exc:  # noqa: BLE001 - the change stands; its status is asked anew next time
-        LOG.debug("hosts", f"{name}: its status was not read again: {exc}")
-    forget_status(name)
-
-
-def update_terminal(name, version=None, path=None, runner=subprocess.run, installation_=None):
-    """argv of the update of host NAME in a terminal, where sudo may ask for the password (ssh -tt ... sudo);
-    INSTALLATION_: as update's."""
-    executable = None
-    if installation_ is not None:
-        found = installations(name, path, runner)
-        if found["error"]:
-            raise ValueError(found["error"])
-        executable = chosen_installation(found, installation_, name)["executable"]
-    status, out, err = run(name, ["version", "--verbose"], timeout=30, path=path, runner=runner,
-                           executable=executable)
-    if status != 0:
-        raise ValueError(failure(status, out, err))
-    info = installation(out)
-    why = not_updatable(name, info)
-    if why:
-        raise ValueError(why)
-    return argv(name, update_args(info, version), tty=True, path=path,
-                sudo="prompt" if info["kind"] != "user" else None, executable=executable)
-
-
-# --- installing sandbox-ai on a host (hosts install) ------------------------------------------------------------
-#
-# The host needs sshd, bash, tar, gzip and python3; sandbox-ai itself not. This machine's own sandbox-ai is copied
-# there (SOURCE "here": the tree this command runs from, so the host gets exactly this version and needs no access
-# to the release server), or only its install.sh with the release keys (SOURCE "download": the host fetches the
-# signed release itself). Both are unpacked into a private temporary folder there and installed with install.sh:
-# for the SSH user (MODE "user": ~/.local/share/sandbox-ai), or for every user (MODE "system": PREFIX/lib/sandbox-ai,
-# root's: as root over SSH, or with sudo: `sudo -n`, which never asks; when sudo wants a password, a terminal asks).
-
-INSTALL_TIMEOUT = 900
-SKIPPED = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".venv", "node_modules", "build", "dist"}
-SKIPPED_FILES = {"uv.lock", "pytest.txt", "tests.txt"}
-
-
-def tree_root():
-    """The sandbox-ai tree this command runs from (the folder holding install.sh and sandbox/)."""
-    return Path(__file__).resolve().parent.parent
-
-
-# Never sent to a host, whatever lists them: logins, keys and tokens a checkout may hold beside its files.
-CREDENTIAL_FILES = re.compile(r"(?:^|/)(?:\.credentials\.json|credentials(?:\.\w+)?|auth\.json|\.netrc|\.git-credentials|"
-                              r"\.env(?:\.[\w.-]+)?|\.pypirc|\.npmrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?:\.pub)?|"
-                              r"[^/]*\.(?:pem|key|p12|pfx|kdbx|age|gpg|asc)|"
-                              r"[^/]*(?:secret|token|password)s?(?:\.(?:json|txt|env|ya?ml|toml|ini))?)$",
-                              re.IGNORECASE)
-NEVER_SENT = (".claude/", ".git/", ".sandbox-ai/")
-
-
-def git_files(folder, runner=subprocess.run):
-    """The files of the git checkout FOLDER as install.sh's cmd_copy takes them (tracked and new ones that are not
-    ignored: git ls-files --cached --others --exclude-standard; deleted ones are gone), relative; None when FOLDER is
-    no checkout (or git is missing)."""
-    try:
-        done = runner(["git", "-C", str(folder), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                      capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode != 0:
-        return None
-    return [name for name in done.stdout.split("\0") if name]
-
-
-def bundle_files(root, runner=subprocess.run):
-    """[relative path] of the files of the sandbox-ai tree ROOT a host gets (hosts install --from here). A git
-    checkout: what install.sh's cmd_copy copies (git_files; the app in projects/sandbox-ai-app, a repository of its
-    own, likewise; the MCP catalog with its signatures), never .claude/ or .git/; else the tree as it is installed,
-    without caches, VCS data and build output (SKIPPED). Never a file that looks like a login, key or token
-    (CREDENTIAL_FILES), nor a link or anything else that is no regular file."""
-    root = Path(root)
-    names = git_files(root, runner) if (root / ".git").exists() else None
-    if names is None:
-        names = []
-        for folder, dirs, files in os.walk(root):
-            dirs[:] = sorted(d for d in dirs if d not in SKIPPED and d != ".claude" and not d.endswith(".egg-info"))
-            names += [os.path.relpath(os.path.join(folder, f), root) for f in files]
-    app = Path("projects") / "sandbox-ai-app"
-    if (root / app / ".git").exists():
-        listed = git_files(root / app, runner)
-        if listed is not None:
-            names = [n for n in names if not n.startswith(f"{app}/")] + [f"{app}/{n}" for n in listed]
-    catalog = Path("projects") / "sandbox-ai-mcp"
-    names += [str(catalog / n) for n in ("catalog.json", "catalog.json.sig", "rootfs.json", "rootfs.json.sig")]
-    kept = set()
-    for name in names:
-        parts = Path(name).parts
-        if not parts or ".." in parts or name.startswith(NEVER_SENT) or any(f"/{d}" in f"/{name}" for d in NEVER_SENT):
-            continue
-        if any(part in SKIPPED for part in parts) or parts[-1] in SKIPPED_FILES or parts[-1].endswith(".pyc"):
-            continue
-        if CREDENTIAL_FILES.search(name):
-            continue
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            continue  # deleted, a link (cmd_copy skips those too) or no regular file
-        kept.add(name)
-    return sorted(kept)
-
-
-def install_bundle(source="here", root=None, runner=subprocess.run):
-    """The gzipped tar sent to the host: the tree's files (SOURCE "here": bundle_files, so that a checkout sends
-    what install.sh would install from it and never untracked logins, logs or settings), or only install.sh and the
-    release keys (SOURCE "download")."""
-    import io
-    import tarfile
-    root = Path(root or tree_root())
-    if not (root / "install.sh").is_file() or not (root / "sandbox" / "agent_sandbox.py").is_file():
-        raise ValueError(f"{printable(str(root))} is no sandbox-ai tree with install.sh: install from a release "
-                         "on that host instead (--download)")
-
-    def keep(info):
-        if not (info.isfile() or info.isdir()):
-            return None
-        info.uid = info.gid = 0
-        info.uname = info.gname = ""
-        return info
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        if source == "here":
-            for name in bundle_files(root, runner):
-                archive.add(root / name, arcname=name, filter=keep, recursive=False)
-        else:
-            archive.add(root / "install.sh", arcname="install.sh", filter=keep)
-            if (root / "sandbox" / "release-signers").is_file():
-                archive.add(root / "sandbox" / "release-signers", arcname="sandbox/release-signers", filter=keep)
-    return buffer.getvalue()
-
-
-PROBE = ('printf "uid=%s\\n" "$(id -u)"; for tool in bash tar gzip python3; do command -v "$tool" >/dev/null 2>&1 '
-         '|| printf "missing=%s\\n" "$tool"; done; if [ "$(id -u)" != 0 ]; then if ! command -v sudo >/dev/null 2>&1; '
-         'then echo sudo=none; elif sudo -n true 2>/dev/null; then echo sudo=ok; else echo sudo=password; fi; fi; '
-         'v=$({ [ -x "$HOME/.local/bin/sandbox-ai" ] && "$HOME/.local/bin/sandbox-ai" --version; } 2>/dev/null || '
-         '{ command -v sandbox-ai >/dev/null 2>&1 && sandbox-ai --version; } 2>/dev/null); printf "installed=%s\\n" "$v"')
-
-
-def prefix_paths(prefix):
-    """The folders a system installation under PREFIX depends on, from / down: every one above PREFIX, PREFIX, its
-    bin, lib and lib/sandbox-ai. Whoever may change one of them may change what is installed for every user."""
-    parts = [part for part in prefix.split("/") if part]
-    above = ["/"] + ["/" + "/".join(parts[:index]) for index in range(1, len(parts))]
-    own = "/" + "/".join(parts) if parts else "/"
-    return [(path, "above") for path in above if path != own] + [
-        (own, ""), (own.rstrip("/") + "/bin", "/bin"), (own.rstrip("/") + "/lib", "/lib"),
-        (own.rstrip("/") + "/lib/sandbox-ai", "/lib/sandbox-ai")]
-
-
-def prefix_problem(prefix, facts):
-    """Why the folders of a system installation under PREFIX are no safe place (FACTS: what probe_script reported,
-    with "uid", the SSH user's), or None: each must belong to root or the SSH user, and none may be writable by a
-    group or by others (a folder above PREFIX may be, with the sticky bit, as /tmp: nobody can replace another's
-    entry there)."""
-    for index, (path, what) in enumerate(prefix_paths(prefix)):
-        value = facts.get(f"folder{index}")
-        if value is None:
-            continue
-        perms, _, owner = value.strip().partition(" ")
-        if owner not in ("0", facts.get("uid")):
-            return f"{path} belongs to the user {owner}, neither root nor the SSH user"
-        sticky = perms[9:10] in ("t", "T")
-        if len(perms) >= 10 and (perms[5] == "w" or perms[8] == "w") and not (what == "above" and sticky):
-            return f"{path} ({perms}) may be changed by {'others' if perms[8] == 'w' else 'its group'}"
-    return None
-
-
-def probe_script(mode=None, prefix=None):
-    """PROBE for an installation in MODE (system: under PREFIX, default /usr/local; None: not decided yet, system
-    when the SSH user is root): the mode and owner of every folder prefix_paths names are reported (folderN=PERMS
-    UID, by ls -ndL; nothing for one that does not exist), and for system the version is asked of
-    PREFIX/bin/sandbox-ai first (the copy that installation replaces, not another one on PATH)."""
-    if mode == "user":
-        return PROBE
-    if prefix is not None and (not re.fullmatch(r"/[A-Za-z0-9._/-]{0,200}", prefix) or ".." in prefix):
-        raise ValueError("--prefix is an absolute path of letters, digits, . _ - and /")
-    base = shlex.quote(prefix or "/usr/local")
-    owners = "; ".join(f'if [ -e {shlex.quote(path)} ]; then printf "folder{index}=%s\\n" "$(ls -ndL '
-                       f"{shlex.quote(path)} | awk '{{print $1, $3}}')\"; fi"
-                       for index, (path, _) in enumerate(prefix_paths(prefix or "/usr/local")))
-    first = (f'w=$({base}/bin/sandbox-ai --version 2>/dev/null); if [ -n "$w" ]; then printf "installed=%s\\n" '
-             '"$w"; fi')
-    return f"{owners}; {first + '; ' if mode == 'system' else ''}{PROBE}"
-
-
-def remote_shell(entry, script, input=None, timeout=60, runner=subprocess.run, tty=False):
-    """(status, stdout bytes, stderr text) of SCRIPT run by /bin/sh on host ENTRY (neutral_command: whatever the
-    user's login shell is, fish or csh too; no sandbox-ai needed); INPUT: bytes on its standard input."""
-    command = [*ssh_base(entry, tty), neutral_command(script)]
-    name, begun = entry.get("ssh") if isinstance(entry, dict) else "?", time.monotonic()
-    what = f"a shell script ({len(script)} characters)"
-    if tty:
-        status = runner(command).returncode
-        ran(name, what, begun, status, "")
-        return status, b"", ""
-    try:
-        done = runner(command, input=input if input is not None else b"", capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        ran(name, what, begun, 124, f"no answer within {timeout} s")
-        return 124, b"", f"no answer within {timeout} s"
-    except OSError as exc:
-        ran(name, what, begun, 127, f"{command[0]}: {exc.strerror}")
-        return 127, b"", f"{command[0]}: {exc.strerror}"
-    err = done.stderr.decode("utf-8", "replace") if isinstance(done.stderr, bytes) else (done.stderr or "")
-    out = done.stdout if isinstance(done.stdout, bytes) else (done.stdout or "").encode()
-    ran(name, what, begun, done.returncode, err)
-    return done.returncode, out, err
-
-
-def install_args(mode, prefix=None, source="here", version=None, folder="$d"):
-    """install.sh's arguments on the host (FOLDER: where the bundle lies there, a shell word)."""
-    if mode not in ("user", "system"):
-        raise ValueError("the mode is user or system")
-    if prefix is not None and not re.fullmatch(r"/[A-Za-z0-9._/-]{0,200}", prefix) or prefix and ".." in prefix:
-        raise ValueError("--prefix is an absolute path of letters, digits, . _ - and /")
-    if version is not None and not VERSION.fullmatch(version):
-        raise ValueError("--version expects X.Y.Z")
-    # No PySide6 download on a host: the app runs where you are (it reaches the hosts over SSH).
-    words = (["--user"] if mode == "user" else ["--system", "--prefix", prefix or "/usr/local"]) + ["--no-app-deps"]
-    words += ["--version", version] if version else []
-    quoted = " ".join(shlex.quote(word) for word in words)
-    return (f'--from "{folder}" ' if source == "here" else "") + quoted
-
-
-def installer_script(folder, args, sudo=None):
-    """The script that runs install.sh from FOLDER on the host and removes the folder afterwards."""
-    prefix = SUDO[sudo] if sudo else ""
-    return (f"d={shlex.quote(folder)}; case $d in /*/sandbox-ai-install.*) ;; *) exit 2 ;; esac; "
-            f"trap 'rm -rf -- \"$d\"' EXIT; {prefix}bash \"$d/install.sh\" {args}")
-
-
-def cleanup_script(folder, sudo=False):
-    """The script that removes the bundle's FOLDER on the host (only a sandbox-ai-install.* folder), as the SSH user,
-    and with SUDO by `sudo -n` too for what is left (root's files)."""
-    return (f"d={shlex.quote(folder)}; case $d in /*/sandbox-ai-install.*) ;; *) exit 2 ;; esac; "
-            f"rm -rf -- \"$d\" 2>/dev/null" + ("; [ -e \"$d\" ] && sudo -n rm -rf -- \"$d\" 2>/dev/null; true"
-                                              if sudo else "; true"))
-
-
-def install(name, mode=None, prefix=None, sudo=None, source="here", version=None, path=None,
-            runner=subprocess.run, terminal=False, dry_run=False):
-    """Install sandbox-ai on host NAME (see above). MODE None: "system" when the SSH user is root, else "user" (the
-    host's `id -u` decides, never the name in USER@HOST). SUDO None: with sudo when a system installation needs it;
-    False: never (refused when it would be needed). A system PREFIX (or its bin/, lib/) that belongs to a user other
-    than root and the SSH user is refused: that user could change what root installs there. TERMINAL: when sudo
-    wants a password, ask for it in this terminal. DRY_RUN: only decide, and say what would be done ("planned":
-    True; nothing is copied or installed). {"name", "before", "after", "changed", "mode", "prefix", "sudo",
-    "root", "source", "planned", "error", "needs_password", "output", "notes"}."""
-    if name == LOCAL:
-        raise ValueError("this machine installs with install.sh itself (see sandbox-ai update)")
-    if source not in ("here", "download"):
-        raise ValueError("the source is here or download")
-    entry = load(path).get(name)
-    if entry is None:
-        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
-    result = {"name": name, "before": None, "after": None, "changed": False, "mode": mode, "prefix": prefix,
-              "sudo": False, "root": False, "source": source, "planned": False, "error": None,
-              "needs_password": False, "output": "", "notes": []}
-    try:
-        probe = probe_script(mode, prefix)
-    except ValueError as exc:
-        result["error"] = str(exc)
-        return result
-    status, out, err = remote_shell(entry, probe, timeout=CONNECT_TIMEOUT + 30, runner=runner)
-    if status != 0:
-        result["error"] = failure(status, "", err)
-        return result
-    facts = {}
-    for line in out.decode("utf-8", "replace").splitlines():  # the first of a key wins (installed= of the prefix)
-        if "=" in line:
-            facts.setdefault(*line.split("=", 1))
-    missing = [line.split("=", 1)[1] for line in out.decode("utf-8", "replace").splitlines()
-               if line.startswith("missing=")]
-    if missing:
-        result["error"] = f"{name} lacks {', '.join(printable(m) for m in missing)}: install them there first"
-        return result
-    result["root"] = facts.get("uid") == "0"
-    found = VERSION.search(facts.get("installed", ""))
-    result["before"] = found.group(0) if found else None
-    mode = mode or ("system" if result["root"] else "user")
-    result["mode"], result["prefix"] = mode, (prefix or "/usr/local") if mode == "system" else None
-    if mode == "user" and result["root"]:
-        result["notes"].append("for root (the SSH user): ~/.local of root")
-    use_sudo = mode == "system" and not result["root"]
-    if use_sudo and sudo is False:
-        result["error"] = (f"a system installation on {name} needs root: the SSH user is no root; allow sudo "
-                           "(--sudo) or install for the user (--user)")
-        return result
-    if use_sudo and facts.get("sudo") == "none":
-        result["error"] = f"{name} has no sudo, and the SSH user is no root: install for the user (--user)"
-        return result
-    if mode == "system":
-        problem = prefix_problem(result["prefix"], facts)
-        if problem:
-            result["error"] = (f"{printable(problem)} on {name}: that user could change what is installed there for "
-                               "every user; choose another --prefix, or install for the user (--user)")
-            return result
-    result["sudo"] = use_sudo
-    if dry_run:
-        result["planned"] = True
-        how = ("for every user in " + result["prefix"] if mode == "system" else "for the SSH user") + \
-            (" with sudo" + (" (it asks for a password)" if facts.get("sudo") == "password" else "")
-             if use_sudo else " as root" if result["root"] else "")
-        result["notes"].append(f"would install {how}; nothing was copied")
-        return result
-    try:
-        bundle = install_bundle(source)
-    except (OSError, ValueError) as exc:
-        result["error"] = printable(str(exc))
-        return result
-    upload = ('umask 077 && d=$(mktemp -d "${TMPDIR:-/tmp}/sandbox-ai-install.XXXXXX") && tar -xzf - -C "$d" '
-              '&& printf "%s\\n" "$d"')
-    status, out, err = remote_shell(entry, upload, input=bundle, timeout=INSTALL_TIMEOUT, runner=runner)
-    folder = out.decode("utf-8", "replace").strip().splitlines()[-1:] if status == 0 else []
-    if status != 0 or not folder or not re.fullmatch(r"/[^\s'\"\\$`]*/sandbox-ai-install\.[A-Za-z0-9]+", folder[0]):
-        result["error"] = "the copy to the host failed: " + failure(status, "", err)
-        return result
-    args = install_args(mode, prefix, source, version)
-    if use_sudo and facts.get("sudo") == "password":
-        if not terminal:
-            result["needs_password"] = True
-            result["error"] = (f"sudo on {name} wants a password: install it in a terminal (sandbox-ai hosts install "
-                               f"{name} --system there), or allow sudo without one")
-            remote_shell(entry, cleanup_script(folder[0], False), timeout=30, runner=runner)
-            return result
-        status, _, _ = remote_shell(entry, installer_script(folder[0], args, "prompt"), runner=runner, tty=True)
-        out, err = b"", ""
-    else:
-        status, out, err = remote_shell(entry, installer_script(folder[0], args, "batch" if use_sudo else None),
-                                        timeout=INSTALL_TIMEOUT, runner=runner)
-    said = f"{err}\n{out.decode('utf-8', 'replace')}"
-    result["output"] = printable(said.strip()[-3000:])
-    if status != 0:
-        # The script's trap removes the folder; not when sudo or the connection failed on the way, or root left
-        # files in it: once more, as the SSH user (and with sudo -n for what root made there).
-        remote_shell(entry, cleanup_script(folder[0], use_sudo), timeout=30, runner=runner)
-        if use_sudo and any(text in said for text in SUDO_REFUSED):
-            result["error"] = f"{name}: this user may not use sudo there: {printable(said.strip()[-300:])}"
-        else:
-            result["error"] = f"install.sh on {name} ended with exit status {status}: {printable(said.strip()[-400:])}"
-        return result
-    forget_status(name)  # (read again below, when the version answers)
-    if mode == "system":  # the copy just installed, not another one on PATH
-        status, raw, err = remote_shell(entry, f"{shlex.quote(result['prefix'])}/bin/sandbox-ai --version", timeout=30,
-                                        runner=runner)
-        out = raw.decode("utf-8", "replace")
-    else:
-        status, out, err = run(name, ["--version"], timeout=30, path=path, runner=runner) \
-            if runner is subprocess.run else (0, "", "")
-    found = VERSION.search(out) if status == 0 else None
-    result["after"] = found.group(0) if found else None
-    result["changed"] = bool(result["after"]) and result["after"] != result["before"]
-    if status != 0:
-        result["notes"].append("installed, but sandbox-ai there does not answer yet: " + failure(status, out, err))
-    elif runner is subprocess.run:
-        refresh_status(name, path, runner, newest=source == "download" and version is None)
-    return result
-
-
-def install_lines(result):
-    """What hosts install prints for one host."""
-    name = result["name"]
-    if result.get("error"):
-        lines = [f"{name}: not installed: {printable(result['error'])}"]
-    elif result.get("planned"):
-        lines = [f"{name}: nothing done (--dry-run)"]
-    else:
-        how = ("for every user in " + printable(result.get("prefix") or "/usr/local") if result.get("mode") == "system"
-               else "for the user") + (" with sudo" if result.get("sudo") else " as root" if result.get("root") else "")
-        lines = [f"{name}: sandbox-ai {printable(result.get('after') or '?')} installed {how}"
-                 + (f" (was {printable(result['before'])})" if result.get("before") else "")]
-    return lines + [f"  note: {printable(note)}" for note in result.get("notes") or []]
-
-
-def update_lines(result):
-    """What hosts update prints for one host."""
-    name = result["name"]
-    lines = [f"  key: {fixed_text(change)}" for change in result.get("fixed") or []]
-    if result.get("error") and not result.get("after"):
-        lines.insert(0, f"{name}: not updated: {printable(result['error'])}")
-    elif result.get("changed"):
-        lines.insert(0, f"{name}: {printable(result['before'] or '?')} -> {printable(result['after'])}"
-                        + (" (sudo)" if result.get("sudo") else ""))
-    elif result.get("from_here") and result.get("after"):
-        # The files were replaced with this machine's copy, of the same version: not "up to date" as it was.
-        lines.insert(0, f"{name}: reinstalled from this machine's copy ({printable(result['after'])})"
-                        + (" (sudo)" if result.get("sudo") else "")
-                        + (f" ({printable(result['error'])})" if result.get("error") else ""))
-    else:
-        lines.insert(0, f"{name}: {printable(result.get('after') or result.get('before') or '?')}, up to date"
-                        + (f" ({printable(result['error'])})" if result.get("error") else ""))
-    where = result.get("installation") or {}
-    if where.get("kind") in ("user", "system") and (result.get("after") or result.get("changed")):
-        # which one (a host may have the user's own and a system one: user report 2026-11-23)
-        lines.insert(1, f"  installation: {'the user' + chr(39) + 's own' if where['kind'] == 'user' else 'system'}"
-                        f" ({printable(where.get('path') or '?')})")
-    lines += [f"  note: {printable(note)}" for note in result.get("notes") or []]
-    return lines
-
-
-def update_many(names, version=None, sudo=None, jobs=1, path=None, runner=subprocess.run, done=None,
-                from_here=False, installation_=None):
-    """[update result] for the hosts NAMES in their order, JOBS at a time; DONE(result) as each one ends.
-    INSTALLATION_: as update's; "all": each install.sh installation of a host, one result each."""
-    def one(name, which=installation_):
-        try:
-            result = update(name, version, sudo, path, runner, from_here=from_here,
-                            **({"installation_": which} if which is not None else {}))
-        except (OSError, ValueError) as exc:
-            result = {"name": name, "before": None, "after": None, "changed": False, "error": printable(exc),
-                      "needs_password": False, "needs_sudo": False, "notes": [], "fixed": []}
-        if done:
-            done(result)
-        return result
-
-    def every(name):
-        try:
-            found = installations(name, path, runner)
-        except (OSError, ValueError) as exc:
-            found = {"error": printable(exc), "installations": []}
-        folders = [item["data"] for item in found["installations"] if item.get("executable")]
-        if found["error"] or not folders:
-            result = {"name": name, "before": None, "after": None, "changed": False, "notes": [], "fixed": [],
-                      "error": found["error"] or "no install.sh installation there", "needs_password": False,
-                      "needs_sudo": False}
-            if done:
-                done(result)
-            return [result]
-        return [one(name, folder) for folder in folders]
-    if installation_ == "all":
-        return [result for name in names for result in every(name)]
-    if jobs <= 1 or len(names) <= 1:
-        return [one(name) for name in names]
-    with concurrent.futures.ThreadPoolExecutor(min(jobs, len(names))) as pool:
-        return list(pool.map(one, names))
-
-
-# --- removing sandbox-ai on a host (hosts uninstall) -----------------------------------------------------------
-#
-# The host's own `sandbox-ai uninstall` of the installation chosen, run by that installation's own command (so the
-# one removed is exactly that one, whichever another command would find): the user's own (its links, folder, PATH
-# block; afterwards a system one is what runs there) or a system one (root's: as root over SSH, or `sudo -n`; when
-# sudo wants a password, a terminal asks). --purge, --secrets, --mcp-data and --stop-running are its own options;
-# --purge removes the data of whoever runs it, so never under sudo (that would be root's). The host stays in the
-# list unless --remove-from-list.
-
-def uninstall_args(purge=False, secrets=False, mcp_data=False, stop_running=False, dry_run=False):
-    if (secrets or mcp_data) and not purge:
-        raise ValueError(f"{'--secrets' if secrets else '--mcp-data'} goes with --purge")
-    return ["uninstall", "--dry-run" if dry_run else "--yes", *(["--purge"] if purge else []),
-            *(["--secrets"] if secrets else []), *(["--mcp-data"] if mcp_data else []),
-            *(["--stop-running"] if stop_running and not dry_run else [])]
-
-
-def uninstall_target(name, installation_=None, path=None, runner=subprocess.run):
-    """(the installation of host NAME to remove, installations()): INSTALLATION_ "user", "system" or a data folder;
-    None: the only install.sh installation there. ValueError: none, or several and none chosen (each named, with
-    the option that chooses it)."""
-    if name == LOCAL:
-        raise ValueError("this machine's sandbox-ai is the one the app runs from: remove it in a terminal here with "
-                         "sandbox-ai uninstall (--purge: also its data)")
-    if load(path).get(name) is None:
-        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
-    found = installations(name, path, runner)
-    if found["error"]:
-        raise ValueError(f"{name}: {found['error']}")
-    if installation_ is not None:
-        return chosen_installation(found, installation_, name), found
-    items = [item for item in found["installations"] if item.get("executable")]
-    if len(items) == 1:
-        return items[0], found
-    others = [item for item in found["installations"] if not item.get("executable")]
-    if not items:
-        there = "; ".join(f"{printable(item.get('kind'))} {printable(item.get('version') or '?')} in "
-                          f"{printable(item.get('path') or '?')}" for item in others)
-        raise ValueError(f"{name} has no install.sh installation of sandbox-ai" + (
-            f" (there: {there}: remove that one there as it was installed, e.g. pip uninstall sandbox-ai-app)"
-            if there else ""))
-    raise ValueError(f"{name} has {len(items)} installations of sandbox-ai; choose one: " + ", or ".join(
-        f"--installation {item['kind']} ({printable(item.get('version') or '?')} in "
-        f"{printable(item.get('path') or '?')})" for item in items))
-
-
-def uninstall(name, installation_=None, purge=False, secrets=False, mcp_data=False, stop_running=False, sudo=None,
-              dry_run=False, remove=False, path=None, runner=subprocess.run, terminal=False):
-    """Remove sandbox-ai on host NAME: the installation chosen (uninstall_target), by its own `sandbox-ai uninstall
-    --yes` there. SUDO None: with `sudo -n` for a system installation when the SSH user is no root; False: never.
-    DRY_RUN: only its table of what would go ("plan"). REMOVE: the host leaves the list afterwards. TERMINAL: when
-    sudo wants a password, ask in this terminal. {"name", "removed", "sudo", "dry_run", "plan", "output", "error",
-    "needs_password", "removed_from_list", "remaining": the installations left there, "notes"}."""
-    args = uninstall_args(purge, secrets, mcp_data, stop_running, dry_run)
-    item, found = uninstall_target(name, installation_, path, runner)
-    entry = load(path)[name]
-    where = {key: item.get(key) for key in ("kind", "version", "path", "prefix", "data")}
-    result = {"name": name, "removed": None, "installation": where, "sudo": False, "dry_run": dry_run, "plan": "",
-              "output": "", "error": None, "needs_password": False, "removed_from_list": False, "remaining": None,
-              "notes": []}
-    root = found.get("uid") == 0 or str(entry.get("ssh", "")).startswith("root@")
-    use_sudo = item["kind"] == "system" and not root and sudo is not False
-    if item["kind"] == "user" and sudo:
-        result["notes"].append("without sudo: the installation there is the user's own")
-    if purge and use_sudo:
-        result["error"] = (f"--purge removes the data of whoever runs the uninstall - with sudo that is root, not "
-                           f"the SSH user: remove the system installation on {name} without --purge (the user's data "
-                           f"stays; that user's own sandbox-ai uninstall --purge removes it)")
-        return result
-    if item["kind"] == "system" and not root and sudo is False:
-        result["error"] = (f"the system installation on {name} ({printable(item.get('path') or '?')}) is root's: "
-                           "remove it with sudo (without --no-sudo)")
-        return result
-    result["sudo"] = use_sudo
-    if dry_run:
-        # (the list only reads: as the SSH user first - an older sandbox-ai there refuses a system one's list
-        # to anyone but root, then with sudo -n)
-        status, out, err = run(name, args, timeout=180, path=path, runner=runner, executable=item["executable"])
-        if status != 0 and use_sudo:
-            status, out, err = run(name, args, timeout=180, path=path, runner=runner, sudo="batch",
-                                   executable=item["executable"])
-        result["plan"] = printable(out.strip()[-6000:])
-        if status != 0:
-            result["error"] = f"{name}: " + failure(status, out, err)
-        return result
-    LOG.info("hosts", f"uninstall on {name}: the {item['kind']} installation in {item.get('data')}"
-                      + (" and the SSH user's data" if purge else "") + (" with sudo" if use_sudo else ""))
-    status, out, err = run(name, args, timeout=UPDATE_TIMEOUT, path=path, runner=runner,
-                           sudo="batch" if use_sudo else None, executable=item["executable"])
-    said = f"{err}\n{out}"
-    result["output"] = printable(said.strip()[-3000:])
-    if status != 0 and use_sudo and any(text in said for text in SUDO_PASSWORD):
-        if not terminal:
-            result["needs_password"] = True
-            result["error"] = (f"sudo on {name} wants a password, and nothing here asks for one: remove it in a "
-                               f"terminal (sandbox-ai hosts uninstall {name} there), or allow sudo without one")
-            return result
-        status = runner(argv(name, args, tty=True, path=path, sudo="prompt", executable=item["executable"])).returncode
-        said = ""
-    if status != 0:
-        if use_sudo and any(text in said for text in SUDO_REFUSED):
-            result["error"] = f"{name}: this user may not use sudo there: {printable(said.strip()[-300:])}"
-        else:
-            result["error"] = f"{name}: " + (failure(status, out, err) if said else f"exit status {status}")
-        refresh_status(name, path, runner)
-        return result
-    result["removed"] = where
-    if remove:
-        remove_host(name, lambda line: result["notes"].append(line))
-        result["removed_from_list"] = True
-        return result
-    try:
-        kept = keep_status(name, path, runner)
-    except Exception as exc:  # noqa: BLE001 - removed all the same; its status is asked anew next time
-        LOG.debug("hosts", f"{name}: its status was not read again: {exc}")
-        forget_status(name)
-        kept = None
-    if kept is not None and kept.get("installations") is not None:
-        result["remaining"] = [{key: item.get(key) for key in ("kind", "version", "path")}
-                               for item in kept["installations"]]
-    return result
-
-
-def uninstall_terminal(name, installation_=None, purge=False, secrets=False, mcp_data=False, stop_running=False,
-                       path=None, runner=subprocess.run):
-    """argv of the uninstall of host NAME in a terminal, where sudo may ask for the password (ssh -tt ... sudo)."""
-    args = uninstall_args(purge, secrets, mcp_data, stop_running)
-    item, found = uninstall_target(name, installation_, path, runner)
-    root = found.get("uid") == 0 or str(load(path)[name].get("ssh", "")).startswith("root@")
-    use_sudo = item["kind"] == "system" and not root
-    if purge and use_sudo:
-        raise ValueError("--purge removes the data of whoever runs it - with sudo that is root: without --purge")
-    return argv(name, args, tty=True, path=path, sudo="prompt" if use_sudo else None, executable=item["executable"])
-
-
-def uninstall_lines(result):
-    """What hosts uninstall prints for one host."""
-    name, where = result["name"], result.get("installation") or {}
-    what = (f"{'the user' + chr(39) + 's own' if where.get('kind') == 'user' else 'the system'} installation "
-            f"{printable(where.get('version') or '?')} ({printable(where.get('path') or '?')})")
-    if result.get("error"):
-        lines = [f"{name}: not removed: {printable(result['error'])}"]
-    elif result.get("dry_run"):
-        lines = [f"{name}: {what} - what its uninstall would remove there:", result.get("plan") or ""]
-    else:
-        lines = [f"{name}: removed {what}" + (" (sudo)" if result.get("sudo") else "")]
-        if result.get("removed_from_list"):
-            lines.append(f"  {name} is no longer in the list")
-        elif result.get("remaining") is not None:
-            left = ", ".join(f"{printable(item.get('kind'))} {printable(item.get('version') or '?')}"
-                             for item in result["remaining"])
-            lines.append(f"  there now: {left}" if left else f"  no sandbox-ai is left there (install it again: "
-                                                             f"sandbox-ai hosts install {name})")
-    return lines + [f"  note: {printable(note)}" for note in result.get("notes") or []]
-
-
-def remove_host(name, out=print):
-    """Host NAME out of the list (hosts remove): its shared LLM servers first, its kept status, its connection."""
-    if name not in load():
-        raise ValueError(f"no host {printable(name)}")
-    try:  # a shared LLM server is for the hosts of the list: its copy (and the key sent) leaves this one first
-        shares = llm_shares()
-        if shares is not None:
-            shares.host_leaving(name, out)
-    except Exception as exc:  # noqa: BLE001 - the host is removed all the same
-        out(f"note: shared LLM servers: {printable(exc)}")
-    with hosts_file_lock():
-        hosts = load()
-        if name not in hosts:
-            raise ValueError(f"no host {printable(name)}")
-        removed = hosts.pop(name)
-        save(hosts)
-    forget_status(name)
-    stop_master(removed)  # its shared connection would otherwise serve commands for up to CONTROL_PERSIST s
-
-
-def summary(results):
-    updated = sum(1 for r in results if r.get("changed"))
-    failed = sum(1 for r in results if r.get("error") and not r.get("after"))
-    return (f"{len(results)} host{'s' if len(results) != 1 else ''}: {updated} updated, "
-            f"{len(results) - updated - failed} up to date, {failed} not updated")
-
-
-_shares = None
-
-
-def llm_shares():
-    """llm_share.py (the LLM servers shared with every host: sandbox-ai llm share), or None when nothing is shared -
-    then nothing is loaded (hosts list stays quick)."""
-    global _shares
-    if not config_file().with_name("llm-shares.json").exists():
-        return None
-    if _shares is None:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_llm_share_hosts", HERE / "llm_share.py")
-        loaded = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(loaded)
-        _shares = loaded
-    return _shares
-
-
-def shares_pending(json_out=False, out=print):
-    """A copy of a shared LLM server a host did not get yet (it did not answer): tried again now when it is due, and
-    said (on stderr where the command prints JSON). Never fails the command."""
-    try:
-        shares = llm_shares()
-        if shares is not None:
-            shares.pending(out, err=(lambda line: print(line, file=sys.stderr)) if json_out else None)
-    except Exception as exc:  # noqa: BLE001 - the hosts' own command goes on
-        LOG.warning("hosts", f"shared LLM servers: {printable(exc)}")
-
-
-def shared_to_new_host(name, out=print):
-    """After hosts add NAME: the LLM servers shared with every host (llm share) copied there now."""
-    try:
-        shares = llm_shares()
-        if shares is not None:
-            shares.host_added(name, out)
-    except Exception as exc:  # noqa: BLE001 - the host is added all the same
-        out(f"  note: shared LLM servers: {printable(exc)}")
-
-
-def help_style(prog):
-    """The layout of this command's help, the one of every command with subcommands (helpstyle.py)."""
-    loaded = sys.modules.get("sandbox_ai_helpstyle")
-    if loaded is None:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_helpstyle", HERE / "helpstyle.py")
-        loaded = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(loaded)
-        sys.modules["sandbox_ai_helpstyle"] = loaded
-    return loaded.CommandsFormatter(prog)
-
-
-def cli(argv_, out=print):
-    parser = argparse.ArgumentParser(prog="sandbox-ai hosts", formatter_class=help_style,
-                                     description=__doc__.split("\n\n")[0])
-    commands = parser.add_subparsers(dest="command", required=True)
-    listing = commands.add_parser("list", help="the hosts, with their sandbox-ai version and update")
-    listing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
-    asking = listing.add_mutually_exclusive_group()
-    asking.add_argument("--cached", action="store_true", help="ask no host: what was found the last time")
-    asking.add_argument("--refresh", action="store_true", help="ask every host now")
-    adding = commands.add_parser("add", help="add a host reached over SSH")
-    adding.add_argument("name")
-    adding.add_argument("ssh", metavar="USER@HOST")
-    adding.add_argument("--port", type=int, default=22, help="the SSH port (default 22)")
-    adding.add_argument("--identity", metavar="FILE", help="the SSH key to use (default: your SSH agent's)")
-    adding.add_argument("--description", default="", help="a note about this host, shown in the list")
-    adding.add_argument("--command", dest="remote_command", metavar="PATH",
-                        help="sandbox-ai's path there, if not the usual")
-    adding.add_argument("--update-sudo", action="store_true",
-                        help="its sandbox-ai is a system installation: update it with sudo")
-    setting = commands.add_parser("set", help="change a host's settings")
-    setting.add_argument("name")
-    setting.add_argument("--update-sudo", choices=["on", "off"], required=True,
-                         help="whether hosts update runs its update with sudo (a system installation)")
-    removing = commands.add_parser("remove", help="forget a host")
-    removing.add_argument("name")
-    testing = commands.add_parser("test", help="SSH, the host's sandbox-ai and its doctor")
-    testing.add_argument("name")
-    testing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
-    updating = commands.add_parser("update", help="update sandbox-ai on hosts (their own signed update)")
-    updating.add_argument("names", nargs="*", metavar="NAME")
-    updating.add_argument("--all", action="store_true", help="every host of the list (not this machine)")
-    updating.add_argument("--version", dest="release", metavar="X.Y.Z", help="this release instead of the newest")
-    updating.add_argument("--sudo", action="store_true", default=None,
-                          help="as root with sudo -n (a system installation); a password is asked in a terminal")
-    updating.add_argument("--no-sudo", dest="sudo", action="store_false", help="without sudo, whatever the host says")
-    updating.add_argument("--jobs", type=int, default=1, metavar="N", help="hosts at a time (1-8, default 1)")
-    updating.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
-    updating.add_argument("--from-here", action="store_true",
-                          help="install this machine's copy there instead of the signed release (no release server "
-                               "needed; the same kind of installation)")
-    updating.add_argument("--mode", choices=UPDATE_MODES,
-                          help="set the host's own update mode instead (off, notify, download, auto: sandbox-ai "
-                               "update mode there); nothing is installed now")
-    updating.add_argument("--at", metavar="HH:MM[-HH:MM]", help="with --mode auto: its window there (local time)")
-    updating.add_argument("--installation", choices=["user", "system", "all"],
-                          help="which installation there (hosts list --json: installations): the user's own, the "
-                               "system one, or all; default: the one the host's commands run (the user's own first, "
-                               "as a terminal there finds it)")
-    uninstalling = commands.add_parser("uninstall", help="remove sandbox-ai on a host (its own sandbox-ai uninstall)")
-    uninstalling.add_argument("name")
-    uninstalling.add_argument("--installation", choices=["user", "system"],
-                              help="which one, when the host has both: the user's own (a system one is left and "
-                                   "runs from then on) or the system one (with sudo)")
-    uninstalling.add_argument("--purge", action="store_true",
-                              help="also the SSH user's sandbox-ai data there (not with sudo)")
-    uninstalling.add_argument("--secrets", action="store_true",
-                              help="with --purge: also the secrets and logins there; they cannot be recovered")
-    uninstalling.add_argument("--mcp-data", action="store_true",
-                              help="with --purge: also the MCP servers' own folders there")
-    uninstalling.add_argument("--stop-running", action="store_true",
-                              help="stop the starts running there first (else they refuse the uninstall)")
-    uninstalling.add_argument("--sudo", action="store_true", default=None,
-                              help="with sudo -n for a system installation (the default when the SSH user is no root)")
-    uninstalling.add_argument("--no-sudo", dest="sudo", action="store_false", help="never sudo")
-    uninstalling.add_argument("--remove-from-list", action="store_true",
-                              help="also remove the host from this list afterwards (default: it stays; install "
-                                   "again with hosts install)")
-    uninstalling.add_argument("--dry-run", action="store_true",
-                              help="only show the host's own table of what would go; remove nothing")
-    uninstalling.add_argument("-y", "--yes", action="store_true",
-                              help="without asking here (needed without a terminal)")
-    uninstalling.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
-    installing = commands.add_parser("install", help="install sandbox-ai on a host (from here, or its signed release)")
-    installing.add_argument("name")
-    target = installing.add_mutually_exclusive_group()
-    target.add_argument("--user", dest="mode", action="store_const", const="user",
-                        help="for the SSH user (default unless that is root)")
-    target.add_argument("--system", dest="mode", action="store_const", const="system",
-                        help="for every user under --prefix (as root, or with sudo)")
-    installing.add_argument("--prefix", metavar="DIR", help="the system prefix (default /usr/local)")
-    installing.add_argument("--sudo", action="store_true", default=None,
-                            help="with sudo for a system installation (the default when the SSH user is no root)")
-    installing.add_argument("--no-sudo", dest="sudo", action="store_false", help="never sudo")
-    origin = installing.add_mutually_exclusive_group()
-    origin.add_argument("--from-here", dest="source", action="store_const", const="here",
-                        help="copy this machine's sandbox-ai there (default; the host needs no release server)")
-    origin.add_argument("--download", dest="source", action="store_const", const="download",
-                        help="the host downloads the signed release itself")
-    installing.add_argument("--version", dest="release", metavar="X.Y.Z", help="with --download: this release")
-    installing.add_argument("--dry-run", action="store_true",
-                            help="only say what would be done (user or system, as root or with sudo)")
-    installing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
-    running = commands.add_parser("run", help="run sandbox-ai ARGS on a host")
-    running.add_argument("--llm-tunnel", choices=("yes", "no", "ask"), default=None,
-                         help="a start whose --llm server the host cannot reach but this machine can: a tunnel from "
-                              "here (yes), none (no), or asked on the terminal (ask, the default); also after NAME")
-    running.add_argument("--artex-tunnel", action="store_true",
-                         help="with -- artex console RUN: an SSH tunnel from this computer's 127.0.0.1 to the console "
-                              "of ARTEX on the host, until Ctrl+C; also after NAME")
-    running.add_argument("name")
-    running.add_argument("args", nargs=argparse.REMAINDER)
-    a = parser.parse_args(argv_)
-    if a.command == "run" and a.llm_tunnel:  # (given before NAME: as if it led the words after it)
-        a.args = ["--llm-tunnel", a.llm_tunnel, *a.args]
-    if a.command == "run" and a.artex_tunnel:
-        a.args = ["--artex-tunnel", *a.args]
-    if a.command in ("test", "set") or a.command == "list" and not a.cached:  # (--cached asks no host)
-        shares_pending(getattr(a, "json", False), out)
-    if a.command == "list":
-        found = entries()
-        remote = [entry["name"] for entry in found if entry["kind"] == "ssh"]
-        info = statuses(remote, refresh=a.refresh, cached=a.cached) if remote else {}
-        for entry in found:
-            if entry["kind"] == "ssh":
-                kept = info.get(entry["name"])
-                entry["sandbox_ai"] = {key: value for key, value in kept.items() if key not in ("ssh", "port", "name")} \
-                    if kept else None
-            else:
-                entry["sandbox_ai"] = {"version": printable(module_version())}
-        if a.json:
-            out(json.dumps(found, indent=2))
-            return 0
-        for entry in found:
-            where = "this machine" if entry["kind"] == "local" else f"ssh {entry['ssh']}:{entry['port']}"
-            version = (entry["sandbox_ai"] or {}).get("version") if entry["kind"] == "local" else \
-                status_text(entry["sandbox_ai"])
-            out(f"{entry['name']:<16} {where:<36} {version:<28} {printable(entry.get('description', ''))}".rstrip())
-            for change in (entry.get("sandbox_ai") or {}).get("fixed") or []:
-                out(f"  key: {fixed_text(change)}")
-        return 0
-    if a.command == "install":
-        if a.prefix and a.mode != "system":
-            raise ValueError("--prefix is for --system")
-        if a.release and a.source != "download":
-            raise ValueError("--version is for --download (--from-here installs this machine's version)")
-        result = install(a.name, a.mode, a.prefix, a.sudo, a.source or "here", a.release,
-                         terminal=not a.json and sys.stdin.isatty(), dry_run=a.dry_run)
-        out(json.dumps(result, indent=2) if a.json else "\n".join(install_lines(result)))
-        return 0 if not result.get("error") else 1
-    if a.command == "uninstall":
-        return uninstall_cli(a, out)
-    if a.command == "update":
-        if a.all == bool(a.names):
-            raise ValueError("name the hosts to update, or --all (every host of the list)")
-        names = sorted(load()) if a.all else list(dict.fromkeys(a.names))
-        if not names:
-            out("no hosts to update; add one with: sandbox-ai hosts add NAME USER@HOST")
-            return 0
-        if a.at is not None and a.mode is None:
-            raise ValueError("--at is the window of --mode auto")
-        if a.mode is not None:
-            if a.release is not None or a.from_here or a.sudo is not None or a.installation is not None:
-                raise ValueError("--mode sets the host's update mode; --version, --from-here, --sudo and "
-                                 "--installation are for an update now")
-            hosts = load()
-            for name in names:
-                if name != LOCAL and name not in hosts:
-                    raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
-            results = [update_mode(name, a.mode, a.at) for name in names]
-            if a.json:
-                out(json.dumps(results, indent=2))
-            for result in [] if a.json else results:
-                if result["error"]:
-                    out(f"{result['name']}: {result['error'].removeprefix(result['name'] + ': ')}")
-                    continue
-                state = result["status"] or {}
-                timer = state.get("timer") or {}
-                out(f"{result['name']}: update mode {result['mode']}" +
-                    (f", window {state.get('window')}" if result["mode"] == "auto" else "") +
-                    ("" if result["mode"] == "off" else ", timer made" if timer.get("installed") else ", no timer") +
-                    (f" ({state['manual']})" if state.get("manual") else ""))
-            return 1 if any(result["error"] for result in results) else 0
-        if not 1 <= a.jobs <= 8:
-            raise ValueError("--jobs is 1-8")
-        if a.release is not None and not VERSION.fullmatch(a.release):
-            raise ValueError("--version expects X.Y.Z")
-        if a.from_here and a.release is not None:
-            # before any output or SSH: the two contradict each other (hosts install refuses them the same way)
-            raise ValueError("--from-here installs this machine's version; --version is for the signed release")
-        if a.from_here and LOCAL in names:
-            raise ValueError("--from-here is for another host (this machine updates with: sandbox-ai update)")
-        hosts = load()
-        for name in names:
-            if name != LOCAL and name not in hosts:
-                raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
-        if not a.json:
-            out(f"updating {', '.join(names)}" + (f" to {a.release}" if a.release else "") + " ...")
-        if a.installation is not None and LOCAL in names:
-            raise ValueError("--installation is for another host (this machine updates the installation it runs "
-                             "from: sandbox-ai update)")
-        results = update_many(names, a.release, a.sudo, a.jobs,
-                              done=None if a.json else lambda result: [out(line) for line in update_lines(result)]
-                              if not (result.get("needs_password") and sys.stdin.isatty()) else None,
-                              from_here=a.from_here, installation_=a.installation)
-        if not a.json and sys.stdin.isatty():
-            for result in results:
-                if not result.get("needs_password"):
-                    continue
-                out(f"{result['name']}: sudo there wants a password; asking in this terminal")
-                if a.from_here:
-                    # this machine's copy again, its sudo asking here: not the release update
-                    try:
-                        again = update(result["name"], sudo=True, from_here=True, terminal=True)
-                    except (OSError, ValueError) as exc:
-                        again = {"error": printable(exc)}
-                    result.update({key: again[key] for key in ("error", "after", "changed", "output", "sudo",
-                                                                 "needs_password", "notes") if key in again})
-                    for line in update_lines(result):
-                        out(line)
-                    continue
-                which = (result.get("installation") or {}) if a.installation == "all" else {}
-                which = (which.get("path") or "").rsplit("/versions/", 1)[0] if which.get("path") else a.installation
-                try:
-                    command = update_terminal(result["name"], a.release, installation_=which)
-                    status = subprocess.run(command).returncode
-                except (OSError, ValueError) as exc:
-                    result["error"] = printable(exc)
-                else:
-                    if status == 0:
-                        result.update(error=None, needs_password=False)
-                        executable = None
-                        if which is not None:
-                            with contextlib.suppress(OSError, ValueError):
-                                executable = chosen_installation(installations(result["name"]), which)["executable"]
-                        finish_update(result["name"], result, newest=a.release is None, executable=executable)
-                    else:
-                        result["error"] = f"the update in the terminal ended with exit status {status}"
-                for line in update_lines(result):
-                    out(line)
-        if a.json:
-            out(json.dumps(results, indent=2))
-        else:
-            out(summary(results))
-        for result in results:  # an updated host gets what it could not take before (a shared LLM server)
-            if result.get("after") and result.get("name") != LOCAL:
-                shared_to_new_host(result["name"], (lambda line: print(line, file=sys.stderr)) if a.json else out)
-        return 0 if all(not r.get("error") or r.get("after") for r in results) else 1
-    if a.command == "add":
-        entry = check(a.name, {"ssh": a.ssh, "port": a.port, **({"identity": a.identity} if a.identity else {}),
-                               "description": a.description,
-                               **({"command": a.remote_command} if a.remote_command else {}),
-                               **({"update_sudo": True} if a.update_sudo else {})})
-        with hosts_file_lock():
-            hosts = load()
-            if a.name in hosts:
-                raise ValueError(f"host {a.name} exists; remove it first")
-            hosts[a.name] = entry
-            save(hosts)
-        out(f"host {a.name} added")
-        fixed, warnings = protect_keys(entry)
-        for change in fixed:
-            out(f"  key: {fixed_text(change)}")
-        for warning in warnings:
-            out(f"  note: {warning}")
-        shared_to_new_host(a.name, out)
-        if not fixed:
-            out(f"check it with: sandbox-ai hosts test {a.name}")
-            return 0
-        # A key ssh had refused is usable now: whether the host answers with it.
-        status, said, err, more, _ = run_fixing(a.name, ["--version"])
-        for change in more:
-            out(f"  key: {fixed_text(change)}")
-        out(f"  connection: ok, {printable(said.strip())}" if status == 0 else
-            f"  connection: failed: {failure(status, said, err)}")
-        return 0
-    if a.command == "set":
-        with hosts_file_lock():
-            hosts = load()
-            if a.name not in hosts:
-                raise ValueError(f"no host {printable(a.name)}")
-            before = hosts[a.name]
-            hosts[a.name] = check(a.name, {**hosts[a.name], "update_sudo": a.update_sudo == "on"})
-            save(hosts)
-        if any(before.get(key) != hosts[a.name].get(key) for key in CONNECTION):
-            stop_master(before)  # its shared connection was made for what the entry said before
-        out(f"host {a.name}: its update " + ("runs with sudo" if a.update_sudo == "on" else "runs without sudo"))
-        return 0
-    if a.command == "remove":
-        remove_host(a.name, out)
-        out(f"host {a.name} removed")
-        return 0
-    if a.command == "test":
-        result = test(a.name)
-        LOG.log("INFO" if result["ssh"] and not result["error"] else "WARNING", "hosts",
-                f"test {a.name}: " + (f"ssh ok, {result['version']}" if result["ssh"] else "ssh failed")
-                + (f"; {result['error']}" if result["error"] else "")
-                + "".join(f"; doctor {c['status']}: {c.get('check')}: {c.get('detail')}" for c in result["doctor"] or []
-                          if isinstance(c, dict) and c.get("status") in ("warn", "fail")))
-        if a.json:
-            out(json.dumps(result, indent=2))
-        else:
-            for change in result["fixed"]:
-                out(f"  key: {fixed_text(change)}")
-            for warning in result["warnings"]:
-                out(f"  note: {warning}")
-            reached = "this machine, no SSH" if a.name == LOCAL else "ssh ok"  # (local: sandbox-ai here, no SSH)
-            out(f"{a.name}: " + (f"{reached}, {printable(result['version'])}" if result["ssh"] else "ssh failed")
-                + (" (after making the key private, tried again)" if result["fixed"] else ""))
-            if result["error"]:
-                out(f"  {printable(result['error'])}")
-            for check_ in result["doctor"] or []:
-                if check_.get("status") in ("warn", "fail"):
-                    out(f"  {check_['status'].upper():<4}  {printable(check_.get('check'))}: "
-                        f"{printable(check_.get('detail'))}")
-        return 0 if result["ssh"] and not result["error"] else 1
-    artex_tunnel, words = artex_tunnel_option(a.args)
-    tunnel_mode, words = tunnel_option(words)
-    args = words[1:] if words[:1] == ["--"] else words
-    if not args:
-        raise ValueError("sandbox-ai hosts run NAME [--llm-tunnel yes|no|ask] [--artex-tunnel] -- ARGS...")
-    console = args[:2] == ["artex", "console"]
-    if artex_tunnel and not console:
-        raise ValueError("--artex-tunnel goes with: sandbox-ai hosts run NAME --artex-tunnel -- artex console RUN")
-    if artex_tunnel and a.name == LOCAL:
-        raise ValueError("--artex-tunnel: this machine's ARTEX console is on its own 127.0.0.1 and needs no tunnel")
-    tunnel = None
-    if a.name != LOCAL and tunnel_mode != "no" and any(w in ("--llm", "-lm") or w.startswith("--llm=") for w in args):
-        args, tunnel = start_tunnel(a.name, args, tunnel_mode)  # (a shared server the host cannot reach: asked first)
-    if a.name != LOCAL and not console and artex_start(args):
-        # The start there says "the console is at http://127.0.0.1:PORT": that host's loopback, not this one's.
-        print(artex_start_hint(a.name, args), file=sys.stderr)
-    command = argv(a.name, args, tty=sys.stdin.isatty())
-    begun = time.monotonic()
-    try:
-        if a.name != LOCAL and console:
-            # Its answer is read for the console's port (and passed on as it was): the tunnel's command with it.
-            done = subprocess.run(command, stdout=subprocess.PIPE, text=True, errors="replace")
-            status = done.returncode
-            sys.stdout.write(done.stdout or "")
-            sys.stdout.flush()
-            ports = sorted(set(re.findall(r"http://127\.0\.0\.1:([0-9]{1,5})\b", done.stdout or "")), key=int)
-            if status == 0 and artex_tunnel:
-                if len(ports) != 1:
-                    raise ValueError("--artex-tunnel: name the start whose console it is (artex console RUN)")
-                status = artex_console_tunnel(a.name, int(ports[0]))
-            elif status == 0:
-                for port in ports:
-                    print(artex_console_hint(a.name, int(port)), file=sys.stderr)
-        else:
-            status = subprocess.run(command).returncode
-    finally:
-        if tunnel is not None:
-            tunnel.close("the start ended")
-    # (its output went to this terminal, not here: only how it ended - 255: SSH did not reach the host. Asked for,
-    # so said each time, not once per change as the polls' ran())
-    text = f"{a.name}: sandbox-ai {LOG.command_line(args)} (hosts run, {time.monotonic() - begun:.1f} s): exit " \
-           f"status {status}"
-    if status == 255:
-        LOG.warning("hosts", f"{text}: SSH did not reach {a.name} ({hosts_entry_text(a.name)}; ssh's message is on "
-                             "the terminal; check it with: sandbox-ai hosts test " + a.name + ")")
-    else:
-        LOG.log("DEBUG" if status == 0 else "INFO", "hosts", text)
-        if status not in (0, 130) and a.name != LOCAL:  # (what the start named and the host lacks: a start's refusal)
-            secrets_note(a.name, args)
-    return status
-
-
-def sibling(name):
-    """sandbox-ai's NAME.py, loaded by path (a module of its own for the caller)."""
-    spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_hosts_run", HERE / f"{name}.py")
-    loaded = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(loaded)
-    return loaded
-
-
-def missing_secrets(name, args, here=None, there=None):
-    """[(secret, what names it, whether this machine keeps it)] of the secrets a start of ARGS names that host NAME has
-    none of (credrefs.start_secrets, the records as NAME lists them; `secrets list` there, names only). HERE: the
-    names this machine keeps (default: its secret store's); THERE: the names NAME keeps (default: asked). An empty
-    list for anything that cannot be read: this is a note after a refusal, never a check that stops a start."""
-    credrefs = sibling("credrefs")
-    cache = {}
-
-    def listing(*command):
-        if command not in cache:
-            cache[command] = run_json(name, list(command), timeout=60)
-        return cache[command]
-
-    def by(command, key):
-        return lambda wanted: next((entry for entry in listing(*command) if isinstance(entry, dict)
-                                    and entry.get(key) == wanted), None) if isinstance(listing(*command), list) else None
-    named = credrefs.start_secrets(
-        list(args), endpoint=by(("llm", "list", "--json"), "name"),
-        profile=lambda wanted: run_json(name, ["vpn", "show", wanted, "--json"], timeout=60),
-        identity=lambda wanted: (listing("identities", "list", "--json") or {}).get(wanted),
-        publish=by(("publish-logins", "list", "--json"), "kind"), ssh_key=by(("ssh-keys", "list", "--json"), "name"))
-    if not named:
-        return []
-    secret_store = sibling("secret_store")
-    if there is None:
-        there = secret_store.remote_names(type("Hosts", (), {"run": staticmethod(run)}), name)
-    if here is None:
-        here = secret_store.kept_names()
-    return [(secret, what, secret in here) for secret, what in named if secret not in there]
-
-
-def secrets_note(name, args, out=None):
-    """After a start of ARGS on host NAME that did not end well: what it names that NAME keeps no secret of, said with the
-    line that sends this machine's (sandbox-ai secrets send SECRET NAME - asked there, its value over SSH, never shown).
-    Names only. Nothing when it cannot be read or nothing is missing. Returns the lines."""
-    try:
-        missing = missing_secrets(name, args)
-    except Exception as exc:  # noqa: BLE001 - only a note
-        LOG.debug("hosts", f"{name}: the secrets of the start were not looked at: {printable(exc)}")
-        return []
-    lines = []
-    for secret, what, kept in missing:
-        lines.append(f"note: {name} keeps no secret {secret} ({what}); " + (
-            f"this machine does: sandbox-ai secrets send {secret} {name}" if kept else
-            f"neither does this machine: sandbox-ai secrets set {secret} (here) or on {name}: sandbox-ai hosts run "
-            f"{name} -- secrets set {secret}"))
-    for line in lines:
-        (out or (lambda text: print(text, file=sys.stderr)))(line)
-    return lines
-
-
-def tunnel_option(words):
-    """(mode, the rest) of the words after `hosts run NAME`: a leading --llm-tunnel yes|no|ask (or =VALUE) is the
-    question about a tunnel to the start's --llm server, answered; "ask" without it. The rest is the start (after --)."""
-    mode, words = "ask", list(words)
-    while words and (words[0] == "--llm-tunnel" or words[0].startswith("--llm-tunnel=")):
-        if words[0] == "--llm-tunnel":
-            if len(words) < 2:
-                raise ValueError("--llm-tunnel yes|no|ask")
-            mode, words = words[1], words[2:]
-        else:
-            mode, words = words[0].partition("=")[2], words[1:]
-        if mode not in ("yes", "no", "ask"):
-            raise ValueError(f"--llm-tunnel is yes, no or ask: {printable(mode)!r}")
-    return mode, words
-
-
-def artex_ssh_hint(name, port, local=None):
-    """`ssh -N -L LOCAL:127.0.0.1:PORT [-p P] [-i KEY] -o UserKnownHostsFile=... USER@ADDRESS` for host NAME (its
-    entry), as the app says it: the host's key checked against sandbox-ai's own known_hosts too, as ssh_base does."""
-    entry = load().get(name) or {}
-    words = ["ssh", "-N", "-L", f"{local or port}:127.0.0.1:{port}"]
-    if str(entry.get("port", 22)) != "22":
-        words += ["-p", str(entry["port"])]
-    if entry.get("identity"):
-        words += ["-i", str(entry["identity"])]
-    if entry.get("ssh") and '"' not in str(known_hosts_file()):
-        words += ["-o", f'UserKnownHostsFile="{known_hosts_file()}" "~/.ssh/known_hosts"']
-    return shlex.join(words + [str(entry.get("ssh") or "USER@ADDRESS")])
-
-
-def artex_start_hint(name, args):
-    """What `hosts run NAME -- ... --artex` says first: the console is on NAME's loopback, and how to reach it."""
-    port = artex_port_of(args)
-    return (f"note: ARTEX's console will be on {name}'s 127.0.0.1:{port or 8787}"
-            + ("" if port else " (or the next free port)") + ", not this computer's. From here: "
-            + artex_ssh_hint(name, port or 8787) + f" - then open http://127.0.0.1:{port or 8787}. Its port and "
-            f"password: sandbox-ai hosts run {name} -- artex console NAME (--artex-tunnel opens the tunnel too)")
-
-
-def artex_console_hint(name, port):
-    """What `hosts run NAME -- artex console` says after the console's answer: how to reach it from here."""
-    return (f"note: this console is on {name}'s 127.0.0.1:{port}, not this computer's. From here: "
-            f"{artex_ssh_hint(name, port)} - then open http://127.0.0.1:{port} (or: sandbox-ai hosts run {name} "
-            "--artex-tunnel -- artex console RUN)")
-
-
-def artex_console_tunnel(name, port):
-    """An SSH tunnel from this computer's 127.0.0.1 to ARTEX's console on host NAME's 127.0.0.1:PORT, in the
-    foreground until Ctrl+C (the host's own SSH settings: its key, port and known hosts). Its exit status."""
-    entry = load().get(name)
-    if entry is None:
-        raise ValueError(f"no host {printable(name)}")
-    local = local_port_for(port)
-    base = list(ssh_base(entry, tty=False))
-    cut = base.index("--")
-    command = [*base[:cut], "-N", "-o", "ExitOnForwardFailure=yes", "-L", f"127.0.0.1:{local}:127.0.0.1:{port}",
-               *base[cut:]]
-    print(f"ARTEX's console from here: http://127.0.0.1:{local} (user and password above; Ctrl+C ends the tunnel)",
-          file=sys.stderr, flush=True)
-    try:
-        return subprocess.run(command).returncode
-    except KeyboardInterrupt:
-        return 0
-
-
-def start_tunnel(name, args, mode):
-    """(ARGS to start with, the tunnel or None) for a start of ARGS on host NAME (llm_tunnel.for_start): where its --llm
-    server is one NAME cannot reach and this machine can, a tunnel is made after the question (MODE), and the start
-    gets --llm-via PORT. Never fails the start: what cannot be done is said, and the start goes on as it was."""
-    try:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_llm_for_hosts_run", HERE / "llm.py")
-        llm_ = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(llm_)
-        return llm_.tunnel_module().for_start(name, args, mode)
-    except Exception as exc:  # noqa: BLE001 - the start goes on without a tunnel
-        print(f"note: no tunnel for the LLM server: {printable(exc)}", file=sys.stderr)
-        LOG.warning("hosts", f"{name}: no tunnel for the start's LLM server: {printable(exc)}")
-        return list(args), None
-
-
-def uninstall_cli(a, out):
-    """hosts uninstall: the host's own table first and a question here (y/N; --yes answers it, and without a
-    terminal nothing is removed unless --yes), then its uninstall; sudo that wants a password asks in this terminal."""
-    uninstall_args(a.purge, a.secrets, a.mcp_data)  # (before any SSH: --secrets without --purge)
-    asking = not (a.yes or a.dry_run)
-    if asking and not sys.stdin.isatty():
-        raise ValueError("no terminal to ask on: add --yes to remove it (--dry-run shows what would go)")
-    common = dict(installation_=a.installation, purge=a.purge, secrets=a.secrets, mcp_data=a.mcp_data,
-                  stop_running=a.stop_running, sudo=a.sudo)
-    if a.dry_run or asking:
-        plan = uninstall(a.name, dry_run=True, **common)
-        if a.dry_run or plan["error"]:
-            out(json.dumps(plan, indent=2) if a.json else "\n".join(uninstall_lines(plan)))
-            return 0 if not plan["error"] else 1
-        for line in uninstall_lines(plan):
-            out(line)
-        try:
-            answer = input(f"Remove it on {a.name}? [y/N] ")
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
-            out("nothing removed")
-            return 1
-    result = uninstall(a.name, remove=a.remove_from_list, terminal=not a.json and sys.stdin.isatty(), **common)
-    out(json.dumps(result, indent=2) if a.json else "\n".join(uninstall_lines(result)))
-    return 0 if not result["error"] else 1
-
-
-def hosts_entry_text(name):
-    """How host NAME is reached (ssh USER@HOST:PORT), for a line of the log."""
-    try:
-        entry = load().get(name) or {}
-    except (OSError, ValueError):
-        return "its entry unreadable"
-    return f"ssh {entry.get('ssh')}" + (f":{entry['port']}" if entry.get("port") else "")
-
-
-def module_version():
-    """This machine's sandbox-ai version (the launcher's __version__)."""
-    for line in (Path(__file__).resolve().parent / "agent_sandbox.py").read_text().splitlines():
-        if line.startswith("__version__ = "):
-            return line.split('"')[1]
-    return "unknown"
+HOSTS_PARTS = (  # this file's code continues in these parts, beside it (in order)
+    "hosts_01_installations_status.py",
+    "hosts_02_install_cli.py",
+)
+
+
+class HostsParts:
+    """This file's code is in parts (HOSTS_PARTS, beside it): each runs in this module's namespace, in order."""
+
+    @staticmethod
+    def run_part(file):
+        """Run the part FILE in this module's namespace. Its bytecode is cached like an import's (this file is run
+        by many commands, so no part is compiled anew)."""
+        from importlib.machinery import SourceFileLoader
+        path = str(Path(__file__).resolve().with_name(file))
+        exec(SourceFileLoader(file[:-3], path).get_code(file[:-3]), globals())
+
+    @classmethod
+    def run_all(cls):
+        text = globals().get("__doc__")
+        for file in HOSTS_PARTS:
+            cls.run_part(file)
+        globals()["__doc__"] = text  # (a part's own first line is not this command's: `hosts --help` prints this one)
+
+
+HostsParts.run_all()
 
 
 if __name__ == "__main__":

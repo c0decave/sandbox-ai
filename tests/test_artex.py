@@ -479,8 +479,9 @@ def test_9_6_no_host_folder_but_read_only_files_no_capabilities_no_engine_socket
     # have a "/work" in it - a CI runner's /home/runner/work/... - which is no folder of the project's).
     # (sandbox-ai's own files are left out of the look: a checkout at /work - this test run inside a sandbox - is
     # the workspace's path too)
+    # (nor the session's own state, this test's folder: below /work when the tests run with a basetemp there)
     workspace = str(Path(a.workspace).resolve())
-    words = [word.replace(str(ROOT / "sandbox"), "<sandbox-ai>") for word in argv]
+    words = [word.replace(str(ROOT / "sandbox"), "<sandbox-ai>").replace(str(config), "<state>") for word in argv]
     assert not any(workspace in word or re.search(r"(^|[=:,])/work(/|,|:|$)", word) for word in words), argv
     assert sorted(m.split("src=")[1].split(",")[0] for m in mounts if "/sandbox-artex/artex_runtime.py" in m) == \
         [str(ROOT / "sandbox" / "artex_runtime.py")], "sandbox-ai's own file, read-only"

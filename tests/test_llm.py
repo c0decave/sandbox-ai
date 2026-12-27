@@ -1008,3 +1008,20 @@ def test_a_refused_replace_leaves_the_stored_ca_alone(tmp_path):
                "--ca", str(other / "ca.pem"), "--param", "temperature=99")[0] != 0
     assert kept.read_bytes() == before, "and still the one it was added with"
     assert llm.load_store()["endpoints"]["gpu"]["ca"] == "gpu.pem"
+
+
+@pytest.mark.parametrize("value", ["inf", "1e400", "nan", "-inf", "100000"])
+def test_class_review_r2c9_watch_takes_only_a_finite_pause_of_up_to_a_day(tmp_path, value):
+    """Class review R2C-9: `llm status --watch inf` (or 1e400) ended in OverflowError (time.sleep(inf)); nan passed
+    the "at least" check. Refused by its parser, as any other wrong value: exit 2 with the usage."""
+    import subprocess
+    import sys
+    env = {key: val for key, val in os.environ.items() if not key.startswith(("SANDBOX_AI_", "XDG_"))}
+    for name, folder in (("HOME", "h"), ("XDG_CONFIG_HOME", "c"), ("XDG_STATE_HOME", "s"), ("XDG_DATA_HOME", "d"),
+                         ("XDG_CACHE_HOME", "k"), ("XDG_RUNTIME_DIR", "r")):
+        (tmp_path / folder).mkdir(mode=0o700, exist_ok=True)
+        env[name] = str(tmp_path / folder)
+    done = subprocess.run([sys.executable, str(ROOT / "sandbox/main.py"), "llm", "status", "--watch", value],
+                          capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60)
+    assert done.returncode == 2 and "Traceback" not in done.stderr, done.stderr[-1500:]
+    assert "usage" in done.stderr.lower() and "--watch" in done.stderr

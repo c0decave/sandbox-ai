@@ -17,6 +17,7 @@ from .files import printable, printable_text
 from .i18n import tr
 from .name_fields import alive
 from .session_state_dialogs import StateDialog
+from .short_notices import short_notice
 from .widgets import background, explanation, output_text, plain_label, safe_tooltip, set_enabled
 
 LOCAL = "local"
@@ -108,9 +109,14 @@ class NewFromDialog(StateDialog):
         self.buttons.addButton(self.start_button, QDialogButtonBox.ButtonRole.ActionRole)
         set_enabled(self.start_button, False, tr("Its settings are being read."))
         self.finish_layout()
-        self.status.setText(tr("Reading the settings of {name}…", name=shown))
-        source, without = session_name(instance), not with_workspaces
-        background(lambda: self.sai.session_new_from(source, self.host, without_workspaces=without), owner=owner,
+        self.read_plan()
+
+    def read_plan(self):
+        """Its settings read on its host (the plan of the new start); again after a fix of what failed (offer_fix)."""
+        instance = self.instance
+        self.status.setText(tr("Reading the settings of {name}…", name=printable(instance.name)))
+        source, without = session_name(instance), not self.with_workspaces
+        background(lambda: self.sai.session_new_from(source, self.host, without_workspaces=without), owner=self.owner,
                    timeout=170, what=f"sandbox-ai session new-from {instance.name} (the plan)", done=self.planned)
 
     def planned(self, result, error):
@@ -119,6 +125,7 @@ class NewFromDialog(StateDialog):
         if error is not None:
             self.status.setText(tr("Its settings could not be read: see what sandbox-ai said below."))
             self.show_output(printable_text(error))
+            self.offer_fix(printable_text(error), then=self.read_plan)
             return
         self.plan = result
         if result.get("problems"):
@@ -163,13 +170,34 @@ class NewFromDialog(StateDialog):
         if not backend.SESSION_NAME.fullmatch(name) or (not self.with_workspaces and not folder):
             self.show_line()
             return
+        source, host, with_workspaces = session_name(self.instance), self.host, self.with_workspaces
+        plan = self.plan
+        argv = ["--no-config", *(["--workspace", folder] if folder and not with_workspaces else []),
+                *[str(option) for option in plan.get("options", [])]]
         self.running = True
         set_enabled(self.start_button, False, tr("A command runs."))
+        from . import fix_step
+
+        def stopped():  # (cancelled, or not made: the dialog takes Start again)
+            if alive(self) and self.running:
+                self.running = False
+                self.show_line()
+        # What the new start lacks on its host (its image, an MCP server, a toolchain...): read there as that start
+        # (`AGENT --no-config OPTIONS --fix-plan`), asked once and made there, then started - before, its refusal
+        # came back as "Not started: see what sandbox-ai said below" with the copy-text of the fixes.
+        fix_step.before(self, self.sai, [(host, lambda: self.sai.host_fix_plan(host, plan["agent"], argv))],
+                        lambda: self.start_new(name, folder, source, host, with_workspaces),
+                        tr("the new sandbox {name}", name=printable(name)),
+                        runner=lambda *args, **kwargs: background(*args, **kwargs), cancelled=stopped)
+
+    def start_new(self, name, folder, source, host, with_workspaces):
+        """session new-from ... --start, once what it lacks is there (run)."""
+        if not alive(self):
+            return
         self.status.setText(tr("Starting {name}… (the first start of an image may take a while)", name=printable(name)))
         applog.log("INFO", "session new", f"new sandbox {printable(name)} from {printable(self.instance.name)}"
                    + (f" on {printable(self.host)}" if self.host != LOCAL else "")
                    + ("" if self.with_workspaces else f", workspace {printable(folder)}"))
-        source, host, with_workspaces = session_name(self.instance), self.host, self.with_workspaces
         background(lambda: self.sai.session_new_from(source, host, new_name=name,
                                                      workspaces=[folder] if folder and not with_workspaces else (),
                                                      start=True),
@@ -183,18 +211,49 @@ class NewFromDialog(StateDialog):
             return
         self.running = False
         if error is not None:
+            self.show_line()
+            # (a canary's mark on the session it is made from: its question at once, as Duplicate and Export ask it -
+            # never its refusal with the commands to type; audit r8 A8-15)
+            if self.canary_refused(error, tr("Not started: a canary had paused {name}.",
+                                             name=printable(self.instance.name)), then=self.run):
+                return
             self.status.setText(tr("Not started: see what sandbox-ai said below."))
             self.show_output(printable_text(error))
-            self.show_line()
+            self.offer_fix(printable_text(error), then=self.run)
             return
-        self.status.setText(tr("Started: {name}. It is in the list of sessions.", name=printable(result.get("name"))))
+        name = printable(result.get("name"))
+        self.status.setText(tr("Started: {name}. It is in the list of sessions.", name=name))
         self.show_output(output_text("\n".join(self.said(result))))
         set_enabled(self.start_button, False, tr("Done."))
+        self.attach_button(result.get("name"))
+
+    def attach_button(self, name):
+        """Attach: the new session's terminal tab (its window's attach; audit r8 A8-22 - not "sandbox-ai attach NAME"
+        in words), the dialog closed."""
+        terminal = getattr(self.owner, "terminal", None)
+        name = str(name or "")
+        if not callable(terminal) or not backend.SESSION_NAME.fullmatch(name):
+            return
+        host = self.host
+
+        def attach():
+            try:
+                argv = self.sai.command("session", "attach", name) if host == LOCAL else \
+                    self.sai.host_terminal(host, "attach", name)
+                terminal(argv, tr("session {name}", name=name) if host == LOCAL else f"{printable(host)}: {name}",
+                         embedded=True)
+            except Exception as exc:  # noqa: BLE001 - attaching that cannot be run is a message, the dialog stays
+                widgets.warn(self, tr("Not attached"), printable_text(exc))
+                return
+            self.accept()
+        button = QPushButton(tr("Attach in the app"))
+        button.setObjectName("attach_new")
+        button.clicked.connect(lambda _=False: attach())
+        self.buttons.addButton(button, QDialogButtonBox.ButtonRole.ActionRole)
 
     @staticmethod
     def said(result):
-        return [printable(result.get("line") or ""), "",
-                tr("The session {name} runs: sandbox-ai attach {name}", name=printable(result.get("name")))]
+        return [printable(result.get("line") or "")]
 
 
 # --- the submenu ----------------------------------------------------------------------------------------------------
@@ -301,6 +360,6 @@ def to_preset(page, instance):
         preset = save_board_preset(page, page.sai, board, choices, host=host)
         if preset is not None:
             applog.log("INFO", "session new", f"preset {printable(preset.id)} made from {printable(instance.name)}")
-            widgets.inform(page, title, tr("Saved as your preset {name}: New from preset… on the Board lists it under "
-                                           "My presets.", name=printable(preset.title)), modal=False)
+            short_notice(page, title, tr("Saved as your preset {name}: New from preset… on the Board lists it under "
+                                         "My presets.", name=printable(preset.title)))
     read_start(page, instance, title, planned)

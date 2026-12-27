@@ -317,8 +317,9 @@ def file_workspaces_and_kits(m):
     extra.mkdir()
     m.project_file({"workspaces": [str(extra)], "options": ["--no-memory", "--no-default-kit"]})
     plan = m.plan()
-    assert plan["workspaces"] == [{"host": str(m.work), "sandbox": "/work"},
-                                  {"host": str(extra), "sandbox": "/workspaces/lib"}]
+    # (each folder with its own mode: e0ebca1e0 - the intro and the plan said read-write for every folder)
+    assert plan["workspaces"] == [{"host": str(m.work), "sandbox": "/work", "mode": "rw"},
+                                  {"host": str(extra), "sandbox": "/workspaces/lib", "mode": "rw"}]
     assert plan["kits"]["memory"] is None and plan["kits"]["sources"] == []
     run = m.run()
     assert m.mount(extra, "/workspaces/lib") in run.joined

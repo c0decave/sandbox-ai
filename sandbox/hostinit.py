@@ -119,6 +119,8 @@ PACKAGES = {
     "catatonit": {"brew": ""}, "podman": "podman", "pasta": "passt", "tmux": "tmux", "slirp4netns": "slirp4netns",
     "sshfs": {"dnf": "fuse-sshfs", "brew": ""}, "bwrap": "bubblewrap", "firejail": "firejail", "git": "git",
     "nft": "nftables", "nsenter": "util-linux", "setpriv": "util-linux",
+    "ssh-keygen": {"apt": "openssh-client", "dnf": "openssh", "pacman": "openssh", "zypper": "openssh",
+                   "apk": "openssh-keygen", "brew": ""},  # (signed catalogs and releases are checked with it)
     "newuidmap": {"apt": "uidmap", "dnf": "shadow-utils", "pacman": "shadow", "zypper": "shadow",
                   "apk": "shadow-uidmap", "brew": ""},
     "newgidmap": {"apt": "uidmap", "dnf": "shadow-utils", "pacman": "shadow", "zypper": "shadow",
@@ -156,7 +158,7 @@ def package_manager(os_release="/etc/os-release", platform=None, which=shutil.wh
 def install_command(tools, manager=None):
     """The command that installs the host tools TOOLS (their commands' names) with this distribution's package
     manager, as its words - [] when the manager is not known or has no such package. It is shown, never run: it
-    needs root, and sandbox-ai types no sudo for you."""
+    needs root; on a terminal sandbox-ai asks, then runs it with sudo (fixes.with_root)."""
     name, words = manager if manager is not None else package_manager()
     packages = []
     for tool in tools:
@@ -179,8 +181,8 @@ def missing_text(what, manager=None):
         f"install the package {INIT_NAME} with your distribution's package manager"
     return (f"{what} {MISSING} which Podman's --init takes from this host: its init binary "
             f"{INIT_NAME} is not installed here, and the image brings no init of its own. Without one nothing reaps "
-            f"what it starts, so it is not started: {how} (sandbox-ai never runs sudo for you; sandbox-ai doctor "
-            "checks it)")
+            f"what it starts, so it is not started: {how} (it needs root; sandbox-ai doctor checks it, and on a "
+            "terminal asks and runs it)")
 
 
 def wants_init(what, image=None, own_pid1=False, local=True, podman=("podman",), run=subprocess.run, found=None):

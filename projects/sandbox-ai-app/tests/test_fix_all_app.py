@@ -120,7 +120,7 @@ def test_declined_nothing_is_made_and_the_refusal_is_said_with_what_was_not_made
     assert ran(planned) == [] and shown.started == []
 
 
-def test_what_sandbox_ai_cannot_do_is_said_with_its_command_and_never_run(on_lab, planned, monkeypatch):
+def test_what_needs_root_is_offered_in_a_terminal_and_never_run_unasked(on_lab, planned, monkeypatch):
     shown = ready(on_lab, planned)
     planned.plan = [dict(FOLDER), dict(SUDO)]
     refusing(shown, planned)
@@ -129,7 +129,8 @@ def test_what_sandbox_ai_cannot_do_is_said_with_its_command_and_never_run(on_lab
     assert ran(planned) == [("lab", "folder", "create", "--", "/srv/apk")]
     assert not any("pacman" in " ".join(args) for args in planned.ran)
     said = "\n".join(text for title, text, _ in widgets.SHOWN if title == "Not started")
-    assert "catatonit is not installed: it needs root" in said and "sudo pacman -S --needed catatonit" in said
+    # (its root command: never run unasked; the row's button runs it in a terminal tab on lab - test_fix_plan_app)
+    assert "catatonit is not installed: Run in a terminal… does it on lab." in said
 
 
 # --- the verdict: what is not there yet, not a refusal to solve alone ------------------------------------------------
@@ -257,7 +258,10 @@ def test_folder_create_is_a_command_the_app_runs_and_nothing_else_is(planned):
         fix("project", "/p/.sandbox-ai.json", "the MCP server search is defined by the project file", "trust it",
             [["sandbox-ai", "wizard", "trust", "/p/.sandbox-ai.json"]], terminal=True)]}))
     verdicts = [item["verdict"] for item in plan["fixes"]]
-    assert verdicts == ["offered", "manual", "manual"], plan["fixes"]
+    # (0.2.87: `sandbox-ai wizard ...` is one of sandbox-ai's own commands the app runs - in its terminal tab, as the
+    # fix says; a command of another program stays to read)
+    assert verdicts == ["offered", "manual", "offered"], plan["fixes"]
+    assert plan["fixes"][2]["terminal"] is True
 
 
 # --- the project's own MCP servers on a board made from a session's options -----------------------------------------

@@ -6,6 +6,9 @@ LOADING = threading.RLock()  # the lazily loaded helper modules below
 
 HERE = Path(__file__).resolve().parent
 PROC = Path("/proc")
+# Set in podman machine's VM for an MCP server's bridge (mcp_machine.MACHINE_SIDE_ENV, launcher.MACHINE_SIDE_ENV):
+# the runs it reads are the Mac's.
+MACHINE_SIDE_ENV = "SANDBOX_AI_MACHINE_SIDE"
 # Where a login session's runtime directory lives (XDG_RUNTIME_DIR is /run/user/UID there).
 USER_RUNTIME = Path("/run/user")
 STOP_WAIT = 30
@@ -109,6 +112,8 @@ def alive(pid, start=None):
     """PID still runs, and, when its START time was recorded (run.json's pid_start), it is still that process:
     a PID reused by another process after the run ended no longer passes for the run. Unknown either way (no
     /proc, a record of an older version) counts as alive: a live run's directory must never be removed."""
+    if os.environ.get(MACHINE_SIDE_ENV) == "1":
+        return True  # (in podman machine's VM, for an MCP server's bridge: the Mac's processes are not seen - unknown)
     try:
         pid = int(pid)
         if pid <= 0:
@@ -262,6 +267,8 @@ def forget_ended(directory, record):
             liveness().remove_ended_pod(record)
         with contextlib.suppress(Exception):
             liveness().remove_ended_volumes(record)  # (macOS: Cairn's relay, a volume in podman machine's VM)
+        with contextlib.suppress(Exception):  # what its run released for the run: kept with its session first (R2-1)
+            keep_module().remember_left(directory)
         liveness().discard(directory)
     finally:
         os.close(fd)
@@ -506,9 +513,14 @@ class NotRunning(ValueError):
     """A command for a running sandbox named one that does not run. ENTRY: what `sandbox-ai list` knows of that name
     (a stopped kept start, an MCP server that does not run; starts.entries), None when it knows nothing of it."""
 
-    def __init__(self, message, entry=None):
+    def __init__(self, message, entry=None, restart=None, renamed=None):
         super().__init__(message)
         self.entry = entry
+        self.renamed = renamed  # (RENAMED: the name the start has now, when NAME was its name before)
+        # RESTART: the words (after sandbox-ai) that start it again, where that is what the command needs - for
+        # programs (launcher.live_refusal: code "restart" with them), which offer the start as a button.
+        if restart:
+            self.code, self.restart = "restart", [str(word) for word in restart]
 
 
 # What a command for a running sandbox says to do instead when the start it names is stopped (a kept start: sandbox-ai
@@ -519,9 +531,9 @@ STOPPED_HINTS = {
     "workspace list": "its workspaces are listed while it runs; it starts again with: sandbox-ai resume {name}",
     "net allow": "start it first (sandbox-ai resume {name}), then: sandbox-ai net allow {name} ... (with --keep it "
                  "goes into its project file for every later start too)",
-    "net revoke": "what was allowed during its run ended with it; start it again with: sandbox-ai resume {name}",
+    "net revoke": "what was allowed during its run ended with it: nothing to take back",
     "net show": "what was allowed during its run ended with it; start it again with: sandbox-ai resume {name}",
-    "net untaint": "its taint ended with its run; start it again with: sandbox-ai resume {name}",
+    "net untaint": "its taint ended with its run: nothing to take back",
     "net resume-writes": "a pause of its writes ended with its run",
     "net stop": "nothing to stop",
     "git-logins give": "start it first (sandbox-ai resume {name}), then: sandbox-ai git-logins give {name} URL ... (with "
@@ -536,12 +548,94 @@ STOPPED_HINTS = {
     "net cut": "a stopped start reaches nothing; its network is as its options say when it starts again",
     "limits": "start it first (sandbox-ai resume {name}), then: sandbox-ai limits {name} --memory|--cpus|--pids ...",
     "devices add": "start it first (sandbox-ai resume {name}), then: sandbox-ai devices add {name} DEVICE",
-    "devices remove": "what was added during its run ended with it; start it again with: sandbox-ai resume {name}",
+    "devices remove": "what was added during its run ended with it: nothing to take away",
     "devices list": "its devices are listed while it runs; it starts again with: sandbox-ai resume {name}",
     "canaries resume": "only a running sandbox a canary paused waits to continue",
     "approvals history": "the questions of a run are kept while it runs; what happened during its last run: "
                          "sandbox-ai activity {name}",
 }
+
+
+# The commands for a running sandbox that go on once a stopped start they name runs again (STOPPED_HINTS: "start it
+# first, then ..."): on a terminal the start is offered right there (resumed), and programs get the words that start
+# it (NotRunning.code "restart", .restart: launcher.live_refusal). Never a command that only looks, or one that has
+# its own way with a stopped start (workspace add: kept for its next start).
+RESUME_FOR = frozenset(key for key, hint in STOPPED_HINTS.items() if "start it first" in hint) | {
+    "publish-logins give", "mode",  # ("mode": a change of the mode, mode_cmd.running - audit r3, R13)
+    "net show",  # (audit r4, Q6: its refusal named the resume and never asked)
+    # (round 9: what is listed while it runs - its refusal named the resume and never asked, as net show's did)
+    "workspace list", "git-logins list", "secrets list", "devices list"}
+
+
+def resume_for(command):
+    """COMMAND goes on once a stopped start it names runs again: one of RESUME_FOR, or one STOPPED_HINTS does not
+    know (its refusal is the general "start it again first": usage, rules reload, rules show - audit r4, Q6)."""
+    return command in RESUME_FOR or (command is not None and command not in STOPPED_HINTS
+                                     and command not in LOOKS_ONLY)
+
+
+LOOKS_ONLY = frozenset(("mode show",))  # (looking at a stopped start's mode starts nothing: mode_cmd.running)
+RESUME_SECONDS = 90  # how long a start that was resumed for a command may take to appear among the running ones
+
+
+def resumable(entry, command):
+    """ENTRY (starts.entries) is a kept start that is stopped and COMMAND one that goes on once it runs again."""
+    return (isinstance(entry, dict) and entry.get("state") == "stopped" and entry.get("kind") != "mcp"
+            and isinstance(entry.get("name"), str) and resume_for(command))
+
+
+def resumed(error, command, terminal=None, read=None, run_command=None, again=None, sleep=time.sleep):
+    """The record of the start a NotRunning ERROR names, started again for COMMAND: on a terminal, for a stopped kept
+    start (resumable), asked once ("... start it again now and go on? [Y/n]"), then `sandbox-ai resume NAME` (without
+    attaching: this command goes on, its terminal is `sandbox-ai attach NAME`) and its record once it runs. None:
+    nothing to resume, no terminal, declined, or the start failed (said by the resume; the refusal stands).
+    TERMINAL, READ, RUN_COMMAND, AGAIN (running()), SLEEP: for tests."""
+    entry = getattr(error, "entry", None)
+    if not resumable(entry, command):
+        return None
+    name = entry["name"]
+    if not fixes_module().resume_offered(name, "stopped", f"go on with {command}", read=read, terminal=terminal,
+                                         run_command=run_command):
+        return None
+    return appearing(name, RESUME_SECONDS, again, sleep)
+
+
+# How long a command waits for a start that `sandbox-ai list` shows running while its run is not among the running
+# ones yet: it was just started or resumed (`resume` returns when its terminal is there; the run registers a moment
+# later). Live audit r6, G9: the app's "Resume and go on" sent `net show` right after the resume, which said "does not
+# run now (running; see sandbox-ai list)" - and worked seconds later.
+STARTING_SECONDS = 20
+
+
+def appearing(name, seconds, again=None, sleep=time.sleep):
+    """The record of the start NAME once exactly one of the running sandboxes is its run (AGAIN: running()), looked
+    for every half second; None when SECONDS passed without it."""
+    deadline = time.monotonic() + seconds
+    while True:
+        runs = (again or running)()
+        found = [record for run, record in runs.items() if name in (label(run, record), record.get("start"))]
+        if len(found) == 1:
+            return found[0]
+        if time.monotonic() >= deadline:
+            return None
+        sleep(0.5)
+
+
+_fixes_module = None
+
+
+def fixes_module():
+    """fixes.py: its terminal question and how a fix's command runs."""
+    global _fixes_module
+    if _fixes_module is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_net", HERE / "fixes.py")
+        with LOADING:  # published only once loaded: another thread never sees a half-made module
+            if _fixes_module is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _fixes_module = loaded
+    return _fixes_module
 
 
 # Commands that would widen what a run may reach, see or do. On an orphaned run (its supervisor on the host is gone,
@@ -597,20 +691,21 @@ def not_running(name, runs, command=None):
             return NotRunning(f"{what} is damaged (see sandbox-ai list): repair or delete it", entry)
         if state == "stopped":
             hint = STOPPED_HINTS.get(command, "start it again first: sandbox-ai resume {name}")
-            return NotRunning(f"{what} is stopped: " + hint.format(name=what), entry)
+            return NotRunning(f"{what} is stopped: " + hint.format(name=what), entry,
+                              restart=["resume", entry["name"]] if resumable(entry, command) else None)
         if state == "orphaned":
             return NotRunning(orphaned_text(entry, command), entry)
         return NotRunning(f"{what} does not run now ({printable(str(state))}; see sandbox-ai list)", entry)
     if isinstance(last, dict) and last.get("event") == "rename" and isinstance(last.get("to"), str):
         return NotRunning(f"{shown} was renamed: it is {printable(last['to'])} now; {running_names(runs)} (see "
-                          "sandbox-ai list)")
+                          "sandbox-ai list)", renamed=last["to"])
     if isinstance(last, dict):
         return NotRunning(f"{shown} has ended and its HOME was discarded: nothing of it runs or is kept (see "
                           f"sandbox-ai list --history {shown}); {running_names(runs)}")
     return NotRunning(f"no start named {shown}; {running_names(runs)} (see sandbox-ai list)")
 
 
-def choose(runs, name, cwd=None, command=None):
+def choose(runs, name, cwd=None, command=None, again=None, sleep=time.sleep):
     """The record of the running sandbox NAME (of RUNS: running()), or of the only one (for CWD) when NAME is None.
     NAME is what `sandbox-ai list` (ps) shows: the name of its start (also after a rename), its start's id, or its run
     id. A name of none of them raises NotRunning, which says what NAME is and what COMMAND can do instead
@@ -625,7 +720,25 @@ def choose(runs, name, cwd=None, command=None):
         if named:
             raise ValueError(f"several running sandboxes are named {printable(name)}; name one by its run id: "
                              f"{', '.join(printable(str(r.get('run', '?'))) for r in named)}")
-        raise not_running(name, runs, command)
+        error = not_running(name, runs, command)
+        follow = [record for run, record in runs.items()
+                  if error.renamed is not None and error.renamed in (label(run, record), record.get("start"))]
+        if len(follow) == 1:  # (renamed since: the command goes on with the start under its new name - round 9)
+            print(f"sandbox-ai: {printable(name)} was renamed: it is {printable(error.renamed)} now", file=sys.stderr)
+            return follow[0]
+        entry = getattr(error, "entry", None)
+        if isinstance(entry, dict) and entry.get("state") == "running" and entry.get("kind") != "mcp":
+            # (it starts: its run is there in a moment - waited for, bounded, never "does not run now (running)")
+            found = appearing(str(entry.get("name") or name), STARTING_SECONDS, again, sleep)
+            if found is not None:
+                return found
+            raise NotRunning(f"{printable(str(entry.get('name') or name))} was started, but its sandbox is not among "
+                             f"the running ones yet (waited {STARTING_SECONDS} s): it may still start - look at it "
+                             "with sandbox-ai list, then do this again", entry)
+        started = resumed(error, command)  # (a stopped start, on a terminal: started again after a yes - the command goes on)
+        if started is not None:
+            return started
+        raise error
     if len(runs) == 1:
         return next(iter(runs.values()))
     cwd = str(Path(cwd or os.getcwd()).resolve())
@@ -830,6 +943,9 @@ def cut_one(record, mode, by, clear=False, timeout=CUT_SECONDS):
     return answer
 
 
+PENDING_RETRY_SECONDS = 1.0  # before the second try of a cut that waited for a resume (round 9: never only a line)
+
+
 def apply_pending_cut(directory):
     """The cuts asked for while the run in DIRECTORY was paused (CUT_PENDING), set now that it runs again (sandbox-ai
     resume calls this right after the thaw, before it returns). [(request, error or None)]."""
@@ -852,12 +968,17 @@ def apply_pending_locked(directory):
     for request in waiting if isinstance(waiting, list) else []:
         if not isinstance(request, dict):
             continue
-        try:
-            answer = ask(directory, {**request, "op": "cut"})
-            write_cut_state(directory, answer)
-            done.append((request, None))
-        except (ValueError, OSError) as exc:
-            done.append((request, str(exc)))
+        for attempt in (1, 2):  # (a supervisor just thawed may not answer at once: once more, before it is said)
+            try:
+                answer = ask(directory, {**request, "op": "cut"})
+                write_cut_state(directory, answer)
+                done.append((request, None))
+                break
+            except (ValueError, OSError) as exc:
+                if attempt == 2:
+                    done.append((request, str(exc)))
+                else:
+                    time.sleep(PENDING_RETRY_SECONDS)
     if all(error is None for _, error in done):
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
@@ -1029,7 +1150,27 @@ def cut_runs(runs, record, mode, out=print, alone=False, every=False, as_json=Fa
     if mode != "off" and len(failed) < len(targets) and not (isinstance(record, dict) and record.get("orphaned")):
         undo = "--all-runs" if every else printable(str(names.get(record.get("run"), record.get("run"))))
         out(f"undo: sandbox-ai net cut {undo} off")
-    return 1 if failed else 0
+    stopped = stop_uncut([(names.get(run, run), entry) for index, (run, entry, _) in enumerate(targets)
+                          if index in failed and NO_KILL_SWITCH in str(results[index] or "")]) if mode != "off" else 0
+    return 1 if failed and stopped < len(failed) else 0
+
+
+NO_KILL_SWITCH = "no kill switch"  # (cut_one's refusal of an older run, the supervisor's set_cut: started again)
+
+
+def stop_uncut(named, run_command=None):
+    """The runs of NAMED ([(name, record)]) a cut could not reach as they have no kill switch (an older sandbox-ai):
+    on a terminal asked once - No first, it ends the agent - and stopped right here (`sandbox-ai stop NAME`: what their
+    refusal named; round 9). How many were stopped."""
+    stopped = 0
+    for name, record in named:
+        shown = printable(str(name))
+        if not fixes_module().choice_asked(f"{shown} has no kill switch: stop it now instead (sandbox-ai stop "
+                                           f"{shown})"):
+            continue
+        if (run_command or fixes_module().run_one)(["sandbox-ai", "stop", str(name)], True)[0] == 0:
+            stopped += 1
+    return stopped
 
 
 # --- the kill switch for an orphaned run: its supervisor on the host is gone, its pod runs on --------------------------
@@ -1269,13 +1410,17 @@ def resolve_with(one):
     return resolve_all
 
 
-def public_resolver(resolve_all, notes):
+def public_resolver(resolve_all, notes, apexes=()):
     """RESOLVE_ALL (hosts -> {host: addresses}) keeping only each name's public addresses, as an answered lookup
     opens them (approvals.public_addresses: no loopback, private, link-local or NAT64 address); ValueError for a name
-    with none. NOTES gets what was left out."""
+    with none - but a domain's apex (APEXES: released with the names below it) is then left unpinned. NOTES gets what
+    was left out."""
     def resolve_public(hosts):
         found = {}
         for host, addresses in resolve_all(hosts).items():
+            if host in apexes and not [a for a in addresses if approvals_module().public_addresses_of(a)]:
+                notes.append(f"{host}: not opened (not public): {', '.join(addresses) or 'no address'}")
+                continue
             public = approvals_module().public_addresses(host, addresses)
             if len(public) < len(addresses):
                 notes.append(f"{host}: not opened (not public): "
@@ -1318,6 +1463,9 @@ def request_for(args, op, resolver=resolve, own=()):
             raise ValueError(f"--allow does not accept an IPv6 scope ID: {value!r}")
         ipaddress.ip_network(value, strict=False)
     tcp, tcp_names = tcp_given(args.allow_tcp)
+    if op == "allow":  # (named exactly, it is opened: what it hands the sandbox is said - launcher.metadata_warnings)
+        for line in l.metadata_warnings(tcp):
+            print(f"sandbox-ai net: WARNING: {line}", file=sys.stderr)
     # An address given as a host (--allow-host 192.0.2.7): its HTTPS, as at the start - never looked up, pinned or
     # followed as a name (the supervisor refused it: "follow_names: not a host name"); main says 443 alone is open.
     literal = [h for h in hosts if re.fullmatch(r"[0-9.]+", h) and len(h.split(".")) == 4
@@ -1334,6 +1482,10 @@ def request_for(args, op, resolver=resolve, own=()):
     # too), --allow-tcp NAME:PORT on its port - resolved here, pinned, each address it may point to opened now.
     given = [h for h in args.allow_host if not h.startswith("*.") and h not in getattr(args, "domain_hosts", ())
              and h not in literal]
+    if getattr(args, "public_only", False):
+        # The agent's name (a release from a question, an answered lookup): followed to public addresses only, as a
+        # pinned name is - never "a name you gave", which follows into the LAN (r4 M1: DNS rebinding).
+        given = []
     if given:
         request["follow_names"] = list(dict.fromkeys(h.lower().rstrip(".") for h in given))
     if tcp_names:

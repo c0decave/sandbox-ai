@@ -55,6 +55,22 @@ def pod_owner(a):
     return str(directory.expanduser().resolve()) if a.pod_name and directory else None
 
 
+def leftover_pod_fixes(a, pod, why, running_ok=False):
+    """[the fix that removes POD] (podman pod rm --force, offered: asked once on a terminal, --fix: done) for a pod
+    in the way of this start (WHY); [] when it runs and RUNNING_OK is not given (another start's, maybe) or Podman
+    does not say."""
+    if not running_ok:
+        try:
+            state = subprocess.run(podman_command(a, "pod", "inspect", "--format", "{{.State}}", pod),
+                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if state.returncode != 0 or state.stdout.strip().lower() in ("", "running", "degraded"):
+            return []
+    return [FIXES.fix("pod", pod, f"the Podman pod {pod} is in the way ({why})", f"remove the pod {pod}",
+                      [podman_command(a, "pod", "rm", "--force", pod)])]
+
+
 def remove_stale_pod(a, pod, owner):
     """Remove POD left behind by a supervisor that died without cleanup; True if one was removed.
 
@@ -76,17 +92,23 @@ def remove_stale_pod(a, pod, owner):
     if not isinstance(labels, dict) or labels.get(SESSION_LABEL) != str(owner):
         LOG.warning("pod", f"the pod {pod} exists and is not this session's (its owner label: "
                            f"{labels.get(SESSION_LABEL) if isinstance(labels, dict) else None}): the start is refused")
-        raise ValueError(f"A Podman pod named {pod} already exists and was not created here. "
-                         f"If it is left over from an earlier run, remove it with: podman pod rm --force {pod}")
+        error = ValueError(f"A Podman pod named {pod} already exists and was not created here. "
+                           f"If it is left over from an earlier run, remove it with: podman pod rm --force {pod}")
+        # (one that does not run: its removal offered, asked once, then the start goes on - r8 C8-9, a line to type;
+        # one that runs may be another start's: never offered)
+        error.fixes = leftover_pod_fixes(a, pod, "it exists and was not created by this start")
+        raise error
     try:
         logged_run("pod", f"remove the pod {pod} a supervisor left behind",
                    podman_command(a, "pod", "rm", "--force", pod), check=True, stdout=subprocess.DEVNULL,
                    stdin=subprocess.DEVNULL)
     except subprocess.CalledProcessError as exc:
         # In words, not "Command '['podman', 'pod', 'rm', ...]' returned non-zero exit status 125"
-        raise ValueError(f"Podman did not remove the pod {pod} an earlier run of this start left behind (exit status "
-                         f"{exc.returncode}; what Podman said is above): remove it yourself with: podman pod rm "
-                         f"--force {pod}, then start again") from None
+        error = ValueError(f"Podman did not remove the pod {pod} an earlier run of this start left behind (exit "
+                           f"status {exc.returncode}; what Podman said is above): remove it yourself with: podman pod "
+                           f"rm --force {pod}, then start again")
+        error.fixes = leftover_pod_fixes(a, pod, "an earlier run of this start left it behind", running_ok=True)
+        raise error from None
     LOG.info("pod", f"removed the pod {pod} that an earlier supervisor of this session left behind")
     return True
 
@@ -174,7 +196,8 @@ def cgroup_pairs(path):
 
 
 def memory_state(cgroup, top=None):
-    """{"current", "limit", "oom_kill", "anon", "shmem"} (bytes, kills) of CGROUP; shmem is what tmpfs files hold.
+    """{"current", "usage", "limit", "oom_kill", "anon", "shmem"} (bytes, kills) of CGROUP: current is what is in use
+    (usage, memory.current, without the page cache the kernel can drop); shmem is what tmpfs files hold.
     The limit is the smallest memory.max on the path from CGROUP up to the sandbox's own top cgroup TOP (default:
     MemoryWatch.sandbox_top; one set on a parent, a pod's, holds CGROUP as well), never above it, with that
     cgroup's use as "current"; read again at every look. Without a limit on the path (a run limited only in CPUs or
@@ -210,8 +233,13 @@ def memory_state(cgroup, top=None):
         except OSError:
             raise ValueError(f"the memory use of {cgroup} cannot be read") from None
     stat, events = cgroup_pairs(cgroup / "memory.stat"), cgroup_pairs(cgroup / "memory.events")
-    return {"current": current, "limit": limit, "oom_kill": events.get("oom_kill", 0), "anon": stat.get("anon", 0),
-            "shmem": stat.get("shmem", 0)}
+    # In use: memory.current without the page cache the kernel drops before anything runs short (inactive_file, as
+    # the kubelet's working set). memory.current counts every file read or written (logs, builds, checkpoints): a
+    # sandbox with half a GiB in processes was "78 %", its watch ended processes for cache (the user, 2026-12-27).
+    usage = current
+    current = max(0, current - max(0, stat.get("inactive_file", 0)))
+    return {"current": current, "usage": usage, "limit": limit, "oom_kill": events.get("oom_kill", 0),
+            "anon": stat.get("anon", 0), "shmem": stat.get("shmem", 0)}
 
 
 def cpu_state(cgroup):
@@ -1140,10 +1168,12 @@ def run_pod(a, session, home):
                     if exc.returncode == 1 else f"the start is refused: Podman could not say whether the image "
                                                 f"{a.image} is there (exit status {exc.returncode})")
         # In words, not "Command '['podman', 'image', 'exists', ...]' returned non-zero exit status 1"
-        raise ValueError(f"the image {a.image} is not on this host: {image_fix(a, a.agent, a.image)}"
-                         if exc.returncode == 1 else f"Podman could not say whether the image {a.image} is there "
-                         f"(podman image exists: exit status {exc.returncode}); check the host with: sandbox-ai "
-                         "doctor") from None
+        # (with its fix: the image built or pulled, or the doctor - offered by the start, not a line to copy)
+        raise FIXES.Missing(f"the image {a.image} is not on this host: {image_fix(a, a.agent, a.image)}"
+                            if exc.returncode == 1 else f"Podman could not say whether the image {a.image} is there "
+                            f"(podman image exists: exit status {exc.returncode}); {DOCTOR_HINT}",
+                            [image_fix_item(a, a.agent, a.image) if exc.returncode == 1 else
+                             doctor_fix("Podman could not say whether the image is there")]) from None
     # Owned unless podman itself refuses the creation (e.g. the name is taken by
     # someone else's pod). An interruption during or right after creation still
     # removes the pod, with no window between creating and owning it.
@@ -1245,6 +1275,24 @@ def run_pod(a, session, home):
                     # Once more without --time (Podman before 4.0 knows none); a pod still left is said, not hidden.
                     removed = remove()
                     said = str(getattr(removed, "stderr", "") or "").strip()
+                    liveness = load_starts_module().module("liveness")
+                    gone = set()
+                    for _ in range(liveness.HELD_MOST):  # (Podman names one per pod rm: each goes, then the pod)
+                        held = liveness.HELD.search(said) if failed(removed) else None
+                        if not held or held.group(1) in gone:
+                            break
+                        gone.add(held.group(1))
+                        # A container outside the pod depends on one of it (its network shared): every pod rm fails
+                        # until it is gone - the user's run (2026-12-27) was left orphaned so. It goes first, with
+                        # what depends on it, then the pod.
+                        LOG.warning("pod", f"the pod {name} is held by a container that depends on its container "
+                                           f"{held.group(1)}: removing that one with what depends on it, then the pod")
+                        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                            subprocess.run(podman_command(a, "rm", "--force", "--depend", held.group(1)), check=False,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                           timeout=POD_REMOVE_SECONDS)
+                        removed = remove()
+                        said = str(getattr(removed, "stderr", "") or "").strip()
                     if failed(removed) and "no such pod" not in said.lower():
                         print(f"agent-sandbox: could not remove the pod {name} "
                               f"({printable(said.splitlines()[-1] if said else '?')}); remove it with: podman pod rm "
@@ -2245,8 +2293,15 @@ def record_workspace_review(a):
     if not kits_apply(a):
         return None
     try:
-        return load_workspace_review_module().record([Path(src).expanduser().resolve()
-                                                      for src, _ in workspace_targets(a)])
+        module = load_workspace_review_module()
+        manifest = module.record([Path(src).expanduser().resolve() for src, _ in workspace_targets(a)])
+        if getattr(a, "run_id", None):  # for a restart of the agent while it runs (kits_live.restart_agent)
+            try:
+                module.save_start(a.run_id, manifest)
+            except (OSError, ValueError) as exc:
+                print(f"agent-sandbox: warning: the workspace files were not kept for a restart's check "
+                      f"({printable(str(exc))})", file=sys.stderr)
+        return manifest
     except Exception as exc:  # noqa: BLE001 - the run goes on without a review
         print(f"agent-sandbox: warning: the workspace files the host trusts were not recorded ({printable(str(exc))}); "
               "there is no review of them after this run", file=sys.stderr)
@@ -2257,6 +2312,8 @@ def review_workspaces_after_run(a, manifest, report=None, say=None):
     """After the run: every change to the files record_workspace_review recorded, said with its diff (SAY, default:
     standard error), as one safeguard record of kind workspace-review (REPORT: the safeguard watch's) and a line of
     the log directory's workspace-review.jsonl (sandbox-ai workspace review). Nothing is reverted. The changes."""
+    if getattr(a, "run_id", None):  # (the start's record for a restart's check: the run is over)
+        load_workspace_review_module().drop_start(a.run_id)
     if not manifest:
         return []
     say = say or (lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))

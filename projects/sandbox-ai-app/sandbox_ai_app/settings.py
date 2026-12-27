@@ -23,7 +23,8 @@ from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit,
-    QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QStyleOptionButton, QStylePainter,
+    QAbstractButton, QAbstractSpinBox, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea,
+    QSizePolicy, QSpinBox, QStyle, QStyleOptionButton, QStylePainter,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -38,8 +39,8 @@ from .files import printable, printable_text
 from .i18n import tr
 from .short_notices import short_notice
 from .widgets import (
-    MONO, arrow_tabs, ask_first, background, explanation, outcome, plain_label, safe_tooltip, set_explanations_shown,
-    tame_combos, warn,
+    MONO, arrow_tabs, ask_first, background, explanation, outcome, plain_label, safe_tooltip, set_enabled,
+    set_explanations_shown, tame_combos, warn,
 )
 
 LOCAL = "local"
@@ -176,8 +177,8 @@ class PresetDirs(QWidget):
         layout.addWidget(self.status)
         if not sai.has_preset_dirs():
             self.status.setText(tr("This sandbox-ai has no extra preset folders yet; update it."))
-            self.add_button.setEnabled(False)
-            self.remove_button.setEnabled(False)
+            for button in (self.add_button, self.remove_button):
+                set_enabled(button, False, tr("This sandbox-ai has no extra preset folders yet; update it."))
         else:
             self.refresh()
 
@@ -224,7 +225,7 @@ class PresetDirs(QWidget):
         if not self.sai.has_preset_dirs():
             return
         self.add_button.setEnabled(True)
-        self.remove_button.setEnabled(bool(self.list.selectedItems()))
+        set_enabled(self.remove_button, bool(self.list.selectedItems()), tr("Select a folder first."))
 
     def add(self):
         from . import remote_chooser as RC  # (another host's: its folders, listed over SSH)
@@ -421,10 +422,19 @@ class SettingsDialog(QDialog):
     changed = Signal(str)  # the key of a setting that was saved
     intro_requested = Signal()  # "Watch the intro again": the dialog closes, the window plays it
 
-    def __init__(self, sai, parent=None):
+    def __init__(self, sai, parent=None, host="local", loaded=None):
         super().__init__(parent)
+        # HOST: whose sandbox-ai defaults the dialog shows and saves (the app's own settings stay this machine's);
+        # LOADED: that host's, read before (defaults_on_host.load). Another one chosen: read in the background, then
+        # next_host and next_loaded, and the window opens the dialog anew for it.
+        self.host, self.next_host, self.next_loaded, self.app_sai = host or "local", None, None, sai
+        if self.host != "local":
+            from .defaults_on_host import DefaultsOn
+            from .host_choice import on_host
+            sai = DefaultsOn(sai, self.host, loaded or ({}, "defaults.json", f"{self.host}: not read"),
+                             sender=self.send_default, refused=self.default_refused)
         self.sai = sai
-        self.setWindowTitle(tr("Settings"))
+        self.setWindowTitle(tr("Settings") if self.host == "local" else on_host(self.host, tr("Settings")))
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
         arrow_tabs(self.tabs)  # a screen narrower than the titles: they scroll, whole, with ← → at the row's end
@@ -434,6 +444,12 @@ class SettingsDialog(QDialog):
         corner = QWidget()
         corner_row = QHBoxLayout(corner)
         corner_row.setContentsMargins(4, 2, 4, 2)
+        from .host_choice import HostChooser
+        self.hosts = HostChooser(sai, tr("Whose sandbox-ai defaults: this machine's, or a host's (over SSH)"))
+        self.hosts.set_host(self.host)
+        self.hosts.setVisible(self.hosts.box.count() > 1)
+        self.hosts.changed.connect(self.choose_host)
+        corner_row.addWidget(self.hosts)
         corner_row.addWidget(self.tab_help)
         self.tabs.setCornerWidget(corner)
         self.tabs.currentChanged.connect(lambda index: self.tab_help.set_tip(
@@ -484,11 +500,11 @@ class SettingsDialog(QDialog):
         # Chromium's sandbox for the terminal tabs' web view: yours to switch off (off by default), with the risk said.
         self.check(form, "web_without_sandbox",
                    tr("Use web views without Chromium's sandbox (QTWEBENGINE_DISABLE_SANDBOX)"), current)
-        form.addRow(plain_label(tr("Terminal tabs draw with Chromium, whose own sandbox keeps a bug in its renderer "
-                                   "away from your files and your session. It needs free user namespaces, which "
-                                   "running sandboxes use up. On: terminal tabs work without that protection when "
-                                   "none are free. Off (the default): the app opens a terminal window then. Applies "
-                                   "after the app's restart."), role="secondary"))
+        form.addRow(plain_label(tr("On: a bug in Chromium's renderer can reach your files and your session."),
+                                role="secondary"))
+        form.addRow(explanation(tr("Chromium's sandbox needs free user namespaces, which running sandboxes use up. "
+                                   "On: terminal tabs work without it when none are free. Off (the default): the app "
+                                   "opens a terminal window then. Applies after the app's restart.")))
         # copy, paste and links in the terminal tabs, and the login browser (terminal_tools.py, login_browser.py)
         self.combo(form, "login_links", tr("Open sign-in links of the agents in"),
                    (("app", tr("the app's login browser (it hands the result to the terminal)")),
@@ -644,9 +660,14 @@ class SettingsDialog(QDialog):
         page, form = self.tab(tr("sandbox-ai"))
         form.addRow(tr("In use"), plain_label(breakable(printable(sai.directory))))
         home = PathEdit(backend.setting("sandbox_ai_home", current))
-        home.changed.connect(lambda text: self.save("sandbox_ai_home", text.strip()))
+        # (checked when it is saved: a folder that holds no sandbox-ai would keep the app from starting - round 2's
+        # A1; the field's problem is said below it and the value in use stays)
+        self.home_problem = plain_label("", role="notice-warn")
+        self.home_problem.hide()
+        home.changed.connect(lambda text: self.save_home(text.strip()))
         self.fields["sandbox_ai_home"] = home
         form.addRow(tr("Use the checkout at"), home)
+        form.addRow("", self.home_problem)
         form.addRow(explanation(tr("Empty: the sandbox-ai command, or $SANDBOX_AI_HOME when it is set (it wins). "
                                    "Applies at the next start; a folder a sandbox can write is refused then.")))
         self.preset_dirs = PresetDirs(sai)
@@ -720,7 +741,7 @@ class SettingsDialog(QDialog):
         form.addRow(tr("Telemetry of the agents (always off)"), self.telemetry)
         if not levels:
             form.addRow(plain_label(tr("This sandbox-ai has no telemetry setting yet: update it."), role="notice-error"))
-        elif problem:
+        elif problem and self.host == "local":  # (a host's defaults not read: said above the tabs, say_unread)
             form.addRow(plain_label(tr("Every start fails on this: {problem}", problem=printable_text(problem)),
                                     role="notice-error"))
         form.addRow(explanation(tr("Telemetry is always off, for every agent; strict also holds back their other "
@@ -804,7 +825,8 @@ class SettingsDialog(QDialog):
         choose.setEnabled(self.privacy_rules.isEnabled())
         choose.clicked.connect(self.choose_privacy_rules)
         self.privacy_rules_remove = QPushButton(tr("Remove"))
-        self.privacy_rules_remove.setEnabled(self.privacy_rules.isEnabled() and bool(self.privacy_rules.text()))
+        set_enabled(self.privacy_rules_remove, self.privacy_rules.isEnabled() and bool(self.privacy_rules.text()),
+                    tr("No folder is set."))
         self.privacy_rules_remove.clicked.connect(self.remove_privacy_rules)
         rules_layout.addWidget(choose)
         rules_layout.addWidget(self.privacy_rules_remove)
@@ -971,8 +993,56 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
         tame_combos(self)  # a long choice (the telemetry's) does not widen the dialog; the list shows it whole
+        self.unread = self.unread_row = None
+        unread = sai.sandbox_defaults()[1] if self.host != "local" else None
+        if unread:
+            self.say_unread(layout, unread)
         self.fit()
         self.explain()
+
+    def say_unread(self, layout, problem):
+        """The host's defaults could not be read (audit r5 S3: every field greyed without a word): the cause above
+        the tabs - on every tab - with its fix beside it (the label's own: Unlock…, the update, the SSH fix) and
+        Try again; the fix done, they are read again and the dialog is shown anew (read_again). Every greyed field's
+        tooltip has the reason."""
+        self.unread_row = QHBoxLayout()
+        self.unread = plain_label("", role="notice-error", selectable=True)
+        self.unread.update_then = self.read_again
+        self.unread_row.addWidget(self.unread, 1)
+        self.again = QPushButton(tr("Try again"))
+        self.again.clicked.connect(lambda _=False: self.read_again())
+        self.unread_row.addWidget(self.again)
+        layout.insertLayout(0, self.unread_row)
+        self.unread_said(problem)
+        why = tr("The settings of {host} could not be read.", host=self.host)
+        for kind in (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QPlainTextEdit):
+            for field in self.tabs.findChildren(kind):
+                if not field.isEnabled() and not field.toolTip().strip():
+                    set_enabled(field, False, why, fix=False)
+
+    def unread_said(self, problem):
+        said = printable_text(problem)
+        if said.startswith(f"{self.host}: "):
+            said = said[len(self.host) + 2:]
+        self.unread.setText(tr("The settings of {host} could not be read: {problem}", host=self.host, problem=said))
+
+    def read_again(self):
+        """The host's defaults read again: read, the dialog anew with them (as for a host chosen); not read, the
+        cause said now in place."""
+        from . import defaults_on_host
+        self.again.setEnabled(False)
+
+        def read(result, error):
+            self.again.setEnabled(True)
+            loaded = result if error is None else ({}, "defaults.json", f"{self.host}: {error}")
+            if loaded[2]:
+                self.unread_said(loaded[2])
+                return
+            self.next_host, self.next_loaded = self.host, loaded
+            self.accept()
+
+        background(defaults_on_host.load, self.app_sai, self.host, owner=self, source=self.again, timeout=90,
+                   done=read)
 
     def loop_rows(self, form):
         """The loop guard for local models (sandbox-ai's defaults: loop_guard, for every LLM server and start): each
@@ -1021,6 +1091,35 @@ class SettingsDialog(QDialog):
         width = min(max(titles, self.minimumSizeHint().width()), room.width())
         self.setMinimumSize(width, min(LOWEST, room.height()))
         self.resize(min(max(SIZE.width(), width), room.width()), min(SIZE.height(), room.height()))
+
+    def choose_host(self, host):
+        host = host or "local"
+        if host == self.host:
+            return
+        if host == "local":
+            self.next_host = host
+            self.accept()
+            return
+        from . import defaults_on_host
+        self.hosts.setEnabled(False)
+
+        def read(result, error):
+            self.hosts.setEnabled(True)
+            self.next_host = host
+            self.next_loaded = result if error is None else ({}, "defaults.json", f"{host}: {error}")
+            self.accept()
+
+        background(defaults_on_host.load, self.app_sai, host, owner=self, source=self.hosts, timeout=90, done=read)
+
+    def send_default(self, key, value, done):
+        """A default of the host shown, sent in the background; DONE(error or None)."""
+        from . import defaults_on_host
+        background(defaults_on_host.send, self.app_sai, self.host, key, value, owner=self, work=True, timeout=90,
+                   done=lambda result, error: done(error))
+
+    def default_refused(self, key, error):
+        from .host_choice import on_host
+        warn(self, tr("Not saved"), on_host(self.host, f"{key}: {printable_text(error)}"), modal=False)
 
     def explain(self):
         """A short explanation on hover for each tab and setting (they stay when the (?)s are off)."""
@@ -1091,9 +1190,11 @@ class SettingsDialog(QDialog):
         widget = self.combo(form, reading_fonts.SETTING, tr("Reading font"), items, current)
         for index, (_value, _family, _label, note) in enumerate(reading_fonts.READING):
             widget.setItemData(index, tr(note), Qt.ItemDataRole.ToolTipRole)
-        hint = plain_label(role="secondary")
+        hint = explanation()  # what the font is for (as its tooltip in the list): with the setting explanations on
+        missing = plain_label(role="secondary")  # its files missing from this copy of the app: always said
         form.addRow("", hint)
-        self.font_hints["reading"] = hint
+        form.addRow("", missing)
+        self.font_hints["reading"], self.font_hints["reading-missing"] = hint, missing
         widget.currentIndexChanged.connect(lambda _: self.show_reading_hint())
         self.show_reading_hint()
         return widget
@@ -1102,13 +1203,15 @@ class SettingsDialog(QDialog):
         """Under the reading font: what it is for, and - when its files are missing from this copy of the app - that
         the theme's font is used instead."""
         value = self.fields[reading_fonts.SETTING].currentData() or ""
-        hint = self.font_hints["reading"]
+        hint, missing = self.font_hints["reading"], self.font_hints["reading-missing"]
         entry = next((e for e in reading_fonts.READING if e[0] == value), reading_fonts.READING[0])
-        text = tr(entry[3]) if value else ""
-        if value and reading_fonts.family_of(value) is None:
-            text = tr("{font} is missing from this copy of the app: the theme's font is used.", font=entry[1])
+        gone = bool(value) and reading_fonts.family_of(value) is None
+        text = tr(entry[3]) if value and not gone else ""
         hint.setText(text)
         hint.setVisible(bool(text))
+        missing.setText(tr("{font} is missing from this copy of the app: the theme's font is used.", font=entry[1])
+                        if gone else "")
+        missing.setVisible(gone)
 
     def font_combo(self, form, kind, label, current):
         """The font of KIND ("ui" or "mono"): the theme's own, or one of fonts.KINDS[kind]. Installed fonts are
@@ -1384,8 +1487,7 @@ class SettingsDialog(QDialog):
                                   "for all runs, every few minutes, from this machine with the server's key (it never "
                                   "enters the sandbox). Melious' billing is an unofficial endpoint.")
                                if polled else
-                               tr("No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here: "
-                                  "their limits can be asked once one is (sandbox-ai llm add)."))
+                               tr("No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here."))
         if usable:
             background(sai.llm_endpoints, owner=self, timeout=60, done=polls_listed)
         else:
@@ -1531,8 +1633,13 @@ class SettingsDialog(QDialog):
 
     def choose_privacy_rules(self):
         """A folder of your own privacy rules: kept when every rule file in it reads (else the reason, nothing kept)."""
-        folder = QFileDialog.getExistingDirectory(self, tr("Your privacy rules"),
-                                                  self.privacy_rules.text() or os.path.expanduser("~"))
+        if self.host != "local":
+            from . import remote_chooser as RC  # (the host's folders, listed over SSH)
+            folder = RC.choose_folder(self, self.host, tr("Your privacy rules"), "privacy-rules",
+                                      self.privacy_rules.text(), sai=self.sai)
+        else:
+            folder = QFileDialog.getExistingDirectory(self, tr("Your privacy rules"),
+                                                      self.privacy_rules.text() or os.path.expanduser("~"))
         if folder:
             self.save_privacy_rules(folder)
 
@@ -1554,7 +1661,7 @@ class SettingsDialog(QDialog):
             warn(self, tr("Your privacy rules"), printable_text(exc))
             return
         self.privacy_rules.setText(folder or "")
-        self.privacy_rules_remove.setEnabled(bool(folder))
+        set_enabled(self.privacy_rules_remove, bool(folder), tr("No folder is set."))
         self.changed.emit("privacy_rules")
 
     def save_telemetry(self, level):
@@ -1565,14 +1672,29 @@ class SettingsDialog(QDialog):
             return
         self.changed.emit("telemetry")
 
+    def save_home(self, text):
+        """Settings › sandbox-ai › Use the checkout at: saved when empty or a folder that holds sandbox-ai; else
+        said below the field and not saved."""
+        problem = "" if not text or backend.holds_sandbox_ai(text) else tr(
+            "{path} holds no sandbox-ai (agent_sandbox.py and main.py, there or in its sandbox/ folder): not saved.",
+            path=printable(text))
+        self.home_problem.setText(problem)
+        self.home_problem.setVisible(bool(problem))
+        if not problem:
+            self.save("sandbox_ai_home", text)
+        return not problem
+
     def forget_login_browser(self):
         """The login browser's cookies, storage and cache go (asked first): the next sign-in starts from nothing."""
         if not ask_first(self, "login-browser-forget", tr("Login browser"), tr(
-                "Forget every sign-in the login browser keeps (its cookies, its storage and its cache)?"), tr("Forget")):
+                "Forget every sign-in the login browser keeps (its cookies, its storage and its cache)?")
+                + login_browser_open(), tr("Forget")):
             return
         from . import login_browser
         try:
-            login_browser.forget()
+            # (its open windows are closed here, asked in the same question - audit r3 A7: "Close the sign-in
+            # windows first.")
+            login_browser.forget(close=True)
         except (OSError, ValueError) as exc:
             warn(self, tr("Login browser"), printable_text(exc), modal=False)
             return
@@ -1608,3 +1730,9 @@ class SettingsDialog(QDialog):
     def show_policy(self):
         self.tabs.setCurrentWidget(self.policy_page.parentWidget().parentWidget())  # its scroll area (tab())
 
+
+def login_browser_open():
+    """What the Forget question adds while sign-in or browser windows are open: they are closed with it."""
+    from . import login_browser
+    count = len(login_browser.windows()) + len(login_browser.browsers())
+    return "\n\n" + tr("Its open windows ({count}) are closed first.", count=count) if count else ""

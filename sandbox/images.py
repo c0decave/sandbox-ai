@@ -294,10 +294,15 @@ def read_limited(path, limit):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0))
     except OSError as exc:
         raise ValueError(f"{path}: {exc.strerror}") from None
+    try:  # (looked at before Python wraps it: its FileIO refuses a folder as "Is a directory: FD", class review R2C-8)
+        info = os.fstat(fd)
+    except OSError as exc:
+        os.close(fd)
+        raise ValueError(f"{path}: {exc.strerror}") from None
+    if not stat.S_ISREG(info.st_mode):
+        os.close(fd)
+        raise ValueError(f"{path}: not a regular file")
     with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"{path}: not a regular file")
         if info.st_size > limit:
             raise ValueError(f"{path}: larger than {limit >> 10} KiB")
         data = handle.read(limit + 1)
@@ -397,7 +402,8 @@ def resolve(target):
     if at:
         if agent in owners:
             return name, agent
-        raise ValueError(f"no variant {name} of {agent}; create it with: sandbox-ai images new {name} --from {agent}")
+        raise made_by(ValueError(f"no variant {name} of {agent}; create it with: sandbox-ai images new {name} --from "
+                                 f"{agent}"), "create it, empty", "images", "new", name, "--from", agent)
     if len(owners) == 1:
         return name, owners[0]
     if owners:
@@ -434,6 +440,24 @@ def build_command(name):
     """How the variant NAME (or NAME@AGENT) is built: sandbox-ai build NAME, or with --variant when NAME is a build
     target too (a variant of yours called tor: `build tor` builds the Tor VPN's image)."""
     return f"sandbox-ai build --variant {name}" if bare(name) in BUILD_TARGETS else f"sandbox-ai build {name}"
+
+
+def build_words(name):
+    """The words after `sandbox-ai` that build the image of NAME (an agent, a variant): build_command's."""
+    return build_command(name).split()[1:] if name not in AGENTS else ["build", name]
+
+
+def built_and_started(variant, agent):
+    """After a new variant (images recipe, images new): its build asked once on a terminal and run here, then the
+    start of AGENT with it (user 2026-12-26: a command that does it, not lines to copy). The exit status: 0 also when
+    nothing was asked (no terminal) or a step was declined - the lines said before stay for later; a failed build's
+    own status."""
+    fixes = fixes_module()
+    built = fixes.next_offered("build it", build_command(variant).split())
+    if built is None or built != 0:
+        return built or 0
+    started = fixes.next_offered(f"start {agent} with it", ["sandbox-ai", agent, "--image-variant", variant])
+    return started or 0
 
 
 def adopt_variant(name, agent, found=None):
@@ -1314,7 +1338,7 @@ HYPERFRAMES_FRAGMENT = (
     "ENV HYPERFRAMES_BROWSER_PATH=/usr/bin/chromium HYPERFRAMES_FFMPEG_PATH=/usr/bin/ffmpeg \\\n"
     "    HYPERFRAMES_FFPROBE_PATH=/usr/bin/ffprobe HALLMARK_PUPPETEER=/opt/hyperframes\n")
 PLAYWRIGHT_FRAGMENT = (
-    "# Playwright 1.64.1 (Microsoft, Apache-2.0) with playwright-core, pinned by version and SHA-512 in\n"
+    "# Playwright 1.65.2 (Microsoft, Apache-2.0) with playwright-core, pinned by version and SHA-512 in\n"
     "# /opt/playwright/package-lock.json; npm ci runs no install scripts. Node finds it from anywhere through\n"
     "# /usr/local/lib/node (one of its global folders): the playwright-skill's run.js and the agent's scripts.\n"
     "# The browser is Debian's Chromium: Playwright installs its own builds from its CDN with no hash to check\n"
@@ -1349,8 +1373,8 @@ ANDROID_FRAGMENT = r"""# Android debugging tools (the recipe android). Everythin
 # pinned release file with its SHA-256, fetched when the image is built and never at run time:
 #   apktool 3.0.3 (2026-07-20), with its own aapt2 2.20 and its android-framework.jar taken out of the jar
 #   baksmali and smali 3.0.10 (2026-08-24, the release artifacts of google/smali commit 7a325fc45dc0)
-#   jadx 1.5.6 (2026-07-10), the headless CLI
-#   Frida 17.25.2 (2026-11-02): the Python bindings from /opt/frida/requirements.txt (pip --require-hashes) and
+#   jadx 1.5.7 (2026-11-18), the headless CLI
+#   Frida 17.31.0 (2026-12-05): the Python bindings from /opt/frida/requirements.txt (pip --require-hashes) and
 #   frida-server and frida-gadget for every Android ABI, kept as published (xz) in /opt/frida/android/<abi>
 # The same versions as the MCP servers smali and frida of sandbox-ai-mcp, so an agent sees the same tools either way.
 ADD --checksum=sha256:dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423 \
@@ -1359,24 +1383,24 @@ ADD --checksum=sha256:37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff06
     https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar /opt/android/baksmali.jar
 ADD --checksum=sha256:32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a \
     https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat-release.jar /opt/android/smali.jar
-ADD --checksum=sha256:545ea2be9c242511bc145755cf4bda2485ade42966e096f8b4d3da2a230e8974 \
-    https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip /opt/android/jadx.zip
-ADD --checksum=sha256:7fb906385e3dd99ff11dc3068ee2441cf58ecbb8cf13fbd457db62e0c03d3640 \
-    https://github.com/frida/frida/releases/download/17.25.2/frida-server-17.25.2-android-arm.xz /opt/frida/android/arm/frida-server-17.25.2-android-arm.xz
-ADD --checksum=sha256:7825e2949268f4a23d38f8aaa3690e3659fd5c730e8062d4913ea0b308b933e1 \
-    https://github.com/frida/frida/releases/download/17.25.2/frida-gadget-17.25.2-android-arm.so.xz /opt/frida/android/arm/frida-gadget-17.25.2-android-arm.so.xz
-ADD --checksum=sha256:08d7b7f02256621c9089cecd6495a5eb43861bf560a7ed86ad376e75d16a1fb6 \
-    https://github.com/frida/frida/releases/download/17.25.2/frida-server-17.25.2-android-arm64.xz /opt/frida/android/arm64/frida-server-17.25.2-android-arm64.xz
-ADD --checksum=sha256:8c527f7844932ef0b66d99b38cc7191380e52907ca43c82f2acb6b7801945798 \
-    https://github.com/frida/frida/releases/download/17.25.2/frida-gadget-17.25.2-android-arm64.so.xz /opt/frida/android/arm64/frida-gadget-17.25.2-android-arm64.so.xz
-ADD --checksum=sha256:9957c81b3c60fbb48774814ea17136efa47f0da0aaac518022d097db41b9e1ba \
-    https://github.com/frida/frida/releases/download/17.25.2/frida-server-17.25.2-android-x86.xz /opt/frida/android/x86/frida-server-17.25.2-android-x86.xz
-ADD --checksum=sha256:bae97edf0bef867e550a1cb84775edb3461c0bf170138f587a5a668b69d5f2f6 \
-    https://github.com/frida/frida/releases/download/17.25.2/frida-gadget-17.25.2-android-x86.so.xz /opt/frida/android/x86/frida-gadget-17.25.2-android-x86.so.xz
-ADD --checksum=sha256:ee675076d25599dd55c3b080ccf61c02b44d00653a06db2b0e2a2149ef69dad1 \
-    https://github.com/frida/frida/releases/download/17.25.2/frida-server-17.25.2-android-x86_64.xz /opt/frida/android/x86_64/frida-server-17.25.2-android-x86_64.xz
-ADD --checksum=sha256:2924dd5ac38b33065223ac747712ee5c83a41d1a8a7fbbc3b292e8600e826a27 \
-    https://github.com/frida/frida/releases/download/17.25.2/frida-gadget-17.25.2-android-x86_64.so.xz /opt/frida/android/x86_64/frida-gadget-17.25.2-android-x86_64.so.xz
+ADD --checksum=sha256:1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3 \
+    https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip /opt/android/jadx.zip
+ADD --checksum=sha256:c97f3bfed144a68e9fbb0a15983892a9ca7a1f9bef09c05d2f6e02cac482db01 \
+    https://github.com/frida/frida/releases/download/17.31.0/frida-server-17.31.0-android-arm.xz /opt/frida/android/arm/frida-server-17.31.0-android-arm.xz
+ADD --checksum=sha256:d84544542bbc704a6bd8aa887a3a8f4fe96f98b0e5ad601d2800f9d9cce5adc3 \
+    https://github.com/frida/frida/releases/download/17.31.0/frida-gadget-17.31.0-android-arm.so.xz /opt/frida/android/arm/frida-gadget-17.31.0-android-arm.so.xz
+ADD --checksum=sha256:08c781496df6fa0ece0d997f34f0edc95b06f583675fbdc9d83403b066f7c120 \
+    https://github.com/frida/frida/releases/download/17.31.0/frida-server-17.31.0-android-arm64.xz /opt/frida/android/arm64/frida-server-17.31.0-android-arm64.xz
+ADD --checksum=sha256:5f582ac1aadbb2a79a4ab2c61b020344bef9ded7bd0faaa26b6a851b0273e5a2 \
+    https://github.com/frida/frida/releases/download/17.31.0/frida-gadget-17.31.0-android-arm64.so.xz /opt/frida/android/arm64/frida-gadget-17.31.0-android-arm64.so.xz
+ADD --checksum=sha256:27076563af4a52e244eae1e99ac98f4d0d794d14f832acb4e26f1b57b631335a \
+    https://github.com/frida/frida/releases/download/17.31.0/frida-server-17.31.0-android-x86.xz /opt/frida/android/x86/frida-server-17.31.0-android-x86.xz
+ADD --checksum=sha256:fed978725e9b73c89a631d1327424cb8f4c3d974aff00584c3e6b646106efb62 \
+    https://github.com/frida/frida/releases/download/17.31.0/frida-gadget-17.31.0-android-x86.so.xz /opt/frida/android/x86/frida-gadget-17.31.0-android-x86.so.xz
+ADD --checksum=sha256:9be6b113a33bf2eddc2d521c900400680a25d3f79112da8f69fb14b8619a27f5 \
+    https://github.com/frida/frida/releases/download/17.31.0/frida-server-17.31.0-android-x86_64.xz /opt/frida/android/x86_64/frida-server-17.31.0-android-x86_64.xz
+ADD --checksum=sha256:94c0e71be30058bd3e3984f87de9ba29bbd94d9a6c1d1f4562a3a8dd8c2166ee \
+    https://github.com/frida/frida/releases/download/17.31.0/frida-gadget-17.31.0-android-x86_64.so.xz /opt/frida/android/x86_64/frida-gadget-17.31.0-android-x86_64.so.xz
 # apktool's own aapt2 and framework out of its jar (apktool would unpack and chmod +x them at run time, and its
 # frame path would be written then: both happen here instead), the smali and jadx launchers, and Frida's bindings in
 # a venv of their own. apksigner is Debian's jar, started with the headless JRE (its package would pull in an X11
@@ -1390,7 +1414,7 @@ RUN cd /opt/android \
        | sha256sum --check --strict \
     && chmod 0755 aapt2 \
     && unzip -q jadx.zip -d jadx \
-    && echo "fe3e12c45acf75f92369685fd02d1d7a7323385dc725680a9b98a0dac0ea554b  jadx/lib/jadx-1.5.6-all.jar" \
+    && echo "31d8d8add65e5c7fcc130c9acc006a45466a1345155d722fb6577e0975136ecf  jadx/lib/jadx-1.5.7-all.jar" \
        | sha256sum --check --strict \
     && rm -f jadx.zip \
     && printf '#!/bin/sh\nexec java -jar /opt/android/apktool.jar --frame-path /opt/android/framework --aapt /opt/android/aapt2 "$@"\n' \
@@ -1520,7 +1544,7 @@ RECIPES = {
                     "files": [("hyperframes/package.json", "/opt/hyperframes/package.json", "0644"),
                               ("hyperframes/package-lock.json", "/opt/hyperframes/package-lock.json", "0644")],
                     "fragment": HYPERFRAMES_FRAGMENT},
-    "playwright": {"description": "for the kit playwright-skill: Playwright 1.64.1 pinned by its SHA-512 (npm ci, no "
+    "playwright": {"description": "for the kit playwright-skill: Playwright 1.65.2 pinned by its SHA-512 (npm ci, no "
                                   "install scripts), found by Node from every folder, and Debian's Chromium "
                                   "(PW_EXECUTABLE_PATH) instead of a browser download",
                    "apt": ["chromium", "fonts-liberation"],
@@ -1532,7 +1556,7 @@ RECIPES = {
     # an adb server on this host, and give it the device with --device where you hand one over directly.
     "android": {"description": "for Android debugging (the preset android-debugging): adb and fastboot, aapt, "
                                "zipalign and apksigner from Debian, apktool 3.0.3 with its own aapt2, baksmali and "
-                               "smali 3.0.10, jadx 1.5.6 and Frida 17.25.2's Python bindings - each pinned by its "
+                               "smali 3.0.10, jadx 1.5.7 and Frida 17.31.0's Python bindings - each pinned by its "
                                "SHA-256 - with frida-server and frida-gadget for every Android ABI in "
                                "/opt/frida/android (about 140 MB, as published); frida-tools is not included "
                                "(sandbox/recipes/android/requirements.txt says why)",
@@ -1582,6 +1606,12 @@ USER_RECIPE_KEYS = ("description", "includes", "apt", "npm", "pip", "files", "fr
 
 def user_recipes_folder():
     return config_root() / USER_RECIPES
+
+
+def below_home(path):
+    """PATH said with your HOME as ~ (a help page: one word argparse cannot wrap stays short); others as they are."""
+    path, home = str(path), os.path.expanduser("~").rstrip("/")
+    return "~" + path[len(home):] if home and home != "~" and path.startswith(home + "/") else path
 
 
 def read_user_recipe(path, known):
@@ -1937,61 +1967,71 @@ def build_hash(agent, root=None):
 
 def images(podman_url=None, run=subprocess.run):
     """[{agent, target, variant, image, present, id, created, size, agent_version, extended, extension_hash,
-    built_hash, status, build_hash}] of the agents' images and the variants. STATUS: current, outdated (the extension
-    changed since the build), base-changed (the base image was rebuilt since), rebuild (sandbox-ai's own Containerfile
-    of the agent or a file it copies in changed since the build: BUILD_HASH_LABEL), invalid (the extension has
-    errors), not-built. BUILD_HASH: "current", "changed", or None (built before 0.2.2: not known)."""
-    own = {}
-    found, bases = [], {}
-    for target, agent in targets():
-        name = image_name(target, agent)
-        row = {"agent": agent, "target": target, "variant": target != agent, "image": name}
+    built_hash, status, build_hash}] of the agents' images and the variants (image_row of each target)."""
+    own, bases = {}, {}
+    return [image_row(target, agent, podman_url, run, own, bases) for target, agent in targets()]
+
+
+def image_row(target, agent, podman_url=None, run=subprocess.run, own=None, bases=None):
+    """{agent, target, variant, image, present, id, created, size, agent_version, extended, extension_hash,
+    built_hash, status, build_hash} of TARGET's image (AGENT's own, or a variant). STATUS: current, outdated (the
+    extension changed since the build), base-changed (the base image was rebuilt since), rebuild (sandbox-ai's own
+    Containerfile of the agent or a file it copies in changed since the build: BUILD_HASH_LABEL), invalid (the
+    extension has errors), not-built. BUILD_HASH: "current", "changed", or None (built before 0.2.2: not known).
+    OWN ({agent: build_hash}) and BASES ({base image: id}): what a listing of several asked already (filled here)."""
+    own = {} if own is None else own
+    bases = {} if bases is None else bases
+    name = image_name(target, agent)
+    row = {"agent": agent, "target": target, "variant": target != agent, "image": name}
+    document = None
+    try:
+        document, fragment, files = load(target, strict=False)
+        if document.get("base"):  # a variant on one of your images (unchecked)
+            row["base_image"] = document["base"]
+        extended = has_extension(document, fragment, files) or target != agent
+        wanted = extension_hash(containerfile(target, document, fragment), files) if extended else None
+        broken = bool(errors(check(document, fragment, files)))
+    except ValueError as exc:
+        extended, wanted, broken = True, None, True
+        row["extension_error"] = str(exc)
+    row.update(extended=extended, extension_hash=wanted)
+    data = inspect(name, podman_url, run)
+    if data is None:
+        row.update(present=False, built_hash=None, status="invalid" if broken else "not-built")
+        return row
+    labels = labels_of(data)
+    row.update(present=True, id=str(data.get("Id", ""))[:12], created=str(data.get("Created", ""))[:19],
+               size=int(data.get("Size") or 0), agent_version=labels.get(LABEL),
+               built_hash=labels.get(HASH_LABEL))
+    if labels.get(BASE_LABEL):
+        row["base_id"] = str(labels[BASE_LABEL])[:12]
+    if agent not in own:
         try:
-            document, fragment, files = load(target, strict=False)
-            if document.get("base"):  # a variant on one of your images (unchecked)
-                row["base_image"] = document["base"]
-            extended = has_extension(document, fragment, files) or target != agent
-            wanted = extension_hash(containerfile(target, document, fragment), files) if extended else None
-            broken = bool(errors(check(document, fragment, files)))
-        except ValueError as exc:
-            extended, wanted, broken = True, None, True
-            row["extension_error"] = str(exc)
-        row.update(extended=extended, extension_hash=wanted)
-        data = inspect(name, podman_url, run)
-        if data is None:
-            row.update(present=False, built_hash=None, status="invalid" if broken else "not-built")
-            found.append(row)
-            continue
-        labels = labels_of(data)
-        row.update(present=True, id=str(data.get("Id", ""))[:12], created=str(data.get("Created", ""))[:19],
-                   size=int(data.get("Size") or 0), agent_version=labels.get(LABEL),
-                   built_hash=labels.get(HASH_LABEL))
-        if agent not in own:
-            try:
-                own[agent] = build_hash(agent)
-            except OSError:
-                own[agent] = None
-        built_from = labels.get(BUILD_HASH_LABEL)
-        row["build_hash"] = None if not built_from or not own[agent] else \
-            "current" if built_from == own[agent] else "changed"
-        if broken:
-            status = "invalid"
-        elif row["built_hash"] != wanted:
-            status = "outdated"
-        else:
-            status = "current"
-            if labels.get(BASE_LABEL):
-                below = base_of(target, document) if not row.get("extension_error") else base_image(agent)
-                if below not in bases:
-                    base = inspect(below, podman_url, run)
-                    bases[below] = str(base.get("Id", "")) if base else None
-                if bases[below] and bases[below] != labels[BASE_LABEL]:
-                    status = "base-changed"
-        if status == "current" and row["build_hash"] == "changed":
-            status = "rebuild"
-        row["status"] = status
-        found.append(row)
-    return found
+            own[agent] = build_hash(agent)
+        except OSError:
+            own[agent] = None
+    built_from = labels.get(BUILD_HASH_LABEL)
+    row["build_hash"] = None if not built_from or not own[agent] else \
+        "current" if built_from == own[agent] else "changed"
+    row["wanted_build_hash"] = own[agent]
+    if broken:
+        status = "invalid"
+    elif row["built_hash"] != wanted:
+        status = "outdated"
+    else:
+        status = "current"
+        if labels.get(BASE_LABEL):
+            below = base_of(target, document) if not row.get("extension_error") else base_image(agent)
+            if below not in bases:
+                base = inspect(below, podman_url, run)
+                bases[below] = str(base.get("Id", "")) if base else None
+            if bases[below] and bases[below] != labels[BASE_LABEL]:
+                status = "base-changed"
+                row["base_now"] = bases[below][:12]
+    if status == "current" and row["build_hash"] == "changed":
+        status = "rebuild"
+    row["status"] = status
+    return row
 
 
 PACKAGES_SCRIPT = ("dpkg-query -W -f '${Package}\\t${Version}\\n' 2>/dev/null | sed 's/^/deb\\t/'; "
@@ -2009,6 +2049,9 @@ def packages(agent, podman_url=None, run=subprocess.run):
     except ValueError:
         raise ValueError(f"agent must be one of {', '.join(AGENTS)} or a variant") from None
     image = image_name(agent, owner)
+    if inspect(image, podman_url, run) is None:  # (asked once on a terminal, built, read again: main)
+        raise made_by(ValueError(f"the image of {agent} is not built ({image})"), "build it",
+                      *build_words(agent))
     result = run(podman(podman_url) + ["run", "--rm", "--pull=never", "--network=none", "--read-only",
                                        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint=/bin/sh",
                                        image, "-c", PACKAGES_SCRIPT],
@@ -2057,15 +2100,21 @@ def search_image(name, podman_url=None, run=subprocess.run):
         agent = agent_of(name)
         document = load(name, strict=False)[0]
         candidates = [image_name(name, agent), base_of(name, document)]
-        missing = f"{name} is not built yet ({build_command(name) if name not in AGENTS else 'sandbox-ai build ' + name})"
+        missing, title, words = f"{name} is not built yet", "build it", build_words(name)
     else:
-        candidates = [services_module().record(name)["image"]]
-        missing = f"your image {name} is missing from Podman (add it again: sandbox-ai images pull|build-image --replace)"
+        entry = services_module().record(name)
+        candidates = [entry["image"]]
+        missing, title, words = f"your image {name} is missing from Podman", "add it again", []
+        with contextlib.suppress(Exception):  # (as a start's service adds it again: services.again_fix)
+            again = services_module().again_fix({"image": name, "name": name}, entry)
+            if again["verdict"] == "offered" and again["commands"][0][:1] == ["sandbox-ai"]:
+                title, words = again["title"], again["commands"][0][1:]
     for image in candidates:
         data = inspect(image, podman_url, run)
         if data is not None:
             return image, data
-    raise ValueError(f"{missing}: the search reads the package index in a container of it")
+    error = ValueError(f"{missing}: the search reads the package index in a container of it")
+    raise made_by(error, title, *words) if words else error
 
 
 class IndexUnavailable(ValueError):
@@ -2253,7 +2302,8 @@ def build_layers(target, with_variants=False, podman_url=None, run=subprocess.ru
     own_base = target != agent and bool(load(target, strict=False)[0].get("base"))
     base = None if own_base else inspect(base_image(agent), podman_url, run)
     if base is None and not own_base:
-        raise ValueError(f"no base image {base_image(agent)}: run sandbox-ai build {agent}")
+        raise made_by(ValueError(f"no base image {base_image(agent)}: run sandbox-ai build {agent}"),
+                      "build it", "build", agent)
     base_id = str(base.get("Id", "")) if base else ""
     jobs = [target] if target != agent else [agent] + ([f"{n}@{a}" for n, a in variants() if a == agent] if with_variants else [])
     failed = 0
@@ -2263,8 +2313,10 @@ def build_layers(target, with_variants=False, podman_url=None, run=subprocess.ru
                 based = load(job, strict=False)[0].get("base")
             except ValueError:
                 based = None
-            if based:  # its own base layers come from its own build, not from the agent's
+            if based:  # its own base layers come from its own build, not from the agent's: asked here, built
                 out(f"sandbox-ai images: {job} is built on your image {based}: {build_command(job)} builds it")
+                built = fixes_module().next_offered(f"build {job}", build_command(job).split())
+                failed += bool(built)
                 continue
         try:
             if job == agent:
@@ -2336,7 +2388,24 @@ def help_style(prog):
     return loaded.CommandsFormatter(prog)
 
 
-def main(argv, out=print, run=subprocess.run, stdin=None):
+def fixes_module():
+    """fixes.py, loaded by path (the questions of a terminal, a tool's package line)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_images",
+                                                  Path(__file__).resolve().parent / "fixes.py")
+    fixes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixes)
+    return fixes
+
+
+def made_by(error, title, *command):
+    """ERROR (a refusal) with the one command of sandbox-ai's own that makes what it lacks (.makes: {"title",
+    "command"}): `images` asks about it on a terminal, does it and goes on (main)."""
+    error.makes = {"title": title, "command": ["sandbox-ai", *command]}
+    return error
+
+
+def main(argv, out=print, run=subprocess.run, stdin=None, again=False):
     parser = argparse.ArgumentParser(prog="sandbox-ai images", description=__doc__.split("\n\n")[0],
                                      formatter_class=help_style,
                                      epilog="\n\n".join(__doc__.split("\n\n")[1:]))
@@ -2373,7 +2442,7 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
     cooked = sub.add_parser("recipe", help="a variant with a ready extension (images recipe --help lists them)",
                             description="A variant with a ready extension: " + "; ".join(
                                 f"{key}: {value['description']}" for key, value in all_recipes().items()) +
-                            f". Your own recipes: {user_recipes_folder()}/NAME.json (a JSON file: description, "
+                            f". Your own recipes: {below_home(user_recipes_folder())}/NAME.json (a JSON file: description, "
                             "includes, apt, npm, pip, files, fragment)")
     # (a file of yours that is wrong stays a choice: recipe() says what is wrong with it, not argparse's "invalid choice")
     cooked.add_argument("name", choices=sorted({*all_recipes(), *user_recipe_problems()}))
@@ -2413,8 +2482,8 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
                         help="one of sandbox-ai's own Containerfiles (sandbox/service-images) instead: showcase-web "
                              "(nginx 1.28.0 for the showcase presets: a page of its own, /app/ to localhost:8000), "
                              "android-emulator (the Android emulator without a window for --service "
-                             "android-emulator), adb (an adb server for a USB device); sandbox-ai images templates "
-                             "lists them")
+                             "android-emulator), adb (an adb server for a USB device), pcap (tcpdump for --service pcap); "
+                             "sandbox-ai images templates lists them")
     owned.add_argument("--accept-android-sdk-license", action="store_true",
                        help="for --builtin android-emulator, which is built from Google's SDK downloads: you accept "
                             "the Android Software Development Kit License Agreement "
@@ -2511,7 +2580,12 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
                     for item in description["findings"]:
                         out(format_finding(item))
                 if changes:
-                    out(f"build it with: {build_command(args.target) if args.target not in AGENTS else f'sandbox-ai build {args.target}'}")
+                    build = build_command(args.target) if args.target not in AGENTS else f"sandbox-ai build {args.target}"
+                    out(f"build it with: {build}")
+                    # (asked once on a terminal and built here: its exit status is this command's - audit r2, C26)
+                    built = None if again else fixes_module().next_offered("build it", build.split())
+                    if built is not None:
+                        return built
             return 0
         if args.command == "check":
             agent = agent_of(args.target)
@@ -2534,7 +2608,7 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
             variant = args.variant or args.name
             out(f"variant {variant} of {args.agent} with the recipe {args.name}: {', '.join(changes) or 'no change'}")
             out(f"build it: {build_command(variant)}; start with: sandbox-ai {args.agent} --image-variant {variant}")
-            return 0
+            return built_and_started(variant, args.agent)
         if args.command == "new":
             description = new_variant(args.name, args.agent, args.empty, args.base)
             if as_json:
@@ -2545,6 +2619,7 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
                     out(f"warning: {base_summary(args.name)['warning']}")
                 out(f"change it with: sandbox-ai images extend {args.name} ...; build it with: "
                     f"{build_command(args.name)}; start it with: sandbox-ai {args.agent} --image-variant {args.name}")
+                return built_and_started(args.name, args.agent)
             return 0
         if args.command == "remove":
             if args.target not in AGENTS and not any(name == args.target for name, _ in variants()) and \
@@ -2617,6 +2692,9 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
             else:
                 out(f"sandbox-ai images: {name} is one of your images now (UNCHECKED); start it as a service: "
                     f"sandbox-ai claude --service {name}")
+                # (asked once on a terminal and started, as images recipe and new do: never only the line)
+                return fixes_module().next_offered("start claude with it as a service",
+                                                   ["sandbox-ai", "claude", "--service", name]) or 0
             return 0
         if args.command == "history":
             entries = history(args.target)
@@ -2667,10 +2745,39 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
         return 1
     except FileNotFoundError as exc:
         missing = exc.filename or str(exc)
-        print(f"sandbox-ai images: {missing} is not installed here" + (
-            "; sandbox-ai doctor says what to install" if "podman" in str(missing) else ""), file=sys.stderr)
+        said = f"sandbox-ai images: {missing} is not installed here"
+        if "podman" in str(missing):  # (with its package line - fixes.tool_fix - not "doctor says what to install")
+            fixes = fixes_module()
+            if not again and "--json" not in argv and "-j" not in argv:
+                # Asked on a terminal and installed, then this command itself (it said "sandbox-ai asks first, then
+                # runs it" and never asked: audit r3, C5); without one the refusal with the package line.
+                try:
+                    fixes.need_tools(["podman"], said, again="run it again")
+                    return main(argv, out, run, stdin, again=True)
+                except ValueError as refused:
+                    print(str(refused), file=sys.stderr)
+                    return 1
+            if "--json" in argv or "-j" in argv:
+                # (for programs: the refusal with its fix as one JSON object, as a live action's - audit r4, Q12)
+                with contextlib.suppress(Exception):
+                    out(json.dumps({"ok": False, "error": said, "refused": said, "code": "fixes", "restart": None,
+                                    "resume": None, "fixes": fixes.plan_json([fixes.tool_fix(["podman"])], "medium",
+                                                                             fixes.QUESTIONS[0])["fixes"]}))
+            with contextlib.suppress(Exception):
+                said = fixes.refusal(said, [fixes.tool_fix(["podman"])], flag=None, again="run it again")
+        print(said, file=sys.stderr)
         return 1
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        made = getattr(exc, "makes", None)
+        if made and not again and "--json" not in argv and "-j" not in argv and fixes_module().on_terminal():
+            # What it lacks is made by one command of sandbox-ai's own (the base image built, the variant made):
+            # asked once on a terminal and done, then this command again (dead-end audit r2, C24).
+            fixes = fixes_module()
+            print(f"sandbox-ai images: {exc}", file=sys.stderr)
+            if fixes.answer(f"{made['title']} now ({' '.join(made['command'])})? [Y/n]") in fixes.YES[:5] \
+                    and fixes.run_one(made["command"], True)[0] == 0:
+                return main(argv, out, run, stdin, again=True)
+            return 1
         print(f"sandbox-ai images: {exc}", file=sys.stderr)
         return 1
 

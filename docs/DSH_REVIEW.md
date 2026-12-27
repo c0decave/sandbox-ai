@@ -184,3 +184,24 @@ only deny (`ToolGuard`). `run_code`'s sub-calls re-enter the same pipeline.
   message; its web UI with `--browser`); 687 packages; plugins are
   code in the agent's process; not live-tested in a sandbox when reviewed; it has been since (see above). Each release taken in is reviewed
   again.
+
+## Update to 0.3.0-rc.1 (2026-12-27)
+
+| | |
+|---|---|
+| Version | `0.3.0-rc.1`: npm `@deepseek-ai/dsh@0.3.0-rc.1` published 2026-12-12 11:59 UTC, the newest pre-release at least 14 days old (0.3.0-rc.2 of 2026-12-14 is younger); 0.2.1-rc.5 was 43 days behind it (`scripts/pin_age.py --check`) |
+| Commit | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` (GitHub: `refs/tags/dsh-v0.3.0-rc.1`) |
+| Package | integrity `sha512-phmaf91dmom0fQ7aHhLz37fV8jl6NAbpZYCUd3/g8AJ6ifwRvly5bWRr9nzgoAFPJ/n0SGiGgJG9ksaSLmWPKA==`; the lock: `scripts/agent_npm_lock.py dsh`, `LOCK_BEFORE` 2026-12-13 |
+
+What changed for sandbox-ai (the npm tarballs of the launcher, dsh-app-boot, dsh-official-bundles and the new packages
+at 0.3.0-rc.1):
+- Telemetry: the same row `session-telemetry-otel` and `DSH_TELEMETRY_DISABLED` (dsh-app-boot); no new service.
+- New packages: optional bundles only (computer use, read-aloud, liveshare, forge, the Desktop's office frames: off
+  until a profile enables one; liveshare names no host outside `.internal`/`.invalid`), `dsh-latest-reminder` (the
+  date and language as a line for the model, no network) and `dsh-session-persistence-sqlite`. The bundle
+  `dsh-experimental-agent-team-profile` is gone.
+- The profiles sandbox-ai offers (acp, web, headless, sdk, sdk-minimal) are still shipped (beside a new `sdk-preset`);
+  the rows the patch sets (`llm-pi-ai`, `agent-default-model`, `system-prompt`, the chat's credential rows) are still
+  there; the rules plugin's `tools/pre-execute` waterfall and `ctx.tools.guard` are unchanged
+  (`docs/tool-execution-pipeline.md`).
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (dsh)` runs it.

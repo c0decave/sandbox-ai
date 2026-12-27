@@ -92,9 +92,10 @@ def test_live_values_are_checked_before_anything_runs(sai):
 @pytest.mark.parametrize("host", ["local", "ct1"])
 def test_a_workspace_with_a_name_and_one_that_is_a_file(sai, host):
     assert sai.add_workspace("api", "/srv/notes.txt", True, "notes.txt", host=host)[0] == 0
-    assert sai.calls[-1] == on(host, "workspace", "add", "api", "/srv/notes.txt", "--ro", "--name=notes.txt")
+    # (0.2.87: a live action is asked with --json - its refusal and its fixes come structured: live_run)
+    assert sai.calls[-1] == on(host, "workspace", "add", "api", "/srv/notes.txt", "--ro", "--name=notes.txt", "--json")
     sai.add_workspace("api", "/srv/data", host=host)
-    assert sai.calls[-1] == on(host, "workspace", "add", "api", "/srv/data"), "no name: its own"
+    assert sai.calls[-1] == on(host, "workspace", "add", "api", "/srv/data", "--json"), "no name: its own"
     for name in ("-x", ".hidden", "a/b", "x" * 65, "..", "a b"):
         assert sai.add_workspace("api", "/srv/data", False, name, host=host)[0] == 2
     # (on a host, --name is first checked against that host's `workspace add --help`: review 5, A4)

@@ -171,7 +171,7 @@ def copy_kind(here=HERE, euid=None, writable=None, prefix=None, environ=None):
     prefix = sys.prefix if prefix is None else prefix
     environ = os.environ if environ is None else environ
     copy = {"kind": None, "data": None, "prefix": None, "tree": str(tree), "how": None, "program": None,
-            "refused": None}
+            "refused": None, "remove": None}
     try:
         packaged = (tree / "PACKAGING").read_text().strip()
     except (OSError, UnicodeDecodeError):
@@ -179,12 +179,16 @@ def copy_kind(here=HERE, euid=None, writable=None, prefix=None, environ=None):
     if packaged in PACKAGE_HOW:
         how, program = package_how(packaged, environ)
         copy.update(kind="package", how=how, program=program)
+        if program and packaged != "macos-app":  # (the file and the links to it: asked first, No first - main)
+            copy["remove"] = ["rm", "--", program, *program_links(program, environ)]
     elif here.name == "sandbox_ai" or not (tree / "install.sh").is_file():
         tool = "pipx" if "pipx" in Path(prefix).parts else "pip"
         python = Path(prefix) / "bin" / "python"
         command = f"{shlex.quote(str(python))} -m pip" if tool == "pip" and python.is_file() else tool
         copy.update(kind=tool, how=f"this sandbox-ai was installed with {tool} ({here}): {command} uninstall "
-                                   "sandbox-ai-app")
+                                   "sandbox-ai-app",
+                    remove=[str(python), "-m", "pip", "uninstall", "-y", "sandbox-ai-app"] if command != tool else
+                    [tool, "uninstall", *(["-y"] if tool == "pip" else []), "sandbox-ai-app"])
     elif (tree / ".git").exists():
         copy.update(kind="checkout", how=f"this sandbox-ai runs from a git checkout ({tree}), not from an "
                                          "installation: there is nothing to uninstall; delete the checkout yourself "
@@ -851,14 +855,21 @@ def main(argv, out=print, ask=None, isatty=None):
     if args.mcp_data and not args.purge:
         parser.error("--mcp-data goes with --purge (sandbox-ai uninstall --purge --mcp-data)")
     copy = copy_kind()
+    terminal = not args.yes and not args.dry_run and (isatty or sys.stdin.isatty)()
     installed = copy["kind"] in ("user", "system")
     if not installed and not (args.purge and copy["kind"] in PURGEABLE):
         say(f"{copy['how']}; nothing removed (sandbox-ai's data stays: ~/.local/state/sandbox-ai, "
             "~/.local/share/sandbox-ai, ~/.config/sandbox-ai"
             + ("; sandbox-ai uninstall --purge removes it, the program stays)" if copy["kind"] in PURGEABLE else ")"))
-        return 1
+        return 0 if terminal and program_removed(copy, ask) else 1
     if copy["refused"] and not args.dry_run:  # (--dry-run only lists: as anyone)
         say(copy["refused"])
+        # (root's: on a terminal asked once and run as root - the installation's own command, these options; not
+        # with --purge: as root that would remove root's data, not yours)
+        if terminal and copy.get("prefix") and not args.purge and str(answer_of(ask, "Run this uninstall as root now (sudo asks for "
+                                                                  "your password)? [Y/n] ")).strip().lower() in \
+                ("", "y", "yes", "j", "ja"):
+            return subprocess.call(["sudo", str(Path(copy["prefix"]) / "bin" / "sandbox-ai"), "uninstall", *argv])
         return 1
     try:
         running = running_starts()
@@ -866,6 +877,10 @@ def main(argv, out=print, ask=None, isatty=None):
         say(f"could not tell which starts run ({exc}); nothing removed")
         return 1
     listing = ", ".join(f"{entry['name']} ({entry['state']})" for entry in running)
+    if running and not args.stop_running and not args.dry_run and terminal:
+        # (asked once on a terminal, then stopped first as --stop-running does: dead-end round 9)
+        args.stop_running = str(answer_of(ask, f"These run: {listing}. Stop them first, then go on? [y/N] ")) \
+            .strip().lower() in ("y", "yes", "j", "ja")
     if running and not args.stop_running and not args.dry_run:
         say(f"these run: {listing}; stop them first (sandbox-ai stop --all, sandbox-ai mcp stop NAME), or add "
             "--stop-running to stop them before anything is removed; nothing removed")
@@ -923,7 +938,31 @@ def main(argv, out=print, ask=None, isatty=None):
         out(f"other hosts keep their installation: {', '.join(found['hosts'])} (uninstall there)")
     if not installed:
         out(f"the program itself stays: {copy['how']}")
+        if (isatty or sys.stdin.isatty)() and not args.yes:
+            program_removed(copy, ask)
     return 0 if not problems and status == 0 else 1
+
+
+def answer_of(ask, question):
+    """The answer to QUESTION (ASK: the tests'; else typed on the terminal); "" at the end of input."""
+    try:
+        return (ask or input)(question)
+    except EOFError:
+        return ""
+
+
+def program_removed(copy, ask=None):
+    """The program of a copy this command does not remove itself (a pip or pipx installation, the .pyz, the
+    AppImage: COPY's "remove") removed after a question here - No first (dead-end round 9: its command was the line
+    to copy). True when it was removed."""
+    command = copy.get("remove")
+    if not command or str(answer_of(ask, f"Remove the program too ({shlex.join(command)})? [y/N] ")).strip().lower() \
+            not in ("y", "yes", "j", "ja"):
+        return False
+    status = subprocess.call(command)
+    if status != 0:
+        say(f"{shlex.join(command)} ended with exit status {status}")
+    return status == 0
 
 
 if __name__ == "__main__":

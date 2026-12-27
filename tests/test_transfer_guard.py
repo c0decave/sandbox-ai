@@ -181,3 +181,21 @@ def test_a_marker_from_another_pid_namespace_is_not_judged_by_its_pid_until_it_i
     assert g.reap(tmp_path) == [] and folder.is_dir()
     os.utime(folder, (1, 1))
     assert g.reap(tmp_path) == [".transfer-x"]
+
+
+def test_a_second_signal_never_ends_the_clean_up_of_the_first():
+    """Live 2026-12-25: a host's export whose connection ended got SIGHUP, then another signal while it cleaned up -
+    its staging folder stayed (it could as well have been the thaw of the session it had paused)."""
+    cleaned = []
+    with pytest.raises(g.Interrupted):
+        with g.terminable():
+            try:
+                os.kill(os.getpid(), signal.SIGHUP)
+                for _ in range(1000):
+                    pass
+            finally:
+                os.kill(os.getpid(), signal.SIGTERM)  # (sshd's own end of the session, while the clean-up runs)
+                for _ in range(1000):
+                    pass
+                cleaned.append("thawed")
+    assert cleaned == ["thawed"]

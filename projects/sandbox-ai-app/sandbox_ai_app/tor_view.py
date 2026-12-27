@@ -47,7 +47,7 @@ STATES = {"ready": N_("Tor works"), "bootstrapping": N_("Tor is starting"), "no-
           "down": N_("Tor does not answer"), "unknown": N_("Tor: not known yet")}
 COLOUR = {"ready": "ok", "bootstrapping": "warn", "no-circuits": "warn", "down": "bad", "unknown": "muted"}
 # What a refusal of `sandbox-ai tor status` (its "code") means for the indicator: grey, with the words of the refusal.
-GREY_CODES = ("not-running", "paused", "not-tor", "old-container", "too-old", "failed", "refused")
+GREY_CODES = ("not-running", "starting", "paused", "not-tor", "old-container", "too-old", "failed", "refused")
 LAST = {}                 # {(host, start): (monotonic time, status or None, error text or None)}: what was read last
 
 

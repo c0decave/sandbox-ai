@@ -59,10 +59,11 @@ class FakeRunner:
     """hosts.run as the Api calls it: records the arguments, answers from a table."""
 
     def __init__(self, answers=None):
-        self.calls, self.answers = [], answers or {}
+        self.calls, self.answers, self.inputs = [], answers or {}, []
 
     def __call__(self, host, args, timeout=120, input=None):
         self.calls.append((host, args))
+        self.inputs.append(input)
         for prefix, answer in self.answers.items():
             if tuple(args[:len(prefix)]) == prefix:
                 return answer
@@ -278,6 +279,7 @@ const document = {
   getElementById: id => body.all().find(n => n.id === id) || null,
   querySelector: sel => (sel === 'nav button[data-page="approvals"]' ? nav : null), querySelectorAll: () => [],
   documentElement: { style: { setProperty() {} } },
+  hidden: false, listeners: {}, addEventListener(type, f) { (this.listeners[type] = this.listeners[type] || []).push(f); },
 };
 const calls = [], opened = [];
 let answer = null, sessionLeft = null;

@@ -251,6 +251,22 @@ def test_a_plan_that_does_not_fit_warns_and_does_not_refuse(qapp, monkeypatch):
     text = dialog.plan_label.text()
     assert "Not enough room in Podman's image store (/store): 1.0 GB free, about 1.7 GB needed" in text
     assert dialog.install_button.isEnabled(), "the human decides"
+    # dead-end audit r2, A8: the room is freed from here (the host's storage clean-up), then the plan is read again
+    from sandbox_ai_app import storage_view
+
+    class Shown:
+        class finished:  # noqa: N801 - stands for the dialog's signal
+            connect = staticmethod(lambda slot: opened.append(slot))
+    opened = []
+    monkeypatch.setattr(storage_view, "open_dialog", lambda parent, sai, host="local", **kw: opened.append(host) or Shown)
+    assert not dialog.room_button.isHidden() and "Optimize" in dialog.room_button.text()
+    dialog.room_button.click()
+    assert opened[0] == "local" and len(opened) == 2
+    before = dialog.generation
+    opened[1](0)
+    assert dialog.generation == before + 1, "read again once the clean-up is closed"
+    dialog.none_button.click()
+    assert dialog.room_button.isHidden()
     dialog.deleteLater()
 
 

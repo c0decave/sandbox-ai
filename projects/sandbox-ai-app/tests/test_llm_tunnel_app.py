@@ -297,3 +297,54 @@ def test_a_tunnel_that_cannot_be_made_stops_the_start_and_says_why(board, sai, m
     assert board.run_start(["--llm", "lms:qwen"], True, None) is True  # (going on in the background)
     assert wait(lambda: warned, 20)
     assert warned == [("Not started", "The tunnel to the LLM server lms could not be made: ssh: no route")]
+
+
+def test_a_tunnel_made_for_a_start_that_then_does_not_start_is_closed(board, sai, monkeypatch, wait):
+    """Weekly review R3-B (B6): the host's options were read while the tunnel was being made, and the start was then
+    refused there (an option it does not know, Close): the tunnel made for it was left open - the ssh connection and
+    its forward on the host held until the launcher's watch gave the run up (30 minutes). A start that does not go
+    on closes the tunnel made for it."""
+    from sandbox_ai_app import board_view
+    remote_board(board, ["--llm", "lms:qwen"])
+    tunnel, asked = FakeTunnel(), []
+
+    def opened(name, host_, run):
+        board.host_known[("lab", "claude")] = {"--llm": 1}  # (the read of lab's options landed meanwhile)
+        return tunnel
+    monkeypatch.setattr(sai, "open_llm_tunnel", opened)
+    monkeypatch.setattr(backend, "unknown_options", lambda own, options, known: ["--llm-via"] if known else [])
+    monkeypatch.setattr(sai, "host_launch_argv", lambda *a, **k: pytest.fail("started with an unknown option"))
+    monkeypatch.setattr(board, "read_host_options", lambda *a, **k: None)
+    monkeypatch.setattr(board_view, "confirm", lambda parent, title, text, *a, **k: asked.append(title) or False)
+    board.host_known[("lab", "claude")] = None
+    board.llm_tunnel_answers[("lab", "lms")] = True
+    assert board.run_start(["--llm", "lms:qwen"], True, None) is True  # (going on in the background)
+    assert wait(lambda: asked, 20)
+    assert asked == ["Not started"]
+    assert tunnel.closed == 1, "the tunnel of a start that did not start was left open"
+
+
+def test_an_update_asked_for_after_the_tunnel_starts_with_a_new_tunnel_not_the_closed_ones_port(board, sai, monkeypatch,
+                                                                                                wait):
+    """Weekly review R3-B (B6): Update sandbox-ai on lab chosen there - the tunnel made is closed, the start after the
+    update goes without its port and is asked for a tunnel of its own (the yes kept)."""
+    from sandbox_ai_app import board_view
+    remote_board(board, ["--llm", "lms:qwen"])
+    tunnel, updated = FakeTunnel(), []
+
+    def opened(name, host_, run):
+        board.host_known[("lab", "claude")] = {"--llm": 1}
+        return tunnel
+    monkeypatch.setattr(sai, "open_llm_tunnel", opened)
+    monkeypatch.setattr(backend, "unknown_options", lambda own, options, known: ["--llm-via"] if known else [])
+    monkeypatch.setattr(board, "read_host_options", lambda *a, **k: None)
+    monkeypatch.setattr(board_view, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(board, "update_host_then_start", lambda host_, agent, options, *a: updated.append(list(options)))
+    board.host_known[("lab", "claude")] = None
+    board.llm_tunnel_answers[("lab", "lms")] = True
+    assert board.run_start(["--llm", "lms:qwen"], True, None) is True
+    assert wait(lambda: updated, 20)
+    [options] = updated
+    assert "--llm-via" not in options and options[:2] == ["--llm", "lms:qwen"]
+    assert tunnel.closed == 1 and board.llm_tunnel_answers[("lab", "lms")] is True
+    assert board_view.without_llm_via(["--llm-via=5", "-x", "--llm-via", "7", "y"]) == ["-x", "y"]

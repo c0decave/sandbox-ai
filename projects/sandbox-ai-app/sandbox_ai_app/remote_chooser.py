@@ -21,7 +21,7 @@ from __future__ import annotations
 import posixpath
 import unicodedata
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QStyle,
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from . import applog, widgets
 from .files import Refused, printable, printable_text
 from .i18n import tr
-from .widgets import background, confirm, explanation, list_menu, nav_button, plain_label, repaint_glyphs, warn
+from .widgets import background, confirm, explanation, list_menu, nav_button, plain_label, repaint_glyphs
 
 LOCAL = "local"  # this machine, as `sandbox-ai hosts` names it
 # ssh and its files (tests: SSH a program that speaks SFTP on stdin and stdout, given as a list - fake_sftp_server.py)
@@ -72,6 +72,19 @@ def find_sai(widget):
         except (AttributeError, RuntimeError):
             return None
     return None
+
+
+def known_files(sai):
+    """The known_hosts files ssh reads for a host of sandbox-ai's, as sandbox-ai's own ssh does (hosts.ssh_base): its
+    own (where a changed key is trusted after your yes: ssh_offer) and yours, which is never written from here. None
+    (ssh's own files) without that module."""
+    try:
+        own = str(sai.module("hosts").known_hosts_file())
+    except Exception as _exc:  # noqa: BLE001 - a stand-in, an older sandbox-ai: ssh's own files
+        return None
+    if '"' in own or "\n" in own:
+        return None
+    return f'"{own}" "~/.ssh/known_hosts" "/etc/ssh/ssh_known_hosts"'
 
 
 def host_target(sai, host):
@@ -341,12 +354,28 @@ class RemoteChooser(QDialog):
         except Refused as exc:
             self.say_problem(printable_text(exc))
             return False
-        target, ssh, known, config = self.target, SSH, KNOWN_HOSTS, SSH_CONFIG
+        target, ssh, known, config = self.target, SSH, KNOWN_HOSTS or known_files(self.sai), SSH_CONFIG
         self.say(tr("Connecting to {host}…", host=printable(target.text())))
         self.set_busy(True)
         # (no owner: a connection made after the dialog went must still reach connected, which ends it)
         background(lambda: remote.RemoteRoot(target, "/", ssh=ssh, known_hosts=known, config=config),
                    timeout=CONNECT_WAIT, done=lambda root, error: self.connected(root, error))
+        return True
+
+    def offer_fix(self, problem):
+        """The fix of the host's SSH failure PROBLEM asked right here (ssh_offer: the key's passphrase or the key set
+        up there; a changed host key shown with both fingerprints and trusted only on a yes), then connected again.
+        False: nothing to ask with, or it was fixed just now and fails again (said, never asked in a loop)."""
+        from . import ssh_offer
+        if not callable(getattr(self.sai, "host_key_review", None)) or ssh_offer.fixed_recently(self.host, problem):
+            return False
+        from . import backend
+        # (the status line keeps the fix's button, should the question be closed: widgets.NoticeLabel)
+        self.say(backend.ssh_noted(ssh_offer.title(self.host, problem) if problem == "host-key-changed" else tr(
+            "{host} did not let you in with a key.", host=printable(self.host)), self.host, problem), "notice-warn")
+        applog.log("INFO", "remote_chooser", f"{printable(self.host)}: {problem}: its fix is offered")
+        QTimer.singleShot(0, lambda: alive(self) and not self.closed and ssh_offer.offer(
+            self, self.sai, self.host, problem, lambda: alive(self) and not self.closed and self.connect_host()))
         return True
 
     def connected(self, root, error):
@@ -360,16 +389,14 @@ class RemoteChooser(QDialog):
             background(self.scan_keys, self.target, owner=self, timeout=60, done=self.trust_host)
             return False
         if error is not None:
-            if isinstance(error, TimeoutError):
+            problem = "key-refused" if isinstance(error, remote.AuthenticationNeeded) else \
+                "host-key-changed" if isinstance(error, remote.HostKeyChanged) else None
+            if problem and self.offer_fix(problem):
+                pass
+            elif isinstance(error, TimeoutError):
                 self.say_problem(tr("{host} did not answer.", host=printable(self.host)))
-            elif isinstance(error, remote.AuthenticationNeeded):
-                self.say_problem(printable_text(error) + "\n" + tr(
-                    "Unlock your key first (ssh-add, or ssh {host} in a terminal), then open this again.",
-                    host=printable(self.target.text())))
             else:
                 self.say_problem(printable_text(error))
-            if isinstance(error, remote.HostKeyChanged):
-                warn(self, tr("Host key changed"), printable_text(error))
             return False
         self.root = root
         start = self.start if self.start.startswith("/") else root.home
@@ -498,6 +525,9 @@ class RemoteChooser(QDialog):
                      tr("{path} on {host}: no folders in it", path=printable(path), host=printable(self.host))
                      if self.mode == "folder" else
                      tr("{path} on {host}: empty", path=printable(path), host=printable(self.host)))
+        if getattr(self, "folder_wanted", False):
+            self.folder_wanted = False
+            QTimer.singleShot(0, lambda: alive(self) and not self.closed and self.new_folder())
         return True
 
     def up(self):
@@ -521,9 +551,15 @@ class RemoteChooser(QDialog):
         walks with LSTAT; never a path: one name); then listed again with it selected. A name that may not be made,
         an error of the host or no answer: said in the status line, nothing waits."""
         if self.root is None or not self.folder:
-            self.say(tr("Not connected to {host}: list one of its folders first, then make the new folder.",
-                        host=printable(self.host)), "notice-warn")
-            return False
+            # (not connected: connected here - its SSH fix asked as at the dialog's start - and once a folder is
+            # listed the new folder's name is asked; audit r3 A7: "… list one of its folders first, then make the new
+            # folder.")
+            if self.busy:
+                return False
+            self.folder_wanted = True
+            if self.root is None:
+                return self.connect_host() and False
+            return self.go(self.path.text() or self.root.home, fallback=self.root.home) and False
         if self.busy:
             return False
         name = str(name)

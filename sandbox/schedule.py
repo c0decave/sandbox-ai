@@ -1366,9 +1366,16 @@ def notify_end(schedule, entry):
 
 def stop_process(process, start_name, run=subprocess.run):
     """A run past its time: its start stopped (sandbox-ai stop), then its launcher's process group ended."""
-    with contextlib.suppress(Exception):
-        run([*main_command(), "stop", start_name], capture_output=True, timeout=STOP_WAIT + 30,
-            stdin=subprocess.DEVNULL)
+    try:
+        done = run([*main_command(), "stop", start_name], capture_output=True, timeout=STOP_WAIT + 30,
+                   stdin=subprocess.DEVNULL)
+        if getattr(done, "returncode", 0) != 0:
+            LOG.warning("schedule", f"{start_name}: past its time, and sandbox-ai stop {start_name} ended with exit "
+                                    f"status {done.returncode}: {LOG.tail(getattr(done, 'stderr', '') or '')}; its "
+                                    "launcher's processes are ended")
+    except Exception as exc:  # noqa: BLE001 - its launcher's processes are ended below all the same
+        LOG.warning("schedule", f"{start_name}: past its time, and sandbox-ai stop {start_name} failed; its "
+                                "launcher's processes are ended", exc)
     for sig, wait in ((signal.SIGTERM, 15), (signal.SIGKILL, 15)):
         if process.poll() is not None:
             return
@@ -1609,9 +1616,14 @@ def prune_starts(name, schedule, start_name, run=subprocess.run):
     keep = schedule.get("keep_starts", DEFAULT_KEEP_STARTS)
     old, starts = (starts[:-keep], starts[-keep:]) if keep else (starts, [])
     for start in old:
-        with contextlib.suppress(Exception):
-            run([*main_command(), "delete", start, "--yes"], capture_output=True, timeout=300,
-                stdin=subprocess.DEVNULL)
+        try:
+            done = run([*main_command(), "delete", start, "--yes"], capture_output=True, timeout=300,
+                       stdin=subprocess.DEVNULL)
+            if getattr(done, "returncode", 0) != 0:
+                LOG.warning("schedule", f"{name}: the old start {start} was not deleted (keep_starts {keep}): exit "
+                                        f"status {done.returncode}: {LOG.tail(getattr(done, 'stderr', '') or '')}")
+        except Exception as exc:  # noqa: BLE001 - said; the others are deleted all the same
+            LOG.warning("schedule", f"{name}: the old start {start} was not deleted (keep_starts {keep})", exc)
     state = load_state(name)
     state["starts"] = starts
     save_state(name, state)
@@ -1858,17 +1870,91 @@ def enable(dry_run=False, run=subprocess.run, out=print, timer=None, sleep=time.
     if not shutil.which("systemctl"):
         raise ValueError(timer["no_systemctl"])
     private_dir(systemd_dir())
+    before = {file: (systemd_dir() / file).read_text() if (systemd_dir() / file).is_file() else None for file in units}
     for file, text in units.items():
         (systemd_dir() / file).write_text(text)
+    env = session_env()
     for argv in (["systemctl", "--user", "daemon-reload"],
                  ["systemctl", "--user", "enable", "--now", f"{timer['name']}.timer"]):
-        done = run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        done = run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                   **({"env": env} if env else {}))
         if done.returncode != 0:
-            raise ValueError(f"{' '.join(argv[:3])}: {(done.stderr or '').strip()[-300:]}")
+            # Nothing half-written stays: the unit files as they were before this call (audit r3, C2).
+            for file, text in before.items():
+                with contextlib.suppress(OSError):
+                    (systemd_dir() / file).write_text(text) if text is not None else (systemd_dir() / file).unlink()
+            said = f"{' '.join(argv[:3])}: {(done.stderr or '').strip()[-300:]}"
+            if NO_USER_SESSION.search(done.stderr or ""):
+                raise fixes().Missing(f"{said} - no systemd session of your user runs here (a login over SSH "
+                                      "without lingering, a container): the timer needs one", [linger_fix()])
+            raise ValueError(said)
     out(f"{timer['said']}: {timer['on']} ({timer['name']}.timer, systemd --user)")
-    out("  note: a user's timers run while that user is logged in; to run them without a login: "
-        "loginctl enable-linger (yours to decide)")
+    if not lingering():
+        out("  note: a user's timers run while that user is logged in; to run them without a login: "
+            "loginctl enable-linger (yours to decide)")
     return 0
+
+
+# systemctl --user without a session of the user's systemd: the usual remote host (a login over SSH without
+# lingering), an LXC container.
+NO_USER_SESSION = LazyRegex(r"Failed to connect to (the )?(user )?(bus|scope bus)|No medium found|"
+                            r"\$?XDG_RUNTIME_DIR[^\n]*not (set|defined)", re.I)
+
+
+def fixes():
+    return load_module("fixes", "sandbox_ai_fixes_for_schedule")
+
+
+def session_env(runtime=None):
+    """The environment `systemctl --user` needs where the login set none (right after `loginctl enable-linger`: the
+    user's systemd runs, this shell knows nothing of it): XDG_RUNTIME_DIR of /run/user/UID; None when it is set or
+    that folder is not there."""
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        return None
+    runtime = Path(runtime or f"/run/user/{os.getuid()}")
+    if not runtime.is_dir():
+        return None
+    return {**os.environ, "XDG_RUNTIME_DIR": str(runtime),
+            **({} if os.environ.get("DBUS_SESSION_BUS_ADDRESS") or not (runtime / "bus").exists()
+               else {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime / 'bus'}"})}
+
+
+def lingering(root="/var/lib/systemd/linger"):
+    """Your user's systemd session runs without a login (loginctl enable-linger was done)."""
+    import getpass
+    try:
+        return (Path(root) / getpass.getuser()).exists()
+    except (OSError, KeyError):
+        return False
+
+
+def linger_fix():
+    """The fix for a host without a systemd session of the user (the doctor's for its check "systemd user session"):
+    root's `loginctl enable-linger USER` - shown, asked about on a terminal and run with sudo there, never by --yes."""
+    import getpass
+    f = fixes()
+    package = f.hostinit().install_command(["dbus-user-session"]) if f.hostinit().package_manager()[0] == "apt" \
+        and not shutil.which("dbus-daemon") and not shutil.which("dbus-broker") else []
+    return f.fix("host", "user-session", "no systemd session of your user runs here",
+                 "let your user's systemd session run without a login",
+                 [["sudo", "loginctl", "enable-linger", getpass.getuser()], *([package] if package else [])],
+                 manual=f.ROOT_WHY)
+
+
+def enable_asked(dry_run=False, out=print, run=subprocess.run, timer=None, terminal=None, read=None,
+                 run_command=None, enabler=None):
+    """`schedule enable` (and the update timer's) as the command does it: enable(), and when no systemd session of the
+    user runs here (fixes.Missing with linger_fix) the fix asked about once on a terminal, run with sudo there, and
+    the timer turned on - the original action goes on by itself. Without a terminal or declined: the refusal with
+    the fix's line; nothing is written then."""
+    enabler = enabler or (lambda: enable(dry_run, run=run, out=out, timer=timer))
+    f = fixes()
+    try:
+        return enabler()
+    except f.Missing as exc:
+        f.resolve(str(exc), exc.fixes, about="the timer", again="turn it on again", flag=None, terminal=terminal,
+                  read=read, printable=printable, **({"run_command": run_command} if run_command else {}))
+        return enabler()
 
 
 def disable(run=subprocess.run, out=print, timer=None):
@@ -1992,7 +2078,8 @@ def add_main(a, start, out=print):
         f"next run {shown_time(following) if following else '-'}; questions: --ask {document['ask']}"
         + (" (refused, nobody answers)" if document["ask"] == "off" else ""))
     timer = timer_state()
-    if not timer["installed"]:
+    if not timer["installed"] and fixes().next_offered("turn the timer on", ["sandbox-ai", "schedule", "enable"]) \
+            is None:  # (asked once on a terminal and done here - dead-end r9)
         out("  the timer is not on yet: sandbox-ai schedule enable")
     return 0
 
@@ -2387,7 +2474,7 @@ def main(argv, out=print):
         if a.command == "remove":
             return remove_main(a, out)
         if a.command == "enable":
-            return enable(a.dry_run, out=out)
+            return enable_asked(a.dry_run, out=out)
         if a.command == "disable":
             disable(out=out)
             return 0

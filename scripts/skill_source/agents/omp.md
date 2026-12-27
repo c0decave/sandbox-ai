@@ -12,7 +12,7 @@ process; your own settings stay in `~/.omp/agent/` and the project's `.omp/`:
   Spotlight, no OpenTelemetry export), the proxy refuses `qa.omp.sh`, `cloud.stencil.so` and
   `bun.report`, and the image's `omp` refuses another `--config` overlay.
 - You have no sandbox of your own and ask before nothing: this sandbox is the boundary. `-D` changes
-  nothing for you. Your built-in shell and its coreutils run inside it like any other program.
+  nothing for you.
 - Off unless the human started you with `--omp-enable FEATURE` (each opens only its own hosts):
   `model-catalog`, `updates` (a notice only; you are updated by rebuilding the image, `omp update` is
   refused), `packages` (`omp plugin`, `omp install`, `omp skill`), `web-search` (keyless search and

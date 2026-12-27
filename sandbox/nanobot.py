@@ -22,14 +22,14 @@ import stat
 # The release reviewed and built into localhost/nanobot-sandbox (Containerfile.nanobot): the newest one at least 14
 # days old when it was taken in. Its PyPI wheels (one per platform: each carries the terminal client), their SHA-256
 # in Containerfile.nanobot.lock with every dependency's (scripts/nanobot_lock.py).
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 TAG = "v" + VERSION
-COMMIT = "8f7a7d17590de7ab187650381894dba2b9e060ab"
+COMMIT = "55265dcede0f97d79f2c68ad61aaa6164d4fe9b3"
 REPOSITORY = "https://github.com/HKUDS/nanobot"
-WHEELS = {"x86_64": ("nanobot_ai-0.4.0-py3-none-manylinux_2_17_x86_64.whl",
-                     "6cd6ad40b9aaf3087f91ef8a0b5484bade1100595493755bef98d23045182a47"),
-          "aarch64": ("nanobot_ai-0.4.0-py3-none-manylinux_2_17_aarch64.whl",
-                      "4a4e6adb481718b06cb9e3acf4d0fc72a8ef00132a54ec457d04d265cfc7629d")}
+WHEELS = {"x86_64": ("nanobot_ai-0.5.0-py3-none-manylinux_2_17_x86_64.whl",
+                     "3bb54247224a668d8d73fe33ba62ebbd432c257cc14f8d0df1ea609378e50f37"),
+          "aarch64": ("nanobot_ai-0.5.0-py3-none-manylinux_2_17_aarch64.whl",
+                      "30d14cab53b91eec8430b1a7f0012ac94ea220e59fa78e7d5253fa725f640c3a")}
 MANAGED_DIR = "/etc/nanobot"
 SETTINGS = MANAGED_DIR + "/sandbox-ai.json"  # sandbox-ai's settings for this start (read-only)
 PIN_FILE = MANAGED_DIR + "/pin_config.py"  # lays them over CONFIG before every start (the image's nanobot command)
@@ -114,8 +114,9 @@ BASE_CONFIG = {
                  # Off and without a token unless --nanobot-enable gateway:telegram (a token reference left behind
                  # would stop nanobot at its next start without the variable).
                  "telegram": {"enabled": False, "token": ""}},
-    # No memory consolidation turns unless --nanobot-enable scheduler.
-    "agents": {"defaults": {"dream": {"enabled": False}}},
+    # No memory consolidation turns unless --nanobot-enable scheduler; Langfuse tracing off in the settings too
+    # (0.5.0's agents.defaults.langfuseEnabled; the variables below empty it anyway).
+    "agents": {"defaults": {"dream": {"enabled": False}, "langfuseEnabled": False}},
 }
 
 # The provider nanobot starts with when the start gives exactly one of these hosts a key (--api-key HOST=NAME) and no

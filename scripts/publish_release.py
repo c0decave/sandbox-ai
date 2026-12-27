@@ -190,7 +190,11 @@ class Client:
         self.token = token
         self.opener = urllib.request.build_opener(SameOrigin)
 
-    def request(self, method, url, body=None, content_type="application/json"):
+    def request(self, method, url, body=None, content_type="application/json", missing_ok=None):
+        """The answer's JSON; None for HTTP 404 only where MISSING_OK (default: a GET, which asks whether something
+        is there). A write answered 404 is an error with its status: never taken for done."""
+        if missing_ok is None:
+            missing_ok = method == "GET"
         data = json.dumps(body).encode() if isinstance(body, (dict, list)) else body
         request = urllib.request.Request(url, data=data, method=method, headers={
             "Authorization": f"token {self.token}", "Accept": "application/json",
@@ -201,7 +205,7 @@ class Client:
             with self.opener.open(request, timeout=300) as response:
                 payload = response.read()
         except urllib.error.HTTPError as exc:
-            if exc.code == 404:
+            if exc.code == 404 and missing_ok:
                 return None
             detail = exc.read()[:500].decode(errors="replace")
             fail(f"{method} {url}: HTTP {exc.code}: {detail}")
@@ -273,9 +277,10 @@ def main(argv=None):
         # A draft first: releases/latest - what every installation asks - names it only once every file is up.
         release = client.request("POST", f"{api}/releases", {
             "tag_name": tag, "name": f"sandbox-ai {release_version}", "body": a.notes,
-            "draft": True, "prerelease": False})
+            "draft": True, "prerelease": False}, missing_ok=True)
         if release is None:
-            fail(f"cannot create release {tag}: push the tag first (git push origin {tag})")
+            fail(f"cannot create release {tag} (HTTP 404): the tag is not pushed (git push origin {tag}), or the "
+                 "token may not write this repository, or the repository is wrong (--source)")
         print(f"publish_release: created release {tag} as a draft", file=sys.stderr)
     existing = {asset["name"]: asset["id"] for asset in release.get("assets", [])}
 

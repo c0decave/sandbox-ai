@@ -233,7 +233,7 @@ def remote(isolated, monkeypatch):
 def test_options_an_older_host_lacks_are_said_not_sent(remote):
     sai = remote
     status, _, err = sai.net_keep("ct1", "api", every=True)
-    assert status == 2 and "too old" in err and "--keep-all" in err and "Hosts › Update" in err
+    assert status == 2 and "too old" in err and "--keep-all" in err and backend.too_old_said(err) == ("ct1", False)
     assert not any(a[1:3] == ("net", "show") and "api" in a for a in sai.asked), "nothing sent"
     assert sai.net_keep("ct1", "api")[0] == 0, "--keep it knows"
     with pytest.raises(backend.HostTooOld):
@@ -260,15 +260,18 @@ def test_an_llm_servers_ca_can_be_dropped():
 
 
 @needs_sai
-def test_a_remote_start_names_its_workspace_as_given_where_the_host_knows_it(remote):
+def test_a_remote_start_names_its_workspace_as_given_only_by_the_hosts_version(remote):
+    """The option is hidden from --help: options read (even a list that had it) never stand for the host's version
+    (class review R1-6, adbde9ef7) - ct1 here runs 0.1.77, older than the option. The newer host's case:
+    test_review6_fixes, test_class_review_r1."""
     sai = remote
     monkey_terminal = lambda name, *args: ["ssh", "-tt", name, shlex.join(args)]  # noqa: E731
     sai.host_terminal = monkey_terminal
     argv = sai.host_launch_argv("ct1", "claude", ["--workspace", "/srv/x"])
-    assert "--workspaces-as-given" not in argv[-1], "options not read yet: as it is"
+    assert "--workspaces-as-given" not in argv[-1], "an older host: as it is"
     sai.__dict__.setdefault("_launch_options", {})[("ct1", "claude", "0.1.78")] = (1.0, {"--workspace",
                                                                                       "--workspaces-as-given"})
-    assert sai.host_launch_argv("ct1", "claude", ["--workspace", "/srv/x"])[-1].endswith("--workspaces-as-given")
+    assert "--workspaces-as-given" not in sai.host_launch_argv("ct1", "claude", ["--workspace", "/srv/x"])[-1]
     assert "--workspaces-as-given" not in sai.host_launch_argv("ct1", "claude", ["--mode", "high"])[-1]
 
 
@@ -305,16 +308,14 @@ def test_every_host_chooser_follows_hosts_added_and_removed(qapp, isolated, monk
         choosers = {"activity": page.activity.hosts, "statistics": page.statistics.hosts, "images": page.images.hosts,
                     "credentials": page.credentials.hosts, "kits": page.kits.hosts, "team": page.team.hosts,
                     "connections": page.connections.hosts, "llm": page.llm.host_box, "launch": page.launch.host_choice,
-                    "board": page.board.host_choice, "mcp": page.mcp.host_choice, "terminals": page.terminals.host}
+                    "board": page.board.host_choice, "mcp": page.mcp.host_choice}
         for name, chooser in choosers.items():
-            # (the Terminals' Sessions panel has "All hosts" after this host: user 2026-12-13)
-            assert [c for c in choices(chooser) if c != terminal.ALL_HOSTS] == ["local", "ct1", "ct2"], \
+            assert choices(chooser) == ["local", "ct1", "ct2"], \
                 (name, choices(chooser))
         page.activity.hosts.set_host("ct2")
         page.credentials.hosts.set_host("ct2")
         page.llm.host_box.setCurrentIndex(page.llm.host_box.findData("ct2"))
         page.launch.host_choice.choose("ct2")
-        page.terminals.host.setCurrentIndex(page.terminals.host.findData("ct2"))
         heard = []
         page.activity.hosts.changed.connect(heard.append)
         # Added on the Hosts page (what its Add does once sandbox-ai hosts add took it), then ct2 removed there.
@@ -325,10 +326,9 @@ def test_every_host_chooser_follows_hosts_added_and_removed(qapp, isolated, monk
         window.hosts.remove()
         qapp.processEvents()
         for name, chooser in choosers.items():
-            # (the Terminals' Sessions panel has "All hosts" after this host: user 2026-12-13)
-            assert [c for c in choices(chooser) if c != terminal.ALL_HOSTS] == ["local", "ct1", "ct3"], \
+            assert choices(chooser) == ["local", "ct1", "ct3"], \
                 (name, choices(chooser))
-        for name in ("activity", "credentials", "llm", "launch", "terminals"):
+        for name in ("activity", "credentials", "llm", "launch"):
             assert chosen_host(choosers[name]) == "local", (name, "its host left: this machine's")
         assert heard and heard[-1] == "local", "the page heard that its host is gone (its rows go)"
     finally:
@@ -359,7 +359,7 @@ def test_no_tooltip_or_dialog_label_takes_unescaped_text():
     import ast
     from pathlib import Path
     root = Path(backend.__file__).parent
-    escaped = {"safe_tooltip", "shown_as_text"}
+    escaped = {"safe_tooltip", "shown_as_text", "fix_tip"}  # (fix_tip: safe_tooltip of the reason and its hint)
     # The app's own words only (a help title, a page's name and shortcut): no value an agent or a host chose.
     OWN_WORDS = ("tr('What is this? {title}'", "tr('{page} (Ctrl+{number})'", "self.nav_tooltip(",
                  "widget._tooltip if enabled",

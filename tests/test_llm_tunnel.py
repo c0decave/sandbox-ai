@@ -394,7 +394,8 @@ def test_tunnels_json_and_close(monkeypatch):
         [shown] = json.loads("\n".join(lines))
         assert shown["name"] == "lms" and shown["host"] == "ct1" and shown["port"] == 41001 and shown["state"] == "up"
         told = []
-        monkeypatch.setattr(tunnel.os, "kill", lambda pid, sig: told.append((pid, sig)))
+        # (never the real signal: the record's process is this test's own, told through a pidfd)
+        monkeypatch.setattr(tunnel, "terminate", lambda pid, start: told.append((pid, start)) or True)
         text = []
         assert llm.main(["tunnels", "--close", "lms-ct1-41001"], out=text.append) == 0
         assert told and text == ["lms-ct1-41001: told to close"]

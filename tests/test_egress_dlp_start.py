@@ -41,9 +41,15 @@ def test_every_start_with_the_proxy_has_the_guard(m):
     assert lone.proxy is None and m.plan("--no-proxy")["secret_guard"] is None and "secret guard" not in lone.err
 
 
+def kept(store):
+    """The secret store's stand-in with the store's own signature: the start's check before it runs reads with
+    get(NAME, ask=False) and knows a locked store by LOCKED_SAID (late_fixes; dead-end audit r4, Q1 and Q3)."""
+    return types.SimpleNamespace(get=lambda name, ask=True: store.get(name), LOCKED_SAID="the secrets are locked")
+
+
 def test_the_secrets_a_run_is_handed_are_registered_in_every_form(m):
     store = {"api": API_TOKEN, "short": "abc123"}
-    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: types.SimpleNamespace(get=store.get))
+    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: kept(store))
     m.monkeypatch.setenv("GH_PAT", GIT_TOKEN)
     m.monkeypatch.setenv("DB_PASSWORD", "correct horse battery")
     m.monkeypatch.setenv("BUILD_FLAVOUR", "release-candidate-7")
@@ -93,14 +99,19 @@ def test_the_secrets_a_run_is_handed_are_registered_in_every_form(m):
 def test_a_dry_run_reads_no_secret(m):
     """Found by the whole suite: the plan of a start whose secret is not kept (Hermes' gateway token, an MCP server's
     variable) failed, because the guard's part of the plan read the secret store. A dry run asks no keyring."""
-    def never(name):
+    read = []
+
+    def never(name, ask=True):
+        read.append(name)  # (counted too: the start's own check swallows what a read raises)
         raise AssertionError(f"the dry run read the secret {name}")
-    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: types.SimpleNamespace(get=never))
+    m.monkeypatch.setattr(s, "load_secret_store_module",
+                          lambda: types.SimpleNamespace(get=never, LOCKED_SAID="the secrets are locked"))
     m.monkeypatch.setenv("GH_PAT", GIT_TOKEN)
     plan = m.plan("--secret-env", "API_TOKEN=not_kept", "--secret-env", "OTHER")
     assert [value["id"] for value in plan["secret_guard"]["values"]] == ["env:API_TOKEN", "env:OTHER"]
+    assert read == []
     # the start itself still says that the secret is missing
-    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: types.SimpleNamespace(get={}.get))
+    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: kept({}))
     m.refused("--secret-env", "API_TOKEN=not_kept", match="no secret not_kept")
 
 
@@ -184,7 +195,7 @@ def test_the_strict_modes_refuse_an_allow_for_anything_or_anywhere(m):
 
 def test_a_start_that_hands_out_secrets_says_where_the_guard_sees_nothing(m):
     store = {"api": API_TOKEN}
-    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: types.SimpleNamespace(get=store.get))
+    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: kept(store))
     assert "secret guard" not in m.run("--secret-env", "API_TOKEN=api").err
     err = m.run("--secret-env", "API_TOKEN=api", "--allow-host", "api.example.org", "--no-inspect", "api.example.org").err
     assert "note: the secret guard does not see requests to api.example.org: their TLS passes unopened" in err

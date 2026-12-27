@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from .files import printable, printable_text
 from . import unlock_offer, widgets
+from . import said_fix
 from .widgets import safe_tooltip
 from .credential_tab import NOT_WHILE_RUNNING, CredentialTab
 from .i18n import N_, tr
@@ -330,13 +331,16 @@ class VpnDialog(QDialog):
         return self.name.text().strip(), kind, value, fields
 
 
-def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
-    """Ask for a new profile on HOST and add it in the background; DONE(name or None) afterwards. A typed key is kept
+def add_profile(parent, sai, done=None, host=LOCAL, host_label="", name=""):
+    """Ask for a new profile on HOST (NAME: the name a start asked for, filled in) and add it in the background;
+    DONE(name or None) afterwards. A typed key is kept
     as its secret there after the profile was added (Mullvad's before: it is read while added), on standard input; a
     secret of that name is replaced only after a yes, a SOCKS port only after one (vpn-socks)."""
     from . import drafts
     key = ("vpn", host)  # what was typed and not sent (Cancel, a refusal): filled in again; never the key
     dialog = VpnDialog(parent, host_label, remote=host != LOCAL, sai=sai, host=host, draft=key)
+    if name:
+        dialog.name.setText(name)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         dialog.value.clear()
         dialog.deleteLater()
@@ -347,8 +351,11 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
 def release(dialog):
     """The dialog is done with: the typed key is passed on and kept nowhere else (not in a hidden dialog that lives on
     as a child of the page until the window closes)."""
-    dialog.value.clear()
-    dialog.deleteLater()
+    try:
+        dialog.value.clear()
+        dialog.deleteLater()
+    except RuntimeError:  # (released already: the add ran again after the fix of what the host said)
+        pass
 
 
 def run(parent, sai, dialog, done, host, key):
@@ -397,12 +404,18 @@ def run(parent, sai, dialog, done, host, key):
             drafts.drop(key)  # added: what was typed is done with
         release(dialog)
         if status != 0:
-            widgets.warn(parent, tr("New VPN profile"), printable_text((err or out).strip()[-1500:]))
+            # (its fix stands in the box - the host's update, its lines in a terminal -, and after it this very
+            # profile is added: nothing is typed or pressed again - round 7)
+            widgets.warn(parent, tr("New VPN profile"), printable_text((err or out).strip()[-1500:]),
+                         unlock=lambda: go(kept_before[0]), unlock_host=host)
         if done:
             done(name if status == 0 else None)
 
+    kept_before = [None]
+
     def go(existed=None):
         # (EXISTED: whether the secret was kept before - looked at when it was asked about replacing it)
+        kept_before[0] = existed
         def work():
             """The typed key as its secret first (a store that is locked or has no primary password asks, in the
             dialog), then `sandbox-ai vpn add`: a profile never names a key that was not kept. A profile refused
@@ -507,7 +520,7 @@ class VpnBox(CredentialTab):
         if token != self.token or host != self.host:
             return
         if error is not None:
-            self.message.setText(tr("{host}: no answer", host=self.host_label(host)) + f" ({printable_text(error)[:300]})")
+            self.message.setText(tr("{host}: no answer", host=self.host_label(host)) + said_fix.bracketed(error, 300))
             self.entries = []
             fill(self.profiles, [])
         else:

@@ -139,7 +139,8 @@ def test_the_mode_is_kept_in_the_defaults_file_and_makes_the_timer(home, install
     assert "update mode: auto, window 02:00-04:30" in said
     # The schedules' timer is another one: untouched.
     assert not (units / "sandbox-ai-schedule.timer").exists()
-    U.save_settings({"packages_sync": "off"})  # (else the timer stays for the daily refresh of the malicious packages)
+    # (else the timer stays for the daily refresh of the malicious packages and of the images in use)
+    U.save_settings({"packages_sync": "off", "images_refresh": "off"})
     U.set_mode("off", info=installed, out=said.append, run=run)
     assert not (units / "sandbox-ai-update.timer").exists() and not (units / "sandbox-ai-update.service").exists()
     assert ["systemctl", "--user", "disable", "--now", "sandbox-ai-update.timer"] in calls
@@ -183,8 +184,8 @@ def test_a_window_may_pass_midnight_and_an_hour_alone_is_that_hour():
     ({"kind": "package", "tree": "/tmp/.mount", "package": "appimage"}, "was not started from the AppImage file"),
     ({"kind": "package", "tree": "/x", "package": "macos-app"}, "is not inside a sandbox-ai.app"),
     ({"kind": "package", "tree": "/x", "package": "pyz"}, "was not started from the .pyz file"),
-    ({"kind": "checkout", "tree": "/src/sandbox-ai"}, "git -C /src/sandbox-ai pull, then install it: ./install.sh "
-                                                      "--from ."),
+    ({"kind": "checkout", "tree": "/src/sandbox-ai"}, "sandbox-ai update (it asks, then does both: git -C "
+                                                      "/src/sandbox-ai pull, ./install.sh --from .)"),
     ({"kind": "system", "tree": "/usr/local/lib/sandbox-ai/versions/1.0.0", "data": "/usr/local/lib/sandbox-ai",
       "prefix": "/usr/local"}, "sudo sandbox-ai update"),
 ])

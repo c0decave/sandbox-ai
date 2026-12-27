@@ -465,7 +465,7 @@ Every kind of credential, for a sandbox that runs:
 **In the app** the Credentials page is the one place for Git logins and API keys while a sandbox runs (the Sessions page's Allow… dialog has no fields for them; its *Git login or API key…* leads here):
 
 - *Give to a running sandbox…* on every tab (greyed out, with the reason, where the kind cannot be given while it runs). With no Git login chosen it gives one whose token is in a variable, a secret or a file (`--env`, `--secret`, `--file`).
-- *Give to a sandbox on another host…* for this machine's secrets and Git logins (right click, and in the Give dialog).
+- *Give to a sandbox on another host…* for the secrets and Git logins of this machine or of the host chosen - a host's secret is sent from that host (right click, and in the Give dialog).
 - The tab *Given to sandboxes*: what each running sandbox was given, each taken back with Revoke… (Sessions › Secrets and logins… opens it for the selected start).
 - The web interface has the same on its page Logins (*Give to a running sandbox*; a start's Network card leads there) and Secrets.
 
@@ -512,7 +512,7 @@ Every kind of credential, for a sandbox that runs:
 
 - For a run it sends SIGTERM to the launcher, which cleans up as after a normal exit, once it has checked that the PID still is that launcher (yours, with the recorded start time, running `agent_sandbox.py`), and waits up to `--wait SECONDS` (default 30).
 - `sandbox-ai stop --all` stops every start of yours on this host that runs, is paused or runs on without its launcher (sessions, runs, tasks; not MCP servers), one after another with the same cleanup, after asking with the list (`--yes`: without asking; refused inside a sandbox). It ends with how many stopped and exits non-zero when one did not.
-- `sandbox-ai net stop RUN` is the older form for runs.
+- `sandbox-ai net stop RUN` is the older form for runs; for a session or an MCP server it runs `sandbox-ai stop NAME` or `mcp stop NAME`.
 - `list` also finds sandboxes started with another `XDG_RUNTIME_DIR` (or none, e.g. from cron or `su`): it reads `/run/user/UID/sandbox-ai/runs` and `~/.local/state/sandbox-ai/runs` too.
 
 ### Saving what a run got when it ends
@@ -553,7 +553,7 @@ Release these again for this run? [Y/n/choose]
 ```
 
 - Yes releases them for this run alone, as start options of that run (never saved into the session's options; asked again at the resume after it). *choose* asks item by item; no forgets them.
-- Without a terminal nothing is released again and a line names `sandbox-ai resume NAME --again` (`--again-only ID` for some, `--no-again` forgets them). `mcp attach --restart` and `mode --restart` take the same three words. The app's and web interface's Resume and Restart ask the same; a restart in a terminal tab asks on that terminal.
+- Without a terminal nothing is released again and a line names `sandbox-ai resume NAME --again` (`--again-only ID` for some, `--no-again` forgets them). `mcp attach --restart`, `mode --restart`, `agents add --restart` and `agents swap` take the same three words. The app's and web interface's Resume and Restart ask the same; a restart in a terminal tab asks on that terminal.
 - **Never offered:** what was allowed once, by `--ask allow` or without a record; a login, key or other secret; a device, workspace or MCP server; what the administrator's policy forbids; what the security mode refuses at a start (`high` and `paranoid` refuse `--allow-host` and `--allow-tcp`: each is listed with why).
 - `sandbox-ai keep NAME --last-run [--json]` lists it for a stopped session (for a running or paused one: what its restart would offer, read from its run folder).
 - Your default `again_at_resume` decides when no option does: `ask` (default), `yes` (released again unasked, said) or `off` (nothing).
@@ -563,7 +563,7 @@ Release these again for this run? [Y/n/choose]
 
 - Two places keep an "always": the project file (`net allow --keep`, Allow always: `--allow-host`, `--allow-tcp`, a decision kind, a TLS exception ...) and `approved.json` (Allow always of a question). `approved.json` applies to every start of the project; the project file only to a start that **reads** it.
 - A start that does not read it - `--no-config`, another `--config`, `resume NAME --last-config` (the file as its last start read it) - lacks what the file kept. It **says so**: "N allowances you kept 'always' for this project are not part of this start (why): ...", with the exact options that add them. `--take-kept` takes them in for this start (never saved, the file is not changed), `--no-take-kept` starts without them and without the note.
-- `sandbox-ai resume NAME [--restart]` on a terminal asks once (Y takes them in); without a terminal the supervisor says it. The app (Restart, Resume, Resume with..., Resume of several) and the web interface ask the same, once: Take them in, Start without, Cancel.
+- `sandbox-ai resume NAME [--restart]` on a terminal asks once (Y takes them in); without a terminal the supervisor says it. Every restart takes `--take-kept` / `--no-take-kept` too: `mode --restart`, `mcp attach|start --restart`, `agents add --restart`, `agents swap`. The app (Restart, Resume, Resume with..., Resume of several, a mode change or an MCP server with a restart, an agent added with a restart or swapped) and the web interface ask the same, once: Take them in, Start without, Cancel. A host whose sandbox-ai is older than these answers gets the restart without them (in a terminal tab its own questions), and the app and web interface say it is older.
 - `sandbox-ai keep NAME --kept-always [--json]` lists what was kept for a session's project and whether its next start has it; `sandbox-ai net show RUN` (and the app's network allowances window) list it for a run, with why a run lacks one.
 - A project file changed since you trusted it refuses the start; the refusal names what you kept in it (from the copy its last start made) and the ways out. A mode or policy that approves less than always holds back what was approved always (said at the start); a strict mode refuses the file's `--allow-host` naming the option. A keep whose project file cannot be written says "not kept: it holds for this run only".
 
@@ -903,9 +903,12 @@ The push check finds what its rules describe; it stops accidental publication, n
 - A server whose certificate the system does not trust (self-signed, an internal CA) passes this way once its host is allowed: nothing about the certificate is needed to know the address.
 - Live: `sandbox-ai net allow RUN --no-inspect HOST` (new connections; `net revoke` takes it back), with the start's checks (no public Git host with the privacy check on, no host with a key or rules).
 
-**A server whose certificate the system does not trust** (self-signed, expired, another name, a private CA) no longer resets the program. The proxy shows it a certificate of a second per-run CA that nothing trusts, with the server's own names: a program that checks fails as it would on the server itself (`curl`: certificate verify failed), `curl -k` works and the request is inspected as any. The log says why (`tls-upstream-failed`: self-signed, expired, hostname mismatch, unknown issuer; the certificate's subject, issuer, validity, sha256; `mirrored`). Never for the model provider, an `--llm` server (its own `--ca`) or a host the proxy holds a key for. You lift it per host, at the start or while the run goes on (no restart):
+**A server whose certificate the system does not trust** (self-signed, expired, another name, a private CA) no longer resets the program. The proxy shows it a certificate of a second per-run CA that nothing trusts, with the server's own names: a program that checks fails as it would on the server itself (`curl`: certificate verify failed), `curl -k` works and the request is inspected as any. The log says why (`tls-upstream-failed`: self-signed, expired, hostname mismatch, unknown issuer; the certificate's subject, issuer, validity, sha256; `mirrored`). Not for the model provider, an `--llm` server (its own `--ca`) or a host the proxy holds a key for, unless you opt in (below). You lift it per host or for the whole run, at the start or while the run goes on (no restart):
 
 - **Allow it:** `--decide untrusted-certs@HOST=allow` (or `sandbox-ai approvals kinds RUN untrusted-certs@HOST=allow`, `--keep` for later starts; `ask` puts a question; `deny`, the default, mirrors). The program is shown a certificate of the session CA, so it works without `-k`; nothing then checks that server. The administrator's policy can hold it back (`forbid_decide`).
+- **Every host of the run:** `--decide untrusted-certs=allow` (live `sandbox-ai approvals kinds RUN untrusted-certs=allow`); a decision for one host wins over it.
+- **With logins and keys:** `allow` adds no Git login, `--api-key` or `--llm` key to such a server (a request that needs one gets a `403` saying so), and a host the proxy holds one for stays checked. `--decide untrusted-certs@HOST=allow-logins` (or `untrusted-certs=allow-logins` for every host; live `sandbox-ai approvals kinds RUN untrusted-certs@HOST=allow-logins`, `--keep`) allows it and adds them as for a verified server. The start and the change print one warning line; `forbid_decide` holds it back too.
+- **The model provider or an `--llm` server:** only where the decision names that very host: `--decide untrusted-certs@api.example.com=allow` (its traffic goes to the unverified server), `allow-logins` sends the proxy's key for it too. The run-wide value and a domain above it never cover it. One warning line at the start and on the change.
 - **Trust its CA:** `--upstream-ca HOST=FILE` (a PEM file of yours; the project file, the default `upstream_ca`, or `sandbox-ai net allow RUN --upstream-ca HOST=FILE`, `net revoke RUN --upstream-ca HOST`): the host is verified for real. The file is copied into the proxy's directory, never into the sandbox.
 - **Pass it unopened:** `--no-inspect HOST`, above.
 - In the app: Network allowances › Certificates and TLS… (also in Terminals › While it runs), the Blocked list and the right-click menu of a Connections record; the Board's Connection proxy part for later starts.
@@ -948,20 +951,29 @@ sandbox-ai claude --allow-github \
 
 Agents install packages (`npm install`, `pip install`, `cargo add`, `go get`). A malicious package, a typosquat, or a made-up name an attacker registered ("slopsquatting": models invent names) runs its install scripts in the sandbox: contained, but with the workspace and every allowed host in reach. The proxy therefore judges what is downloaded from:
 
-- **npm** (`registry.npmjs.org`, `registry.yarnpkg.com`);
-- **PyPI** (`pypi.org`, `files.pythonhosted.org`);
-- **crates.io** (`index.crates.io`, `static.crates.io`, `crates.io`);
-- **Go's module proxy** (`proxy.golang.org`).
+- **npm** (`registry.npmjs.org`, `registry.yarnpkg.com`, `registry.npmjs.com`): npm, pnpm, yarn, bun;
+- **PyPI** (`pypi.org`, `files.pythonhosted.org`): pip, uv, poetry;
+- **crates.io** (`index.crates.io`, `static.crates.io` and its CDN names `fastly-static.crates.io`, `cloudfront-static.crates.io`, `crates.io`): cargo;
+- **Go's module proxy** (`proxy.golang.org`) - and a listed module's repository, when Go fetches it directly;
+- **RubyGems** (`rubygems.org`, `index.rubygems.org`, `bundler.rubygems.org`): gem, bundler;
+- **NuGet** (`api.nuget.org`, `www.nuget.org`, `globalcdn.nuget.org`, `packages.nuget.org`): dotnet, nuget;
+- **Maven repositories** (`repo1.maven.org`, `repo.maven.apache.org`, `plugins.gradle.org`, `plugins-artifacts.gradle.org`, Google's `dl.google.com/dl/android/maven2` and its mirrors of Maven Central, `maven-central[-eu|-asia].storage-download.googleapis.com`): mvn, gradle;
+- **Packagist** (`repo.packagist.org`) and Composer's archives at GitHub (`api.github.com/repos/.../zipball`, `codeload.github.com`, `github.com/.../archive/...`);
+- **common public mirrors** of them (npmmirror, the TUNA, Aliyun, Tencent, Huawei and USTC mirrors, goproxy.io/.cn, test.pypi.org ...) and the **registries you name** (`--package-registry`, below).
+
+A registry's other host names are judged as the registry itself (one table: `PACKAGE_REGISTRY_TABLE`). The URL shapes are those the real clients ask for: recorded from each client behind the proxy and kept as test fixtures (`tests/fixtures/package_clients`, `scripts/record_package_clients.py`).
 
 It tells the package and version from the request and checks them before anything is fetched:
 
 | Check | What | What happens |
 |---|---|---|
-| Known malicious | the version is in OSV's malicious-package advisories (`MAL-...`), in the **offline copy on this machine** | refused, with the advisory. You may allow that one download in its question: once, never for the run or always, never by `--ask allow` or a list |
+| Known malicious | the version is in OSV's malicious-package advisories (`MAL-...`, and advisories marked as embedded malicious code) or, for npm and PyPI, in Datadog's malicious-software-packages-dataset - in the **offline copy on this machine** | refused, with the advisory, or with "Datadog's malicious-software-packages-dataset" where the verdict is its. You may allow that one download in its question: once, never for the run or always, never by `--ask allow` or a list |
 | Minimum release age | the version is younger than 14 days (the project's own rule for pinned releases) | asked, with the age ("released 2 days ago") |
 | New or unknown name | the registry does not know the name (404), or the package's first release is younger than 30 days | recorded as a possibly hallucinated or slopsquatted name ([safeguards](approvals.md#safeguard-warnings), kind `package`); its download is asked about in the modes `high` and `paranoid` |
 
-**Nothing is looked up.** Malicious packages are searched in the local copy only. Release dates are read from the registry's own answers to the agent's requests as they pass (npm's package document, PyPI's JSON index, the crates.io index, Go's `.info`). No request leaves that the agent did not make; no package name goes anywhere it was not going. So that those answers carry dates, an npm client's request for the short package document is sent on as one for the full document (same request, another `Accept` header).
+**Nothing is looked up about a registry's packages.** Malicious packages are searched in the local copy only. Release dates are read from the registry's own answers to the agent's requests as they pass (npm's package document, PyPI's JSON index, the crates.io index, Go's `.info`). No request leaves that the agent did not make; no package name goes anywhere it was not going. So that those answers carry dates, an npm client's request for the short package document is sent on as one for the full document (same request, another `Accept` header).
+
+**The one question the guard asks itself** is which Composer package an archive of GitHub is that no answer of Packagist named - `composer install` from a lock file asks Packagist nothing. It asks GitHub, where the archive comes from: `GET api.github.com/repos/OWNER/REPO/contents/composer.json?ref=REF`, naming what the agent's own request names (for `api.github.com` to the same address, with the request's own `Authorization`; for `codeload.github.com` only where the run may reach `api.github.com`). Each such archive is asked about once, only while the copy lists Packagist packages, and logged as `package-lookup`.
 
 ```sh
 sandbox-ai packages                         # the copy: its age, entries, who signed it
@@ -975,7 +987,35 @@ sandbox-ai claude --allow-package pypi:requests@2.32.0        # this start only
 sandbox-ai claude --no-package-guard                          # this start without the guard
 ```
 
-A package is `ECOSYSTEM:NAME` or `ECOSYSTEM:NAME@VERSION`, the ecosystem one of `npm`, `pypi`, `crates`, `go`: `npm:@scope/name@1.2.3`, `crates:serde`, `go:github.com/x/y@v1.2.3`.
+A package is `ECOSYSTEM:NAME` or `ECOSYSTEM:NAME@VERSION`, the ecosystem one of `npm`, `pypi`, `crates`, `go`, `rubygems`, `nuget`, `maven`, `packagist`: `npm:@scope/name@1.2.3`, `crates:serde`, `go:github.com/x/y@v1.2.3`, `rubygems:rake@13.0.6`, `nuget:Newtonsoft.Json@13.0.3`, `maven:org.apache.commons:commons-lang3@3.14.0`, `packagist:monolog/monolog@3.5.0`.
+
+**Mirrors and registries of your own**
+
+```sh
+sandbox-ai claude --package-registry nexus.example.org/repository/npm-all=npm   # HOST[/PREFIX]=ECOSYSTEM, repeatable
+sandbox-ai defaults set package_registries '{"pkgs.example.org/pypi": "pypi"}'  # for every start
+```
+
+- The guard then reads that host (below the prefix, where it serves more than packages) as that ecosystem's registry. The app (start options) and the web interface (Defaults) have the field.
+- It opens no host (`--allow-host` does), and the host's TLS must be inspected (not `--no-inspect`).
+- **A registry whose TLS passes unopened is not seen by the guard.** That is yours to decide, so it is done and said: by the start (`--no-inspect`), by `sandbox-ai net allow RUN --no-inspect HOST` during the run in the same words, and once per run and host in the record (`sandbox-ai safeguards`, `not-seen`; the connection's record: `"package": {"unseen": true}`).
+- A registry the guard knows stays what it is: `registry.npmjs.org=pypi` is refused.
+- A download from a host the guard does not know as a registry is not judged: name it.
+- A registry of yours with download addresses of its own (not the ecosystem's usual ones): the guard also judges the addresses its package lists name (npm's `dist.tarball`). A download there it cannot attribute to a package is **not judged** - said at the start and once per run in the record (`sandbox-ai safeguards`, `not-judged`; the download's record: `"unjudged": true`).
+
+**What is judged, and what is not**
+
+| Ecosystem | Judged | Not judged |
+|---|---|---|
+| npm, PyPI, crates.io | name and version of every download; a bounded range of an advisory marks the versions in it, not every version | packages from a git URL or another host |
+| Go | modules from the module proxy, a listed module under any capitalisation of its path; a **listed** module's repository (`.../info/refs?service=git-upload-pack`, `?go-get=1` - also for a path of one part, `HOST/NAME` - and its archive at GitHub) when the proxy answers 404/410 or `GOPROXY=direct`: by name, any version | the versions of a direct fetch (Git names none); repositories over SSH; hosts whose TLS is not inspected |
+| RubyGems | `.gem` downloads by name and version | gems from a git source |
+| NuGet | `.nupkg` from the flat container, the v2 API (`api/v2/package/NAME[/VERSION]`, read without case; without a version any advisory of the name refuses) and `/packages/NAME.VERSION.nupkg` | - |
+| Maven | every file of a version folder (`.jar`, `.aar`, an `.exe` or `.so` of a classifier ...) by `GROUP:ARTIFACT` and version; `.pom`/`.module` are metadata, checksums and signatures are neither | repositories you did not name (JitPack, a company's Nexus: `--package-registry`) |
+| Packagist | GitHub archives, as the version Packagist's answer named for that commit (an abbreviated commit too). Without that answer - a lock file's install, a tag, a branch -: by name, any version refused (a `refs/tags/VERSION` reference says its version) - the repository's own name, the package Packagist's answers named for the repository, else the package the repository's `composer.json` at that reference names, which the guard asks GitHub for. Where GitHub does not answer (no route, a rate limit, a timeout), the archive is **not judged**: asked about (`not-judged`; an answer for the run covers the run's further ones) and recorded. A tag that reads as a version Packagist's answer named is that version, judged as the archive by its commit (its age too); while an archive is refused in the run, every other reference of its repository that names no such version (a branch, another tag) is refused with it. Git first (`--prefer-source`): a repository that Packagist's answers of the run named for a package with a release younger than the minimum age is judged as that release - Git names no version -, and a yes covers the clone. Git over HTTPS (Composer's fallback after a refused archive, `--prefer-source`): the repository of a listed package - as Packagist's answers of this run named it - is refused, and so is the repository of an archive refused or denied in this run (a young package too), with the same reason and a record | archives from other hosts (GitLab, Bitbucket); an archive whose `composer.json` at that reference names another package than the listed one (a fork under another name); single files (`raw.githubusercontent.com`); a clone of a package that is not listed, has no young release in Packagist's answers of the run and whose archive was not refused; a clone before any answer of Packagist passed (a plain `git clone`); an archive by a branch or by a tag no answer named, of a young release, while nothing of it was refused; Git over SSH; hosts whose TLS is not inspected |
+
+- **How many are listed** differs a lot: npm about 233,000 entries, PyPI 13,600, RubyGems 4,400, NuGet 270, crates.io 34, Go 27, Maven 2, Packagist 2 (one package) (2026-12-25). Few entries mean few known cases in OSV, not a safe ecosystem.
+- **Datadog's dataset** (Apache-2.0, `github.com/DataDog/malicious-software-packages-dataset`) is mixed into the npm and PyPI lists of the published copy: a package made as malware is listed whole, a compromised version of a real package only as that version; what OSV already lists is not listed twice. A copy built on this machine (`--osv`) holds OSV's entries only.
 
 **The copy** lies in `~/.local/share/sandbox-ai/osv-malicious`: `osv-malicious.json` (when it was made, the SHA-256 of each list), its signature and one sorted list per ecosystem, searched in place (no load time, no memory of its own).
 
@@ -983,7 +1023,11 @@ A package is `ECOSYSTEM:NAME` or `ECOSYSTEM:NAME@VERSION`, the ecosystem one of 
 - `sandbox-ai packages update` builds or refreshes the copy now: the signed copy if the release source publishes a newer one, otherwise built from OSV's dumps. `packages sync` fetches the signed copy and checks it.
 - **Your own copy** that no release key signed (a mirror in your network, made with `packages build`) is taken only when you name the SHA-256 of its `osv-malicious.json` yourself (`--sha256 HEX`), and is shown as "not signed". Under an administrator's `require_signed_updates` only the signed copy is taken: `--sha256` and `--osv` are refused.
 - `sandbox-ai packages sync --osv` builds the copy on this machine from OSV's own dumps (`osv-vulnerabilities.storage.googleapis.com/ECOSYSTEM/all.zip`, each a whole ecosystem: no package of yours is named; `--osv --from DIR` reads dumps you fetched). Nobody signs those: `sandbox-ai packages`, `sandbox-ai doctor` and the app say "not signed".
-- Without a copy the guard still checks release age and names; a start that opens a registry says so. `sandbox-ai doctor` shows the copy's age and warns when it is older than 14 days.
+- **Without a copy, or without the list of an ecosystem, downloads are not looked up - and that is said:** a start that opens a registry fetches the signed copy there and then (with `packages_sync` off it asks once), says what it could not get, and the first such download of a run is a safeguard record (`no-list`); every download's record carries `"malicious_checked": false`. `sandbox-ai packages check` answers `NOT CHECKED` and exits 2; on a terminal it offers to build the copy and checks again (`--fix`: without asking), as `packages status` does. A release source that publishes no copy: `packages sync` offers the build from OSV's dumps.
+- **The copy is verified whenever it is read:** `sandbox-ai packages`, `check`, a start and the proxy compare every list with the checksum in the signed file. A list changed after its sync is "damaged": said, not searched, and fetched again by the next start or update. The proxy cannot check the signature inside the sandbox: the start hands it the manifest it read and what it found (`proxy.json` `packages.copy`), so a copy changed together with its manifest, or one whose manifest cannot be read, is said by the guard too (`"unchecked": "damaged"`).
+- A signed copy older than 30 days is not taken by a sync (`--old` takes it), nor is one of format 1 over a good copy of format 2 (`--old`: it has four lists less and no ranges), nor any copy dated more than a day ahead of this machine's clock, nor one older than the newest copy this machine took (kept beside the copy: also after that one was damaged or removed; `--old` takes it); a copy built here never replaces a signed one younger than 14 days, nor one with far more entries (`--shrink` says otherwise).
+- **Two formats are published side by side.** `osv-malicious-2.json` (format 2: version ranges, eight ecosystems, Datadog's entries) is what this version takes. `osv-malicious.json` (format 1: npm, PyPI, crates.io, Go; OSV's `MAL-` advisories; a range as "every version") stays for sandbox-ai up to 0.2.86, which refuses a format it does not know. A newer client asks for format 2 first and falls back to format 1.
+- `sandbox-ai doctor` shows the copy's age and warns when it is older than 14 days.
 - Maintainers: `sandbox-ai packages build --from DUMPS --out DIR --sign KEY`. Every sandbox-ai release publishes the signed copy as the release `osv-malicious` (`scripts/publish_osv.py`).
 
 **Built and refreshed by itself**
@@ -995,7 +1039,7 @@ A package is `ECOSYSTEM:NAME` or `ECOSYSTEM:NAME@VERSION`, the ecosystem one of 
 - **Resources:** the dumps are read one at a time and each deleted after use. About 2 GiB must be free. One build runs at a time (a lock).
 - **Replacement:** the new copy replaces the old in one step. A running sandbox keeps the lists it mapped; the next start sees the new copy.
 - `SANDBOX_AI_OSV_DUMPS` names your own mirror of the dumps.
-- A start without a copy says when it will be built, or how to build it now.
+- A start without a copy fetches the signed one itself; where it cannot (offline), it says so and when the next try is.
 
 **The questions** come like every other ([approvals](approvals.md#approvals-and-browser-requests)): the app's Approvals page, the web interface and `sandbox-ai approvals list` show package, version, age, advisory and the command that allows it for the project.
 
@@ -1144,6 +1188,8 @@ sandbox-ai claude --no-dns-lists             # this start without any
 - HaGeZi's main variants (Light, Normal, Pro, Pro++, Ultimate and their Mini forms) and OISD's Small and Big exclude each other: ticking a second replaces the first, and says so.
 - **One list is sandbox-ai's own: `sandbox-ai-telemetry`** (`sandbox/dns_telemetry.txt`). The agents' telemetry is off, so the intake names of telemetry, crash reports and analytics (`events.data.microsoft.com`, `dc.services.visualstudio.com`, `statsig.anthropic.com`, `ingest.sentry.io`, `google-analytics.com`, ...) are refused without a question. It is ticked by default, ships with sandbox-ai (nothing to download or sync; it never gets stale) and holds no API, login, package registry, code host or update host an agent needs. Untick it with `sandbox-ai dns-lists disable sandbox-ai-telemetry`; one name passes with `sandbox-ai dns-lists allow NAME`.
 - The other lists are **not part of sandbox-ai**: you download each from its project (licence in the catalog and in [THIRD-PARTY.md](../../THIRD-PARTY.md)). Every catalog address was fetched when the catalog was made.
+
+`enable` and `status` offer to sync what is ticked but not here, too old or damaged (asked once on a terminal; `--fix` without asking); `sync` with nothing ticked offers the recommended lists.
 
 **Downloading** happens on the host only, by `sandbox-ai dns-lists sync` (and `sandbox-ai update`, which says so, at most once a day), never at a start or from inside a sandbox.
 

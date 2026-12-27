@@ -44,9 +44,13 @@ class FakeSai:
         self.calls.append(("outdated", refresh, check))
         return self.data
 
+    def watching(self, output=None, cancelled=None, errors_only=False):
+        import contextlib
+        return contextlib.nullcontext()
+
     def outdated_update(self, host="local", restart=False):
         self.calls.append(("update", restart))
-        self.data = {**self.data, "items": [i for i in self.data["items"] if i["kind"] == "image"]}
+        self.data = {**self.data, "items": []}
         return self.data, []
 
     def set_outdated_mode(self, category, mode, host="local"):
@@ -75,16 +79,16 @@ def test_settings_lists_it_and_takes_it_asked_first(qapp, wait, monkeypatch):
     assert wait(lambda: panel.data is not None)
     text = panel.state.text()
     assert "3 outdated; as the catalogs were read" in text
-    assert "MCP server radare2: image 111111111111 -> 222222222222 - sandbox-ai mcp update radare2" in text
-    assert "toolchain jdk: 17.0.20+8 -> 17.0.21+9 - sandbox-ai toolchain update jdk@17" in text
+    assert "MCP server radare2: image 111111111111 -> 222222222222" in text
+    assert "toolchain jdk: 17.0.20+8 -> 17.0.21+9" in text and " - sandbox-ai " not in text, "no command to copy"
     assert panel.modes["toolchain"].currentData() == "auto" and panel.update_button.isEnabled()
     panel.check_now()
     assert wait(lambda: ("outdated", True, False) in sai.calls)
     panel.update_all()
     assert wait(lambda: ("update", False) in sai.calls)
-    assert asked[0][0] == "outdated-update" and "radare2" in asked[0][1] and "claude" not in asked[0][1], \
-        "an image is only named, never taken"
-    assert wait(lambda: not panel.update_button.isEnabled()), "only the image is left"
+    assert asked[0][0] == "outdated-update" and "radare2" in asked[0][1] and "claude" in asked[0][1], \
+        "an image is taken too (built again): tests/test_outdated_images_app.py"
+    assert wait(lambda: not panel.update_button.isEnabled()), "nothing is left"
     panel.modes["mcp"].setCurrentIndex(panel.modes["mcp"].findData("ask"))
     panel.set_modes()
     assert wait(lambda: ("mode", "mcp", "ask") in sai.calls)
@@ -101,14 +105,15 @@ def test_the_updates_tab_shows_it_only_where_sandbox_ai_has_it(qapp, wait):
 
 
 def test_the_window_counts_tells_asks_once_and_says_what_auto_took(window, monkeypatch):
-    notes, asked, updated = [], [], []
+    notes, asked, opened = [], [], []
+    monkeypatch.setattr(window, "open_settings", lambda policy=False, updates=False, take=False: opened.append(take))
     monkeypatch.setattr(window, "notify", lambda title, text, level="warning", action=None: notes.append((title, text)))
     monkeypatch.setattr(ui, "ask_first", lambda parent, action, title, text, accept, **k: asked.append(action) or False)
     data = found(told=found()["items"][:1], taken=["python@3.12.16"])
     window.outdated_checked(data, None)
     assert window.outdated_button.isVisibleTo(window) and "3" in window.outdated_button.text()
     assert "radare2" in window.outdated_button.toolTip()
-    assert notes[0][0] == "New updates: 1" and "radare2" in notes[0][1]
+    assert notes[0][0] == "New updates: 3" and "radare2" in notes[0][1], "the list's count; the new one named"
     assert notes[1] == ("Updated what runs here", "python@3.12.16")
     assert asked == [], "notify and auto ask nothing"
     ask = found(modes={"mcp": "ask", "toolchain": "notify"})

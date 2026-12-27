@@ -11,22 +11,26 @@
                                             stands in for it (the tag stays; the files are its release.yml's)
   ... --from-branch work/X.Y.Z              the work branch merged into main (default work/X.Y.Z)
   ... --any-day                             publish on GitHub on a weekday too (the rule: Saturday and Sunday)
+  scripts/release.py X.Y.Z --gitea-only     Gitea any day: up to the Gitea push, then the files built here (all but
+                                            the AppImages and disk images, which only GitHub's CI builds), signed,
+                                            as a partial Gitea release, checked; the weekend run completes it
   ... --config FILE                         default $SANDBOX_AI_RELEASE_CONFIG, else ~/.config/sandbox-ai/release.json
 
-The stages, in order (RELEASING.md): prepare (bump, commit "Release X.Y.Z", gen_skills --check, the release note),
+The stages, in order (RELEASING.md): prepare (bump, commit "Release X.Y.Z", gen_skills --check, pin_age --check, the
+release note),
 merge (into main), tag (annotated vX.Y.Z), gitea-push (main and the tag), github-push (a snapshot commit of the tag's
 tree on top of GitHub's main - never the private history - privacy-checked, as GitHub's main only), ci (ci.yml of the
 snapshot green, only then the snapshot as GitHub's tag - it starts release.yml, which publishes to PyPI - and
 release.yml of it green), artifacts (CI's files, the videos, SHA256SUMS and its signature, release_check --dir),
 github-draft, github-osv, github-publish, gitea-osv, gitea-release, pypi, verify (release_check of both sources and
 the table). The scripts it runs are the checkout's own: make_dist.py, release_check.py, release_notes.py,
-publish_release.py, publish_osv.py, bump_version.py, gen_skills.py.
+publish_release.py, publish_osv.py, bump_version.py, gen_skills.py, pin_age.py.
 
 Machine-specific values (token file, Gitea credentials file, signing key, videos, identity, URLs) come from the config
 file (JSON) or SANDBOX_AI_RELEASE_<KEY> variables, never from the repository. Secrets are read into the child
 processes' environment only, never printed (anything shaped like a token is masked in all output).
 Exit status: 0 complete; 1 failed (the missing piece is named); 2 refused (a guardrail); 3 waiting (GitHub on a
-weekday); 130 interrupted. Python 3.9+, standard library and the gh command.
+weekday, or a --gitea-only run done: what is done and what is left are named); 130 interrupted. Python 3.9+, standard library and the gh command.
 """
 import argparse
 import base64
@@ -87,7 +91,7 @@ NUMBERS = ("ci_timeout_minutes", "ci_poll_seconds", "ci_appear_minutes", "min_fr
            "pypi_wait_minutes")
 
 STAGES = [  # (name, writes to GitHub, what it does)
-    ("prepare", False, "bump to {v} on {branch}, commit, gen_skills --check, release note"),
+    ("prepare", False, "bump to {v} on {branch}, commit, gen_skills --check, pin_age --check, release note"),
     ("merge", False, "merge {branch} into main"),
     ("tag", False, "annotated tag v{v} on main"),
     ("gitea-push", False, "push main and v{v} to Gitea"),
@@ -102,6 +106,13 @@ STAGES = [  # (name, writes to GitHub, what it does)
     ("pypi", False, "PyPI has {v}"),
     ("verify", False, "release_check of both sources, the table"),
 ]
+# --gitea-only (Gitea any day; GitHub and PyPI on Saturdays and Sundays): the stages without GitHub, then a release
+# of the files built here
+GITEA_ONLY = ["prepare", "merge", "tag", "gitea-push", "local-dist", "gitea-osv", "gitea-partial"]
+LOCAL_STAGES = {
+    "local-dist": "the files built here from {tag} (no AppImage, no disk image), signed",
+    "gitea-partial": "Gitea: partial release of the files built here, release_check",
+}
 
 Result = collections.namedtuple("Result", "rc out err")
 
@@ -229,6 +240,39 @@ def real_http(method, url, headers=None, body=None, timeout=60):
         return exc.code, exc.read()
     except (urllib.error.URLError, OSError) as exc:
         return 0, str(getattr(exc, "reason", exc)).encode()
+
+
+def read_mounts():
+    """[(mount point, file system type, [options])] of this machine (Linux: /proc/self/mounts); [] elsewhere."""
+    try:
+        text = Path("/proc/self/mounts").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    rows = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 4:
+            rows.append((parts[1].replace("\\040", " "), parts[2], parts[3].split(",")))
+    return rows
+
+
+def place_problem(path, mounts):
+    """Why PATH is no place for the release's files - several GB, and release_check runs the AppImages: "in memory
+    (tmpfs)" (it counts against the machine's memory), "mounted noexec" - or None. The mount that holds PATH: the
+    longest mount point, the later of two on one point."""
+    path = Path(os.path.abspath(str(path)))
+    found = None
+    for point, fstype, options in mounts:
+        point = Path(point)
+        if (point == path or point in path.parents) and (found is None or len(str(point)) >= len(str(found[0]))):
+            found = (point, fstype, options)
+    if found is None:
+        return None
+    if found[1] in ("tmpfs", "ramfs"):
+        return f"in memory ({found[1]})"
+    if "noexec" in found[2]:
+        return "mounted noexec"
+    return None
 
 
 def tail(text, lines=12):
@@ -430,8 +474,10 @@ class Driver:
         self._gh_token = None
         self._gh_config = None
         self._cache = {}
+        self._workdir = None
         self.snapshot = None
         self.report = {}
+        self.finished = []  # the stages done (or found done) in this run, in order
 
     # -- small helpers ----------------------------------------------------------------------------------------------
     def env(self, extra=None):
@@ -476,8 +522,19 @@ class Driver:
                         env=env, check=check, what=name, interactive=interactive, timeout=timeout)
 
     def workdir(self):
-        root = expand(self.c["temp_root"]) or Path(tempfile.gettempdir())
-        return root / f"sandbox-ai-release-{self.v}"
+        """TEMP_ROOT/sandbox-ai-release-X.Y.Z; a temp_root in memory or mounted noexec gives way to STATE_DIR/work
+        (on disk), with a warning (0.2.85 and 0.2.86 stopped at a tmpfs's few GB and a noexec AppImage)."""
+        if self._workdir is None:
+            root = expand(self.c["temp_root"]) or Path(tempfile.gettempdir())
+            mounts = read_mounts()
+            problem = place_problem(root.resolve(), mounts)
+            other = expand(self.c["state_dir"]) / "work"
+            if problem and not place_problem(other.resolve(), mounts):
+                self.out.warn(f"temp_root {root} is {problem}: the release's files (several GB) went to {other} "
+                              "instead - set temp_root to a folder on disk")
+                root = other
+            self._workdir = root / f"sandbox-ai-release-{self.v}"
+        return self._workdir
 
     def fresh_dir(self, name):
         """An empty folder WORKDIR/NAME (only ever inside the work folder)."""
@@ -503,7 +560,27 @@ class Driver:
 
     def weekend_gate(self, what):
         if not self.weekend() and not self.a.any_day:
-            raise Waiting(f"{what}: GitHub is published on Saturdays and Sundays only; everything before it is done")
+            raise Waiting(f"{what}: GitHub and PyPI are published on Saturdays and Sundays only. " + self.progress())
+
+    def gitea_state(self):
+        """Where Gitea stands: its tag and its release (none, a draft, partial - which files it lacks -, complete)."""
+        try:
+            pushed = self.done_gitea_push()[0]
+            document, assets = self.release_files("gitea")
+        except Stop as exc:
+            return f"Gitea: unknown ({exc})"
+        text = f"Gitea: main and {self.tag}" if pushed else f"Gitea: no {self.tag}"
+        if document is None:
+            return text + ", no release"
+        lacking = self.assets.missing(list(assets), self.v)
+        state = "a draft" if document.get("draft") else "partial" if lacking else "complete"
+        return text + f", release {state}" + (f" (lacks {', '.join(lacking)})" if lacking else "")
+
+    def progress(self):
+        """What this run did and what is left: the stop of a weekday names both, never "everything is done"."""
+        left = [name for name, _, _ in STAGES if name not in self.finished]
+        return (f"Done: {', '.join(self.finished) or 'nothing'}. {self.gitea_state()}. "
+                f"Left (Saturday/Sunday): {', '.join(left)}.")
 
     # -- secrets ----------------------------------------------------------------------------------------------------
     def gh_token(self):
@@ -927,6 +1004,28 @@ class Driver:
     def done_verify(self):
         return False, "always checked"
 
+    def local_dist(self):
+        return self.workdir() / "dist-local"
+
+    def done_local_dist(self):
+        dist = self.local_dist()
+        sums = dist / self.assets.SUMS
+        if sums.is_file() and self.state and \
+                self.state.get("local_sums") == hashlib.sha256(sums.read_bytes()).hexdigest():
+            return True, f"{dist} built and signed"
+        return False, "no files built here"
+
+    def done_gitea_partial(self):
+        document, assets = self.release_files("gitea")
+        if document is not None and not document.get("draft") and not self.assets.missing(list(assets), self.v):
+            return True, f"release {self.tag} complete"
+        if document is None or document.get("draft"):
+            return False, f"no release {self.tag}" if document is None else f"release {self.tag} is a draft"
+        sums = self.state.get("local_sums") if self.state else None
+        if sums and (self.state.get("uploaded") or {}).get("gitea-partial") == sums:
+            return True, f"release {self.tag} partial: the files built here"
+        return False, f"release {self.tag} lacks the files built here"
+
     # -- stages: run ------------------------------------------------------------------------------------------------
     def run_prepare(self):
         main_version = self.version_at(self.main_ref())
@@ -938,6 +1037,14 @@ class Driver:
                 raise Refused(f"no branch {self.branch} (--from-branch)")
             raise Refused(f"{self.branch} is checked out in no worktree: git worktree add DIR {self.branch}")
         self.check_checkout(tree, self.branch, "the work branch's worktree")
+        self.nothing_skipped(tree)
+        note = tree / "docs" / "releases" / f"v{self.v}.md"
+        if not note.is_file():
+            raise Stop(f"docs/releases/v{self.v}.md is missing on {self.branch} (the running note, renamed)")
+        if not self.git_ok("ls-files", "--error-unmatch", "--", f"docs/releases/v{self.v}.md", repo=tree):
+            raise Stop(f"docs/releases/v{self.v}.md is not committed on {self.branch} (git add it, commit): the tag "
+                       "would be without it")
+        self.note_covers_changes(tree)
         version = self.version_at("HEAD", repo=tree)
         did = "at " + self.v
         if version != self.v:
@@ -950,14 +1057,109 @@ class Driver:
             did = f"bumped {version} -> {self.v}, committed"
         self.run([self.python, str(tree / "scripts" / "gen_skills.py"), "--check"], cwd=tree,
                  what="gen_skills.py --check (the skills are out of date: scripts/gen_skills.py, commit)")
-        note = tree / "docs" / "releases" / f"v{self.v}.md"
-        if not note.is_file():
-            raise Stop(f"docs/releases/v{self.v}.md is missing on {self.branch} (the running note, renamed)")
+        # The agents' reviewed releases: none more than 14 days behind the newest one that is 14 days old (a pin
+        # nobody raised made 0.2.87's rebuild older than the images before it; live bug 2026-12-26).
+        self.run([self.python, str(tree / "scripts" / "pin_age.py"), "--check"], cwd=tree,
+                 what="pin_age.py --check (a reviewed agent pin lags: review and raise it, commit)")
         notes = self.run([self.python, str(tree / "scripts" / "release_notes.py"), "--version", self.v], cwd=tree,
                          what="release_notes.py")
         if not notes.out.strip():
             raise Stop("release_notes.py wrote an empty page")
         return did + "; skills, release note ok"
+
+    def released_before(self, repo):
+        """(the newest tag vA.B.C below this version, its commit) of REPO's tags, or (None, None)."""
+        tags = [(version_tuple(name[1:]), name) for name in self.git_out("tag", "-l", "v*", repo=repo).split()
+                if VERSION.fullmatch(name[1:])]
+        below = sorted(item for item in tags if item[0] < version_tuple(self.v))
+        if not below:
+            return None, None
+        name = below[-1][1]
+        return name, self.rev(f"refs/tags/{name}^{{commit}}", repo=repo)
+
+    def missing_subjects(self, ref, repo, main_too=True):
+        """The subjects of REF's commits that the work branch (and main, with MAIN_TOO) lacks: at most 6, then "..."."""
+        subjects = self.git_out("log", "--no-merges", "--format=%s", ref, f"^refs/heads/{self.branch}",
+                                *([f"^{self.main_ref()}"] if main_too else []), repo=repo).splitlines()
+        return "; ".join(subjects[:6]) + (" ..." if len(subjects) > 6 else "")
+
+    def nothing_skipped(self, tree):
+        """Refuse a release that leaves out an earlier one (R2B-1): a branch work/A.B.C below this version with commits
+        neither the work branch nor main holds (unreleased work that would never ship), or a newest release tag the
+        work branch does not contain (a retag after a fix)."""
+        refs = self.git_out("for-each-ref", "--format=%(refname:short)", "refs/heads/work/", repo=tree).split()
+        for name in sorted(refs, key=lambda ref: version_tuple(ref[len("work/"):]) or (0,)):
+            version = version_tuple(name[len("work/"):])
+            if not version or not VERSION.fullmatch(name[len("work/"):]) or version >= version_tuple(self.v):
+                continue
+            missing = self.missing_subjects(f"refs/heads/{name}", tree)
+            if missing:
+                raise Refused(f"{name} has commits {self.branch} and main lack: {missing}. Merge {name} into "
+                              f"{self.branch} first (or release {name[len('work/'):]} before)")
+        tag, commit = self.released_before(tree)
+        if commit and not self.git_ok("merge-base", "--is-ancestor", commit, "HEAD", repo=tree):
+            missing = self.missing_subjects(f"refs/tags/{tag}^{{commit}}", tree, main_too=False)
+            raise Refused(f"the release {tag} is not in {self.branch}" + (f" (it lacks: {missing})" if missing else "")
+                          + f". Merge {tag} into {self.branch} first")
+
+    @staticmethod
+    def merged_name(subject):
+        """The branch (or tag) a merge's SUBJECT names: "Merge branch 'fix/x' into work/..." and "Merge fix/x: ..."
+        give fix/x; else the subject itself."""
+        found = re.match(r"Merge (?:remote-tracking branch |branch |tag )?'?([^\s':]+)'?", subject)
+        return found.group(1) if found else subject
+
+    def note_covers_changes(self, tree):
+        """Stop when the note does not cover what the work branch brings since the last release (R2B-3): a merge whose
+        branch the note does not name (its text, or a hidden <!-- covered: fix/x work/A.B.C --> block, which the
+        release page leaves out), and any commit newer than the note's last commit (a merge, or a fix committed
+        straight onto the branch): the note was written before it."""
+        path = f"docs/releases/v{self.v}.md"
+        text = (tree / path).read_text(encoding="utf-8", errors="replace")
+        problems = []
+        _tag, base = self.released_before(tree)
+        merges = self.git_out("log", "--first-parent", "--merges", "--format=%H %P%x09%s",
+                              *([f"{base}..HEAD"] if base else ["HEAD"]), repo=tree).splitlines()
+        # An earlier version's work branch with a note of its own (released with this one): its merges are that
+        # note's to cover, not this one's. Never the branch released now (0.2.89 from work/0.2.87, which has
+        # v0.2.87.md: it covered every merge of its own and the check named none). Main: what is on it was released
+        # (or is a fix of the release), so a merge of main into the branch brings nothing to say.
+        earlier = [ref for ref in self.git_out("for-each-ref", "--format=%(refname:short)", "refs/heads/work/",
+                                                repo=tree).split()
+                   if ref != self.branch and VERSION.fullmatch(ref[len("work/"):])
+                   and version_tuple(ref[len("work/"):]) < version_tuple(self.v)
+                   and (tree / "docs" / "releases" / f"v{ref[len('work/'):]}.md").is_file()]
+        covered_by = [ref for ref in ([base] if base else []) + [self.main_ref()] +
+                      [f"refs/heads/{ref}" for ref in earlier]]
+
+        def brings_nothing(shas):  # a merge of what the last release (main, its tag) or an earlier note has already
+            others = shas.split()[2:]
+            return bool(others) and all(any(self.git_ok("merge-base", "--is-ancestor", other, ref, repo=tree)
+                                            for ref in covered_by) for other in others)
+        def named(subject):
+            name = self.merged_name(subject)
+            return re.search(r"(?<![\w/.-])" + re.escape(name) + r"(?![\w/-])", text) is not None
+
+        unnamed = []
+        for line in merges:
+            shas, _, subject = line.partition("\t")
+            if not brings_nothing(shas) and not named(subject):
+                unnamed.append(self.merged_name(subject))
+        if unnamed:
+            problems.append(f"it names {len(unnamed)} merge(s) not: " + ", ".join(unnamed[:12]) +
+                            (" ..." if len(unnamed) > 12 else "") + " (say what they brought; internal names go "
+                            "in a hidden <!-- covered: ... --> line)")
+        last = self.git_out("log", "-1", "--format=%H", "--", path, repo=tree)
+        if last:
+            newer = [subject for shas, _, subject in (line.partition("\t") for line in self.git_out(
+                "log", "--first-parent", "--format=%H %P%x09%s", f"{last}..HEAD", repo=tree).splitlines())
+                     if subject.strip() and subject.strip() != f"Release {self.v}" and not brings_nothing(shas)
+                     and not (len(shas.split()) > 2 and named(subject))]  # (a merge the note names is covered)
+            if newer:
+                problems.append(f"it is older than {len(newer)} commit(s): " + "; ".join(newer[:8]) +
+                                (" ..." if len(newer) > 8 else "") + " (add what they brought, commit the note)")
+        if problems:
+            raise Stop(f"{path} on {self.branch}: " + "; ".join(problems))
 
     def run_merge(self):
         if not self.rev(f"refs/heads/{self.branch}"):
@@ -1343,9 +1545,62 @@ class Driver:
         self.mark_uploaded("gitea-release")
         return f"{self.tag} published on Gitea, checked"
 
+    def run_local_dist(self):
+        """Every file a build here makes (make_dist.py: bundle, pyz, wheel, sdist, install.sh, the videos), from a
+        clean clone of the tag, SHA256SUMS signed. The AppImages and disk images only GitHub's CI builds."""
+        videos = expand(str(self.c["videos_dir"]).replace("{version}", self.v))
+        if not videos or not videos.is_dir() or not any(videos.glob("*.mp4")):
+            raise Refused(f"videos_dir {videos} holds no rendered video (docs/video/make_video.py --series pages)")
+        self.check_space("local-dist")
+        source = self.fresh_dir("source") / "sandbox-ai"
+        dist = self.local_dist()
+        shutil.rmtree(dist, ignore_errors=True)
+        try:
+            self.run(["git", "clone", "-q", "--shared", "--no-checkout", str(self.main), str(source)],
+                     what="git clone (the tag, to build from)")
+            self.git("-c", "advice.detachedHead=false", "checkout", "-q", self.tag, repo=source,
+                     what=f"git checkout {self.tag} (the clone)")
+            self.run([self.python, str(source / "scripts" / "make_dist.py"), "--out", str(dist), "--videos",
+                      str(videos), "--sign", str(expand(self.c["signing_key"]))], cwd=source, what="make_dist.py",
+                     interactive=True, timeout=7200)
+        finally:
+            shutil.rmtree(source.parent, ignore_errors=True)
+        names = sorted(path.name for path in dist.iterdir() if path.is_file()) if dist.is_dir() else []
+        unknown = self.assets.unknown(names, self.v)
+        if unknown or self.assets.SUMS not in names:
+            raise Stop(f"the build here gave {', '.join(unknown) or 'no SHA256SUMS'}: nothing published")
+        self.state.set(local_sums=hashlib.sha256((dist / self.assets.SUMS).read_bytes()).hexdigest())
+        return f"{len(names)} files in {dist}, signed"
+
+    def run_gitea_partial(self):
+        dist = self.local_dist()
+        files = sorted(path for path in dist.iterdir() if path.is_file())
+        lacking = self.assets.missing([path.name for path in files], self.v)
+        notes = self.notes(self.gitea.source)
+        token = self.gitea.token()
+        self.script("publish_release.py", "--source", self.gitea.source, "--tag", self.tag, "--partial",
+                    "--notes-file", notes, *files, env=self.env({"SANDBOX_AI_TOKEN": token}), timeout=7200)
+        check = self.release_check_source("gitea", self.gitea.source, token, json_report=True)
+        try:
+            problems = json.loads(check.out).get("problems") or []
+        except (ValueError, AttributeError):
+            raise Stop("release_check of the Gitea release gave no report:\n" + tail(check.out + check.err))
+        expected = {f"{name} is missing" for name in lacking}
+        other = [problem for problem in problems if problem not in expected]
+        if other:
+            raise Stop("release_check of the partial Gitea release:\n" + "\n".join("    " + p for p in other))
+        uploaded = dict(self.state.get("uploaded") or {})
+        uploaded["gitea-partial"] = self.state.get("local_sums")
+        self.state.set(uploaded=uploaded)
+        return f"{self.tag} on Gitea with {len(files)} files, checked; lacks {', '.join(lacking) or 'nothing'}"
+
     def run_pypi(self):
         run = self.release_run()
-        job = next((job for job in self.jobs(run) if job.get("name") == "pypi"), None)
+        jobs = {job.get("name"): job for job in self.jobs(run)}
+        job, gate = jobs.get("pypi"), jobs.get("ci-green")
+        if job and job.get("conclusion") == "skipped" and gate and gate.get("conclusion") != "success":
+            raise Stop(f"release.yml's job pypi: skipped (ci-green: {gate.get('conclusion')}) - PyPI lacks {self.v}. "
+                       f"ci.yml is green now: re-run the failed jobs of release.yml #{run.get('run_number')}")
         if not job or job.get("conclusion") != "success":
             raise Stop(f"release.yml's job pypi: {job.get('conclusion') if job else 'not there'} - PyPI lacks {self.v}"
                        " (its trusted publisher, RELEASING.md)")
@@ -1461,7 +1716,14 @@ class Driver:
 
     # -- the commands -----------------------------------------------------------------------------------------------
     def stage_text(self, text):
-        return text.format(v=self.v, branch=self.branch)
+        return text.format(v=self.v, branch=self.branch, tag=self.tag)
+
+    def stages(self):
+        """(name, writes to GitHub, text) of this run: every stage, or with --gitea-only those without GitHub."""
+        if not self.a.gitea_only:
+            return STAGES
+        known = {name: (name, github, text) for name, github, text in STAGES}
+        return [known.get(name) or (name, False, LOCAL_STAGES[name]) for name in GITEA_ONLY]
 
     def execute(self):
         error = hint = None
@@ -1490,11 +1752,12 @@ class Driver:
                 self.retag()
             elif self.a.ci_from_main:
                 self.check_ci_from_main()
-            for name, github, text in STAGES:
+            for name, github, text in self.stages():
                 if name != "verify":
                     ok, detail = self.done(name)
                     if ok:
                         self.out.step(name, "skip", detail)
+                        self.finished.append(name)
                         continue
                 if github:
                     self.weekend_gate(name)
@@ -1506,11 +1769,16 @@ class Driver:
                     raise
                 self.forget_remotes()
                 self.out.step(name, "done", detail or "")
+                self.finished.append(name)
+            if self.a.gitea_only:
+                self.finished = [name for name in self.finished if name not in LOCAL_STAGES]
+                raise Waiting("--gitea-only: GitHub and PyPI follow on Saturday or Sunday. " + self.progress())
             self.out.line(f"sandbox-ai {self.v}: COMPLETE - Gitea, GitHub, PyPI, osv-malicious")
             del lock
         except Waiting as exc:
             code, error = exc.code, str(exc)
-            hint = f"run scripts/release.py {self.v} again on Saturday or Sunday (--any-day: with the human's go)"
+            hint = f"Saturday or Sunday: scripts/release.py {self.v} (--any-day: with the human's go)" + \
+                ("" if self.a.gitea_only else f"; Gitea today: scripts/release.py {self.v} --gitea-only")
         except Stop as exc:
             code, error = exc.code, str(exc)
             if code == 1 and not self.a.status and not self.a.dry_run and "--retag" not in error \
@@ -1576,7 +1844,11 @@ class Driver:
                 ok, detail = False, str(exc)
             if name == "artifacts" and not ok:
                 continue  # (a local folder: nothing an audit of the release needs)
-            self.out.step(name, "ok" if ok else "TODO", detail)
+            mark = "ok" if ok else "TODO"
+            if name == "gitea-release" and not ok:
+                document, _ = self.release_files("gitea")
+                mark = "PARTIAL" if document is not None and not document.get("draft") else mark
+            self.out.step(name, mark, detail)
             if not ok:
                 missing.append(name)
         names = self.assets.required(self.v)
@@ -1606,6 +1878,8 @@ def parse_args(argv):
     mode.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     mode.add_argument("--retag", action="store_true",
                       help="move both tags to main (after fixes for a red CI); refused once PyPI has X.Y.Z")
+    mode.add_argument("--gitea-only", action="store_true",
+                      help="Gitea any day: a partial Gitea release of the files built here; GitHub and PyPI wait")
     parser.add_argument("--ci-from-main", action="store_true",
                         help="X.Y.Z on PyPI, its tag's ci.yml red: a green ci.yml of main's snapshot stands in (the "
                              "tag and its files stay)")

@@ -475,10 +475,16 @@ def git_identity(m):
     m.refused("--git-identity", match="host git has no usable user.name")
 
 
+def kept(store):
+    """The secret store's stand-in with the store's own signature: the start's check before it runs reads with
+    get(NAME, ask=False) and knows a locked store by LOCKED_SAID (late_fixes; dead-end audit r4, Q1 and Q3)."""
+    return types.SimpleNamespace(get=lambda name, ask=True: store.get(name), LOCKED_SAID="the secrets are locked")
+
+
 @git
 def secrets_from_the_keyring(m):
     store = {"gh": TOKEN, "api": "s3cr3t-value"}
-    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: types.SimpleNamespace(get=store.get))
+    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: kept(store))
     run = m.run("--git-token-secret", "https://github.com=gh", "--secret-env", "API_KEY=api")
     assert run.env["GH_TOKEN"] == TOKEN and run.env["API_KEY"] == "s3cr3t-value"
     assert "API_KEY" in run.config["secret_names"] and "s3cr3t-value" not in run.err
@@ -493,7 +499,7 @@ def secrets_from_the_keyring(m):
 def api_keys_stay_out_of_the_sandbox(m):
     """--api-key: the agent sees a placeholder, the proxy's own config holds the key, the host is opened."""
     store = {"DEVTO_API_KEY": "devto-s3cr3t-value", "medium": "medium-s3cr3t-value"}
-    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: types.SimpleNamespace(get=store.get))
+    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: kept(store))
     run = m.run("--api-key", "dev.to=DEVTO_API_KEY", "--api-key", "api.medium.com=MEDIUM_TOKEN=medium")
     assert run.env["DEVTO_API_KEY"] == "sandbox-ai-api-key-placeholder-DEVTO_API_KEY"
     assert run.env["MEDIUM_TOKEN"] == "sandbox-ai-api-key-placeholder-MEDIUM_TOKEN"
@@ -520,7 +526,7 @@ def publish_with_logins_that_stay_out(m):
                  {"kind": "npm", "host": "registry.npmjs.org", "secret": "NPM_SECRET"},
                  {"kind": "github", "host": "api.github.com", "secret": "GH_PUB"}])
     store = {"PYPI_TOKEN": "pypi-s3cr3t-value", "NPM_SECRET": "npm_s3cr3t-value", "GH_PUB": "ghp_s3cr3t-value"}
-    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: types.SimpleNamespace(get=store.get))
+    m.monkeypatch.setattr(s, "load_secret_store_module", lambda: kept(store))
     run = m.run("--publish", "pypi,npm", "--publish", "github")
     assert run.env["TWINE_PASSWORD"] == run.env["UV_PUBLISH_TOKEN"] == "sandbox-ai-publish-placeholder-pypi"
     assert run.env["GH_TOKEN"] == "sandbox-ai-publish-placeholder-github" and run.env["TWINE_USERNAME"] == "__token__"

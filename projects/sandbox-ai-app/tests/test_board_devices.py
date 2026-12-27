@@ -160,7 +160,8 @@ def test_an_older_sandbox_ai_on_the_host_is_said(board, sai):
     answer(sai, SCAN, "", status=2, err="sandbox-ai devices: error: argument command: invalid choice: 'scan' "
                                         "(choose from 'list', 'add', 'remove')")
     inspect(board)
-    assert field(board).note.text().startswith("sandbox-ai on ct1 cannot list its devices yet (update it there)")
+    assert field(board).note.text().startswith("sandbox-ai on ct1 cannot list its devices yet")
+    assert backend.too_old_said(field(board).note.text()) == ("ct1", False)  # (its update button: update_offer)
 
 
 def test_nothing_detected_is_said(board, sai):
@@ -213,17 +214,34 @@ def test_the_live_part_shows_what_the_run_has_and_offers_the_rest(board, sai, mo
     assert len(removes) == 1, "only a device added during the run can be taken away"
     values = [value for _, value in part.items() if value]
     # The run has the FTDI adapter (its serial node) and the Pico: neither is offered again; refused ones never.
-    assert values == ["/dev/video0", "/dev/kvm"]
-    gpu = [label for label, value in part.items() if label.startswith("NVIDIA")]
-    assert gpu == ["NVIDIA GPU (--gpu nvidia) - /dev/nvidia0  (restart needed)"]
-    assert not part.gpu_note.isHidden() and "cannot be given while it runs" in part.gpu_note.text()
+    gpu = [(label, value) for label, value in part.items() if label.startswith("NVIDIA")]
+    assert [label for label, _value in gpu] == ["NVIDIA GPU (--gpu nvidia) - /dev/nvidia0  (restart needed)"]
+    assert gpu[0][1] == "nvidia", "a GPU can be chosen: Add asks the restart question"
+    assert [value for value in values if value != "nvidia"] == ["/dev/video0", "/dev/kvm"]
     assert part.note.text().startswith("3 detected on ct1; 3 the run has already")
     assert ("devices", "list", RUN, "--json") in asked(sai) and not [e for e in sai.asked if e[0] == "local"]
 
 
+def test_a_gpu_for_a_running_sandbox_is_the_one_restart_question(board, sai, monkeypatch):
+    """Dead-end audit r2 A9: before, a box "A GPU (--gpu) cannot be given while it runs: set it on the part and start
+    again" with OK."""
+    from sandbox_ai_app import restart_question
+    node, part = live(board, sai, monkeypatch)
+    asked_restart = []
+    monkeypatch.setattr(restart_question, "restart_option", lambda page, sai_, host, name, option, value=None, **k:
+                        asked_restart.append((host, name, option, value)) or True)
+    value = next(value for label, value in part.items() if label.startswith("NVIDIA"))
+    assert part.choose(value)
+    widgets.SHOWN.clear()
+    part.add_now()
+    assert asked_restart == [("ct1", RUN, "--gpu", "nvidia")]
+    assert not widgets.SHOWN, "no box with OK"
+    assert not [e for e in sai.asked if "add" in e], "nothing is given to the run without the restart"
+
+
 def test_add_now_gives_the_device_to_the_run_and_the_board_only_when_chosen(board, sai, monkeypatch):
     node, part = live(board, sai, monkeypatch)
-    answer(sai, ["devices", "add", RUN, "/dev/kvm"], "added /dev/kvm to wild-dromouse")
+    answer(sai, ["devices", "add", RUN, "/dev/kvm", "--json"], "added /dev/kvm to wild-dromouse")
     answers = iter([True, False])  # add: yes; also for later starts: no
     monkeypatch.setattr(widgets, "AUTO_ANSWER", None)
     monkeypatch.setattr(widgets, "confirm", lambda parent, title, text, accept, **k: widgets.SHOWN.append(
@@ -233,7 +251,7 @@ def test_add_now_gives_the_device_to_the_run_and_the_board_only_when_chosen(boar
     monkeypatch.setattr(widgets, "inform", lambda *a, **k: None)
     assert part.choose("/dev/kvm")
     part.add_button.click()
-    assert ("devices", "add", RUN, "/dev/kvm") in asked(sai)
+    assert ("devices", "add", RUN, "/dev/kvm", "--json") in asked(sai)
     assert widgets.SHOWN[-2][1].startswith("On ct1: Give /dev/kvm to wild-dromouse")
     assert widgets.SHOWN[-1][2] == "Also for later starts"
     assert not board.board.node(node.id).props.get("--device"), "the board unchanged: not chosen"
@@ -242,7 +260,7 @@ def test_add_now_gives_the_device_to_the_run_and_the_board_only_when_chosen(boar
     part = board.live_devices_part
     assert part.choose("/dev/video0")
     part.add_button.click()
-    assert ("devices", "add", RUN, "/dev/video0") in asked(sai)
+    assert ("devices", "add", RUN, "/dev/video0", "--json") in asked(sai)
     assert board.board.node(node.id).props["--device"] == ["/dev/video0"]
 
 
@@ -254,13 +272,15 @@ def test_add_now_asked_and_declined_adds_nothing(board, sai, monkeypatch):
     assert not [args for args in asked(sai) if args[:2] == ("devices", "add")]
 
 
-def test_a_gpu_live_says_a_restart_is_needed(board, sai, monkeypatch):
+def test_a_gpu_typed_for_a_running_sandbox_asks_the_restart_too(board, sai, monkeypatch):
+    from sandbox_ai_app import restart_question
     node, part = live(board, sai, monkeypatch)
-    told = []
-    monkeypatch.setattr(widgets, "inform", lambda parent, title, text, **k: told.append(text))
+    asked_restart = []
+    monkeypatch.setattr(restart_question, "restart_option", lambda page, sai_, host, name, option, value=None, **k:
+                        asked_restart.append((option, value)) or True)
     part.picker.setEditText("--gpu nvidia")
     part.add_button.click()
-    assert told and "restart" in told[-1]
+    assert asked_restart == [("--gpu", "nvidia")]
     assert not [args for args in asked(sai) if args[:2] == ("devices", "add")]
 
 

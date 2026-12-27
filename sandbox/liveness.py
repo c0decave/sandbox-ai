@@ -324,7 +324,10 @@ def keep_answers(directory):
         approvals = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(approvals)
         return approvals.keep_ended(directory)
-    except Exception:  # noqa: BLE001 - never stops the cleanup of an ended run
+    except FileNotFoundError:  # (it asked nothing: no approvals folder)
+        return None
+    except Exception as exc:  # noqa: BLE001 - never stops the cleanup of an ended run
+        LOG.warning("gc", f"{directory.name}: the answers of the ended run could not be kept", exc)
         return None
 
 
@@ -336,7 +339,8 @@ def release_remote(run):
         remote = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(remote)
         return remote.release(run)
-    except Exception:  # noqa: BLE001 - the run's cleanup goes on (gc tries again)
+    except Exception as exc:  # noqa: BLE001 - the run's cleanup goes on (gc tries again)
+        LOG.warning("gc", f"{run}: its remote folders (sshfs) could not be unmounted; sandbox-ai gc tries again", exc)
         return []
 
 
@@ -439,22 +443,66 @@ def orphan_text(name, end=None):
     return f"{why}. Save your work in it, then: sandbox-ai stop {shown}, then: sandbox-ai resume {shown}"
 
 
+FULL = re.compile(r"database or disk is full|no space left on device|disk quota exceeded", re.I)
+HELD = re.compile(r"removing container ([0-9a-f]{12,64}) from pod[^\n]*dependency exists", re.I)
+HELD_MOST = 8  # containers of one pod removed with what depends on them, at most (stop_pod, launcher.run_pod)
+
+
+def disk_full(said):
+    """Whether SAID (what Podman said) is a full disk: Podman cannot write its state (its database), so nothing it
+    runs can be stopped or removed until there is room again."""
+    return bool(FULL.search(str(said or "")))
+
+
+def stop_refused(shown, pod, said):
+    """What a stop says that could not end the pod POD of SHOWN (stop_pod's SAID): a full disk first, with the fix
+    block the app and the web UI run (said_fix: sandbox-ai gc frees what it can, then the stop runs again) - never a
+    podman line to copy that fails the same way (the user, 2026-12-27); else Podman's words."""
+    words = "".join(c if c.isprintable() else " " for c in str(said or ""))[-600:]
+    if disk_full(said):
+        return (f"{shown}: the disk is full - Podman cannot write its state, so its pod {pod} cannot be stopped "
+                f"({words}). Free space on the host (sandbox-ai gc --check lists what sandbox-ai can free: logs, "
+                "leftovers, images, caches)\nWhat fixes it (copy these lines), then run it again:\n  sandbox-ai gc")
+    return f"{shown}: its pod {pod} could not be stopped ({words or 'it still runs'})"
+
+
 def stop_pod(pod, url=None, wait=30):
     """End the pod POD of an orphaned run: `podman pod stop --time WAIT` (its supervisor gets SIGTERM and ends the
-    agent as at any stop), then `podman pod rm --force`. (True, "") once no container of it runs, else (False,
-    what Podman said)."""
+    agent as at any stop), then `podman pod rm --force`. A container outside the pod that depends on one of it (its
+    network shared: "dependency exists") makes every `pod rm` fail - the user's orphaned session (2026-12-27) could
+    then never be stopped: that container goes first with what depends on it (`podman rm --force --depend`), then the
+    pod again. (True, "") once no container of it runs, else (False, what Podman said)."""
     said = []
-    for args, limit in ((("pod", "stop", "--time", str(int(wait)), pod), wait + PODMAN_TIMEOUT),
-                        (("pod", "rm", "--force", pod), PODMAN_TIMEOUT * 3)):
+
+    def run(args, limit):
         try:
             done = LOG.run("liveness", f"end the orphaned pod {pod}", podman(url, *args), runner=RUNNER,
                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=limit, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             said.append(str(exc))
-            continue
+            return ""
         if done.returncode != 0:
             lines = (done.stderr or "").strip().splitlines()
             said.append(lines[-1] if lines else f"podman {' '.join(args[:2])} failed ({done.returncode})")
+            return done.stderr or ""
+        return None
+
+    run(("pod", "stop", "--time", str(int(wait)), pod), wait + PODMAN_TIMEOUT)
+    removed = run(("pod", "rm", "--force", pod), PODMAN_TIMEOUT * 3)
+    gone = set()
+    for _ in range(HELD_MOST):  # (Podman names one held container per `pod rm`: each goes, then the pod again)
+        held = HELD.search(removed or "")
+        if not held or held.group(1) in gone:
+            break
+        gone.add(held.group(1))
+        LOG.warning("liveness", f"the pod {pod} is held by a container that depends on its container {held.group(1)}"
+                                f": removing that container with what depends on it, then the pod")
+        if run(("rm", "--force", "--depend", held.group(1)), PODMAN_TIMEOUT * 3) is not None:
+            break
+        removed = run(("pod", "rm", "--force", pod), PODMAN_TIMEOUT * 3)
+        if removed is None:
+            said.clear()
+            break
     _cache.pop(url or "", None)
     live = pod_live(pod, url, fresh=True)
     LOG.info("liveness", f"the orphaned pod {pod} is ended" if live is False else

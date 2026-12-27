@@ -344,9 +344,14 @@ def read_rule_file(path):
         except OSError as again:
             reason = "it links to a symlink" if again.errno == errno.ELOOP else again.strerror
             raise RulesUnavailable(f"{path}: cannot read: {reason}") from None
+    try:  # (before Python wraps it: its FileIO refuses a folder as "Is a directory: FD", class review R2C-8)
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
+        raise RulesUnavailable(f"{path}: not a regular file")
     with os.fdopen(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise RulesUnavailable(f"{path}: not a regular file")
         data = stream.read(RULES_LIMIT + 1)
     if len(data) > RULES_LIMIT:
         raise RulesUnavailable(f"{path}: larger than {RULES_LIMIT >> 20} MiB")

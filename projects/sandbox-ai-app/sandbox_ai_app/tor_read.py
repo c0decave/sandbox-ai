@@ -4,7 +4,7 @@ function declared in BLOCKING_HELPERS)."""
 from __future__ import annotations
 
 from . import backend
-from .files import printable_text
+from .files import error_words, printable_text
 
 
 def read(sai, host, start, circuits=False):
@@ -18,4 +18,4 @@ def read(sai, host, start, circuits=False):
     except backend.AgentsRefused as exc:
         return None, printable_text(str(exc))
     except (ValueError, OSError) as exc:
-        return None, printable_text(str(exc))
+        return None, error_words(exc)

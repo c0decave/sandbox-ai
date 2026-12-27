@@ -98,9 +98,8 @@ def test_zcode_in_a_team_runs_without_node_26s_ffi_module():
     mise.toml's), the team image Node.js 26, whose node:ffi OpenTUI takes and cannot use; without it OpenTUI takes its
     koffi backend, as on Node.js 24. In the team image zcode runs with --no-experimental-ffi (an option Node.js 24 does
     not know: its own image keeps the plain command)."""
-    node = re.search(r"^ARG NODE_IMAGE=docker\.io/library/node:(\d+\.|lts-)", own("team"), re.M)
-    # (0.2.86's team image takes node:lts - Node.js 26 since 2026-10 - 0.2.87 pins 26)
-    assert node and (node.group(1) == "lts-" or int(node.group(1)[:-1]) >= 26)
+    node = re.search(r"^ARG NODE_IMAGE=docker\.io/library/node:(\d+)\.", own("team"), re.M)
+    assert node and int(node.group(1)) >= 26
     assert re.search(r"^ARG NODE_IMAGE=docker\.io/library/node:24\.", own("zcode"), re.M)
     assert "'#!/usr/bin/env node'" in own("zcode") and "--no-experimental-ffi" not in own("zcode")
     layer = T.layer("zcode")
@@ -250,5 +249,6 @@ def test_build_team_with_refuses_what_is_no_reviewed_release(host):
     assert done.returncode == 2 and "gemini is no agent of the team image" in done.stderr
     host.add_image("localhost/team-sandbox:latest")
     done = host.run("build", "team", "--with", "hermes", "--build-arg", "HERMES_VERSION=9.9.9", timeout=120)
-    assert done.returncode == 2 and "reviewed, 0.22.5, not 9.9.9" in done.stderr, done.stderr
+    reviewed = re.search(r"^ARG HERMES_VERSION=(\S+)$", (SANDBOX / "Containerfile.hermes").read_text(), re.M)[1]
+    assert done.returncode == 2 and f"reviewed, {reviewed}, not 9.9.9" in done.stderr, done.stderr
     assert host.builds() == []

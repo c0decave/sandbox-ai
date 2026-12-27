@@ -211,7 +211,7 @@ def test_a_board_start_held_or_prepared_says_what_it_needs_and_why(board_page, u
     assert page.start() is False and not page.started
     assert said(logged, "Start: the board of", "INFO", "board")
     assert said(logged, "The start needs on this computer: VPN profile nosuchvpn. Missing: VPN profile nosuchvpn.", "INFO")
-    assert said(logged, "warning shown: Not started: VPN profile nosuchvpn: make it under Credentials › VPN", "WARNING",
+    assert said(logged, "warning shown: Not started: VPN profile nosuchvpn: it needs its keys or login.", "WARNING",
                 "BoardPage")
     assert said(logged, "not started, nothing can be made for it here", "INFO", "prerequisites")
     assert said(logged, "the start does not go on now", "INFO", "board")

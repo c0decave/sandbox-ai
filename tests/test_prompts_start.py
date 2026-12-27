@@ -336,7 +336,8 @@ def test_prompt_by_name_is_the_agents_own_first_prompt(home, agent):
 
 def test_prompt_text_stays_text_one_that_starts_with_a_dash_too(home):
     a = begin("claude", "--prompt=-fix the build\nthen stop")
-    assert a.agent_args == ["-fix the build\nthen stop"] and a.prompt_task == {"text": "-fix the build\nthen stop",
+    # (a space first: Claude Code's CLI reads an argument that starts with "-" as its options)
+    assert a.agent_args == [" -fix the build\nthen stop"] and a.prompt_task == {"text": "-fix the build\nthen stop",
                                                                                  "name": None}
     assert begin("opencode", "--prompt", "Say hi, then wait.").agent_args == ["--prompt", "Say hi, then wait."]
 

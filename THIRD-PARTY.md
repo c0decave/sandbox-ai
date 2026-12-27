@@ -64,8 +64,8 @@ by Debian from the Android Open Source Project: nothing of Google's SDK download
 
 None of Tor Browser is part of sandbox-ai: `sandbox-ai build torbrowser` downloads the Tor Project's own build for
 Linux (x86_64 or aarch64) from archive.torproject.org (dist.torproject.org second) at the version
-`sandbox/torbrowser_fetch.py` pins (16.0.1 of 2026-11-10; its SHA-256s written on 2026-11-28 from the archives
-whose signatures verified), and installs it into that image only when its
+`sandbox/torbrowser_fetch.py` pins (16.0.3 of 2026-11-24; its SHA-256s written on 2026-12-21 from the release's
+signed checksum list, whose signature verified), and installs it into that image only when its
 SHA-256 is the pinned one and its signature verifies against the Tor Browser Developers' signing key. Tor Browser is
 Mozilla Public License 2.0 (Firefox ESR and the Tor Project's changes) with the licences of its bundled parts (its
 `Browser/TorBrowser/Docs/Licenses`); its own tor and pluggable transports are removed from the image.
@@ -136,6 +136,9 @@ interface woff2 of the same commits.
   OSV database (https://osv.dev, its dumps at `osv-vulnerabilities.storage.googleapis.com`), which come from the
   OpenSSF Malicious Packages repository (https://github.com/ossf/malicious-packages, Apache-2.0). A list holds each
   advisory's id, the package's name and its versions; the advisory itself is at `https://osv.dev/vulnerability/ID`.
+  The npm and PyPI lists of the published copy also hold the names and versions of Datadog's
+  malicious-software-packages-dataset (https://github.com/DataDog/malicious-software-packages-dataset, Apache-2.0,
+  (c) Datadog, Inc.; its manifests are read when the copy is built, its samples never), each marked `DATADOG`.
 - The DNS blocklists (`sandbox-ai dns-lists`, kept in `~/.local/share/sandbox-ai/dns-lists`, never part of a release
   file): only the catalog `sandbox/dns_lists.json` - the name, project, address, format, licence and a note of each list -
   is sandbox-ai's own. Each list is fetched by you, on your machine, from its project when you tick it and run

@@ -107,6 +107,20 @@ def keep():
     return _modules["keep"]
 
 
+_state = None
+
+
+def state_module():
+    """service_state.py (the services' state as Podman has their containers), loaded once."""
+    global _state
+    if _state is None:
+        spec = importlib.util.spec_from_file_location("sandbox_service_state_for_parts", HERE / "service_state.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _state = loaded
+    return _state
+
+
 def launcher():
     return keep().launcher()
 
@@ -392,12 +406,26 @@ def components(entry, record, found, notes):
             item.update(state="not running", why=f"ARTEX ended (exit {console.get('exit')})"
                         + (f"; its output: {log}" if isinstance(log, str) and log else "")
                         + "; restart the session for a new ARTEX")
+    listed = [{"name": s["name"], "container": s.get("container")} for s in record.get("services") or []
+              if isinstance(s, dict) and isinstance(s.get("name"), str)]
+    with contextlib.suppress(Exception):  # (service_state: starting, ready, restarting, exited with its status)
+        state_module().annotate([(listed, record)], run=RUNNER) if listed and containers is not None else None
+    states = {item["name"]: item for item in listed}
     for service in record.get("services") or []:
         if isinstance(service, dict) and isinstance(service.get("name"), str):
             ports = [str(p) for p in service.get("ports") or []]
-            add("service", service["name"], f"the image {service.get('image') or '?'}"
-                + (f", ports {', '.join(ports)}" if ports else ""), option_of(found, "--service", service["name"]),
-                container=service.get("container"), detail={"image": service.get("image"), "ports": ports})
+            seen = states.get(service["name"], {})
+            caps = [c for c in service.get("caps") or [] if isinstance(c, str) and re.fullmatch(r"[A-Z_]{2,32}", c)]
+            files = service.get("files") if isinstance(service.get("files"), str) else None
+            item = add("service", service["name"], f"the image {service.get('image') or '?'}"
+                       + (f", ports {', '.join(ports)}" if ports else "") + (f", capabilities {'+'.join(caps)}"
+                                                                           if caps else ""),
+                       option_of(found, "--service", service["name"]), container=service.get("container"),
+                       detail={"image": service.get("image"), "ports": ports, "caps": caps, "files": files,
+                               "service_state": seen.get("state"), "exit": seen.get("exit")})
+            if seen.get("state") == "exited":  # (its exit status and last words: the start's problem, with Restart)
+                item.update(state="not running", why=f"it ended (exit {seen.get('exit')})"
+                            + (f": {seen['last']}" if seen.get("last") else ""))
     for name in dict.fromkeys(n for n in record.get("mcp_servers") or [] if isinstance(n, str) and n):
         helper = name.startswith(HELPER_PREFIX)
         agent_name = name[len(HELPER_PREFIX):].rsplit("-", 1)[0] if helper else ""

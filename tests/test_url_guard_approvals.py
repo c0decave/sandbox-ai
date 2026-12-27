@@ -67,6 +67,8 @@ def runtime_reasons():
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
         if isinstance(node, ast.JoinedStr):
+            if node.values and isinstance(node.values[0], ast.FormattedValue):
+                return None  # (a reason made from another one, as f"{verdict['reason']} - {note}": tested where made)
             return "".join(part.value if isinstance(part, ast.Constant) else "example.org" for part in node.values)
         return None
 
@@ -127,7 +129,8 @@ def test_a_refusal_names_the_decision_that_lifts_it_and_the_blocked_entry_carrie
     entry = ap.blocked_entry("run", "relay", "GET https://r.example.org/", "t", "relay service refused", None, "relay",
                              "url-guard", guard=ap.guard_decision("relay", {"relay": {"host": "r.example.org"}}))
     why = ap.blocked_why(entry)
-    assert "--decide relays@r.example.org=allow" in why and "approvals kinds RUN relays@r.example.org=allow" in why
+    # (the entry's run, not RUN: L8-1)
+    assert "--decide relays@r.example.org=allow" in why and "approvals kinds run relays@r.example.org=allow" in why
     assert "Security test allowances" in why
 
 

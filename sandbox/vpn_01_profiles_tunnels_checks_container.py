@@ -820,10 +820,19 @@ def choose_relay(relays, location=None, choice=secrets.SystemRandom().choice):
 
 def read_account(secret=None, prompt=getpass.getpass):
     """The Mullvad account number: from sandbox-ai secrets or typed in (not echoed). Never printed."""
+    if not secret and prompt is getpass.getpass and not fixes_module().on_terminal():
+        # (no terminal to type it on: the flag that gives it, not getpass's EOFError traceback - audit r2, C16)
+        raise ValueError("no terminal to type the Mullvad account number on: give --account-secret NAME (a secret "
+                         "with the account number: sandbox-ai secrets set NAME)")
     value = secret_store().get(secret) if secret else prompt("Mullvad account number (not shown): ")
     if value is None:
         raise ValueError(f"no secret {secret}; keep the account number with: sandbox-ai secrets set {secret}")
     value = re.sub(r"\s", "", value)
+    for _ in range(0 if secret else 2):  # (typed: a slip is asked again, twice - not the end; audit r4, Q13)
+        if re.fullmatch(r"[0-9]{16}", value) or not value:
+            break
+        print("sandbox-ai vpn: a Mullvad account number has 16 digits; type it again (Enter: cancel)", file=sys.stderr)
+        value = re.sub(r"\s", "", prompt("Mullvad account number (not shown): ") or "")
     if not re.fullmatch(r"[0-9]{16}", value):
         raise ValueError("a Mullvad account number has 16 digits")
     return value

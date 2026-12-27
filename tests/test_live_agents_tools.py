@@ -144,6 +144,90 @@ def test_letta_codes_mcp_tools_are_called_through_its_shell(model):
                                                                             "arguments": "{}"}
 
 
+# nanobot 0.5.0's tools with an MCP server (nanobot/agent/tools/tool_search.py: every MCP tool deferred) and what its
+# tool_search answers; Mistral Vibe 3.2.1's top-level tools and its search_tool_functions' answer (measured on the Mac,
+# 0.2.89's live check).
+NANOBOT_TOOLS = [{"type": "function", "function": {"name": name}} for name in
+                 ("exec", "read_file", "web_fetch", "tool_search", "call_tool")]
+NANOBOT_FOUND = json.dumps({"tools": [{"name": "mcp_demo_list_directory", "parameters": {}},
+                                      {"name": "mcp_demo_version", "description": "Server version",
+                                       "parameters": {"type": "object", "properties": {}}}], "other_matches": []})
+VIBE_TOOLS = [{"type": "function", "function": {"name": name}} for name in
+              ("todo", "search_tool_functions", "run_typescript", "read_file", "bash", "skill")]
+VIBE_FOUND = ("---\nmode: best_match\nrelevantFunctionCount: 1\n---\n\n# Best Matching Tool Candidates\n\n"
+              "1. mcp_sandbox_ai_demo.version - 10.4\n\n# Connector Guidance\n\n<connector-guidance>\n  <connector>\n"
+              "    <name>mcp_sandbox_ai_demo</name>\n  </connector>\n</connector-guidance>")
+
+
+def chat_turns(url, tools, results):
+    """The scripted model's calls over a conversation: each answer's tool call is put into the next request with the
+    next of RESULTS as its result; [(name, arguments, id)] of the calls, and the last answer's text."""
+    messages, calls = [{"role": "user", "content": "Call the tool version of the MCP server demo"}], []
+    for result in [*results, None]:
+        reply = json.loads(post(url + "/v1/chat/completions", {"model": "m", "tools": tools, "messages": messages}))
+        message = reply["choices"][0]["message"]
+        if not message.get("tool_calls"):
+            return calls, message["content"]
+        call = message["tool_calls"][0]
+        calls.append((call["function"]["name"], json.loads(call["function"]["arguments"]), call["id"]))
+        assert result is not None, f"one call more than expected: {calls}"
+        messages += [{"role": "assistant", "content": None, "tool_calls": [call]},
+                     {"role": "tool", "tool_call_id": call["id"], "content": result}]
+    raise AssertionError("no answer")
+
+
+def test_nanobots_deferred_mcp_tools_are_found_then_called(model):
+    """0.2.89's live check on the Mac (nanobot 0.5.0: "the model was never offered the demo server's tool version"):
+    nanobot offers MCP tools only through tool_search and call_tool. The scripted model searches, calls what it found
+    through call_tool, then answers with the tool's result - one call each, never a loop."""
+    url, log = model
+    calls, text = chat_turns(url, NANOBOT_TOOLS, [NANOBOT_FOUND, '{"server": "sandbox-ai-demo"}'])
+    assert [(name, arguments) for name, arguments, _ in calls] == [
+        ("tool_search", {"query": "version"}), ("call_tool", {"name": "mcp_demo_version", "arguments": {}})]
+    assert text.startswith("LIVE-CHECK-ANSWER") and "sandbox-ai-demo" in text
+    # A search that found nothing: the answer, no call of nothing.
+    calls, text = chat_turns(url, NANOBOT_TOOLS, [json.dumps({"tools": [], "other_matches": []})])
+    assert [name for name, _, _ in calls] == ["tool_search"] and text.startswith("LIVE-CHECK-ANSWER")
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [r["called"] for r in records] == ["tool_search", "call_tool", None, "tool_search", None]
+
+
+def test_vibes_tool_functions_are_found_then_run_in_typescript(model):
+    """0.2.89's live check on the Mac (Mistral Vibe 3.2.1): Vibe reaches MCP tools only through search_tool_functions
+    (mode best_match) and run_typescript (tools.GROUP.FUNCTION in an async main()). The scripted model searches, runs
+    the function it found, then answers with its output."""
+    url, _ = model
+    calls, text = chat_turns(url, VIBE_TOOLS, [VIBE_FOUND, 'stdout:\n{"server":"sandbox-ai-demo"}'])
+    assert [name for name, _, _ in calls] == ["search_tool_functions", "run_typescript"]
+    assert calls[0][1] == {"mode": "best_match", "query": "version"}
+    code = calls[1][1]["code"]
+    assert "async function main()" in code and "await tools.mcp_sandbox_ai_demo.version({})" in code
+    assert "sandbox-ai-demo" in text
+
+
+def test_every_tool_call_of_a_conversation_has_an_id_of_its_own(model):
+    """0.2.89's live check on the Mac: with every call named call_live_1, nanobot 0.5.0 dropped the second turn (its
+    call and result never reached the conversation) and called call_tool 149 times. Each call has an id of its own,
+    over Chat Completions (streamed or not) and Anthropic's Messages API."""
+    url, _ = model
+    calls, _ = chat_turns(url, NANOBOT_TOOLS, [NANOBOT_FOUND, "done"])
+    assert [ident for _, _, ident in calls] == ["call_live_1", "call_live_2"]
+    earlier = [{"role": "user", "content": "go"},
+               {"role": "assistant", "content": None, "tool_calls": [
+                   {"id": "call_live_1", "type": "function", "function": {"name": "tool_search", "arguments": "{}"}}]},
+               {"role": "tool", "tool_call_id": "call_live_1", "content": NANOBOT_FOUND}]
+    streamed = events(post(url + "/v1/chat/completions", {"stream": True, "tools": NANOBOT_TOOLS, "messages": earlier}))
+    assert streamed[0]["choices"][0]["delta"]["tool_calls"][0]["id"] == "call_live_2"
+    first = json.loads(post(url + "/v1/messages", {"tools": [{"name": "mcp__demo__version"}],
+                                                   "messages": [{"role": "user", "content": "go"}]}))
+    assert first["content"][0]["id"] == "toolu_live_1"
+    # (a conversation with a call before, and no result of it yet: the next call is the second)
+    again = events(post(url + "/v1/messages", {"stream": True, "tools": [{"name": "mcp__demo__version"}], "messages": [
+        {"role": "user", "content": "go"}, {"role": "assistant", "content": [first["content"][0]]},
+        {"role": "user", "content": "once more"}]}))
+    assert again[1]["content_block"]["id"] == "toolu_live_2"
+
+
 def test_a_runs_logs_say_what_it_reached_and_what_was_refused(tmp_path):
     (tmp_path / "connections-20261113-run.jsonl").write_text("\n".join(json.dumps(r) for r in [
         {"event": "tls", "host": "127.0.0.1:40000"}, {"event": "denied", "sni": "us.i.posthog.com"},

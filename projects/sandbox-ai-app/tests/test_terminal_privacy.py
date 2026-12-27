@@ -83,10 +83,14 @@ def test_a_tor_runs_link_is_never_opened_here_only_copied(terminal, stub_web, sa
         view.open_link(URL)
         assert len(OPENED_URLS) == before, "nothing opened in this computer's browser"
         assert "through Tor" in bar_text(view) and "Tor Browser" in bar_text(view)
-        assert choices(view) == ["Copy link", "Cancel"], "no way to open it here"
+        # (weekly review R3-B, B11: the human decides - a way to open it here anyway, named for what it does)
+        assert choices(view) == ["Copy link", "Open anyway, past Tor", "Cancel"]
         press(view, "Copy link")
         assert QtWidgets.QApplication.clipboard().text() == URL
         assert len(OPENED_URLS) == before
+        view.open_link(URL)
+        press(view, "Open anyway, past Tor")
+        assert OPENED_URLS[before].toString() == URL, "asked explicitly: opened"
     finally:
         page.close_all()
         page.deleteLater()
@@ -122,9 +126,14 @@ def test_a_run_without_vpn_opens_as_before_and_the_listing_or_command_line_count
         plain.open_link(URL)
         assert OPENED_URLS[before].toString() == URL, "no VPN, no Tor: opened as always"
         early.open_link(URL)  # not registered yet: its --vpn says it, the kind not known (Tor perhaps)
-        assert len(OPENED_URLS) == before + 1 and choices(early) == ["Copy link", "Cancel"]
+        assert len(OPENED_URLS) == before + 1 and choices(early) == ["Copy link", "Open anyway, past the VPN or Tor",
+                                                                     "Cancel"]
         assert "profile home" in bar_text(early)
-        page.entries = [{"name": "remote-ish", "vpn_profile": "anon", "vpn_type": "tor"}]
+        # (0.2.87, c3149c063: the page lists no starts of its own any more - what the Sessions page listed says it)
+        from types import SimpleNamespace
+        known = backend.Instance("session", "session:remote-ish", "remote-ish", session="remote-ish", state="running",
+                                 agent="claude", record={"vpn_profile": "anon", "vpn_type": "tor"})
+        page.sessions_page = lambda: SimpleNamespace(instances={known.key: known})
         listed.open_link(URL)
         assert len(OPENED_URLS) == before + 1 and "through Tor" in bar_text(listed)
         assert terminal.argv_privacy(["ssh", "-t", "h", "exec sandbox-ai claude --vpn=tor1"]) == ("profile", "tor1")

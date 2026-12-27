@@ -229,6 +229,7 @@ def guarded_start(podman, options, image, at, vpn_id, run, popen, say, egress=No
     if created.returncode != 0 or not CONTAINER_ID.fullmatch(server):
         raise ValueError(f"podman create failed: {(created.stderr or '').strip()[-300:] or server or 'no answer'}")
     process, started, watch = None, [False], None
+    session = egress is not None and egress.get("kind") == "session"
 
     def remove():
         run([*podman, "rm", "--force", "--time", "0", server], capture_output=True, timeout=60)
@@ -237,6 +238,13 @@ def guarded_start(podman, options, image, at, vpn_id, run, popen, say, egress=No
         if network != f"container:{vpn_id}":
             raise ValueError(f"the server's container would run in the network {network!r}, not in its VPN "
                              f"container's (container:{vpn_id[:12]}): removed unstarted")
+        if session:
+            # An egress-all server of its session: its lookups go to the stub of this watch (the VPN container's
+            # table redirects them to 127.0.0.1:53), whose questions the session's gate answers - looked up through
+            # the tunnel, asked where the session does not allow them. Up before the server looks anything up.
+            watch = started_watch(podman, vpn_id, egress, popen, session=True)
+            if watch is None or not watch.dns:
+                raise ValueError("the DNS stub of the server's VPN container did not start: removed unstarted")
         process = (popen or subprocess.Popen)([*podman, "start", "--attach", "--interactive", server])
         forward = lambda signum, _frame: process.send_signal(signum)  # noqa: E731  (podman proxies it on)
         with contextlib.suppress(ValueError):  # (not the main thread: tests)
@@ -254,13 +262,10 @@ def guarded_start(podman, options, image, at, vpn_id, run, popen, say, egress=No
         if after["started"] != before["started"]:
             raise ValueError(f"the VPN container {vpn_id[:12]} was started again meanwhile (a namespace without "
                              "its tunnel): the server is stopped")
-        if egress is not None and egress.get("log"):
+        if egress is not None and egress.get("log") and not session:
             # What its rules refuse in the VPN container's namespace, logged; what you release while it runs, opened
             # there (mcp_egress.Watch; the names looked up through the tunnel, never past it).
-            watch = egress_watch_module().Watch.started(
-                egress, [*podman, "exec", "-i", vpn_id, "/usr/bin/python3", "-I", "/vpn/vpn_runtime.py",
-                         "egress-watch"], popen=popen,
-                lookup=lambda name, _port: resolver_for_run({"vpn_container": vpn_id})(name))
+            watch = started_watch(podman, vpn_id, egress, popen)
         return process.wait()
     except BaseException as exc:
         if process is not None and process.poll() is None:
@@ -275,6 +280,20 @@ def guarded_start(podman, options, image, at, vpn_id, run, popen, say, egress=No
         if watch is not None:
             watch.close()
         remove()
+
+
+def started_watch(podman, vpn_id, egress, popen, session=False):
+    """The watch (mcp_egress.Watch) of one connection's egress rules in the VPN container VPN_ID: what they refuse
+    logged, what you release opened, the names looked up through the tunnel, never past it. SESSION (an egress-all
+    server of its session): with the DNS stub on 127.0.0.1:53 there and the session's gate that answers it."""
+    module = egress_watch_module()
+    lookup = lambda name, _port: resolver_for_run({"vpn_container": vpn_id})(name)  # noqa: E731
+    command = [*podman, "exec", "-i", vpn_id, "/usr/bin/python3", "-I", "/vpn/vpn_runtime.py", "egress-watch",
+               *(["--dns-gate", "--dns-local"] if session else [])]
+    if not session:
+        return module.Watch.started(egress, command, popen=popen, lookup=lookup)
+    return module.Watch.started(egress, command, popen=popen, lookup=lookup, gate=module.session_gate(egress, lookup),
+                                cut=module.cut_source(egress))
 
 
 _egress_watch = None
@@ -439,7 +458,8 @@ def read_configuration(path, what):
 def need_podman(podman):
     """ValueError when the Podman of PODMAN (its argv) is not installed here (not for a remote engine's client)."""
     if podman and podman[0] == "podman" and "--remote" not in podman and not shutil.which("podman"):
-        raise ValueError("Podman is not installed here; this needs it (sandbox-ai doctor says what to install)")
+        # (named with its package line - fixes.tool_fix - instead of "sandbox-ai doctor says what to install")
+        fixes_module().need_tools(["podman"], "Podman is not installed here; this needs it", about="sandbox-ai vpn")
 
 
 def add_wireguard(args, out):
@@ -776,6 +796,7 @@ def set_command(args, out=print):
                                                            "is set up at the start: restart them for the change)"
                                                            if users else "") + f"; check it: sandbox-ai vpn check "
             f"{args.name}")
+        fixes_module().next_offered("check it", ["sandbox-ai", "vpn", "check", args.name])  # (asked on a terminal)
     return 0
 
 
@@ -984,7 +1005,27 @@ def parser():
 
 
 def main(argv, out=print):
+    """sandbox-ai vpn ARGV. A command refused for a secret that is not kept ("no secret NAME; keep ... with:
+    sandbox-ai secrets set NAME") asks once on a terminal, keeps it there and runs again (audit r2, C11)."""
     args = parser().parse_args(argv)
+    try:
+        return command(args, out)
+    except ValueError as exc:
+        fixes = fixes_module()
+        missing = fixes.recognised(str(exc)) if args.command in ("add", "rotate", "check") else []
+        if getattr(args, "json", False):
+            # (for programs: the refusal as one object, with what fixes it - never only a line on standard error)
+            found = list(getattr(exc, "fixes", None) or [])
+            out(json.dumps({"ok": False, "error": str(exc), "code": "fixes" if found else "refused",
+                            "fixes": fixes.plan_json(found, "medium", "all")["fixes"] if found else []}, indent=2))
+            print(f"sandbox-ai vpn: {exc}", file=sys.stderr)
+            return 1
+        if not missing or not all(fixes.secret_offered(item["name"]) for item in missing):
+            raise
+    return command(args, out)
+
+
+def command(args, out=print):
     if args.command == "list":
         return list_command(args.json, out)
     if args.command == "show":
@@ -1021,4 +1062,5 @@ def main(argv, out=print):
     facts = describe(profile)
     out(f"VPN profile {args.name} added: {facts['type']}, {facts['provider']}, "
         f"{', '.join(facts.get('endpoints') or [])}; check it with: sandbox-ai vpn check {args.name}")
+    fixes_module().next_offered("check it", ["sandbox-ai", "vpn", "check", args.name])  # (asked once on a terminal)
     return 0

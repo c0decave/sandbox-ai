@@ -1,0 +1,118 @@
+{
+ "client": "pnpm",
+ "version": "11.29.0",
+ "recorded": "2026-12-25, scripts/record_package_clients.py serve + shapes: the real client behind sandbox-ai's connection proxy with the package guard, the real registry behind that",
+ "where": "Linux x86_64 (Debian 12)",
+ "commands": "pnpm add --ignore-scripts left-pad@1.3.0 @types/node@20.11.0; pnpm add --ignore-scripts of a listed name",
+ "note": "decision deny: refused by the guard under test (a listed package: nothing was fetched). A status 403 with decision passed came from the recording machine's own sandbox (sandbox-ai 0.2.86), not from the registry.",
+ "requests": [
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/pnpm",
+   "status": 200,
+   "type": "application/json",
+   "ecosystem": "npm",
+   "kind": "metadata",
+   "name": "pnpm",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/@types%2Fnode",
+   "status": 200,
+   "type": "application/json",
+   "ecosystem": "npm",
+   "kind": "metadata",
+   "name": "@types/node",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/left-pad",
+   "status": 200,
+   "type": "application/json",
+   "ecosystem": "npm",
+   "kind": "metadata",
+   "name": "left-pad",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/undici-types",
+   "status": 200,
+   "type": "application/json",
+   "ecosystem": "npm",
+   "kind": "metadata",
+   "name": "undici-types",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/@types/node/-/node-20.11.0.tgz",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "npm",
+   "kind": "download",
+   "name": "@types/node",
+   "version": "20.11.0",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/left-pad/-/left-pad-1.3.0.tgz",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "npm",
+   "kind": "download",
+   "name": "left-pad",
+   "version": "1.3.0",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/undici-types/-/undici-types-5.26.5.tgz",
+   "status": 200,
+   "type": "application/octet-stream",
+   "ecosystem": "npm",
+   "kind": "download",
+   "name": "undici-types",
+   "version": "5.26.5",
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/nadia-mieayam18-breki",
+   "status": 200,
+   "type": "application/json",
+   "ecosystem": "npm",
+   "kind": "metadata",
+   "name": "nadia-mieayam18-breki",
+   "version": null,
+   "decision": "passed"
+  },
+  {
+   "method": "GET",
+   "host": "registry.npmjs.org",
+   "path": "/nadia-mieayam18-breki/-/nadia-mieayam18-breki-0.0.1-security.1.tgz",
+   "status": null,
+   "type": null,
+   "ecosystem": "npm",
+   "kind": "download",
+   "name": "nadia-mieayam18-breki",
+   "version": "0.0.1-security.1",
+   "decision": "deny"
+  }
+ ]
+}

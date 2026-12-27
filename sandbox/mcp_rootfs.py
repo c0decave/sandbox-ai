@@ -147,11 +147,41 @@ def read_https(url, limit, headers=None, timeout=60, seconds=None, opener=None):
     return b"".join(found)
 
 
+READ_TRIES = 3  # reads of a catalog's file or a download (mcp: the catalogs; toolchains.json) before it counts as unread
+READ_RETRY_SECONDS = 2  # seconds before the next read, times the reads so far
+
+
+def passing(exc):
+    """Whether reading a file failed for a moment - a dropped or refused connection, a busy server (429, 5xx: GitHub's
+    raw files in CI 2026-12-26 answered "Backend.max_conn reached" now and then), a timeout - and not because it is not
+    there (404, 403, 410, no such file) or for any other reason, which is read once (a fetch that refuses a file "not
+    there" was asked three times, 6 s apart: ci.yml #245)."""
+    import http.client
+    import socket
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code in (408, 425, 429)
+    return isinstance(exc, (urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout,
+                            http.client.IncompleteRead))  # (socket.timeout: no TimeoutError before 3.10)
+
+
+def again(read, source):
+    """READ(SOURCE), read again up to READ_TRIES times when it fails for a moment (passing); its last failure else."""
+    for attempt in range(1, READ_TRIES + 1):
+        try:
+            return read(source)
+        except Exception as exc:  # noqa: BLE001 - raised as it is unless it passes
+            if attempt == READ_TRIES or not passing(exc):
+                raise
+        time.sleep(READ_RETRY_SECONDS * attempt)
+
+
 def fetch(url, sha256, read=None):
-    """The archive at URL (https, or a local file), checked against SHA256; the bytes."""
+    """The archive at URL (https, or a local file), checked against SHA256; the bytes. A download that fails for a
+    moment is made again (again)."""
     if url.startswith("https://"):
         read = read or (lambda u: read_https(u, ROOTFS_LIMIT, timeout=120))
-        data = read(url)
+        data = again(read, url)
     elif url.startswith("/") or url.startswith("file://"):
         path = Path(url[len("file://"):] if url.startswith("file://") else url)
         with open(path, "rb") as stream:
@@ -465,6 +495,31 @@ def submount_covers(host, target, mountinfo="/proc/self/mountinfo"):
     return args
 
 
+_bwrap_help = None
+
+
+def bwrap_help():
+    """What `bwrap --help` says (once per process; "" without a bwrap that answers)."""
+    global _bwrap_help
+    if _bwrap_help is None:
+        try:
+            done = subprocess.run(["bwrap", "--help"], capture_output=True, text=True, timeout=10,
+                                  stdin=subprocess.DEVNULL)
+            _bwrap_help = (done.stdout or "") + (done.stderr or "")
+        except (OSError, subprocess.SubprocessError):
+            _bwrap_help = ""
+    return _bwrap_help
+
+
+def userns_closed():
+    """bwrap's --disable-userns for a server (Bubblewrap 0.8 and later): no user namespace of its own in its sandbox,
+    as the image servers' filter refuses one in their containers (mcp.seccomp_profile_file; security review
+    2026-12-21, G-04). [] with an older bwrap, and with SANDBOX_AI_SYSCALL_FILTER=off (the human's switch)."""
+    if os.environ.get("SANDBOX_AI_SYSCALL_FILTER") == "off" or "--disable-userns" not in bwrap_help():
+        return []
+    return ["--disable-userns"]
+
+
 def bwrap_args(definition, environ=None, hosts_file=None, mountinfo="/proc/self/mountinfo"):
     """bwrap's arguments for one instance of a rootfs server, hardened as image_command. They go to bwrap through a
     pipe (--args FD), never on a command line: a variable's value (a secret) would show in /proc/PID/cmdline.
@@ -477,7 +532,7 @@ def bwrap_args(definition, environ=None, hosts_file=None, mountinfo="/proc/self/
             "--unshare-cgroup-try", "--unshare-net", "--uid", user, "--gid", user,
             "--ro-bind", rootfs["path"], "/", "--proc", "/proc", "--dev", "/dev",
             "--size", str(tmp_bytes(definition.get("tmp", "64m"))), "--tmpfs", "/tmp", "--cap-drop", "ALL",
-            "--clearenv"]
+            "--clearenv", *userns_closed()]
     if definition.get("pid1") == "server":
         # The server is PID 1 of its PID namespace and reaps its children itself: no reaper of bwrap's there holding
         # the MCP connection's stdin and stdout, which every process of the server could open through /proc/1/fd

@@ -82,8 +82,10 @@ def test_the_question_offers_the_name_with_how_it_is_proven(tmp_path, host):
     assert found["name_offer"] == {"name": NAME, "proof": "certificate", "claimed": "sni"}
     text = ap.describe(found)
     assert "named cdn.example.com by the agent (not verified)" in text
+    # (what Allow the name keeps is its button's, and approvals show's, not the question's: r3 M5)
+    assert "Allow the name:" not in text
     assert "Allow the name: cdn.example.com at every address that proves to be it (its certificate, checked on " \
-           "this connection)" in text
+           "this connection)" in ap.name_note(found)
     labels = [(c["label"], c["enabled"], c.get("name")) for c in ap.choices(found, host["record"], "always")]
     assert labels[-3:] == [("Allow the name once", True, NAME), ("Allow the name for this run", True, NAME),
                            ("Allow the name always", True, NAME)]

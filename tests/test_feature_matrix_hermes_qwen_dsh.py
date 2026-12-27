@@ -361,7 +361,8 @@ def qwen_with_a_local_model(qm):
     assert settings["security"] == {"auth": {"selectedType": "openai"}} and settings["model"]["name"] == "qwen3:8b"
     entry = settings["modelProviders"]["openai"][0]
     assert entry["id"] == "qwen3:8b" and entry["baseUrl"] == url and entry["envKey"] == "OPENAI_API_KEY"
-    assert settings["model"]["skipLoopDetection"] is True, "Qwen Code's heuristics halt a local model's reasoning"
+    # Qwen Code 0.29 removed its loop detection and warns about a file that still names its settings.
+    assert "skipLoopDetection" not in settings["model"] and "loopProtection" not in settings["model"]
     assert settings["tools"] == {"sandbox": False, "exclude": ["read_mcp_resource"]}, "a local model's MCP trap"
     assert settings["model"]["maxSessionTurns"] == QWEN_MODULE.MAX_SESSION_TURNS, "the guard's steps only when set"
     # A slow local model: an hour idle and per request in the entry (it wins over model.generationConfig), the same in
@@ -399,7 +400,7 @@ def qwen_presets_start(qm):
     assert plan["https_hosts"] == [] and plan["llm"]["config"] == "/etc/qwen-code/settings.json"
     settings = qwen_settings(qm.run("--preset", "qwen-local-llm"))
     assert settings["modelProviders"]["openai"][0]["baseUrl"] == "http://127.0.0.1:1234/v1"
-    assert settings["model"]["name"] == "qwen/qwen3-coder-30b" and settings["model"]["loopProtection"] == "stop"
+    assert settings["model"]["name"] == "qwen/qwen3-coder-30b" and "loopProtection" not in settings["model"]
 
 
 @qwen_scenario

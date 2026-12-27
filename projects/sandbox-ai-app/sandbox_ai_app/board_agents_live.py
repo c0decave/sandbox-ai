@@ -23,7 +23,7 @@ from . import applog, board as B
 from .agents_live_view import Agents, refused_text, title
 from .files import printable, printable_text
 from .i18n import tr
-from .widgets import background, choose, flow, plain_label, safe_tooltip, single_shot
+from .widgets import background, choose, flow, plain_label, safe_tooltip, single_shot, warn
 
 LOCAL = "local"
 KINDS = ("agent", "companion", "helper", "team")  # the parts whose properties show the running start's agents
@@ -54,12 +54,16 @@ def live_of(listed):
     return {"companions": companions, "helpers": helpers, "team": team, "members": members}
 
 
-def why_not(listed, start, agent, kind):
+def why_not(listed, start, agent, kind, host=None):
     """Why KIND ("companion" or "helper") AGENT cannot be added to START now, in the listing's words (None: it can,
-    or a companion only with a restart: LISTED's can.companion_restart)."""
+    or a companion only with a restart: LISTED's can.companion_restart). HOST: where START runs - a paused start's
+    reason then carries its resume (live_fixes.reason: asked once, resumed there, then the agent is added)."""
     state = listed.get("state")
     if state == "paused":
-        return tr("{start} is paused: resume it first.", start=printable(start))
+        from . import live_fixes
+        # (without HOST no fix: the words alone)
+        return live_fixes.reason(tr("{start} is paused: resume it first.", start=printable(start)), host,
+                                 start if host else None)
     if state not in (None, "running"):
         return tr("{start} does not run.", start=printable(start))
     can = listed.get("can") or {}
@@ -179,8 +183,16 @@ class BoardAgentsLive:
         if not state:
             return
         if "error" in state:  # (a host too old, a start that refuses: said once, nothing done)
-            self.show_notice(tr("The board changed for the next start; {start} was not asked: {error}",
-                                start=printable(state["start"]), error=refused_text(state["error"])), "notice-warn")
+            text = tr("The board changed for the next start; {start} was not asked: {error}",
+                      start=printable(state["start"]), error=refused_text(state["error"]))
+            self.show_notice(text, "notice-warn")
+            from . import backend
+            if backend.too_old_said(text):
+                # A host's sandbox-ai too old for `agents list`: the note is in the log only (nothing is shown above
+                # the board), so its update is offered right here - the warning has "Update sandbox-ai on HOST"
+                # beside OK (update_offer) - and the running start is asked again after it.
+                warn(self, tr("Agents"), text, modal=False, unlock=lambda: self.look_up_live_agents(
+                    lambda again: self.offer_live(before, after, again)))
             return
         live = live_of(state["listed"])
         for kind, index in (("companion", 0), ("helper", 1)):
@@ -206,12 +218,21 @@ class BoardAgentsLive:
         self.look_up_live_agents()
         self.inspect_timer.start()
 
-    def offer_join(self, kind, agent, state, part=True):
+    def offer_join(self, kind, agent, state, part=True, resumed=False):
         """KIND AGENT for the running start: offered (PART: its part was just put on the board, which keeps it for the
         next start - "Only now" takes it off again), then added through Agents.join."""
         host, start, listed = state["host"], state["start"], state["listed"]
-        why = why_not(listed, start, agent, kind)
+        why = why_not(listed, start, agent, kind, host)
         if why:
+            from . import live_fixes
+
+            def go_on():  # (it runs now: what it can take is read again, then the agent is offered)
+                self.look_up_live_agents(lambda fresh: self.offer_join(kind, agent, fresh, part, resumed=True)
+                                         if fresh and "listed" in fresh else None)
+            fix = None if resumed else live_fixes.fix_for(self, why, go_on)
+            if fix is not None:  # (paused: resumed after one question, then the agent is added)
+                fix()
+                return None
             self.show_notice(tr("{agent} is on the Board for the next start. {start} cannot take it now: {why}",
                                 agent=title(agent), start=printable(start), why=why), "notice-warn")
             return None
@@ -410,10 +431,14 @@ class BoardAgentsLive:
                              lambda: self.agents.leave(state["host"], start, agent, kind == "helper",
                                                        done=self.live_done))
         else:
-            why = why_not(state["listed"], start, agent, kind)
+            why = why_not(state["listed"], start, agent, kind, state["host"])
             if why:
                 self.inspector.addRow(plain_label(tr("Not in {start} now: {why}", start=printable(start), why=why),
                                                   role="notice-warn", selectable=True))
+                if getattr(why, "maker", None) is not None:  # (paused: its resume and the join, from here)
+                    self.live_button(tr("Resume {start} and add it…", start=printable(start)),
+                                     tr("It is resumed on its host (asked first), then the agent joins it"),
+                                     lambda: self.offer_join(kind, agent, state, part=False))
                 return
             restart = kind == "companion" and agent not in ((state["listed"].get("can") or {}).get(
                 "companion_live") or [])

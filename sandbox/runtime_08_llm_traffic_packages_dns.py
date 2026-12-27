@@ -49,7 +49,8 @@ class LlmAnswer:
         self.api, self.limit = api, limit
         self.inflate = zlib.decompressobj(47) if encoding in ("gzip", "x-gzip", "deflate") else None
         self.unreadable = None if encoding in ("identity", "gzip", "x-gzip", "deflate") else f"compressed ({encoding})"
-        self.pending, self.body, self.sse, self.events, self.received = b"", b"", None, 0, 0
+        self.pending, self.body, self.sse, self.events, self.received = LineBuffer(), b"", None, 0, 0
+        self.lead = b""   # the body's first bytes while they are only white space (sse undecided)
         self.start = b""  # the first bytes, as they are: what a body that holds no event was (an error page)
         self.parts, self.sizes = {"text": [], "reasoning": []}, {"text": 0, "reasoning": 0}
         self.calls, self.finish_reason, self.usage = {}, None, {}
@@ -71,23 +72,22 @@ class LlmAnswer:
         if len(self.start) < 65536:
             self.start += payload[:65536 - len(self.start)]
         if self.sse is None:
-            start = (self.pending + payload).lstrip()
+            start = (self.lead + payload).lstrip()
             if not start:
-                self.pending += payload
+                self.lead = (self.lead + payload)[-self.limit:]  # (white space alone: never more than a record)
                 return
             self.sse = not start.startswith((b"{", b"["))
-            payload, self.pending = self.pending + payload, b""
+            payload, self.lead = self.lead + payload, b""
         if not self.sse:
             if len(self.body) < self.limit:
                 self.body += payload[:self.limit - len(self.body)]
             if self.received > self.limit:
                 self.truncated = True
             return
-        self.pending += payload
-        if b"\n" not in payload and len(self.pending) > self.limit:  # one line larger than a record: skipped
-            self.pending, self.truncated = b"", True
+        lines = self.pending.lines(payload)
+        if not lines and len(self.pending) > self.limit:  # one line larger than a record: skipped
+            self.pending, self.truncated = LineBuffer(), True
             return
-        *lines, self.pending = self.pending.split(b"\n")
         for line in lines:
             self.line(line)
 
@@ -309,9 +309,9 @@ class LlmAnswer:
         """{"text", "reasoning", "tool_calls" [{"id", "name", "arguments"}], "finish_reason", "usage", "model", "id",
         "streamed", "events", "error", "unreadable", "truncated"}: the keys with something to say ("streamed"
         always)."""
-        if self.pending.strip():
-            self.line(self.pending)
-            self.pending = b""
+        rest = self.pending.take()
+        if rest.strip():
+            self.line(rest)
         if self.sse is False and self.body:
             try:
                 whole = json.loads(self.body)
@@ -1399,32 +1399,6 @@ def handshake_abandoned(exc):
     return isinstance(exc, OSError) and ("EOF" in text or "CONNECTION RESET" in text or "CLOSED" in text)
 
 
-# --- the package guard: what npm, pip, cargo and go download through the proxy --------------------------------------
-#
-# For a request to a package registry the proxy tells the package and the version (package_request) and holds a
-# download against three checks, all of them local:
-#   malicious  the version is in the host's offline copy of OSV's malicious-package advisories (MAL-...; packages.py
-#              syncs it, the launcher mounts it at PACKAGES_DIR): refused with the advisory. The human may allow that
-#              one download once (a question; never for the run, never always, never by --ask allow).
-#   min_age    the version is younger than min_age_days (14: the project's own rule for pinned releases): asked.
-#   new_names  the registry does not know the name (404), or its first release is younger than new_name_days (30):
-#              recorded as a possibly hallucinated or slopsquatted name; asked in the strict modes.
-# Release dates come from the registry's own metadata answers to the agent's requests, which the proxy reads as they
-# pass (package_times) and keeps for the run (bounded). Nothing is ever looked up: no request leaves that the agent
-# did not make, no package name goes anywhere it was not going.
-PACKAGES_DIR = Path("/sandbox/packages")  # the host's offline copy (ECOSYSTEM.list), read-only, hidden from the agent
-PACKAGE_ECOSYSTEMS = ("npm", "pypi", "crates", "go")
-PACKAGE_REGISTRIES = {"registry.npmjs.org": "npm", "registry.yarnpkg.com": "npm", "pypi.org": "pypi",
-                      "files.pythonhosted.org": "pypi", "index.crates.io": "crates", "static.crates.io": "crates",
-                      "crates.io": "crates", "proxy.golang.org": "go"}
-PACKAGE_RULESET = "package-guard"  # the "ruleset" of its questions and records; its "rule" is the check
-# A ruleset's "packages" section (and proxy.json's "packages"), each value in rising strictness. malicious: "deny" -
-# refused unless the human allows that one download once; "block" - refused, never asked. min_age and new_names:
-# "report" records, "ask" asks, "deny" refuses. min_age_days: 0 turns the age check off.
-PACKAGE_MALICIOUS = ("deny", "block")
-PACKAGE_DECISIONS = ("report", "ask", "deny")
-PACKAGE_DEFAULTS = {"malicious": "deny", "min_age": "ask", "min_age_days": 14, "new_names": "report"}
-PACKAGE_KEYS = frozenset(PACKAGE_DEFAULTS)
 # The attack patterns' categories and their sub-rules (the detectors are further down: the URL guard's section).
 ATTACK_CATEGORIES = ("xss", "sqli", "path-traversal", "command-injection", "destructive-http", "destructive-sql")
 ATTACK_BASES = ("report", "ask", "block", "allow")
@@ -1452,6 +1426,11 @@ DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes", "proxy-requests
                      "untrusted-certs", "revocation", "address-names", "parse-safety", "canaries",
                      *ATTACK_CATEGORIES, "test-actions")
 DECIDE_VALUES = ("ask", "allow", "deny")  # of the first three kinds; the URL guard's kinds take GUARD_VALUES
+# untrusted-certs' value that also sends logins and keys to a server whose certificate nobody verified (user 2026-12-25,
+# "pentest: no nanny"): plain allow holds them back (a Git login, --api-key, the --llm key), and a host the proxy holds one
+# for stays checked; this one lifts both, said with a warning at the start and on a change during the run.
+UNTRUSTED_LOGINS = "allow-logins"
+UNTRUSTED_ALLOWS = ("allow", UNTRUSTED_LOGINS)  # the values of untrusted-certs that carry on with an unverified server
 # The URL guard's kinds (proxy requests, URLs inside a request, relay services, exfiltration and tunnel services): each
 # has its own values, a default, and the values that LOOSEN it (what an administrator's forbid_decide holds back). All
 # of them take a host (KIND@HOST: the host the request goes to; for relays and exfil, the service's own name).
@@ -1461,8 +1440,10 @@ GUARD_VALUES = {"proxy-requests": ("deny", "ask", "allow-inner", "allow"),
                 "exfil": ("deny", "ask", "allow", "allow-oob"),
                 # a server whose certificate the system does not trust: deny mirrors the failure (the program sees
                 # "certificate verify failed"; -k works), ask puts the question, allow gives the program a certificate
-                # of the session CA (no -k needed). The host is the server's name.
-                "untrusted-certs": ("deny", "ask", "allow"),
+                # of the session CA (no -k needed), allow-logins does so and the proxy also adds that host's logins and
+                # keys (UNTRUSTED_LOGINS). The host is the server's name. The model provider and an --llm server only
+                # where the decision names that very host (untrusted_named).
+                "untrusted-certs": ("deny", "ask", "allow", UNTRUSTED_LOGINS),
                 # whether the proxy asks the CA if a verified certificate was withdrawn (OCSP, CRL): soft passes where
                 # nobody answers (recorded), hard refuses it (the failure is mirrored like an untrusted certificate's),
                 # off asks nobody. A revoked certificate is mirrored under soft and hard. The host is the server's name.
@@ -1488,8 +1469,8 @@ GUARD_DEFAULTS = {"proxy-requests": "deny", "embedded-urls": "default", "relays"
                   "parse-safety": "on", "canaries": "default",
                   **{category: ATTACK_OFF for category in ATTACK_CATEGORIES}}
 GUARD_LAX = {"proxy-requests": ("ask", "allow-inner", "allow"), "embedded-urls": ("allow", "report"),
-             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"), "untrusted-certs": ("ask", "allow"),
-             "revocation": ("off",), "address-names": ("allow",), "parse-safety": ("off",),
+             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"),
+             "untrusted-certs": ("ask", "allow", UNTRUSTED_LOGINS), "revocation": ("off",), "address-names": ("allow",), "parse-safety": ("off",),
              "canaries": ("report",),
              **{category: ATTACK_LAX for category in ATTACK_CATEGORIES}}
 # The test actions (docs/design/test-actions.md): what a security test does that the URL guard would stop. ID -> the
@@ -2159,617 +2140,6 @@ def write_decisions(run_dir, decide, profile=None):
                          f"{DECIDE_LIMIT >> 10} KiB the proxy reads: fewer decisions per host or a shorter scope")
     write_new(Path(run_dir) / DECIDE_FILE, text, 0o644)
     return decide
-
-
-PACKAGE_AGE_RANGE = (0, 3650)
-PACKAGE_NEW_NAME_DAYS = 30
-PACKAGE_NAMES = 2048               # packages whose release dates the proxy keeps (the least recently used go first)
-PACKAGE_VERSIONS = 200000          # and their versions, all together
-# Bytes of one metadata answer read for dates, as sent (a larger one: release age unknown) and unpacked. An answer
-# is kept while it passes and parsed afterwards: PACKAGE_READING of them are kept at once (the others pass unread),
-# and one is parsed at a time - the proxy shares the sandbox's memory, and every process in it can ask for package
-# documents in a loop.
-PACKAGE_METADATA_LIMIT = 16 << 20
-PACKAGE_UNPACKED_LIMIT = 48 << 20
-PACKAGE_READING = 6
-PACKAGE_NAME = LazyRegex(r"[!-~]{1,214}")
-PACKAGE_VERSION = LazyRegex(r"[!-+\--~]{1,128}")  # (no comma: the lists separate versions by it)
-PACKAGE_SPEC = LazyRegex(r"(npm|pypi|crates|go):([!-~]{1,214}?)(?:@([!-+\--~]{1,128}))?")
-PACKAGE_TIME = LazyRegex(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?(?:[.,]\d+)?\s*(Z|[+-]\d\d:?\d\d)?", re.I)
-PACKAGE_FILES = (".whl", ".tar.gz", ".zip", ".tar.bz2", ".tgz", ".egg", ".tar.xz")
-PACKAGE_ADVISORY = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
-
-
-def package_name(ecosystem, name):
-    """NAME as ECOSYSTEM's registry tells packages apart, or None when it is no package name: npm and crates.io in
-    lower case (crates.io reads - and _ alike), PyPI as PEP 503 normalises (runs of -, _ and . are one -), a Go module
-    path as it is (the proxy's !x is X). The offline lists, the allow-lists and the proxy all go by this form."""
-    if not isinstance(name, str) or ecosystem not in PACKAGE_ECOSYSTEMS:
-        return None
-    name = name.strip()
-    if ecosystem == "npm":
-        name = name.lower()
-    elif ecosystem == "pypi":
-        name = re.sub(r"[-_.]+", "-", name.lower())
-    elif ecosystem == "crates":
-        name = name.lower().replace("_", "-")
-    else:
-        name = re.sub(r"!([a-z])", lambda match: match[1].upper(), name)
-    if not PACKAGE_NAME.fullmatch(name) or name.startswith(("-", ".", "/")) or "," in name or "@" in name[1:] or \
-            (name.startswith("@") and (ecosystem != "npm" or name.count("/") != 1)):
-        return None  # (an @ only starts an npm scope: NAME@VERSION is never a name)
-    return name
-
-
-def package_version(ecosystem, version):
-    """VERSION as the lists and the proxy compare it, or None: a Go version without its v and +incompatible, PyPI's
-    in lower case; the others as they are."""
-    if not isinstance(version, str):
-        return None
-    version = version.strip()
-    if ecosystem == "go":
-        version = version[1:] if version[:1] in ("v", "V") else version
-        version = version.split("+", 1)[0]
-    elif ecosystem == "pypi":
-        version = version.lower()
-    return version if PACKAGE_VERSION.fullmatch(version) else None
-
-
-def package_spec(text):
-    """(ecosystem, name, version or None) of an allow-list entry ECOSYSTEM:NAME[@VERSION] (npm:left-pad,
-    npm:@scope/name@1.2.3, pypi:requests@2.32.0, crates:serde, go:github.com/x/y@v1.2.3); ValueError says the form."""
-    match = PACKAGE_SPEC.fullmatch(text.strip()) if isinstance(text, str) else None
-    name = package_name(match[1], match[2]) if match else None
-    version = package_version(match[1], match[3]) if match and match[3] else None
-    if not name or (match[3] and not version):
-        raise ValueError(f"{printable_text(str(text), 120)!r}: a package is ECOSYSTEM:NAME or ECOSYSTEM:NAME@VERSION, "
-                         f"the ecosystem one of {', '.join(PACKAGE_ECOSYSTEMS)} (npm:left-pad, pypi:requests@2.32.0)")
-    return match[1], name, version
-
-
-def package_file_version(name, filename):
-    """The version in a PyPI file's name (a wheel NAME-VERSION-..., a source package NAME-VERSION.tar.gz) of the
-    package NAME (normalised), or None when the file is not that package's."""
-    stem = next((filename[:-len(end)] for end in PACKAGE_FILES if filename.lower().endswith(end)), None)
-    if stem is None:
-        return None
-    fields = stem.split("-")
-    for count in range(1, len(fields)):  # the name itself may hold a - (a source package's)
-        if package_name("pypi", "-".join(fields[:count])) == name:
-            return package_version("pypi", fields[count])
-    return None
-
-
-def package_request(ecosystem, path):
-    """What a GET of PATH (normal_path: decoded, no query) asks ECOSYSTEM's registry for: {"ecosystem", "kind":
-    "metadata" | "download", "name", "version" (None where the path names none), "form"}, or None for anything else
-    (a search, a login, a file that is no package). A download is what brings code into the sandbox; a metadata
-    answer is read for release dates and for whether the name exists."""
-    parts = [part for part in path.split("/") if part]
-
-    def found(kind, name, version=None, form=None):
-        name = package_name(ecosystem, name)
-        if not name:
-            return None
-        return {"ecosystem": ecosystem, "kind": kind, "name": name,
-                "version": package_version(ecosystem, version) if version else None, "form": form}
-    if ecosystem == "npm":
-        if not parts or parts[0].startswith("-"):
-            return None
-        count = 2 if parts[0].startswith("@") else 1
-        if len(parts) < count:
-            return None
-        name, rest = "/".join(parts[:count]), parts[count:]
-        if not rest:
-            return found("metadata", name, form="packument")
-        if len(rest) == 2 and rest[0] == "-" and rest[1].lower().endswith(".tgz"):
-            base, stem = parts[count - 1].lower() + "-", rest[1][:-4]
-            return found("download", name, stem[len(base):] if stem.lower().startswith(base) else None, "tarball")
-        return None
-    if ecosystem == "pypi":
-        if len(parts) == 2 and parts[0] == "simple":
-            return found("metadata", parts[1], form="simple")
-        if len(parts) in (3, 4) and parts[0] == "pypi" and parts[-1] == "json":
-            return found("metadata", parts[1], parts[2] if len(parts) == 4 else None, "json")
-        if len(parts) >= 2 and parts[0] == "packages" and parts[-1].lower().endswith(PACKAGE_FILES):
-            fields = next(parts[-1][:-len(end)] for end in PACKAGE_FILES if parts[-1].lower().endswith(end)).split("-")
-            if len(fields) < 2:
-                return None
-            if parts[-1].lower().endswith(".whl") or len(fields) == 2:
-                return found("download", fields[0], fields[1], "file")
-            # a source package whose name holds a -: the version is its last field
-            return found("download", "-".join(fields[:-1]), fields[-1], "file")
-        return None
-    if ecosystem == "crates":
-        if len(parts) == 3 and parts[0] == "crates" and parts[2].lower().endswith(".crate"):
-            base, stem = parts[1].lower() + "-", parts[2][:-6]
-            return found("download", parts[1], stem[len(base):] if stem.lower().startswith(base) else None, "crate")
-        if len(parts) == 6 and parts[:3] == ["api", "v1", "crates"] and parts[5] == "download":
-            return found("download", parts[3], parts[4], "crate")
-        if len(parts) == 4 and parts[:3] == ["api", "v1", "crates"]:
-            return found("metadata", parts[3], form="api")
-        if 2 <= len(parts) <= 3 and parts[0] not in ("api", "crates"):
-            name = parts[-1].lower()
-            layout = ["1"] if len(name) == 1 else ["2"] if len(name) == 2 else ["3", name[0]] if len(name) == 3 \
-                else [name[:2], name[2:4]]
-            if [part.lower() for part in parts[:-1]] == layout:
-                return found("metadata", name, form="index")
-        return None
-    if ecosystem == "go":
-        if len(parts) >= 2 and parts[-1] == "@latest":
-            return found("metadata", "/".join(parts[:-1]), form="latest")
-        if len(parts) >= 3 and parts[-2] == "@v":
-            module, last = "/".join(parts[:-2]), parts[-1]
-            if last == "list":
-                return found("metadata", module, form="list")
-            if last.endswith(".info"):
-                return found("metadata", module, last[:-5], "info")
-            if last.endswith(".zip"):
-                return found("download", module, last[:-4], "zip")
-        return None
-    return None
-
-
-def package_time(value):
-    """The seconds since the epoch of a registry's time stamp (ISO 8601: 2026-11-05T10:00:00.000Z, with or without
-    an offset), or None."""
-    match = PACKAGE_TIME.match(value.strip()) if isinstance(value, str) else None
-    if not match:
-        return None
-    year, month, day, hour, minute = (int(match[index]) for index in range(1, 6))
-    second = int(match[6] or 0)
-    if not (1970 <= year <= 9999 and 1 <= month <= 12 and 1 <= day <= 31 and hour < 24 and minute < 60 and second < 62):
-        return None
-    year -= month <= 2  # days from the civil date (the proleptic Gregorian calendar)
-    era = year // 400
-    of_era = year - era * 400
-    of_year = (153 * (month + (-3 if month > 2 else 9)) + 2) // 5 + day - 1
-    days = era * 146097 + of_era * 365 + of_era // 4 - of_era // 100 + of_year - 719468
-    offset = 0
-    zone = (match[7] or "Z").replace(":", "")
-    if zone.upper() != "Z":
-        offset = (int(zone[1:3]) * 3600 + int(zone[3:5]) * 60) * (-1 if zone[0] == "-" else 1)
-    return days * 86400 + hour * 3600 + minute * 60 + second - offset
-
-
-def package_times(found, status, data, content_type=""):
-    """What a registry's answer (STATUS, the body DATA as sent: decoded already) to the metadata request FOUND
-    (package_request) tells of the package: {"versions": {version: release time or None}, "created": the first
-    release's time or None, "missing": the registry does not know the name}; None when it tells nothing (an HTML
-    index, an answer that is not what the registry sends, a status that is neither). Never raises."""
-    ecosystem, form, name = found["ecosystem"], found.get("form"), found["name"]
-    if status in (404, 410):
-        # A Go client asks for every prefix of an import path (github.com/x, github.com/x/y ...): its 404s are
-        # no sign of a made-up name. A version's own file missing says nothing of the name either.
-        named = ecosystem != "go" and not (form == "json" and found.get("version"))
-        return {"versions": {}, "created": None, "missing": True} if named else None
-    if status != 200:
-        return None
-    versions, created = {}, None
-
-    def take(version, stamp):
-        version = package_version(ecosystem, version) if isinstance(version, str) else None
-        if version is None or len(versions) >= 50000:
-            return
-        when = package_time(stamp)
-        if when is None:
-            versions.setdefault(version, None)
-        elif versions.get(version) is None or when < versions[version]:
-            versions[version] = when  # (a version's first file is its release)
-    try:
-        if ecosystem == "go" and form == "list":
-            for line in data[:1 << 20].decode("utf-8", "replace").split():
-                take(line, None)
-        elif ecosystem == "crates" and form == "index":
-            for line in data.splitlines():
-                entry = json.loads(line) if line.strip() else None
-                if isinstance(entry, dict):
-                    take(entry.get("vers"), entry.get("pubtime"))
-        else:
-            if ecosystem == "pypi" and form == "simple" and "json" not in str(content_type).lower():
-                return None  # the HTML index: it says no dates
-            document = json.loads(data)
-            if not isinstance(document, dict):
-                return None
-            if ecosystem == "npm":
-                times = document.get("time")
-                if not isinstance(times, dict):
-                    # the abbreviated document (no "time"): the versions exist, their dates are not said
-                    for version in list(document.get("versions") or {})[:50000] \
-                            if isinstance(document.get("versions"), dict) else ():
-                        take(version, None)
-                else:
-                    created = package_time(times.get("created"))
-                    for version, stamp in times.items():
-                        if version not in ("created", "modified"):
-                            take(version, stamp)
-            elif ecosystem == "pypi" and form == "simple":
-                for entry in document.get("files") or []:
-                    if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
-                        take(package_file_version(name, entry["filename"]), entry.get("upload-time"))
-                for version in document.get("versions") or []:
-                    take(version, None)
-            elif ecosystem == "pypi":
-                releases = document.get("releases") if isinstance(document.get("releases"), dict) else {}
-                for version, files in releases.items():
-                    for entry in files if isinstance(files, list) else ():
-                        if isinstance(entry, dict):
-                            take(version, entry.get("upload_time_iso_8601") or entry.get("upload_time"))
-                info = document.get("info") if isinstance(document.get("info"), dict) else {}
-                for entry in document.get("urls") or [] if not releases else []:
-                    if isinstance(entry, dict):
-                        take(info.get("version"), entry.get("upload_time_iso_8601") or entry.get("upload_time"))
-                if not releases:
-                    return {"versions": versions, "created": None, "missing": False, "partial": True}
-            elif ecosystem == "crates":
-                crate = document.get("crate") if isinstance(document.get("crate"), dict) else {}
-                created = package_time(crate.get("created_at"))
-                for entry in document.get("versions") or []:
-                    if isinstance(entry, dict):
-                        take(entry.get("num"), entry.get("created_at"))
-            elif ecosystem == "go":
-                take(document.get("Version"), document.get("Time"))
-                return {"versions": versions, "created": None, "missing": False, "partial": True}
-    except (ValueError, TypeError, AttributeError, RecursionError, UnicodeError):
-        return None
-    known = [when for when in versions.values() if when is not None]
-    # The first release is the package's: PyPI lists every file with its date; crates.io's index says dates only for
-    # newer releases (a package is not young because its old releases have none).
-    if created is None and known and (ecosystem == "pypi" or len(known) == len(versions)):
-        created = min(known)
-    return {"versions": versions, "created": created, "missing": False}
-
-
-def package_settings(value):
-    """VALUE (a ruleset's "packages" section) checked and as it is kept: only the keys it sets; ValueError says what
-    it takes."""
-    days = value.get("min_age_days", 0) if isinstance(value, dict) else None
-    if not isinstance(value, dict) or not value or set(value) - PACKAGE_KEYS or \
-            value.get("malicious", "deny") not in PACKAGE_MALICIOUS or \
-            value.get("min_age", "ask") not in PACKAGE_DECISIONS or \
-            value.get("new_names", "report") not in PACKAGE_DECISIONS or isinstance(days, bool) or \
-            not isinstance(days, int) or not PACKAGE_AGE_RANGE[0] <= days <= PACKAGE_AGE_RANGE[1]:
-        raise ValueError(f'"packages" takes "malicious" ({", ".join(PACKAGE_MALICIOUS)}), "min_age" and "new_names" '
-                         f'({", ".join(PACKAGE_DECISIONS)}) and "min_age_days" ({PACKAGE_AGE_RANGE[0]} to '
-                         f'{PACKAGE_AGE_RANGE[1]}; 0: no age check)')
-    return dict(value)
-
-
-def package_decisions(sections, base=None):
-    """The package guard's settings of a run: BASE (default PACKAGE_DEFAULTS) with every one of SECTIONS ([(who,
-    "packages" section)], the rulesets' and the mode's) weighed in - the strictest decision and the longest minimum
-    age win, so that no ruleset widens another; "by": who decided each key that is not the default's."""
-    result, by = dict(base or PACKAGE_DEFAULTS), {}
-    orders = {"malicious": PACKAGE_MALICIOUS, "min_age": PACKAGE_DECISIONS, "new_names": PACKAGE_DECISIONS}
-    for who, section in sections:
-        if not isinstance(section, dict):
-            continue
-        for key, value in section.items():
-            if key == "min_age_days":
-                stricter = isinstance(value, int) and not isinstance(value, bool) and value > result[key]
-            else:
-                order = orders.get(key, ())
-                stricter = value in order and order.index(value) > order.index(result[key])
-            if stricter:
-                result[key], by[key] = value, str(who)
-    return {**result, "by": by}
-
-
-class PackageList:
-    """One ecosystem's malicious packages, as the host's offline copy holds them (packages.py writes it): lines
-    NAME<TAB>ADVISORY<TAB>VERSIONS sorted by their bytes, VERSIONS "*" (every version) or versions separated by
-    commas. Looked up in place (mapped, a binary search): no load time, no memory of the proxy's own."""
-
-    def __init__(self, data=b""):
-        self.data = data
-
-    @classmethod
-    def open(cls, path):
-        """The list in the file PATH; an empty one when it is not there or cannot be mapped."""
-        import mmap
-        try:
-            with open(path, "rb") as stream:
-                return cls(mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ))
-        except (OSError, ValueError):  # (missing, unreadable, empty: nothing to map)
-            return cls()
-
-    def __len__(self):
-        return len(self.data)
-
-    def find(self, name):
-        """[(advisory, versions)] of the package NAME (normalised): VERSIONS None for every version, else a set."""
-        if not PACKAGE_NAME.fullmatch(name):  # (a name with a tab or a line break would match part of a line)
-            return []
-        data, key, found = self.data, name.encode("ascii") + b"\t", []
-        low, high = 0, len(data)
-        while low < high:
-            middle = (low + high) // 2
-            start = data.rfind(b"\n", 0, middle) + 1
-            end = data.find(b"\n", start)
-            end = len(data) if end < 0 else end
-            if data[start:end] < key:
-                low = end + 1
-            else:
-                high = start
-        while low < len(data) and len(found) < 64:
-            end = data.find(b"\n", low)
-            end = len(data) if end < 0 else end
-            line = data[low:end]
-            if not line.startswith(key):
-                break
-            advisory, _, versions = line[len(key):].decode("utf-8", "replace").partition("\t")
-            found.append((advisory, None if versions.strip() in ("*", "") else set(versions.strip().split(","))))
-            low = end + 1
-        return found
-
-
-def open_package_lists(directory=None):
-    """{ecosystem: PackageList} of the offline copy in DIRECTORY (PACKAGES_DIR: the launcher's mount). The proxy
-    opens them before it gives up its privileges; an ecosystem without a file has an empty list."""
-    directory = Path(directory) if directory is not None else PACKAGES_DIR
-    return {ecosystem: PackageList.open(directory / f"{ecosystem}.list") for ecosystem in PACKAGE_ECOSYSTEMS}
-
-
-class PackageGuard:
-    """The package guard of one run's proxy: CONFIG is proxy.json's "packages" (package_decisions and "allow": the
-    run's and the project's allow-list entries, "registries": more hosts by ecosystem), LISTS the malicious packages
-    (open_package_lists)."""
-
-    def __init__(self, config, lists=None, clock=time.time):
-        config = config if isinstance(config, dict) else {}
-        # The launcher's settings, each taken only as what it can be (anything else: the default).
-        given = {key: config[key] for key in PACKAGE_KEYS if key in config}
-        self.settings = dict(PACKAGE_DEFAULTS)
-        for key, value in given.items():
-            with contextlib.suppress(ValueError):
-                self.settings.update(package_settings({key: value}))
-        self.by = config.get("by") if isinstance(config.get("by"), dict) else {}
-        # The run's decisions per kind (--decide: young-packages, new-packages), changed live by set_decided.
-        self.decided = {}
-        with contextlib.suppress(ValueError):
-            self.decided = {key: value for key, value in decide_settings(config.get("decide") or {}).items()
-                            if key in DECIDE_OF_CHECK.values()}
-        days = config.get("new_name_days")
-        self.new_name_days = days if isinstance(days, int) and not isinstance(days, bool) and 0 < days <= 3650 \
-            else PACKAGE_NEW_NAME_DAYS
-        self.registries = {**PACKAGE_REGISTRIES, **{str(host).lower(): ecosystem for host, ecosystem in
-                                                    (config.get("registries") or {}).items()
-                                                    if ecosystem in PACKAGE_ECOSYSTEMS}}
-        self.full_metadata = config.get("npm_full_metadata", True) is not False
-        self.allowed = set()
-        for entry in config.get("allow") or []:
-            with contextlib.suppress(ValueError):
-                self.allowed.add(package_spec(entry))
-        self.lists = lists if lists is not None else open_package_lists(config.get("lists"))
-        self.clock, self.lock = clock, threading.Lock()
-        # (reading: metadata answers kept while they pass; parsing: one of them read at a time)
-        self.reading, self.parsing = threading.BoundedSemaphore(PACKAGE_READING), threading.Lock()
-        self.known, self.versions, self.passed = collections.OrderedDict(), 0, collections.OrderedDict()
-        # "audit": [{"name", ...settings}] - the audit rulesets' sections, which decide nothing and are recorded.
-        self.audits = [{"name": str(source.get("name") or "rules"),
-                        "settings": {**PACKAGE_DEFAULTS, **{key: source[key] for key in PACKAGE_KEYS if key in source}}}
-                       for source in config.get("audit") or [] if isinstance(source, dict)]
-        memory_part("package dates kept", lambda: self.versions)
-        memory_shedder("package dates", self.forget)
-
-    def ecosystem(self, names):
-        """The ecosystem of the registry among NAMES (the server's verified name, the Host header's), or None."""
-        for name in names:
-            ecosystem = self.registries.get(name)
-            if ecosystem:
-                return ecosystem
-        return None
-
-    def malicious(self, ecosystem, name, version):
-        """The advisory that lists VERSION of NAME as malicious (a version that is not known: any of the name's)."""
-        for advisory, versions in self.lists.get(ecosystem, PackageList()).find(name):
-            if versions is None or version is None or version in versions:
-                return advisory if PACKAGE_ADVISORY.fullmatch(advisory) else "MAL-?"
-        return None
-
-    def read(self, found, status, pieces, size, headers):
-        """The registry answered the metadata request FOUND with STATUS and a body of SIZE bytes (PIECES, as sent: kept
-        only up to PACKAGE_METADATA_LIMIT): unpack it and keep what it says (learn), one answer at a time. What is
-        worth telling of it: learn's news, or {"unread": why} for a body the guard could not read."""
-        data = b""
-        if status == 200:
-            if size > PACKAGE_METADATA_LIMIT:
-                return {"unread": "larger than the guard reads"}
-            with self.parsing:
-                data = self.body(b"".join(pieces), headers)
-                del pieces[:]
-                if data is None:
-                    return {"unread": "an encoding the guard does not read"}
-                return self.learn(found, status, data, header(headers, "content-type") or "")
-        return self.learn(found, status, data, header(headers, "content-type") or "")
-
-    def learn(self, found, status, data, content_type=""):
-        """Keep what the registry's answer to the metadata request FOUND says (package_times); returns what is new
-        to tell: {"missing": True} the first time a name is not there, {"new_name_days": N} the first time a
-        package turns out younger than new_name_days, else {}."""
-        told = package_times(found, status, data, content_type)
-        if told is None:
-            return {}
-        key, now = (found["ecosystem"], found["name"]), self.clock()
-        with self.lock:
-            entry = self.known.pop(key, None) or {"versions": {}, "created": None, "missing": False, "told": set()}
-            self.versions -= len(entry["versions"])
-            if told["missing"]:
-                entry["missing"] = not entry["versions"]
-            else:
-                entry["missing"] = False
-                for version, when in told["versions"].items():
-                    if when is not None or version not in entry["versions"]:
-                        entry["versions"][version] = when
-                if told["created"] is not None:
-                    entry["created"] = told["created"] if entry["created"] is None else \
-                        min(entry["created"], told["created"])
-            self.known[key] = entry
-            self.versions += len(entry["versions"])
-            while len(self.known) > PACKAGE_NAMES or (self.versions > PACKAGE_VERSIONS and len(self.known) > 1):
-                _, dropped = self.known.popitem(last=False)
-                self.versions -= len(dropped["versions"])
-            news = {}
-            if entry["missing"] and "missing" not in entry["told"]:
-                entry["told"].add("missing")
-                news["missing"] = True
-            days = self.days(entry["created"], now)
-            if days is not None and days < self.new_name_days and "new" not in entry["told"]:
-                entry["told"].add("new")
-                news["new_name_days"] = days
-        return news
-
-    @staticmethod
-    def days(when, now):
-        """Whole days from WHEN to NOW (0 for a time ahead of this clock), or None."""
-        return None if when is None else max(0, int((now - when) // 86400))
-
-    def seen(self, ecosystem, name):
-        """The proxy read a metadata answer for NAME in this run already."""
-        with self.lock:
-            return (ecosystem, name) in self.known
-
-    def set_decided(self, decided):
-        """The run's decisions per kind are now DECIDED ({CATEGORY: VALUE}): what passed under the old ones is judged
-        again (a version that passed by "allow" is asked about once the human takes it back)."""
-        decided = {key: value for key, value in decided.items() if key in DECIDE_OF_CHECK.values()}
-        if decided != self.decided:
-            self.decided = decided
-            with self.lock:
-                self.passed.clear()
-
-    def decide(self, package, settings, decided=None):
-        """(decision, check, reason, via) of SETTINGS for the facts in PACKAGE (verdict): "allow", or the strictest of
-        what the checks that apply decide. DECIDED ({CATEGORY: VALUE}, the run's --decide): a finding that would be
-        asked about passes ("allow") or is refused ("deny") without a question, a finding that is only recorded is
-        refused by "deny"; a "deny" of the settings stays. VIA: [(category, value)] of the findings that outcome rests
-        on when a decision of that kind made it ([] when the settings alone did)."""
-        ecosystem, name, version = package["ecosystem"], package["name"], package.get("version")
-        label = f"{ecosystem} {name}" + (f" {version}" if version else "")
-        advisory = package.get("malicious")
-        if advisory:
-            return settings["malicious"], "malicious", (f"package guard: {label} is a known malicious package "
-                                                        f"({advisory}, https://osv.dev/vulnerability/{advisory})"), []
-        if package.get("allowed"):
-            return "allow", None, None, []
-        findings, age, limit = [], package.get("age_days"), settings["min_age_days"]
-        if limit and age is not None and age < limit:
-            findings.append((settings["min_age"], "min-age",
-                             f"package guard: {label} was released {age} day{'' if age == 1 else 's'} ago (younger "
-                             f"than {limit} days)"))
-        if "new_name_days" in package:
-            days = package["new_name_days"]
-            findings.append((settings["new_names"], "new-name",
-                             f"package guard: the package {ecosystem} {name} is only {days} "
-                             f"day{'' if days == 1 else 's'} old (first released less than {self.new_name_days} days "
-                             "ago): possibly a hallucinated or slopsquatted name"))
-        if not findings:
-            return "allow", None, None, []
-        order = ("allow", *PACKAGE_DECISIONS)
-        weighed = []  # (decision, check, reason, setting that decided it or None)
-        for decision, check, reason in findings:
-            category = DECIDE_OF_CHECK[check]
-            setting = (decided or {}).get(category, "ask")
-            if setting == "deny" and decision != "deny":
-                decision, setting = "deny", (category, "deny")
-            elif setting == "allow" and decision == "ask":
-                decision, setting = "allow", (category, "allow")
-            else:
-                setting = None
-            weighed.append((decision, check, reason, setting))
-        # the strictest wins; where a decision of a kind and the settings are equally strict, the settings' is named
-        decision, check, reason, setting = max(weighed, key=lambda item: (order.index(item[0]), item[3] is None))
-        if decision == "allow":
-            return "allow", check, reason, [item[3] for item in weighed if item[3]]
-        texts = [reason] + [text.removeprefix("package guard: ") for item in weighed
-                            for text in [item[2]] if item[1] != check and item[0] != "allow"]
-        return decision, check, "; ".join(texts), [setting] if setting else []
-
-    def verdict(self, found):
-        """{"decision": "allow" | "report" | "ask" | "deny" | "block", "check", "reason", "package", "audit"} for
-        the download FOUND. PACKAGE is what the record and the question show: {"ecosystem", "name", "version",
-        "age_days" (None: the proxy saw no date for it), "malicious" (the advisory), "new_name_days", "allowed"}.
-        AUDIT: what each audit ruleset's settings would decide beyond that ([{"would", "rule", "ruleset",
-        "reason"}])."""
-        ecosystem, name, version = found["ecosystem"], found["name"], found.get("version")
-        key = (ecosystem, name, version)
-        with self.lock:
-            if key in self.passed:
-                self.passed.move_to_end(key)
-                return self.passed[key]
-            entry = self.known.get((ecosystem, name))
-            released = entry["versions"].get(version) if entry and version else None
-            created = entry["created"] if entry else None
-            if entry:
-                self.known.move_to_end((ecosystem, name))
-        now = self.clock()
-        age, name_age = self.days(released, now), self.days(created, now)
-        package = {"ecosystem": ecosystem, "name": name, "version": version, "age_days": age}
-        advisory = self.malicious(ecosystem, name, version)
-        if advisory:
-            package["malicious"] = advisory
-        if name_age is not None and name_age < self.new_name_days:
-            package["new_name_days"] = name_age
-        if (ecosystem, name, None) in self.allowed or (version and key in self.allowed):
-            package["allowed"] = True
-        decision, check, reason, via = self.decide(package, self.settings, self.decided)
-        verdict = {"decision": decision, "check": check, "reason": reason, "package": package, "audit": []}
-        if via:
-            verdict["decided"] = [{"category": category, "setting": setting} for category, setting in via]
-        order = ("allow", *PACKAGE_DECISIONS, "block")
-        for source in self.audits:
-            would, rule, why, _ = self.decide(package, source["settings"])
-            if would != "allow" and order.index(would) > order.index(decision):
-                verdict["audit"].append({"would": would, "rule": f"(packages {rule})", "ruleset": source["name"],
-                                         "reason": why})
-        if decision == "allow" and not verdict["audit"] and not via and (age is not None or package.get("allowed")):
-            # Old enough stays old enough, and the lists do not change during a run: not judged again.
-            with self.lock:
-                self.passed[key] = verdict
-                while len(self.passed) > 4096:
-                    self.passed.popitem(last=False)
-        return verdict
-
-    def forget(self):
-        """Drop the release dates kept (the memory guard's, under pressure): downloads are then judged by the
-        malicious lists alone until their metadata passes again."""
-        with self.lock:
-            self.known.clear()
-            self.passed.clear()
-            self.versions = 0
-
-    def metadata_head(self, head, found, headers):
-        """HEAD of the metadata request FOUND as it goes to the registry, so that the answer says release dates
-        and the proxy can read it: npm's abbreviated document has none, so the full one is asked for (the same
-        request, another Accept: nothing is looked up); an answer the proxy read no dates from yet is not asked for
-        conditionally (a 304 says nothing); the encoding is one the standard library decodes."""
-        if found["ecosystem"] == "npm" and self.full_metadata and \
-                "vnd.npm.install-v1" in (header(headers, "accept") or "").lower():
-            head = re.sub(rb"(?im)^accept[ \t]*:[^\r\n]*\r\n", b"", head)
-            head = head[:-2] + b"Accept: application/json\r\n\r\n"
-        if not self.seen(found["ecosystem"], found["name"]):
-            head = re.sub(rb"(?im)^(?:if-none-match|if-modified-since)[ \t]*:[^\r\n]*\r\n", b"", head)
-        offered = [token.split(";")[0].strip() for token in (header(headers, "accept-encoding") or "").lower().split(",")]
-        if any(token not in ("gzip", "identity", "deflate", "") for token in offered):
-            # br, zstd: asked for gzip instead where the client takes it, else for no encoding (every client does)
-            head = re.sub(rb"(?im)^accept-encoding[ \t]*:[^\r\n]*\r\n", b"", head)
-            head = head[:-2] + (b"Accept-Encoding: gzip\r\n\r\n" if "gzip" in offered
-                                else b"Accept-Encoding: identity\r\n\r\n")
-        return head
-
-    @staticmethod
-    def body(data, headers):
-        """The metadata answer DATA decoded (gzip, deflate), or None when its encoding is one the standard library
-        does not read or it unpacks to more than PACKAGE_UNPACKED_LIMIT."""
-        encoding = (header(headers, "content-encoding") or "identity").strip().lower()
-        if encoding in ("identity", ""):
-            return data
-        if encoding in ("gzip", "x-gzip", "deflate"):
-            with contextlib.suppress(zlib.error):
-                unpacker = zlib.decompressobj(47)
-                unpacked = unpacker.decompress(data, PACKAGE_UNPACKED_LIMIT)
-                return None if unpacker.unconsumed_tail else unpacked
-        return None
 
 
 # --- DNS blocklists: names (and addresses) the human ticked lists of -------------------------------------------------

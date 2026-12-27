@@ -1188,7 +1188,7 @@ def prepare_agent_key(run, key_record, secret_bytes, spawn=None, sleep=time.slee
 def _stderr_tail(process):
     try:
         text = process.stderr.read(2000).decode("utf-8", "replace") if process.stderr is not None else ""
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - its output gone: the exit status alone is said
         text = ""
     text = one_line(text.strip().splitlines()[-1] if text.strip() else "", 200)
     return f": {text}" if text else ""

@@ -230,6 +230,30 @@ def test_permissions_and_owners(setup, wait):
     assert page.own_selected(page.right) is False and "only below a sandbox" in page.message.text()
 
 
+def test_take_ownership_without_podman_offers_its_install_and_goes_on(setup, monkeypatch):
+    """Dead-end audit r2, A24: "Podman was not found: taking ownership needs rootless Podman" for each item - the
+    install is offered (the doctor's fix, in a terminal tab) and the action goes on once it ended well."""
+    import shutil
+    from types import SimpleNamespace
+    from sandbox_ai_app import root_fix
+    page, ws, host, _ = setup
+    page.activate(page.left)
+    select(page.left, "run.sh")
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
+    monkeypatch.setattr(page.sai, "module", lambda name: SimpleNamespace(tool_fix=lambda tools: {
+        "commands": [["sudo", "apt", "install", "-y", *tools]], "verdict": "manual"}), raising=False)
+    ran, went_on = [], []
+    monkeypatch.setattr(root_fix, "run", lambda parent, sai, where, commands, title, ended=None, ask=True, what="":
+                        ran.append((where, commands, ended)) or True)
+    assert page.own_selected(page.left) is False, "not yet: Podman first"
+    assert ran[0][:2] == ("local", [["sudo", "apt", "install", "-y", "podman"]])
+    monkeypatch.setattr(type(page), "own_selected", lambda self, pane=None, asked=False: went_on.append(asked))
+    ran[0][2](1)
+    assert went_on == [], "the install failed: nothing more"
+    ran[0][2](0)
+    assert went_on == [True], "installed: the action itself, without a second question"
+
+
 def test_the_two_panes_split_half_and_half_and_a_moved_division_stays(setup, qapp, wait):
     """User request: the panes are half and half when the page is shown, and stay where the human dragged them."""
     from PySide6.QtCore import QPoint
@@ -304,3 +328,46 @@ def test_a_project_folder_counts_as_the_agents_before_the_list_is_read(qapp, tmp
         from conftest import wait_until
         wait_until(qapp, lambda: not page.roots_reading, 15)
         page.deleteLater()
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_a_copy_over_the_limit_is_offered_without_the_limit(setup, wait, monkeypatch, move):
+    """Weekly review R3-B (B11/B12): a copy or move of more than files.MAX_ENTRIES entries (or files.LIMIT bytes)
+    stopped with "copy a smaller part" and nothing to press - a node_modules or a data folder could not be copied at
+    all. The human decides: asked once, "Copy without the limit" copies that item again with no limit (only what was
+    over it: the rest is there already)."""
+    from sandbox_ai_app import files
+    page, ws, host, outside = setup
+    for index in range(4):
+        (ws / "sub" / f"n{index}.txt").write_text(str(index))
+    page.left.list()
+    select(page.left, "a.txt", "sub")
+    monkeypatch.setattr(files, "MAX_ENTRIES", 3)  # (after the listing: the folder shown holds more)
+    assert page.copy_selected(page.left, move=move) is True
+    asked = "Move without the limit?" if move else "Copy without the limit?"
+    assert wait(lambda: not page.task.running and any(title == asked for title, *_ in widgets.SHOWN), 30), widgets.SHOWN
+    title, text, _details = next(entry for entry in widgets.SHOWN if entry[0] == asked)
+    assert "sub" in text and "a.txt" not in text
+    finish(page, wait)
+    assert sorted(path.name for path in (host / "sub").iterdir()) == ["b.txt", "n0.txt", "n1.txt", "n2.txt", "n3.txt"]
+    assert (host / "a.txt").read_text() == "alpha"
+    assert (ws / "sub").exists() is not move
+    assert not any("already exists" in line for line in page.last_report), page.last_report
+
+
+def test_a_delete_over_the_limit_is_offered_without_the_limit(setup, wait, monkeypatch):
+    """Weekly review R3-B (B11/B12): a folder of more than files.WALK_ENTRIES entries was refused before anything
+    was deleted ("choose a smaller part") with nothing to press. Asked once, it is deleted without the limit."""
+    from sandbox_ai_app import files
+    page, ws, host, outside = setup
+    for index in range(4):
+        (ws / "sub" / f"n{index}.txt").write_text(str(index))
+    page.left.list()
+    select(page.left, "sub")
+    monkeypatch.setattr(files, "WALK_ENTRIES", 3)
+    assert page.delete_selected(page.left) is True
+    assert wait(lambda: not page.task.running and any(
+        title == "Delete without the limit?" for title, *_ in widgets.SHOWN), 30), widgets.SHOWN
+    finish(page, wait)
+    assert not (ws / "sub").exists() and (ws / "a.txt").exists()
+    assert (outside / "precious.txt").read_text() == "the host's own"

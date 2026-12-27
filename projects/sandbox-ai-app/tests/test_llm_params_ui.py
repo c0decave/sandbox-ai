@@ -261,7 +261,10 @@ def test_a_sandbox_ai_without_llm_params_disables_the_button(qapp, sai, monkeypa
     page.refresh()
     page.servers.selectRow(0)
     page.parameters()
-    assert not page.params_button.isEnabled() and "update it there" in page.params_button.toolTip()
+    assert widgets.fix_of(page.params_button) and "no model parameters yet" in page.params_button.toolTip()
+    assert backend.too_old_said(page.status.text()) == ("ct1", False)  # (the status line's update button)
+    update = page.findChild(QtWidgets.QPushButton, "update_button")
+    assert update is not None and update.isVisibleTo(page) and update.text() == "Update sandbox-ai on ct1"
     page.close()
     page.deleteLater()
 

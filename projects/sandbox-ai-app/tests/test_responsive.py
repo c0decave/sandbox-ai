@@ -42,6 +42,25 @@ def slow(result, calls=None, seconds=SLOW):
     return call
 
 
+def pressure(what):
+    """Seconds some task of the machine waited for WHAT ("cpu", "memory", "io") so far (Linux: /proc/pressure); 0
+    where the kernel does not say."""
+    try:
+        with open(f"/proc/pressure/{what}") as stream:
+            line = next(line for line in stream if line.startswith("some "))
+        return int(line.rsplit("total=", 1)[1]) / 1e6
+    except (OSError, ValueError, IndexError, StopIteration):
+        return 0.0
+
+
+def measured():
+    """(the GUI thread's CPU seconds, the machine's CPU, memory and I/O pressure) so far: what a failure says its
+    longest gap was made of. A gap is judged without them - measured 2026-12-25 under 24 CPU burners (the sandbox at
+    its CPU limit), the machine's CPU pressure explained next to nothing that this process's own wait for a CPU
+    (held_back) does not: of 162 gaps of 0.1 s and more, 25 stayed over MAX_GAP without it and 21 with it."""
+    return time.thread_time(), pressure("cpu"), pressure("memory"), pressure("io")
+
+
 def responsive(qapp, click, finished, calls, timeout=20):
     """CLICK, then the event loop until FINISHED(): it never stands still for MAX_GAP (from the click on, the click
     itself included); the slow call (CALLS) ran off the GUI thread and has ended."""
@@ -52,9 +71,9 @@ def responsive(qapp, click, finished, calls, timeout=20):
     stamps = []
     timer = QTimer()
     timer.setInterval(20)
-    timer.timeout.connect(lambda: stamps.append((time.monotonic(), held_back())))
+    timer.timeout.connect(lambda: stamps.append((time.monotonic(), held_back(), measured())))
     timer.start()
-    began, held = time.monotonic(), held_back()
+    began, held, first = time.monotonic(), held_back(), measured()
     click()
     returned = time.monotonic() - began
     while not finished() and time.monotonic() - began < timeout:
@@ -63,13 +82,18 @@ def responsive(qapp, click, finished, calls, timeout=20):
     qapp.processEvents()
     ended = time.monotonic()
     timer.stop()
-    points = [(began, held), *stamps, (ended, held_back())]
-    gap = max((b[0] - a[0]) - max(0.0, b[1] - a[1]) for a, b in zip(points, points[1:]))
+    points = [(began, held, first), *stamps, (ended, held_back(), measured())]
+    gap, worst = max(((b[0] - a[0]) - max(0.0, b[1] - a[1]), (a, b)) for a, b in zip(points, points[1:]))
+    # (what the worst gap was made of, for whoever reads a failure - said, never taken off the gap)
+    a, b = worst
+    told = (f"its longest gap: {b[0] - a[0]:.2f} s, of which this process waited {max(0.0, b[1] - a[1]):.2f} s for a "
+            f"CPU; the GUI thread computed {b[2][0] - a[2][0]:.2f} s in it; the machine's pressure in it: CPU "
+            f"{b[2][1] - a[2][1]:.2f} s, memory {b[2][2] - a[2][2]:.2f} s, I/O {b[2][3] - a[2][3]:.2f} s")
     assert finished(), "what the click started has finished"
     assert calls and calls[0][0] == "began" and calls[0][1] is False, f"the slow call ran on the GUI thread: {calls}"
     assert any(entry[0] == "ended" for entry in calls), "the slow call has ended"
     # (the click may wait in a local event loop that goes on: what counts is that the loop never stands still)
-    assert gap < MAX_GAP, f"the event loop stood still for {gap:.2f} s (the click took {returned:.2f} s)"
+    assert gap < MAX_GAP, f"the event loop stood still for {gap:.2f} s (the click took {returned:.2f} s; {told})"
     assert ended - began >= SLOW * 0.9, "it waited for the slow call (what the click started)"
 
 

@@ -9,6 +9,8 @@ class BoardFrameMixin:
         super().__init__()
         self.sai, self.terminal = sai, terminal
         self.settings = settings or (lambda: {})
+        from . import image_changes  # (an image built, pulled or removed anywhere in the app: the board's lists anew)
+        image_changes.follow(self, self.images_changed)
         self.board, self.directory, self.items, self.edges = B.Board(), None, {}, []
         self.check_token, self.restoring, self.inspected, self.launcher_ok = 0, False, None, None
         self.problems = []
@@ -128,13 +130,19 @@ class BoardFrameMixin:
         undo = QToolButton()
         undo.setText(tr("Undo"))
         undo.clicked.connect(self.undo_group.undo)
-        self.undo_group.canUndoChanged.connect(undo.setEnabled)
-        undo.setEnabled(False)
         redo = QToolButton()
         redo.setText(tr("Redo"))
         redo.clicked.connect(self.undo_group.redo)
-        self.undo_group.canRedoChanged.connect(redo.setEnabled)
-        redo.setEnabled(False)
+        # (greyed with its reason - dead-end audit r5 S14, window-wide in round 7)
+        # (functions of the buttons alone: a callable that reached the page would keep it after it went)
+        can_undo = functools.partial(can_step, undo, tr("No change of this board to take back yet."),
+                                     tr("Take the last change back"))
+        can_redo = functools.partial(can_step, redo, tr("No change taken back to make again."),
+                                     tr("Make the change taken back again"))
+        self.undo_group.canUndoChanged.connect(can_undo)
+        self.undo_group.canRedoChanged.connect(can_redo)
+        can_undo(False)
+        can_redo(False)
         arrange = self.arrange_button = QToolButton()
         arrange.setText(tr("Arrange"))
         arrange.setToolTip(tr("Lay the nodes out in columns: files, agent, proxy, network"))
@@ -277,6 +285,7 @@ class BoardFrameMixin:
         # One line under the board (the page does not scroll): a long refusal is cut there, whole in the tooltip,
         # copied with its context menu or Ctrl+C, shown whole on a double click.
         self.verdict = ElidedLabel(role="secondary")
+        self.verdict.update_then = self.read_again  # (after the fix of what it says - audit r6 F3)
         self.problems_init()
         verdict_row = QHBoxLayout()
         verdict_row.setContentsMargins(0, 0, 0, 0)
@@ -402,8 +411,9 @@ class BoardFrameMixin:
         """Copy command: the board's command line onto the clipboard, said in a short notice."""
         self.commit_edits()
         text = self.command_text()
-        QApplication.clipboard().setText(text)
-        short_notice(self, tr("Command line"), tr("Copied: {command}", command=printable(text)[:300]))
+        from .widgets import copy_to_clipboard, not_copied
+        short_notice(self, tr("Command line"), tr("Copied: {command}", command=printable(text)[:300])
+                     if copy_to_clipboard(text) else not_copied())
         return text
 
     def show_cli(self, shown):
@@ -1009,7 +1019,7 @@ class BoardFrameMixin:
                 return [("preset-board", tr("Import as my preset and build the board from it")),
                         ("preset", tr("Import as my preset"))]
             if kind == "sandbox-ai":
-                return [("sandbox-ai-preset", "")]
+                return [("sandbox-ai-preset", tr("Keep it among sandbox-ai's presets"))]
         folders = all(os.path.isdir(p) for p in paths)
         choices = []
         if node is not None and len(paths) == 1 and (node.kind == "mount" or (node.kind == "workspace" and folders)):
@@ -1019,6 +1029,30 @@ class BoardFrameMixin:
         if folders:
             choices.append(("workspace", tr("Add as workspace")))
         return choices + [("mount-ro", tr("Add as read-only mount")), ("mount-rw", tr("Add as writable mount"))]
+
+    def keep_sandbox_ai_preset(self, path):
+        """Copy the sandbox-ai preset file PATH into sandbox-ai's own presets of this computer (a free name, never over
+        another) and say so; True if kept."""
+        import shutil
+        from pathlib import Path
+        folder = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sandbox-ai" / "presets"
+        stem, suffix = os.path.splitext(os.path.basename(path))
+        target, number = folder / (stem + suffix), 2
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            while target.exists():
+                if target.read_bytes() == Path(path).read_bytes():
+                    break  # (this very preset is kept already)
+                target, number = folder / f"{stem}-{number}{suffix}", number + 1
+            else:
+                shutil.copyfile(path, target)
+        except OSError as error:
+            warn(self, tr("Board"), tr("{path} could not be kept among sandbox-ai's presets: {error}",
+                                       path=printable(path), error=error_words(error, named=False)))
+            return False
+        short_notice(self, tr("Board"), tr("{name} is kept among sandbox-ai's presets: the gallery lists it.",
+                                           name=printable(target.name)))
+        return True
 
     def choose_drop(self, choices, global_point=None):
         """The human's choice of CHOICES, in a menu at the drop (None: none)."""
@@ -1047,10 +1081,10 @@ class BoardFrameMixin:
         node = self.node_at(point)
         choices = self.drop_choices(paths, node)
         if choices[0][0] == "sandbox-ai-preset":
-            inform(self, tr("Board"), tr("{path} is a preset of sandbox-ai itself: keep it in {folder} and it is "
-                                         "listed under sandbox-ai's presets in the gallery.",
-                                         path=printable(paths[0]), folder="~/.config/sandbox-ai/presets/"))
-            return None
+            # (asked in the menu at the drop, then copied into sandbox-ai's own presets of this computer)
+            if self.choose_drop(choices, global_point) != "sandbox-ai-preset":
+                return None
+            return "sandbox-ai-preset" if self.keep_sandbox_ai_preset(paths[0]) else None
         key = choices[0][0] if len(choices) == 1 else self.choose_drop(choices, global_point)
         if key is None:
             return None

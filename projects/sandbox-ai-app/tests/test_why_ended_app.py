@@ -67,8 +67,7 @@ def test_the_why_text_comes_from_the_starts_host(monkeypatch):
     assert "this host's sandbox-ai cannot say it" in why_view.why_text(Old(), "old-host", "q1")
     assert why_view.last_line({"ended_by": "signal", "words": "its supervisor was ended by a signal",
                                "evidence": "the supervisor got SIGHUP"}, "q1") == \
-        "[sandbox-ai: it ended: ended by a signal - the supervisor got SIGHUP. More: sandbox-ai " \
-        "why q1]"
+        "[sandbox-ai: it ended: ended by a signal - the supervisor got SIGHUP. More: right-click › Why…]"
     assert why_view.last_line({"ended_by": "stop", "words": "it was stopped", "evidence": "x"}, "q1") is None
 
 
@@ -124,10 +123,10 @@ def test_a_terminal_tab_of_an_ended_start_says_why_last(qapp, monkeypatch):
     page = type("Page", (), {"tabs": Tabs()})()
     record = {"ended_by": "oom", "words": "x", "evidence": "the kernel's OOM killer ended 2 processes"}
     terminal.TerminalsPage.ended_why(page, View(), record, None)
-    assert sent == [b"\r\n[sandbox-ai: it ended: out of memory - the kernel's OOM killer ended 2 processes. More: "
-                    b"sandbox-ai why q1]\r\n"]
+    assert sent == ["\r\n[sandbox-ai: it ended: out of memory - the kernel's OOM killer ended 2 processes. More: "
+                    "right-click › Why…]\r\n".encode()]
     assert tips[0] == ("sandbox-ai attach q1\nWhy it ended: out of memory - the kernel's OOM killer ended 2 processes. "
-                       "More: sandbox-ai why q1")
+                       "More: right-click › Why…")
     sent.clear()
     terminal.TerminalsPage.ended_why(page, View(), {"ended_by": "stop"}, None)  # a stop: nothing added
     terminal.TerminalsPage.ended_why(page, View(), None, OSError("no answer"))
@@ -153,3 +152,29 @@ def test_ends_seen_by_the_sessions_page_become_one_notification(window, monkeypa
     page.tell_ends()
     assert len(told) == 1 and told[0][0].startswith("2 sandboxes ended at ") and told[0][3] == "Why…"
     assert told[0][2] == "warning"
+
+
+def test_class_review_r2c5_why_of_a_name_that_is_gone_or_a_host_not_reached_never_says_update(env, monkeypatch):
+    """Class review R2C-5: the Why window said "this host's sandbox-ai cannot say it - update it (sandbox-ai hosts
+    update local): Traceback ..." for a start that is gone (deleted or renamed meanwhile; the Operator window's Why of
+    a start that no longer runs) - and the same "update it" for a host that SSH did not reach. "Update it" is said
+    only when that sandbox-ai does not know `why`; this machine's update is `sandbox-ai update`."""
+    monkeypatch.setenv("HOME", str(env / "home"))
+    (env / "home").mkdir()
+    parts = why_view.why_parts(backend.SandboxAI(), "local", "nosuch")  # (this machine's real sandbox-ai)
+    shown = json.dumps(parts)
+    assert "update" not in shown and "Traceback" not in shown, shown
+    assert "nothing named nosuch runs or is kept" in shown, shown
+
+    class Unreached:
+        def host_run(self, host, *args, timeout=120, input=None):
+            return 255, "", "ssh: connect to host lab-102 port 22: Connection refused\n"
+    said = why_view.why_text(Unreached(), "lab-102", "q1")
+    assert "update" not in said and said.startswith("lab-102 cannot be reached: ssh: connect"), said
+
+    class Old:
+        def host_run(self, host, *args, timeout=120, input=None):
+            return 2, "", "sandbox-ai: unknown command 'why'; see sandbox-ai --help\n"
+    assert "(sandbox-ai hosts update old-host)" in why_view.why_text(Old(), "old-host", "q1")
+    here = why_view.why_text(Old(), "local", "q1")
+    assert "(sandbox-ai update)" in here and "hosts update local" not in here, here

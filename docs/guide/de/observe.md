@@ -248,15 +248,24 @@ und Antworten* der Weboberfläche und mit `sandbox-ai logs VERZ --connections`:
   eigene Darstellung von sandbox-ai, als Ihre Wahl gemerkt. `--wire`: die
   Leitungsansicht als JSON-Zeilen.
 
-**Suche und Filter:** ein Text in der ganzen Nachricht von Anfrage und Antwort
-(ohne Groß-/Kleinschreibung; auf Wunsch regulärer Ausdruck und mit
-Groß-/Kleinschreibung), in den Fenstern markiert mit Weiter, Zurück und einer
-Zahl, die Tabelle auf die Treffer eingeengt; Filter nach Host
-(`*.example.org`), Methode, Status (`404`, `4xx`, `none`, `refused`), Ergebnis
-(erlaubt, abgewiesen, gefragt, durch pentest-all durchgelassen, Fehler),
-Inhaltstyp, Größe und Zeit - kombinierbar, mit einem Knopf geleert, gemerkt.
+**Suche und Filter:** Die Suche findet einen Text in der ganzen Nachricht von
+Anfrage und Antwort (ohne Groß-/Kleinschreibung; auf Wunsch regulärer Ausdruck
+und mit Groß-/Kleinschreibung), markiert ihn in den Fenstern („in dieser
+Anfrage: 1 von 3“, die gefundenen Anfragen), springt über die Anfragen (Weiter,
+F3, Umschalt+F3) und engt mit *nur Treffer* die Tabelle ein. Die Filterleiste:
+ein Text (jedes Wort in der Zeile; `-wort` oder `!wort` blendet aus,
+`*.example.org` und `host:NAME` sind Hosts), Ergebnis (erlaubt, abgewiesen,
+gefragt, durch pentest-all durchgelassen, Fehler, *Probleme*: jede rote und
+gelbe Zeile), Methode (auch das Protokoll einer Verbindung), Status (`404`,
+`4xx`, `none`), Art (HTTP, Verbindungen, TCP-Mitschnitte, UDP, DNS); *Weitere
+Filter*: Protokoll, Inhaltstyp, Größe (`10k-2M`, `>10k`) und Zeit
+(`10:15-11:00`, eine Uhrzeit ab dem Beginn des Protokolls, auch nach
+Mitternacht). Die aktiven Filter stehen als Chips über der Tabelle (× entfernt
+einen, *Filter zurücksetzen* alle), mit „N von M gezeigt“. Strg+F: die Suche,
+Strg+L: der Filter, Esc leert ein Feld. Über Starts hinweg gemerkt.
 `sandbox-ai logs VERZ --connections --grep TEXT [--regex] [--case] [--host H]
-[--method M] [--status S] [--outcome O]` (`-n` zählt, was durchkam).
+[--method M] [--status S] [--outcome O] [--kind K] [--content-type T]
+[--size BEREICH] [--time BEREICH]` (`-n` zählt, was durchkam).
 
 **Als curl-Befehl, Python-Skript, Ruby-Skript kopieren** (Rechtsklick, *Kopieren
 als...* im Anfrage-Fenster, die Knöpfe im Web, `sandbox-ai logs VERZ
@@ -344,6 +353,8 @@ MCP-Tool-Aufrufe, einer je Zeile (Zeit, Server, Ereignis, Tool, Entscheidung,
 Grund, Argumente: die eigenen eines MCP-Servers, sonst die des
 Log-Verzeichnisses des Starts, das sich die Läufe seines Projekts teilen).
 `--lines N` legt fest, wie viele (Standard 200; `0`: alles Gelesene),
+`--errors` zeigt nur die Fehler und Warnungen von `--launcher` oder
+`--supervisor`,
 `--follow` (`-f`) zeigt weiter, was geschrieben wird, bis Strg+C, auch über ein
 Rotieren hinweg. Ein Blick liest höchstens die letzten 8 MiB eines Logs und
 sagt das; was nach einem Geheimnis aussieht, ist maskiert wie im
@@ -360,6 +371,7 @@ läuft (`sandbox-ai approvals history NAME`).
 ```bash
 sandbox-ai logs brisk-otter --supervisor -f      # das supervisor.log einer Sitzung verfolgen
 sandbox-ai logs --launcher -n 50                 # die neuesten 50 Zeilen des launcher.log
+sandbox-ai logs --launcher --errors              # nur seine Fehler und Warnungen
 sandbox-ai logs mcp-fetch --mcp-calls            # die Tool-Aufrufe eines MCP-Servers als Zeilen
 sandbox-ai logs brisk-otter --list               # welche Logs er hat, und warum nicht
 ```

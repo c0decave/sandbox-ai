@@ -1121,6 +1121,39 @@ def test_limits_alias(scenario):
         assert rt.limits_alias(None, [("Authorization", "Bearer k")], "api") == rt.limits_alias(None, [("x-api-key", "k")], "api")
 
 
+def test_metadata_warnings(scenario):
+    if scenario == "happy":  # a cloud's metadata service named exactly: opened, and what it hands the sandbox said
+        found = s.metadata_warnings([("169.254.169.254", 80)])
+        assert len(found) == 1 and "169.254.169.254:80" in found[0] and "metadata service" in found[0]
+    elif scenario == "sad":  # anything else, or what is no address: nothing said
+        assert s.metadata_warnings([("192.0.2.10", 22), ("db.example", 5432)]) == []
+    else:  # IPv6 and an IPv4-mapped one too
+        assert len(s.metadata_warnings([("fd00:ec2::254", 80), ("::ffff:169.254.169.254", 80)])) == 2
+
+
+def test_limits_account(scenario):
+    if scenario == "happy":  # the organization Anthropic's answer names, the ChatGPT account Codex sends
+        assert rt.limits_account([], [("anthropic-organization-id", " org-1 ")]) == "org-1"
+        assert rt.limits_account([("chatgpt-account-id", "acct-2")], []) == "acct-2"
+    elif scenario == "sad":  # none named: None, never the token
+        assert rt.limits_account([("authorization", "Bearer sk-ant-oat01-a")], []) is None
+        assert rt.limits_account(None, None) is None
+    else:  # blank is none; a long one is cut
+        assert rt.limits_account([], [("anthropic-organization-id", "   ")]) is None
+        assert len(rt.limits_account([], [("anthropic-organization-id", "o" * 500)])) == 200
+
+
+def test_limits_login_alias(scenario):
+    if scenario == "happy":  # two accounts, two aliases, the account itself never in it
+        first, second = rt.limits_login_alias("org-1"), rt.limits_login_alias("org-2")
+        assert first.startswith("login-") and len(first) == 14 and first != second and "org" not in first
+    elif scenario == "sad":
+        assert rt.limits_login_alias(None) == "login" and rt.limits_login_alias("") == "login"
+    else:  # the same account, the same alias (the poll of the central login and the proxy's answers)
+        assert rt.limits_login_alias("org-1") == rt.limits_login_alias("org-1")
+        assert rt.limits_alias(None, [], "subscription", account="org-1") == rt.limits_login_alias("org-1")
+
+
 def test_rate_limit_reason(scenario):
     if scenario == "happy":
         body = b'{"error": {"details": {"error_code": "enforced_spend_limit_reached"}}}'

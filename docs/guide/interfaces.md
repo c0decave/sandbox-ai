@@ -22,13 +22,17 @@ The two graphical ways to work: the web interface and the desktop app.
 - **Sessions:** attach in a terminal in the page, start, pause, resume, stop, delete.
   - While one runs: its network, workspaces, devices and resource limits (a writable workspace, a device or a forced removal is confirmed first).
   - *Security mode...* changes the [security mode](security.md#changing-the-mode-of-a-running-sandbox-sandbox-ai-mode) while it runs or with a restart: what holds at once and what needs the restart is shown first; a laxer mode and a restart are confirmed first.
+  - *Workspace files...* looks through its workspace on its host: a file down to your computer, one up (*Replace* when it is there), *Take ownership*.
+  - *Session files...*, *Download...* saves the session's archive to your computer; *Import a session...* takes an archive of your computer. Files go as streams: up to 16 GiB, and no more than the service's disk has free (said before anything is sent).
+- **Package guard:** the list of known malicious packages (age, source, entries), *Update now*, a package checked, the allowed packages, registries of your own.
+- **Prompts:** the host's prompt library: show, save (*Replace* when the name is kept), delete.
 - **Other pages:** *Approvals* (badge for open questions), *Terminals*, *Doctor*, *Logs*, *LLM servers* (*For all hosts*), *VPN profiles*, *Bridges*, *SSH sessions* (the SSH proxy's sessions: list and replay), *Kits*, *Canaries*, *Safeguards*, *Workspace review*, *MCP tool pins*, *Secrets*, *Logins*, *Projects*, *MCP servers* (*Check all*, *Update all*), *Presets*, *Teams*, *Images and tools* (an Install card), *Activity*, *System monitor*, *Defaults* (each host's: the agents' telemetry, the security mode, the canaries), *Hosts*, *Help*.
 - **A running start's card:** *Agents* (add or remove an agent, *Make it a team...*, *Add member...*), *Logs...*, *Security mode...*, its toolchains, and the Network card's table *From its start* (what it may reach, and why).
 - **Terminals** lists every start running on the host, however it began (terminal, desktop app, page, another machine). One click attaches a start in tmux (one tab per start). A start in the foreground (`--no-tmux`, a task, no terminal) has nothing to attach; the page says why (`attach_why` in `list --json`).
 
 ```bash
 sandbox-ai web user add admin      # a password (12+ characters) and a TOTP app (the otpauth URI is shown once)
-sandbox-ai web vendor              # xterm.js for the terminals (pinned, checked against its SHA-512)
+sandbox-ai web vendor              # xterm.js for the terminals (pinned, checked against its SHA-512; the page's Get terminals now does the same)
 sandbox-ai web serve               # https://127.0.0.1:8443/ (its certificate's fingerprint is printed)
 sandbox-ai web serve --listen 0.0.0.0:8443 --hostname box.lan   # reachable from your network
 ```
@@ -43,12 +47,13 @@ sandbox-ai web serve --listen 0.0.0.0:8443 --hostname box.lan   # reachable from
 | `web cert --renew` | makes a new certificate (with the names of `--listen` and `--hostname`, as `serve` would) |
 
 `serve` says when its certificate does not name a name it serves now (a `--hostname` added later) and gives the command.
+On a terminal, `serve` on an address in use (or a port below 1024 that is not yours) offers the next free port and goes on; `web serve` and `web user ...` make a `users.json` readable by others private after one question.
 
 Security of the service:
 
 - **HTTPS only**, with a certificate of its own made at the first start (or `--cert`/`--key`); `127.0.0.1` unless `--listen` says otherwise. From elsewhere prefer an SSH tunnel (`ssh -L 127.0.0.1:8443:127.0.0.1:8443 box`) or a reverse proxy of yours.
 - **Login: password and TOTP.**
-  - `web user add NAME --no-totp` makes a password-only login: your choice, warned about when made, in `web user list`, at service start (louder when it listens beyond this machine) and at each login; `web user reset NAME` gives it TOTP.
+  - `web user add NAME --no-totp` makes a password-only login: your choice, warned about when made, in `web user list`, at service start (louder when it listens beyond this machine; on a terminal `serve` offers its TOTP app once) and at each login, where the page's *Add a TOTP app…* gives it one (its password again, then the app's code); `web user reset NAME` does too.
   - The password is a scrypt hash in `~/.config/sandbox-ai/web/users.json` (0600); a TOTP code counts once.
   - Failed logins slow down per address, and per address and user (doubling waits). Many failures for one user slow every address that fails again, but never lock the owner out. Only the connection's own address counts (`X-Forwarded-For` is never read).
 - **Sessions** live in memory: 30 minutes without use (the page's own polls do not count), 12 hours at most. Cookie: `__Host-`, `HttpOnly`, `Secure`, `SameSite=Strict`.
@@ -67,6 +72,7 @@ Security of the service:
 - Start sandboxes with every option, see the running ones, follow what their agents do and their connections, answer approvals, change their network.
 - Manage MCP servers, LLM servers, secrets, logins and images.
 - Files of the workspaces, HOME and remote systems: a file manager over SSH/SFTP with an editor and a Markdown viewer. Either pane can show this machine or a host, to copy project data between them. Ctrl+Shift+F searches below a pane's folder by name with wildcards (`*.py`, `src/**/test_*.py`) and optionally by content, never through a link, also on a remote system over SFTP.
+- The file manager splits like the terminals: *Split right* (Ctrl+Shift+E) and *Split down* (Ctrl+Shift+U) in the menu of a pane's title (a click on it; dragged, the title moves the pane) and in its right click (*Pane*) open a file manager of its own at that pane's folder - this machine, a sandbox's folder or a remote system (one connection shared) - again and again; Ctrl+Shift+W closes it, Ctrl+Shift+P goes to the next. Files dragged from pane to pane are copied (Shift: moved), F5/F6 go into the pane used last. The panes resize, move and swap as the terminals' do (the line between them, the title dragged, *Move left/right/up/down*, *Swap with…*), go into a tab or window of their own and back (*Put back into Files*); the page's own two panes move but stay.
 - A file opened in the file manager is a window of its own with minimize and maximize buttons; *Dock* (Ctrl+Shift+D, a double click on its header) puts it into a tab below the panes - text, undo history and unsaved changes stay - and *Undock* makes it a window again where it was.
 - The project file `.sandbox-ai.json` in an editor of its own (*Edit project file…*: a Terminals tab's and a Sessions row's right click, the file manager on a folder or the file, Ctrl+Shift+J; on a session's host too): every error is underlined where it is while you type - the JSON, then the keys and each option as the launcher reads it (`sandbox-ai wizard check`) - Ctrl+Space after `--a` lists the options from `--a` with their help and an example value (`sandbox-ai wizard options`), and after a save one bar offers *Restart now with this file* (a running session), *Start it now* or *Reload the rules*.
 - Terminals of the sandboxes, a browser of its own to sign in to cloud subscriptions, and a short video about each page (spoken in German, with subtitles; Help).

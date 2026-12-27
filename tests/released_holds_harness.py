@@ -368,12 +368,13 @@ class Sandbox:
                          daemon=True).start()
         time.sleep(0.1)
 
-    def lookup(self, name, qtype=1):
-        """(RCODE, [addresses]) of the stub's answer to a query of NAME for QTYPE (1: A, 28: AAAA)."""
+    def lookup(self, name, qtype=1, wait=5):
+        """(RCODE, [addresses]) of the stub's answer to a query of NAME for QTYPE (1: A, 28: AAAA), waited for WAIT
+        seconds."""
         query = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"".join(
             bytes([len(part)]) + part.encode() for part in name.split(".")) + b"\0" + struct.pack("!HH", qtype, 1)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.settimeout(5)
+            sock.settimeout(wait)
             sock.sendto(query, ("127.0.0.1", self.stub_port))
             answer = sock.recv(4096)
         flags, _, count = struct.unpack("!HHH", answer[2:8])

@@ -182,7 +182,7 @@ def test_a_paused_run_is_offered_resume_not_what_its_supervisor_would_refuse(qap
         page.update_buttons()
         assert page.session_buttons["resume"].isEnabled() and not page.session_buttons["pause"].isEnabled()
         for key in ("allow", "add-workspace"):
-            assert not page.run_named[key].isEnabled(), key
+            assert widgets.fix_of(page.run_named[key]), key
             assert "paused" in page.run_named[key].toolTip()
     finally:
         close(window)
@@ -398,7 +398,7 @@ def test_mcp_detach_on_an_older_host_says_update_it(isolated, monkeypatch):
     monkeypatch.setattr(sai, "host_run", lambda host, *args, timeout=120, input=None: (2, "", usage))
     with pytest.raises(backend.HostTooOld) as refused:
         sai.host_mcp_detach("ct1", "web", "files")
-    assert "Update the host" in str(refused.value) and "detach" in str(refused.value)
+    assert backend.too_old_said(str(refused.value)) == ("ct1", False) and "detach" in str(refused.value)
     monkeypatch.setattr(sai, "host_run", lambda host, *args, timeout=120, input=None:
                         (1, "", "sandbox-mcp: web is not kept\nsandbox-mcp: see sandbox-ai list"))
     with pytest.raises(ValueError) as failed:

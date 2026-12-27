@@ -136,3 +136,49 @@ def test_a_missing_variant_with_a_recipe_of_yours_is_a_fix_of_the_plan_and_fix_d
     done = made.run("claude", "--image-variant", "crawl-lab", "--no-tmux", "--fix")
     assert (made.home / ".config/sandbox-ai/images/variants/claude/crawl-lab/image.json").is_file(), done.stderr[-2000:]
     assert "localhost/claude-sandbox-crawl-lab:latest" in made.images(), made.images().keys()
+
+
+def test_the_recipe_help_names_your_recipes_folder_below_home_as_tilde(tmp_path, monkeypatch):
+    """`sandbox-ai images recipe --help` printed the folder in full: below a long HOME a line of more than 100 columns
+    argparse cannot wrap (one word). Below HOME it is said as ~/...; elsewhere as it is."""
+    home = tmp_path / ("a-rather-long-home-folder-name-" * 3)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("COLUMNS", "200")
+    import subprocess
+    out = subprocess.run([sys.executable, str(ROOT / "sandbox/main.py"), "images", "recipe", "--help"],
+                         capture_output=True, text=True, timeout=60, env={**__import__("os").environ}).stdout
+    assert "~/.config/sandbox-ai/images/recipes/NAME.json" in out, out
+    assert str(home) not in out and max(len(line) for line in out.splitlines()) <= 100
+
+
+class Offers:
+    """fixes.next_offered stood in for: what was offered, and the answers (a list of exit statuses, None = declined)."""
+
+    def __init__(self, answers):
+        self.answers, self.offered = list(answers), []
+
+    def next_offered(self, what, command, **_):
+        self.offered.append((what, list(command)))
+        return self.answers.pop(0) if self.answers else None
+
+
+@pytest.mark.parametrize("words", [["recipe", "gcc", "--from", "claude"], ["new", "mine", "--from", "claude"]])
+def test_a_new_variant_is_built_and_started_right_here_when_said_yes(monkeypatch, words):
+    """`images recipe gcc --from claude` (and `images new`) named `sandbox-ai build gcc` and the start to copy (user
+    2026-12-26: "warum gibt es nicht einen befehl der das direkt macht??"): on a terminal the build is asked once and
+    run here, then the start with the variant; declined, nothing runs and the lines stay for later."""
+    variant = words[1]
+    offers = Offers([0, 0])
+    monkeypatch.setattr(im, "fixes_module", lambda: offers)
+    assert im.main(words, out=lambda line: None) == 0
+    assert offers.offered == [("build it", ["sandbox-ai", "build", variant]),
+                              ("start claude with it", ["sandbox-ai", "claude", "--image-variant", variant])]
+    offers = Offers([None])
+    monkeypatch.setattr(im, "fixes_module", lambda: offers)
+    assert im.main([*words[:2], "--from", "codex"], out=lambda line: None) == 0
+    assert [what for what, _ in offers.offered] == ["build it"], "no start without its build"
+    offers = Offers([3])
+    monkeypatch.setattr(im, "fixes_module", lambda: offers)
+    assert im.main([*words[:2], "--from", "opencode"], out=lambda line: None) == 3, "a failed build is the exit status"
+    assert [what for what, _ in offers.offered] == ["build it"]

@@ -142,12 +142,12 @@ TEXTS = {
     'a value is one line of at most 1024 characters': {
         'en': 'a value is one line of at most 1024 characters',
         'de': 'ein Wert ist eine Zeile mit höchstens 1024 Zeichen'},
-    'No models known yet: start the server and read its models (sandbox-ai llm check {name}), or give it a default model (sandbox-ai llm add {name} ... --model MODEL)': {
-        'en': 'No models known yet: start the server and read its models (sandbox-ai llm check {name}), or give it a default model (sandbox-ai llm add {name} ... --model MODEL)',
-        'de': 'Noch keine Modelle bekannt: Starten Sie den Server und lesen Sie seine Modelle (sandbox-ai llm check {name}), oder geben Sie ihm ein Standardmodell (sandbox-ai llm add {name} ... --model MODEL)'},
-    'No models known: the server did not answer - start it, or: sandbox-ai llm check {name}': {
-        'en': 'No models known: the server did not answer - start it, or: sandbox-ai llm check {name}',
-        'de': 'Keine Modelle bekannt: Der Server hat nicht geantwortet - starten Sie ihn, oder: sandbox-ai llm check {name}'},
+    'No models known yet: start the server, then Check on the LLM servers page reads its models; or give it a default model there (Edit…)': {
+        'en': 'No models known yet: start the server, then Check on the LLM servers page reads its models; or give it a default model there (Edit…)',
+        'de': 'Noch keine Modelle bekannt: Starten Sie den Server, dann liest Prüfen auf der Seite LLM-Server seine Modelle; oder geben Sie ihm dort ein Standardmodell (Bearbeiten…)'},
+    'No models known: the server did not answer - start it, then Check on the LLM servers page reads its models': {
+        'en': 'No models known: the server did not answer - start it, then Check on the LLM servers page reads its models',
+        'de': 'Keine Modelle bekannt: Der Server hat nicht geantwortet - starten Sie ihn, dann liest Prüfen auf der Seite LLM-Server seine Modelle'},
     '{server} - no models known': {
         'en': '{server} - no models known',
         'de': '{server} - keine Modelle bekannt'},
@@ -217,15 +217,12 @@ TEXTS = {
     'Its command still runs: stop it first': {
         'en': 'Its command still runs: stop it first',
         'de': 'Sein Befehl läuft noch: Beenden Sie ihn zuerst'},
-    '{name} keeps running when only its tab is closed (attach it again from the Sessions page or the Sessions list below the terminals). Stop the session too?': {
-        'en': '{name} keeps running when only its tab is closed (attach it again from the Sessions page or the Sessions list below the terminals). Stop the session too?',
-        'de': '{name} läuft weiter, wenn nur ihr Tab geschlossen wird (wieder verbinden über die Seite Sitzungen oder die Liste Sitzungen unter den Terminals). Die Sitzung auch stoppen?'},
+    '{name} keeps running when only its tab is closed (attach it again from the Sessions page). Stop the session too?': {
+        'en': '{name} keeps running when only its tab is closed (attach it again from the Sessions page). Stop the session too?',
+        'de': '{name} läuft weiter, wenn nur ihr Tab geschlossen wird (wieder verbinden über die Seite Sitzungen). Die Sitzung auch stoppen?'},
     'At start, also open a terminal for every other running session': {
         'en': 'At start, also open a terminal for every other running session',
         'de': 'Beim Start auch für jede andere laufende Sitzung ein Terminal öffnen'},
-    'Choose one start': {
-        'en': 'Choose one start',
-        'de': 'Wählen Sie einen Start'},
     'Show the part': {
         'en': 'Show the part',
         'de': 'Den Baustein zeigen'},
@@ -469,9 +466,6 @@ TEXTS = {
     'Open the Images page': {
         'en': 'Open the Images page',
         'de': 'Seite Images öffnen'},
-    'Open Credentials › VPN': {
-        'en': 'Open Credentials › VPN',
-        'de': 'Zugangsdaten › VPN öffnen'},
     'Not started: the start needs what is not there yet.': {
         'en': 'Not started: the start needs what is not there yet.',
         'de': 'Nicht gestartet: Der Start braucht, was noch nicht da ist.'},
@@ -699,9 +693,9 @@ TEXTS = {
     '{profile}: each member gets a new ephemeral Tailscale node.': {
         'en': '{profile}: each member gets a new ephemeral Tailscale node.',
         'de': '{profile}: Jedes Mitglied bekommt einen neuen kurzlebigen (ephemeral) Tailscale-Knoten.'},
-    '{profile} would run in {count} members at once ({members}): a Tailscale node can run in only one place at a time. Use an ephemeral profile (vpn add … --ephemeral) or one per member.': {
-        'en': '{profile} would run in {count} members at once ({members}): a Tailscale node can run in only one place at a time. Use an ephemeral profile (vpn add … --ephemeral) or one per member.',
-        'de': '{profile} liefe in {count} Mitgliedern zugleich ({members}): Ein Tailscale-Knoten kann nur an einer Stelle zugleich laufen. Nehmen Sie ein kurzlebiges Profil (vpn add … --ephemeral) oder eines pro Mitglied.'},
+    '{profile} would run in {count} members at once ({members}): a Tailscale node can run in only one place at a time. Use an ephemeral profile or one per member.': {
+        'en': '{profile} would run in {count} members at once ({members}): a Tailscale node can run in only one place at a time. Use an ephemeral profile or one per member.',
+        'de': '{profile} liefe in {count} Mitgliedern zugleich ({members}): Ein Tailscale-Knoten kann nur an einer Stelle zugleich laufen. Nehmen Sie ein kurzlebiges Profil oder eines pro Mitglied.'},
     '{profile} would run in {count} members at once ({members}): a WireGuard key works in one sandbox at a time - the same key twice gets the same tunnel address, and the server sends to whichever tunnel spoke last, so both break. Give each member a profile of its own (Mullvad allows several devices per account, each with its own key) or use Tor.': {
         'en': '{profile} would run in {count} members at once ({members}): a WireGuard key works in one sandbox at a time - the same key twice gets the same tunnel address, and the server sends to whichever tunnel spoke last, so both break. Give each member a profile of its own (Mullvad allows several devices per account, each with its own key) or use Tor.',
         'de': '{profile} liefe in {count} Mitgliedern zugleich ({members}): Ein WireGuard-Schlüssel funktioniert nur in einer Sandbox zur selben Zeit - derselbe Schlüssel zweimal bekommt dieselbe Tunnel-Adresse, und der Server schickt an den Tunnel, der zuletzt gesendet hat, so dass beide ausfallen. Geben Sie jedem Mitglied ein eigenes Profil (Mullvad erlaubt mehrere Geräte pro Konto, jedes mit eigenem Schlüssel) oder nehmen Sie Tor.'},
@@ -741,24 +735,6 @@ TEXTS = {
     "none of its own (the start's, if it has one)": {
         'en': "none of its own (the start's, if it has one)",
         'de': 'kein eigenes (das des Starts, falls er eines hat)'},
-    'None yet - the Images page, Your images, adds one': {
-        'en': 'None yet - the Images page, Your images, adds one',
-        'de': 'Noch keines - die Seite Images, Eigene Images, fügt eines hinzu'},
-    'None yet - the Images page, New variant, makes one': {
-        'en': 'None yet - the Images page, New variant, makes one',
-        'de': 'Noch keine - die Seite Images, Neue Variante, legt eine an'},
-    "None yet - the Images page builds the agents' images": {
-        'en': "None yet - the Images page builds the agents' images",
-        'de': 'Noch keines - die Seite Images baut die Images der Agenten'},
-    'None yet - the LLM servers page adds one': {
-        'en': 'None yet - the LLM servers page adds one',
-        'de': 'Noch keiner - die Seite LLM-Server fügt einen hinzu'},
-    'None yet - the Credentials page keeps one': {
-        'en': 'None yet - the Credentials page keeps one',
-        'de': 'Noch keines - die Seite Zugangsdaten speichert eines'},
-    'None yet - Credentials › VPN adds one': {
-        'en': 'None yet - Credentials › VPN adds one',
-        'de': 'Noch keines - Zugangsdaten › VPN fügt eines hinzu'},
     'None yet': {
         'en': 'None yet',
         'de': 'Noch keines'},
@@ -768,12 +744,12 @@ TEXTS = {
     'The service {name}: {image} is none of your images (your images: {mine}). Choose one of yours in its properties, or add it (Images page, Your images).': {
         'en': 'The service {name}: {image} is none of your images (your images: {mine}). Choose one of yours in its properties, or add it (Images page, Your images).',
         'de': 'Der Service {name}: {image} ist keines Ihrer Images (Ihre Images: {mine}). Wählen Sie in seinen Eigenschaften eines Ihrer Images, oder fügen Sie es hinzu (Seite Images, Eigene Images).'},
-    'Your images on {host} could not be read (sandbox-ai images list), so the image of the service {name} is not checked: look at the Images page, Your images, then start again.': {
-        'en': 'Your images on {host} could not be read (sandbox-ai images list), so the image of the service {name} is not checked: look at the Images page, Your images, then start again.',
-        'de': 'Ihre Images auf {host} ließen sich nicht lesen (sandbox-ai images list), daher ist das Image des Service {name} nicht geprüft: Sehen Sie auf der Seite Images unter Eigene Images nach und starten Sie dann erneut.'},
-    'Your images on this computer could not be read (sandbox-ai images list), so the image of the service {name} is not checked: look at the Images page, Your images, then start again.': {
-        'en': 'Your images on this computer could not be read (sandbox-ai images list), so the image of the service {name} is not checked: look at the Images page, Your images, then start again.',
-        'de': 'Ihre Images auf diesem Rechner ließen sich nicht lesen (sandbox-ai images list), daher ist das Image des Service {name} nicht geprüft: Sehen Sie auf der Seite Images unter Eigene Images nach und starten Sie dann erneut.'},
+    'Your images on {host} could not be read (sandbox-ai images list), so the image of the service {name} is not checked: they are read again now.': {
+        'en': 'Your images on {host} could not be read (sandbox-ai images list), so the image of the service {name} is not checked: they are read again now.',
+        'de': 'Ihre Images auf {host} ließen sich nicht lesen (sandbox-ai images list), daher ist das Image des Service {name} nicht geprüft: Sie werden jetzt neu gelesen.'},
+    'Your images on this computer could not be read (sandbox-ai images list), so the image of the service {name} is not checked: they are read again now.': {
+        'en': 'Your images on this computer could not be read (sandbox-ai images list), so the image of the service {name} is not checked: they are read again now.',
+        'de': 'Ihre Images auf diesem Rechner ließen sich nicht lesen (sandbox-ai images list), daher ist das Image des Service {name} nicht geprüft: Sie werden jetzt neu gelesen.'},
     "the agent's own base, or one of your images": {
         'en': "the agent's own base, or one of your images",
         'de': 'die eigene Basis des Agenten oder eines Ihrer Images'},
@@ -786,27 +762,6 @@ TEXTS = {
     'Add a service of one of your images on this computer': {
         'en': 'Add a service of one of your images on this computer',
         'de': 'Einen Service aus einem Ihrer Images auf diesem Rechner hinzufügen'},
-    'the Images page, Your images, adds one': {
-        'en': 'the Images page, Your images, adds one',
-        'de': 'die Seite Images, Eigene Images, fügt eines hinzu'},
-    'the Images page, New variant, makes one': {
-        'en': 'the Images page, New variant, makes one',
-        'de': 'die Seite Images, Neue Variante, legt eine an'},
-    "the Images page builds the agents' images": {
-        'en': "the Images page builds the agents' images",
-        'de': 'die Seite Images baut die Images der Agenten'},
-    'Credentials › VPN adds one': {
-        'en': 'Credentials › VPN adds one',
-        'de': 'Zugangsdaten › VPN fügt eines hinzu'},
-    'the MCP servers page adds one': {
-        'en': 'the MCP servers page adds one',
-        'de': 'die Seite MCP-Server fügt einen hinzu'},
-    'the Kits & plugins page adds one': {
-        'en': 'the Kits & plugins page adds one',
-        'de': 'die Seite Kits & Plugins fügt eines hinzu'},
-    'Credentials › Identities adds one': {
-        'en': 'Credentials › Identities adds one',
-        'de': 'Zugangsdaten › Identitäten fügt eine hinzu'},
     'NAME:image=IMAGE,port=PORT per line - "+" adds one of your images': {
         'en': 'NAME:image=IMAGE,port=PORT per line - "+" adds one of your images',
         'de': 'NAME:image=IMAGE,port=PORT pro Zeile - "+" fügt eines Ihrer Images hinzu'},
@@ -1152,12 +1107,12 @@ TEXTS = {
         'en': 'the MCP root file system {sha} (no MCP server uses it), {size}',
         'de': 'das MCP-Wurzeldateisystem {sha} (kein MCP-Server nutzt es), {size}'},
     # == remote_chooser: folders and files of another host ==
-    'A clone of {old}: on {host} it starts with {new} as its workspace, as shown (Apply writes project files on this machine only).': {
-        'en': 'A clone of {old}: on {host} it starts with {new} as its workspace, as shown (Apply writes project files on this machine only).',
-        'de': 'Ein Klon von {old}: Auf {host} startet er wie gezeigt mit {new} als Arbeitsordner (Übernehmen schreibt Projektdateien nur auf diesem Rechner).'},
-    'A clone of this board: on {host} it starts with {new} as its workspace, as shown (Apply writes project files on this machine only).': {
-        'en': 'A clone of this board: on {host} it starts with {new} as its workspace, as shown (Apply writes project files on this machine only).',
-        'de': 'Ein Klon dieses Boards: Auf {host} startet er wie gezeigt mit {new} als Arbeitsordner (Übernehmen schreibt Projektdateien nur auf diesem Rechner).'},
+    'A clone of {old}: on {host} it starts with {new} as its workspace, as shown.': {
+        'en': 'A clone of {old}: on {host} it starts with {new} as its workspace, as shown.',
+        'de': 'Ein Klon von {old}: Auf {host} startet er wie gezeigt mit {new} als Arbeitsordner.'},
+    'A clone of this board: on {host} it starts with {new} as its workspace, as shown.': {
+        'en': 'A clone of this board: on {host} it starts with {new} as its workspace, as shown.',
+        'de': 'Ein Klon dieses Boards: Auf {host} startet er wie gezeigt mit {new} als Arbeitsordner.'},
     "A file on {host}: listed over SSH; the path chosen is {host}'s.": {
         'en': "A file on {host}: listed over SSH; the path chosen is {host}'s.",
         'de': 'Eine Datei auf {host}: über SSH aufgelistet; der gewählte Pfad ist der von {host}.'},
@@ -1224,9 +1179,6 @@ TEXTS = {
     'The board of {path} on {host}: it starts there as shown (--no-config).': {
         'en': 'The board of {path} on {host}: it starts there as shown (--no-config).',
         'de': 'Das Board von {path} auf {host}: Es startet dort wie gezeigt (--no-config).'},
-    'Unlock your key first (ssh-add, or ssh {host} in a terminal), then open this again.': {
-        'en': 'Unlock your key first (ssh-add, or ssh {host} in a terminal), then open this again.',
-        'de': 'Entsperren Sie zuerst Ihren Schlüssel (ssh-add, oder ssh {host} in einem Terminal), dann öffnen Sie dies erneut.'},
     'You can type the path in the bar and choose it as it is.': {
         'en': 'You can type the path in the bar and choose it as it is.',
         'de': 'Sie können den Pfad in der Leiste eintippen und ihn so wählen, wie er ist.'},
@@ -1474,9 +1426,6 @@ TEXTS = {
     "A {kind} folder of {machine}, writable: the agent changes and deletes the files on that machine. The start's host mounts it (fuse-nfs, or the kernel's client through sudo), its traffic does not pass the sandbox's proxy; read-only is the safer choice.": {
         'en': "A {kind} folder of {machine}, writable: the agent changes and deletes the files on that machine. The start's host mounts it (fuse-nfs, or the kernel's client through sudo), its traffic does not pass the sandbox's proxy; read-only is the safer choice.",
         'de': 'Ein {kind}-Ordner von {machine}, beschreibbar: Der Agent ändert und löscht die Dateien auf diesem Rechner. Der Host des Starts hängt ihn ein (fuse-nfs oder der Client des Kernels über sudo), sein Verkehr geht nicht durch den Proxy der Sandbox; nur lesend ist die sicherere Wahl.'},
-    "The sandbox-ai on {host} does not know `sandbox-ai {command}` yet: it needs a newer version (this machine has {version}). Update it from here: sandbox-ai hosts update {host} --from-here (Hosts › Update from this machine's copy), then try again.": {
-        'en': "The sandbox-ai on {host} does not know `sandbox-ai {command}` yet: it needs a newer version (this machine has {version}). Update it from here: sandbox-ai hosts update {host} --from-here (Hosts › Update from this machine's copy), then try again.",
-        'de': 'Das sandbox-ai auf {host} kennt `sandbox-ai {command}` noch nicht: Es braucht eine neuere Version (dieser Rechner hat {version}). Aktualisieren Sie es von hier aus: sandbox-ai hosts update {host} --from-here (Hosts › Von der Kopie dieses Rechners aktualisieren), dann versuchen Sie es erneut.'},
     'No sandbox runs on this machine now.': {
         'en': 'No sandbox runs on this machine now.',
         'de': 'Auf diesem Rechner läuft gerade keine Sandbox.'},
@@ -1489,9 +1438,6 @@ TEXTS = {
     'Report of {name} on {host}': {
         'en': 'Report of {name} on {host}',
         'de': 'Bericht über {name} auf {host}'},
-    'Made on {host} by its sandbox-ai, from its logs, and saved here as HTML or Markdown (a PDF does not come over the connection).': {
-        'en': 'Made on {host} by its sandbox-ai, from its logs, and saved here as HTML or Markdown (a PDF does not come over the connection).',
-        'de': 'Auf {host} von dessen sandbox-ai aus seinen Protokollen erstellt und hier als HTML oder Markdown gespeichert (ein PDF kommt nicht über die Verbindung).'},
     'Secrets and logins…': {
         'en': 'Secrets and logins…',
         'de': 'Geheimnisse und Anmeldungen…'},
@@ -1531,9 +1477,6 @@ TEXTS = {
     'A log folder of this machine': {
         'en': 'A log folder of this machine',
         'de': 'Ein Protokollordner dieses Rechners'},
-    'A log folder of this machine: choose this machine as the host.': {
-        'en': 'A log folder of this machine: choose this machine as the host.',
-        'de': 'Ein Protokollordner dieses Rechners: Wählen Sie diesen Rechner als Host.'},
     # == Kill switch: what holds now ==
     'Nothing is cut now.': {
         'en': 'Nothing is cut now.',
@@ -1687,9 +1630,6 @@ TEXTS = {
     'Could not read team {name} on {host}: {error}': {
         'en': 'Could not read team {name} on {host}: {error}',
         'de': 'Team {name} auf {host} konnte nicht gelesen werden: {error}'},
-    "The board uses MCP servers the project defines ({names}); a team's members start without the project file. Use MCP servers registered with sandbox-ai mcp.": {
-        'en': "The board uses MCP servers the project defines ({names}); a team's members start without the project file. Use MCP servers registered with sandbox-ai mcp.",
-        'de': 'Das Board nutzt MCP-Server, die das Projekt definiert ({names}); die Mitglieder eines Teams starten ohne die Projektdatei. Nutzen Sie mit sandbox-ai mcp eingetragene MCP-Server.'},
     'Team {name}: {count} sandboxes of these settings ({members}) on one project folder; nothing keeps two of them from changing the same file': {
         'en': 'Team {name}: {count} sandboxes of these settings ({members}) on one project folder; nothing keeps two of them from changing the same file',
         'de': 'Team {name}: {count} Sandboxen mit diesen Einstellungen ({members}) auf einem Projektordner; nichts hält zwei davon ab, dieselbe Datei zu ändern'},
@@ -1795,9 +1735,6 @@ TEXTS = {
     "To host": {
         'en': "To host",
         'de': "Auf Host"},
-    "No other host: add one on the Hosts page.": {
-        'en': "No other host: add one on the Hosts page.",
-        'de': 'Kein anderer Host: Fügen Sie einen auf der Seite Hosts hinzu.'},
     "Check says what is copied, what changes, and what the host chosen cannot take as it is.": {
         'en': "Check says what is copied, what changes, and what the host chosen cannot take as it is.",
         'de': "Prüfen sagt, was kopiert wird, was sich ändert und was der gewählte Host nicht so nehmen kann, wie es ist."},
@@ -2087,12 +2024,15 @@ TEXTS = {
     'Lock': {
         'en': 'Lock',
         'de': 'Sperren'},
-    'Unlocked: do it again.': {
-        'en': 'Unlocked: do it again.',
-        'de': 'Entsperrt: Bitte noch einmal ausführen.'},
     'Not unlocked: {error}': {
         'en': 'Not unlocked: {error}',
         'de': 'Nicht entsperrt: {error}'},
+    'too many wrong passwords: wait {seconds} s before the next attempt': {
+        'en': 'too many wrong passwords: wait {seconds} s before the next attempt',
+        'de': 'zu viele falsche Passwörter: {seconds} s bis zum nächsten Versuch warten'},
+    'wrong primary password': {
+        'en': 'wrong primary password',
+        'de': 'falsches Hauptpasswort'},
     'Unlock': {
         'en': 'Unlock',
         'de': 'Entsperren'},
@@ -2156,9 +2096,6 @@ TEXTS = {
     'The two passwords are not the same: nothing was set.': {
         'en': 'The two passwords are not the same: nothing was set.',
         'de': 'Die beiden Passwörter sind nicht gleich: Es wurde nichts gesetzt.'},
-    'The secrets{where} are encrypted. Type their primary password: they stay unlocked for 8 hours, or until Lock.': {
-        'en': 'The secrets{where} are encrypted. Type their primary password: they stay unlocked for 8 hours, or until Lock.',
-        'de': 'Die Geheimnisse{where} sind verschlüsselt. Geben Sie ihr Hauptpasswort ein: Sie bleiben 8 Stunden entsperrt oder bis Sperren.'},
     'The token was not kept.': {
         'en': 'The token was not kept.',
         'de': 'Das Token wurde nicht gespeichert.'},
@@ -2298,9 +2235,6 @@ TEXTS = {
     'About': {
         'en': 'About',
         'de': 'Beschreibung'},
-    'The agents of {host} (over SSH); imports go into its kits.': {
-        'en': 'The agents of {host} (over SSH); imports go into its kits.',
-        'de': 'Die Agenten von {host} (über SSH); Importe gehen in seine Kits.'},
     "Reading the agents' folders…": {
         'en': "Reading the agents' folders…",
         'de': 'Die Ordner der Agenten werden gelesen…'},
@@ -2310,9 +2244,6 @@ TEXTS = {
     'Cannot show the part: {error}': {
         'en': 'Cannot show the part: {error}',
         'de': 'Das Teil lässt sich nicht anzeigen: {error}'},
-    'The parts shown are not those of the host chosen: Read again first.': {
-        'en': 'The parts shown are not those of the host chosen: Read again first.',
-        'de': 'Die angezeigten Teile sind nicht die des gewählten Hosts: Wählen Sie zuerst Erneut lesen.'},
     'Memory and instructions files may hold private notes about you and your projects.': {
         'en': 'Memory and instructions files may hold private notes about you and your projects.',
         'de': 'Gedächtnis- und Anweisungsdateien können private Notizen über Sie und Ihre Projekte enthalten.'},

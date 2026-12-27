@@ -1440,7 +1440,31 @@ def in_use_refusal(endpoint, model, users, what):
            f"take it from them (their next request loads it again, or fails); --force does it all the same"
 
 
-def load_model(endpoint, model, client, context=None, ttl=None, force=False, runs=None, out=print):
+PULL_TIMEOUT = 6 * 3600  # seconds a model's download on its server may take (llm load --pull)
+
+
+def ollama_pulled(client, model, pull=None, out=print, read=None, terminal=None):
+    """A MODEL Ollama has not, pulled on its server through the endpoint's own API (POST /api/pull: it runs where
+    the model server is): with PULL (llm load --pull), else asked once on a terminal - No first, a download of
+    gigabytes. True: it has it now. False without a terminal or declined (dead-end audit r2, C25)."""
+    if not pull:
+        fixes = fixes_module()
+        if not (fixes.on_terminal() if terminal is None else terminal) or fixes.answer(
+                f"Ollama has no model {printable(model)}: pull it on the server now (a download)? [y/N]",
+                read) not in fixes.YES[1:5]:
+            return False
+    out(printable(f"pulling {model} on the server (a download: it can take long)…"))
+    before, client.timeout = client.timeout, PULL_TIMEOUT
+    try:
+        answer = client.json("/api/pull", body={"model": model, "stream": False})
+    finally:
+        client.timeout = before
+    if isinstance(answer, dict) and answer.get("error"):
+        raise ValueError(f"Ollama did not pull {printable(model)}: {printable(str(answer['error'])[:300])}")
+    return True
+
+
+def load_model(endpoint, model, client, context=None, ttl=None, force=False, runs=None, out=print, pull=None):
     """`llm load NAME MODEL [--context N] [--ttl S] [--force]`: MODEL loaded explicitly (it stays until unloaded;
     Ollama with --ttl: S seconds idle). A JIT instance (LM Studio) is replaced: unloaded first, so the model is never in
     memory twice - refused while a running sandbox uses it, unless FORCE. Without --context the num_ctx of the model's
@@ -1469,13 +1493,22 @@ def load_model(endpoint, model, client, context=None, ttl=None, force=False, run
         if model not in native:
             raise ValueError(f"LM Studio lists no model {model} (sandbox-ai llm models {endpoint['name']})")
         explicit = [item for item in mine if item.get("kept") == "explicit"]
-        if explicit:
-            have = explicit[0].get("context")
-            if context and have and context != have:
-                instance = explicit[0]["instance"]
+        have = explicit[0].get("context") if explicit else None
+        if explicit and context and have and context != have:
+            instance = explicit[0]["instance"]
+            if users and not force:
+                raise ValueError(in_use_refusal(endpoint, model, users, f"loading it again with context {context}"))
+            # (unloaded and loaded with CONTEXT when asked - No first - dead-end r9 s5a: the unload was a line to
+            # type, then the load again)
+            if not fixes_module().choice_asked(f"{model} is loaded explicitly with context {have} ({instance}): "
+                                               f"unload it and load it with {context}"):
                 raise ValueError(f"{model} is loaded explicitly with context {have} (instance {instance}): unload it "
                                  f"first (sandbox-ai llm unload {endpoint['name']} {instance}) to load it with "
                                  f"{context}; a second load would hold it in memory twice")
+            client.json("/api/v1/models/unload", body={"instance_id": instance})
+            out(printable(f"unloaded {instance} (context {have})"))
+            mine = [item for item in mine if item.get("instance") != instance]
+        elif explicit:
             out(f"{model} is loaded explicitly already (instance {explicit[0]['instance']}"
                 + (f", context {have}" if have else "") + "): it stays until it is unloaded")
             return 0
@@ -1495,8 +1528,9 @@ def load_model(endpoint, model, client, context=None, ttl=None, force=False, run
         return 0
     if kind == "ollama":
         tags = [m.get("name") for m in client.json("/api/tags").get("models") or [] if isinstance(m, dict)]
-        if model not in tags:
-            raise ValueError(f"Ollama has no model {model} (ollama pull {model} on the server first)")
+        if model not in tags and not ollama_pulled(client, model, pull, out):
+            raise ValueError(f"Ollama has no model {model} (ollama pull {model} on the server first, or: sandbox-ai "
+                             f"llm load {endpoint['name']} {model} --pull)")
         have = next((item.get("context") for item in mine if item.get("context")), None)
         if mine and users and not force and context and have and context != have:
             raise ValueError(in_use_refusal(endpoint, model, users, f"loading it again with context {context}"))
@@ -1579,7 +1613,8 @@ def manage(args, out=print, get=None, runs=None):
             return 0
         try:
             if args.command == "load":
-                return load_model(found, model, client, context, ttl, args.force, runs, out)
+                return load_model(found, model, client, context, ttl, args.force, runs, out,
+                                  pull=getattr(args, "pull", False))
             return unload_model(found, model, client, args.force, runs, out)
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError(f"unexpected answer from the {KINDS[found['kind']]['label']}: {printable(exc)}") from None

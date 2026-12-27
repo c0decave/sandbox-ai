@@ -278,3 +278,14 @@ def test_the_status_line_is_never_cut(qapp, window, env, wait, mode):
         assert page.status.height() >= 2 * page.status.fontMetrics().height()  # (wrapped: more than one line)
     finally:
         theme.apply("system", qapp)
+
+
+def test_a_cut_raw_record_ends_in_the_marker_line_alone(monkeypatch):
+    """The raw record longer than RAW_LIMIT: cut, its last line "…" - no sentence about it (the user, 2026-12-21:
+    "weg damit - an allen Stellen"); Export… holds all of it."""
+    from types import SimpleNamespace
+    monkeypatch.setattr(traffic_page, "RAW_LIMIT", 40)
+    answer = json.dumps({"record": {"n": 1, "text": "y" * 200}})
+    stub = SimpleNamespace(sai=SimpleNamespace(call=lambda *args, **kw: (0, answer, "")))
+    _, raw = traffic_page.TrafficPage.fetch(stub, ["llm", "traffic", "--request", "1", "--json"])
+    assert len(raw) == 40 + len("\n…") and raw.endswith("\n…")

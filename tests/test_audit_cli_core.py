@@ -671,15 +671,15 @@ def test_pause_that_podman_refuses_says_why_and_that_it_runs_on(host):
 
 def test_net_allow_before_the_control_socket_is_up_says_so(host, running):
     """`sandbox-ai net allow NAME ...` right after a start, before its supervisor listens: "the sandbox does not
-    answer on …/control.sock: No such file or directory". It says that it is still starting (or has ended)."""
+    answer on …/control.sock: No such file or directory". It says that it is still starting - after waiting for it
+    (weekly review 2026-12-27, B22: before, at once, with "try again once it is up")."""
     control = host.runtime / "sandbox-ai/runs/session-web/control.sock"
     control.unlink()
     refused = host.run("net", "allow", "web", "--allow-tcp", "192.0.2.5:443")
     assert refused.returncode != 0
     text = " ".join(refused.stderr.split())
     assert "No such file or directory" not in text, text
-    assert f"the sandbox does not answer yet: its control socket {control} is not there - it is still starting" \
-           in text, text
+    assert "web is still starting: its supervisor does not answer yet (waited 20 s)" in text, text
 
 
 # --- `report --project` of a folder that is not there: a whole empty report, "Nothing was refused" ------------------

@@ -177,3 +177,40 @@ holds: the network, MCP and device rules, its web fetches at the connection prox
   for every file); the `exec` tool runs commands without asking (the sandbox is the boundary, `-D` changes nothing);
   user cron jobs have no off switch; and a big overlap with Hermes. Hence experimental, and the review is repeated
   for every release taken in.
+
+## Update to 0.4.2 (2026-12-21)
+
+| | |
+|---|---|
+| Version | `0.4.2`: PyPI `nanobot-ai==0.4.2`, uploaded 2026-11-21, the newest release at least 14 days old (0.5.0 of 2026-12-07 and 0.5.1 are younger) |
+| Commit | `0dc8679edcc6061fbcdf3de13c7e16000e9d1b65` (`git ls-remote`: `refs/tags/v0.4.2`) |
+| Wheels | `nanobot_ai-0.4.2-py3-none-manylinux_2_17_x86_64.whl` `5c43d4d884840d3fe2ead1ae4ff9364962d1be50827b40cca1bcd09ce4fe96c8`, `..._aarch64.whl` `4589c0b7a5aa4e4341898420235f52a4616f87019ce10580b3b10cd5e74722f9` (PyPI's digests) |
+| Lock | `scripts/nanobot_lock.py` with `CUTOFF` 2026-12-07 (111 requirements) |
+
+What changed for sandbox-ai (release notes of 0.4.1 and 0.4.2; the variables and hosts of the sources at both tags):
+- No telemetry change: no new variable or host of Langfuse, PostHog or Sentry; the Telegram channel's dependencies
+  (EXTRA) are unchanged.
+- 0.4.2 removed the temporary conversion of the OpenAI provider's `apiType` / `api_type` (now the `api` object);
+  sandbox-ai's settings never used them.
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (nanobot)` runs it.
+
+## Update to 0.5.0 (2026-12-27)
+
+| | |
+|---|---|
+| Version | `0.5.0`: PyPI `nanobot-ai==0.5.0`, uploaded 2026-12-07, the newest release at least 14 days old (0.5.1 of 2026-12-14 is younger); 0.4.2 was 16 days behind it (`scripts/pin_age.py --check`) |
+| Commit | `55265dcede0f97d79f2c68ad61aaa6164d4fe9b3` (GitHub: `refs/tags/v0.5.0`) |
+| Wheels | `nanobot_ai-0.5.0-py3-none-manylinux_2_17_x86_64.whl` `3bb54247224a668d8d73fe33ba62ebbd432c257cc14f8d0df1ea609378e50f37`, `..._aarch64.whl` `30d14cab53b91eec8430b1a7f0012ac94ea220e59fa78e7d5253fa725f640c3a` (PyPI's digests) |
+| Lock | `scripts/nanobot_lock.py` with `CUTOFF` 2026-12-13 |
+
+What changed for sandbox-ai (the 0.5.0 release notes; the sdists of 0.4.2 and 0.5.0 compared: hosts, variables,
+settings keys):
+- Telemetry: no new service. 0.5.0 adds `agents.defaults.langfuseEnabled` (default true: Langfuse still needs
+  `LANGFUSE_SECRET_KEY` and the package, neither of which a sandbox has); sandbox-ai sets it to false in every start
+  as well. New hosts in the source are model providers only (`api.aimlapi.com`, `api.anthropic.com`).
+- Every key sandbox-ai sets is still read (`tools.exec.sandbox`, `tools.web.fetch.useJinaReader`,
+  `tools.webuiAllowRemotePackageInstall`, the hosts, `websocketRequiresToken`, the Telegram channel, Dream, the
+  heartbeat); `NANOBOT_TUI_NO_DOWNLOAD` is still honoured; the Telegram channel's dependencies (EXTRA) are unchanged.
+- "Restricted workspace access" is the default of nanobot's onboarding only; a file without `tools.restrictToWorkspace`
+  keeps the schema's false (sandbox-ai's sandbox is the boundary, as before). `edit_file` gave way to `apply_patch`.
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (nanobot)` runs it.

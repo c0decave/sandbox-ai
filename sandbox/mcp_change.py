@@ -223,9 +223,10 @@ def target(name, start, option):
     return entry, record, data
 
 
-def change(name, start, limits=None, mounts=(), keep=False, out=print):
+def change(name, start, limits=None, mounts=(), keep=False, out=print, ask=False):
     """`sandbox-ai mcp change NAME START`: see the module's text. {"ok", "server", "start", "run", "instance",
-    "before", "changed", "stopped_before", "kept", "option", "message"}."""
+    "before", "changed", "stopped_before", "kept", "option", "message"}. ASK (the command on a terminal, not --json):
+    a change not kept is offered for its later starts right there (fixes.step_asked - dead-end r9)."""
     m = mcp()
     option = words(name, limits, mounts)
     if not option:
@@ -243,8 +244,10 @@ def change(name, start, limits=None, mounts=(), keep=False, out=print):
     except ValueError as exc:
         raise Refused(f"its supervisor: {printable(exc)}") from None
     if name not in listed.get("servers", []):
-        raise Refused(f"{shown} does not reach the MCP server {printable(name)} now: attach it first (sandbox-ai mcp "
-                      f"attach {printable(name)} {shown} --live), then change it")
+        refused = Refused(f"{shown} does not reach the MCP server {printable(name)} now: attach it first (sandbox-ai "
+                          f"mcp attach {printable(name)} {shown} --live), then change it", "not-attached")
+        refused.attach = ["mcp", "attach", name, entry["name"], "--live"]  # (main offers it, then changes again)
+        raise refused
     a = arguments(entry, record, data, name, option)
     if name in m.start_links(a):
         restart = restart_words(entry["name"], option)
@@ -329,7 +332,14 @@ def change(name, start, limits=None, mounts=(), keep=False, out=print):
                if result["stopped_before"] else f" The instance it reached before, {printable(before)}, serves its "
                "other starts on." if before != name else ""))
     out(result["message"])
-    if not keep and result["changed"]:
+    if not keep and result["changed"] and ask and module("fixes").step_asked(
+            "keep it for its later starts", ["sandbox-ai", "mcp", "change", name, entry["name"], *option, "--keep"]):
+        try:  # (the --keep it was not given, asked and done right here - dead-end r9)
+            result["kept"] = keep_options(entry, effective, name) or True
+            out("  kept for its later starts")
+        except (OSError, ValueError) as exc:
+            out(f"  not kept for its later starts: {printable(exc)}")
+    elif not keep and result["changed"]:
         out(f"  its later starts get it with --keep or at its stop (sandbox-ai keep {shown})")
     return mcp().project_note(a, result, out)
 
@@ -339,7 +349,7 @@ def switch(m, net, record, name, instance, option, shown):
     socket folder handed over; under the run's lock); True, or Refused when it refuses, does not answer or relays NAME
     no more."""
     directory = m.launcher().mcp_socket_dir(instance)
-    fd = os.open(directory, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    fd = m.launcher().procinfo().open_path(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     tree = None
     try:
         info = os.fstat(fd)
@@ -414,13 +424,23 @@ def main(argv, out=print):
     args = parser().parse_args(argv)
     talk = (lambda line: print(line, file=sys.stderr)) if args.json else out
     try:
-        result = change(args.name, args.start, args.limits, args.mount, args.keep, out=talk)
+        try:
+            result = change(args.name, args.start, args.limits, args.mount, args.keep, out=talk, ask=not args.json)
+        except Refused as exc:
+            # (not attached: the attach asked once on a terminal and done here, then the change again - dead-end r9)
+            if args.json or not getattr(exc, "attach", None) or module("fixes").next_offered(
+                    "attach it now", ["sandbox-ai", *exc.attach]) != 0:
+                raise
+            result = change(args.name, args.start, args.limits, args.mount, args.keep, out=talk, ask=True)
     except (OSError, ValueError, RuntimeError) as exc:
         if args.json:
             out(json.dumps({"ok": False, "error": printable(exc), "code": getattr(exc, "code", "refused"),
                             "restart": getattr(exc, "restart", None)}, indent=2))
         else:
             print(f"sandbox-ai mcp: {printable(exc)}", file=sys.stderr)
+            status = module("fixes").restart_offered(exc)  # (asked on a terminal, done here - audit r2, C14)
+            if status is not None:
+                return status
         return 1
     if args.json:
         out(json.dumps(result, indent=2))

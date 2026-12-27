@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import tables, theme
+from . import tables, theme, widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .widgets import MONO, ask_first, background, list_menu, plain_label, safe_tooltip, set_enabled
@@ -427,8 +427,8 @@ class McpPinsView(QWidget):
         if entry and entry.get("project"):
             self.load_detail()
 
-    def load_detail(self):
-        entry = self.current()
+    def load_detail(self, entry=None):
+        entry = entry or self.current()
         if not entry or not entry.get("project"):
             return
         self.detail_token += 1
@@ -441,8 +441,8 @@ class McpPinsView(QWidget):
         if token != self.detail_token:
             return
         if error is not None:
-            self.detail.setPlainText(pin_detail(entry, None) + "\n\n" + tr("Cannot read its definitions: {error}",
-                                                                          error=printable_text(error)))
+            widgets.refused_in(self.detail, pin_detail(entry, None) + "\n\n" + tr(
+                "Cannot read its definitions: {error}", error=printable_text(error)), said=printable_text(error))
             return
         self.detail.setPlainText(pin_detail(entry, result))
 
@@ -453,11 +453,13 @@ class McpPinsView(QWidget):
                 set_enabled(button, False, tr("Choose a server"))
             return
         named = bool(entry.get("project"))
-        why = tr("Pinned before 0.1.133, without its project: use sandbox-ai mcp tools NAME --project DIR")
-        set_enabled(self.show_button, named, why)
-        set_enabled(self.forget_button, named, why)
+        # (audit r4 P18: it named a command to type, with the project's folder as its option; a click asks for the
+        # project's folder on the host shown and goes on with it)
+        why = tr("Pinned before 0.1.133, without its project: its folder is asked for first.")
+        set_enabled(self.show_button, named, why, fix=None if named else lambda: self.with_project("show"))
+        set_enabled(self.forget_button, named, why, fix=None if named else lambda: self.with_project("forget"))
         if not named:
-            set_enabled(self.repin_button, False, why)
+            set_enabled(self.repin_button, False, why, fix=lambda: self.with_project("repin"))
         elif not entry.get("seen"):
             set_enabled(self.repin_button, False, tr("No list was seen since it was pinned"))
         elif not entry.get("differs"):
@@ -465,8 +467,24 @@ class McpPinsView(QWidget):
         else:
             set_enabled(self.repin_button, True)
 
-    def change(self, action):
+    def with_project(self, action):
+        """ACTION (show, repin, forget) for the entry selected that was pinned without its project: the project's
+        folder is chosen on the host shown, then the action runs for it."""
         entry = self.current()
+        if not entry or entry.get("project"):
+            return
+        from . import remote_chooser
+        folder = remote_chooser.choose_folder(self, self.host, tr("Project folder"), "project", sai=self.sai)
+        if not folder:
+            return
+        entry = {**entry, "project": str(folder)}
+        if action == "show":
+            self.load_detail(entry)
+        else:
+            self.change(action, entry)
+
+    def change(self, action, entry=None):
+        entry = entry or self.current()
         if not entry or not entry.get("project"):
             return
         names = {"server": printable(entry["server"]), "project": printable(entry["project"])}

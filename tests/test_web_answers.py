@@ -123,10 +123,31 @@ def test_the_search_and_the_filters_go_to_the_hosts_logs_command(logged_in):
     assert any(test(["logs", "/d", "--connections", "--wire", "--grep=x"]) and "search" in what for _, what, test in w.NEWER)
 
 
+def test_the_apps_filters_go_to_the_hosts_logs_command_too(logged_in):
+    """0.2.86: what the app's Connections page filters by - the outcome problems, the kind, the content type, size and
+    time as ranges - goes to sandbox-ai logs --connections there as well (a host before 0.2.86 is told it cannot)."""
+    path = "/api/hosts/ct1/connections"
+    status, out = logged_in("POST", path, {"project": "/p", "outcome": "problems", "kind": "udp,tcp",
+                                           "content_type": "image", "size": "10k-2M", "time": "10:15-11:00",
+                                           "host": "!github", "count": 5})
+    assert status == 200 and logged_in.runner.calls[-1][1] == [
+        "logs", "--project=/p", "--connections", "--wire", "--host=!github", "--outcome=problems", "--kind=udp,tcp",
+        "--content-type=image", "--size=10k-2M", "--time=10:15-11:00", "-n", "5"]
+    for bad in ({"kind": "a\nb"}, {"size": "x" * 101}, {"time": 5}, {"outcome": "problem"}):
+        status, out = logged_in("POST", path, {"project": "/p", **bad})
+        assert status == 400, bad
+    newer = [what for _, what, test in w.NEWER if test(["logs", "/d", "--connections", "--wire", "--kind=udp"])]
+    assert newer and any("kind" in what for what in newer)
+    assert any(test(["logs", "/d", "--connections", "--outcome=problems"]) for _, _, test in w.NEWER)
+    assert w.CONN_FILTERS_SINCE > w.WIRE_VIEW_SINCE
+
+
 def test_the_card_has_the_search_and_the_filters():
     script = (WEB / "app.js").read_text()
     for needle in ('id: "requests-host"', 'id: "requests-method"', 'id: "requests-status"', 'id: "requests-outcome"',
-                   'id: "requests-regex"', 'id: "requests-case"', 't("Clear filters")', "FILTER_STORE",
+                   'id: "requests-regex"', 'id: "requests-case"', 't("Reset filters")', "FILTER_STORE",
+                   'id: "requests-kind"', 'id: "requests-type"', 'id: "requests-size"', 'id: "requests-time"',
+                   '["problems", N_("problems (refused, errors, failed)")]',
                    "...marked(wireText(view, part.value), needle, regex.checked, cased.checked)"):
         assert needle in script, needle
 
@@ -150,3 +171,14 @@ def test_copy_as_asks_the_hosts_logs_command_for_one_request(logged_in):
     for needle in ("REQUEST_EXPORTS", 'N_("Copy as curl command")', 'N_("Copy as Python script")',
                    'N_("Copy as Ruby script")', "copyExport(x.id, kind)", "export: kind, id"):
         assert needle in script, needle
+
+
+def test_what_only_0_2_86_reads_so_is_told_to_an_older_host():
+    """Review 0.2.86: a host before 0.2.86 took --host=!github as the host named "!github" and --method=GET,POST as
+    the method "GET,POST" - an empty list, no word why. Both need 0.2.86 now (as --kind and the rest)."""
+    def newer(*args):
+        return [since for since, _, test in w.NEWER if test(["logs", "/d", "--connections", "--wire", *args])]
+    for args in (["--host=!github"], ["--host=-github"], ["--method=GET,POST"]):
+        assert w.CONN_FILTERS_SINCE in newer(*args), args
+    for args in (["--host=*.example.org"], ["--method=GET"]):
+        assert w.CONN_FILTERS_SINCE not in newer(*args), args

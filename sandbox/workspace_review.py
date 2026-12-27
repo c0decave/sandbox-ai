@@ -418,6 +418,91 @@ def all_reviews():
     return sorted(found, key=lambda item: str(item.get("time") or ""))
 
 
+# --- a restart of the agent inside the running sandbox (kits_live.restart_agent) -------------------------------------
+#
+# An MCP server given the workspace writable, or another agent on it, can plant a Claude Code hook, an .mcp.json
+# server or another agent's settings there, which the agent runs at its next start in the sandbox - a restart while
+# the sandbox runs (security review 2026-12-21, G-02). The start's record (record(), saved here in sandbox-ai's state
+# folder, which no sandbox reaches) is compared before such a restart; what changed of AGENT_START is shown and the
+# restart waits for the human's word. Dropped at the run's end.
+AGENT_START = (".claude/", ".claude.json", ".mcp.json", ".codex/", ".gemini/", ".qwen/", ".opencode/", ".goose/",
+               ".letta/", ".omp/", ".vibe/", ".zcode/",
+               # Git runs its configuration's commands and its hooks at the agent's next git command, and the agents
+               # read their instruction files as their project's instructions when they start (lint.INSTRUCTION_FILES)
+               ".git/config", ".git/hooks/", ".git/info/attributes", ".gitattributes")
+START_LIMIT = 64 << 20  # bytes of a start's record read
+
+
+def start_path(run):
+    return state_root() / "workspace-review" / "starts" / f"{check_run(run)}.json"
+
+
+def save_start(run, manifest):
+    """MANIFEST (record()) of the start RUN, for agent_start_changes: private, written anew (never through a link)."""
+    path = start_path(run)
+    private_dir(path.parent.parent)
+    private_dir(path.parent)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(manifest, stream)
+    os.replace(temporary, path)
+    return path
+
+
+def drop_start(run):
+    with contextlib.suppress(OSError, ValueError):
+        start_path(run).unlink()
+
+
+def agent_start_changes(run):
+    """[change] (compare()) of the files an agent loads at its start (AGENT_START) since the start RUN was recorded;
+    None without a record of it (a start of an older sandbox-ai, an ended run)."""
+    try:
+        fd = os.open(start_path(run), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            manifest = json.loads(stream.read(START_LIMIT + 1))
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if not isinstance(manifest, dict) or not all(isinstance(files, dict) for files in manifest.values()):
+        return None
+    watched = AGENT_START + tuple(lint().INSTRUCTION_FILES)
+    return [change for change in compare(manifest) if any(
+        change["path"] == prefix.rstrip("/") or change["path"].startswith(prefix) for prefix in watched)]
+
+
+def accept_start(run):
+    """The human accepted the changes agent_start_changes named (restart-agent --accept-workspace-changes): the start
+    RUN's record is the workspaces as they are now, so the next restart asks only about what changes after. The run's
+    own review at its end still compares with what the start recorded (the launcher keeps that). Nothing without a
+    record."""
+    try:
+        fd = os.open(start_path(run), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return None
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            manifest = json.loads(stream.read(START_LIMIT + 1))
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if not isinstance(manifest, dict):
+        return None
+    return save_start(run, record([Path(workspace) for workspace in manifest]))
+
+
 def keep_before(log_dir, run, changes):
     """After the run: CHANGES (compare's, with their before and after states) kept for Keep and Restore in the state
     folder of LOG_DIR's reviews. Its path."""

@@ -56,6 +56,7 @@ Standard library only.
 """
 import argparse
 import contextlib
+import difflib
 import errno
 import fcntl
 import hashlib
@@ -412,9 +413,10 @@ def fetch_catalog(url, seconds=None, opener=None):
 
 
 def read_source(source, fetch=None):
-    """The bytes of SOURCE: an https URL or a file (at most CATALOG_LIMIT + 1)."""
+    """The bytes of SOURCE: an https URL or a file (at most CATALOG_LIMIT + 1); an https read that fails for a moment
+    is made again (mcp_rootfs.again: a busy GitHub answered 503 in CI, as for the MCP catalog - 89992cfca)."""
     if source.startswith("https://"):
-        return (fetch or fetch_catalog)(source)
+        return module("mcp_rootfs").again(fetch or fetch_catalog, source)
     if "://" in source and not source.startswith("file://"):
         raise ValueError(f"{shown(source)}: a catalog is an https URL or a file")
     path = source[len("file://"):] if source.startswith("file://") else source
@@ -798,10 +800,14 @@ def find_entry(entries, name, version=None, arch=None, problems=()):
         left = re.compile(r": (?:entry|recipe) \d+: " + re.escape(name) + r": (.*): left out\Z", re.S)
         why = next((match[1] for match in map(left.search, problems) if match), None)
         if why:
-            raise ValueError(f"{name} is in the catalog, but this sandbox-ai cannot use its entry ({why}). A newer "
-                             "sandbox-ai may: sandbox-ai update")
-        known = ", ".join(sorted({entry["name"] for entry in entries})) or "none"
-        raise ValueError(f"no toolchain {name} in the catalog (it has: {known})")
+            newer = ValueError(f"{name} is in the catalog, but this sandbox-ai cannot use its entry ({why}). A newer "
+                               "sandbox-ai may: sandbox-ai update")
+            newer.update = True  # (main offers the update, then the command again - dead-end r9)
+            raise newer
+        names = sorted({entry["name"] for entry in entries})
+        close = difflib.get_close_matches(name, names, n=3, cutoff=0.6)  # (a name typed slightly off: said first)
+        raise ValueError(f"no toolchain {name} in the catalog (it has: {', '.join(names) or 'none'}"
+                         + (f"; closest: {', '.join(close)})" if close else ")"))
     here = [entry for entry in named if entry["arch"] == arch]
     if not here:
         raise ValueError(f"the catalog has {name} for {', '.join(sorted({e['arch'] for e in named}))}, not for this "
@@ -1029,7 +1035,7 @@ def download(url, sha256, target, opener=None, limit=ARCHIVE_LIMIT, progress=Non
     SHA-256 is SHA256 (TARGET is removed then); its size."""
     digest, size = hashlib.sha256(), 0
     if url.startswith("https://"):
-        source = (opener or open_archive)(url)
+        source = module("mcp_rootfs").again(opener or open_archive, url)  # (a busy server's 503: asked again)
         final = getattr(source, "geturl", lambda: url)()
         if not str(final).startswith("https://"):
             raise ValueError(f"{url}: redirected to {shown(final)}, which is not https: not downloaded")
@@ -1594,7 +1600,7 @@ def mount_point(name, base_identity):
     /opt/toolchains must be the session's folder (BASE_IDENTITY: device, inode): a sandbox started before toolchains
     has none, and nothing else is ever mounted on."""
     try:
-        base = os.open(MOUNT, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        base = module("procinfo").open_path(MOUNT, os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         raise OSError(errno.ENOENT, f"the sandbox has no {MOUNT} of its own (started by a sandbox-ai without "
                                     "toolchains?): restart it with --toolchain") from None
@@ -1603,7 +1609,7 @@ def mount_point(name, base_identity):
         if [info.st_dev, info.st_ino] != list(base_identity):
             raise OSError(errno.ESTALE, f"{MOUNT} in the sandbox is not the folder of its session: nothing is "
                                         "mounted there (restart it with --toolchain)")
-        target = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=base)
+        target = module("procinfo").open_path(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
     except BaseException:
         os.close(base)
         raise
@@ -1797,28 +1803,59 @@ def refuse_live(record, value, why, keeper=keep):
     session so that its next start has it: the restart is all that is left to do."""
     session = session_of(record)
     if session and keeper(record, value):
-        raise ValueError(f"{shown(record.get('run'))} {why}. --toolchain {value} is kept in the session's options: "
-                         f"its next start has it - restart it now with: sandbox-ai resume {shown(session)} --restart")
+        error = ValueError(f"{shown(record.get('run'))} {why}. --toolchain {value} is kept in the session's options: "
+                           f"its next start has it - restart it now with: sandbox-ai resume {shown(session)} "
+                           "--restart")
+        error.code, error.restart = "restart", ["resume", session, "--restart"]  # (--json: live_refusal)
+        raise error
     raise ValueError(f"{shown(record.get('run'))} {why}: start it with --toolchain {value} (sandbox-ai resume NAME "
                      f"--restart --toolchain {value})")
 
 
-def attach_offered(record, value, offline=False, out=print, launcher=None, read=None, terminal=None, **kwargs):
+def catalog_refuses(values, catalog=None):
+    """[(value, why)] of the toolchains VALUES (NAME[@VERSION], not in the store) that the signed catalog has not for
+    this machine - another architecture only, another version, or not at all: `toolchain add` would refuse them, so
+    they are said as that, not offered. [] when the catalog cannot be read (offline): the add then says it."""
+    if not values:
+        return []
+    try:
+        entries, _signature, problems = (catalog or read_catalog)()
+    except (ValueError, OSError):
+        return []
+    refused = []
+    for value in values:
+        try:
+            find_entry(entries, *spec(value), problems=problems)
+        except ValueError as exc:
+            refused.append((value, str(exc)))
+    return refused
+
+
+def attach_offered(record, value, offline=False, out=print, launcher=None, read=None, terminal=None, yes=False,
+                   as_json=False, **kwargs):
     """`toolchain attach RUN VALUE` as typed: a toolchain (or one it requires) that is not in the store is offered
-    to be added from the signed catalog first (fixes.py, as a start offers it: asked on a terminal, your
-    fix_questions; elsewhere refused with the command), then attached. READ, TERMINAL: for tests."""
+    to be added from the signed catalog first (fixes.py, as a start offers it: asked once on a terminal, your
+    fix_questions; YES (--yes): added without asking; elsewhere refused with the command and --yes), then attached
+    (user report 2026-12-25: the app builds what it needs - on the run's host). AS_JSON (--json): never asked - the
+    refusal keeps its fixes for the program that reads it. READ, TERMINAL: for tests."""
     launcher = launcher or module("agent_sandbox")
     try:
         lacking = missing([value])
     except ValueError:
         lacking = []
+    refused = catalog_refuses(lacking)
+    if refused:  # (pyside6 on a Mac: the catalog has it for x86_64 only - no question whose add can only fail)
+        raise ValueError("; ".join(f"the toolchain {shown(item)} is not in the store, and it cannot be added on this "
+                                   f"host: {why}" for item, why in refused))
     if lacking:
         error = ValueError(f"the toolchain {', '.join(lacking)} is not in the store: sandbox-ai toolchain add "
                            f"{' '.join(lacking)}")
         error.fixes = [launcher.toolchain_fix(item) for item in lacking]
+        if as_json and not yes:  # (--json: nobody is asked - the refusal goes out with its fixes, live_refusal)
+            raise error
         launcher.offer_fixes(error, mode=record.get("mode") if isinstance(record.get("mode"), str) else None,
                              about=f"toolchain attach {value}", again="attach it again", terminal=terminal,
-                             read=read)
+                             read=read, yes=yes, flag="--yes")
         out("sandbox-ai toolchain: what the attach lacked is there now: it goes on")
     return attach(record, value, offline=offline, out=out, launcher=launcher, **kwargs)
 
@@ -1851,9 +1888,20 @@ def attach(record, value, offline=False, out=print, runner=None, finder=finder_d
         if other["name"] == name and other["version"] == target["version"]:
             raise ValueError(f"{name} {other['version']} is attached to {shown(record.get('run'))} already")
         if other["name"] == name:
-            raise ValueError(f"{name} {other['version']} is attached to {shown(record.get('run'))}, not "
-                             f"{shown(value)}: one version of a toolchain per sandbox (both would be {MOUNT}/{name}) - "
-                             f"detach it first (sandbox-ai toolchain detach {shown(record.get('run'))} {name})")
+            error = ValueError(f"{name} {other['version']} is attached to {shown(record.get('run'))}, not "
+                               f"{shown(value)}: one version of a toolchain per sandbox (both would be "
+                               f"{MOUNT}/{name}) - detach it first (sandbox-ai toolchain detach "
+                               f"{shown(record.get('run'))} {name})")
+            # (what detaches it, as a fix: --json gives it to the app, which detaches and attaches again - audit G7)
+            fixes = getattr(launcher, "FIXES", None) or module("fixes")
+            error.fixes = [fixes.fix(
+                "toolchain", name, f"{name} {other['version']} is attached already (one version per sandbox)",
+                f"detach {name} {other['version']} first", [["sandbox-ai", "toolchain", "detach",
+                                                             str(record.get("run")), name]],
+                duration="seconds", ident=f"toolchain-detach:{name}")]
+            error.detach = {"name": name, "force": False, "question": f"detach {name} {other['version']} from "
+                            f"{shown(record.get('run'))} and attach {shown(value)} instead"}
+            raise error
     if own_image is None:
         own_image = not record.get("custom_image")
     for entry in wanted:
@@ -1884,10 +1932,14 @@ def attach(record, value, offline=False, out=print, runner=None, finder=finder_d
                                        identity(folder), identity(point), runner=runner)
             if status:
                 log(record, "error", {**entry, "source": "added"}, reason=error)
-                raise ValueError(f"could not attach {entry['name']}: {error or 'the helper failed'}"
-                                 + ("; it may still be mounted in a part of the sandbox: sandbox-ai toolchain "
-                                    f"detach {shown(record.get('run'))} {entry['name']} --force"
-                                    if status == UNSURE else ""))
+                failed = ValueError(f"could not attach {entry['name']}: {error or 'the helper failed'}"
+                                    + ("; it may still be mounted in a part of the sandbox: sandbox-ai toolchain "
+                                       f"detach {shown(record.get('run'))} {entry['name']} --force"
+                                       if status == UNSURE else ""))
+                if status == UNSURE:  # (main asks for the forced detach and does it - dead-end r9)
+                    failed.detach = {"name": entry["name"], "force": True, "question": f"detach what is left of "
+                                     f"{entry['name']} in {shown(record.get('run'))} now (--force)"}
+                raise failed
             item = registered(entry, "added")
             entries = [other for other in entries if other["name"] != entry["name"]] + [item]
             save(record, entries)
@@ -2001,6 +2053,37 @@ def store_listing(found=None, runs=None):
              "recipe": bool(entry.get("recipe")), "terms": terms_shown(entry)}
             for name, versions in sorted(found.items())
             for version, entry in sorted(versions.items(), key=lambda item: version_key(item[0]))]
+
+
+def signature_problem(signature):
+    """(what is said, [fixes]) of a catalog SIGNATURE ({"state", "reason"}) that is not good - why its toolchains are
+    not offered, and what makes the check possible: ssh-keygen installed (a fix of root's, shown: fixes.tool_fix).
+    A .sig not reachable, no trusted key, or a bad signature: said; read again later or update sandbox-ai there
+    (audit 5 F1/F2: the whole catalog went without a word). ("", []) for a good one."""
+    if (signature or {}).get("state") == "good":
+        return "", []
+    reason = str((signature or {}).get("reason") or "not signed")
+    said = f"its signature cannot be verified ({reason}): its toolchains are not offered"
+    if "ssh-keygen" in reason:
+        return said, [module("fixes").tool_fix(["ssh-keygen"], "ssh-keygen is not installed on this host, so the "
+                                                               "signed catalogs cannot be checked")]
+    if "no signing key is trusted" in reason:
+        return said + " - a newer sandbox-ai brings the keys (sandbox-ai update)", []
+    if "cannot be read" in reason:
+        return said + " - read it again once the network reaches it", []
+    return said, []
+
+
+def elsewhere(entries, arch=None):
+    """[{"name", "arch": [...]}] of the catalog's toolchains it has only for other machines than this one (ARCH):
+    said by the listing, never silently left out (audit 5 F3: pyside6 on an arm64 Mac)."""
+    arch = arch or machine()
+    here = {entry["name"] for entry in entries if entry["arch"] == arch}
+    found = {}
+    for entry in entries:
+        if entry["name"] not in here:
+            found.setdefault(entry["name"], set()).add(entry["arch"])
+    return [{"name": name, "arch": sorted(arches)} for name, arches in sorted(found.items())]
 
 
 def catalog_listing(entries, found=None, arch=None):
@@ -2184,11 +2267,27 @@ def parser():
     attacher = commands.add_parser("attach", help="mount a toolchain into a running sandbox, its commands on PATH")
     attacher.add_argument("args", nargs="+", metavar="[RUN] NAME[@VERSION]")
     attacher.add_argument("--offline", action="store_true", help="do not open its registries")
+    attacher.add_argument("--yes", "-y", action="store_true",
+                          help="one that is not in the store is added from the signed catalog first, without asking "
+                               "(asked on a terminal otherwise)")
+    attacher.add_argument("--json", action="store_true",
+                          help="a refusal as one JSON object on standard output, with what fixes it (for programs)")
     detacher = commands.add_parser("detach", help="take a toolchain out of a running sandbox again")
     detacher.add_argument("args", nargs="+", metavar="[RUN] NAME")
     detacher.add_argument("--force", action="store_true",
                           help="also while a process of the sandbox runs from it or has a file of it open")
     return parser
+
+
+def newer_offered(argv, what="a newer sandbox-ai brings what this one lacks"):
+    """The update a refusal or a listing names ("a newer sandbox-ai ...: sandbox-ai update"): sandbox-ai's own signed
+    update asked once on a terminal and run here, then `toolchain ARGV` again in the updated one. Its exit status;
+    None when nobody was asked or it was declined (dead-end r9)."""
+    fixes = module("fixes")
+    updated = fixes.next_offered(f"{what}: update it", ["sandbox-ai", "update"])
+    if updated is None:
+        return None
+    return updated or fixes.run_one(["sandbox-ai", "toolchain", *argv], True)[0]
 
 
 def main(argv, out=print):
@@ -2198,14 +2297,18 @@ def main(argv, out=print):
             entries, signature, problems = read_catalog(args.catalog)
             rows = catalog_listing(entries)
             if args.json:
+                said, fixes = signature_problem(signature)
                 out(json.dumps({"toolchains": rows, "signature": signature, "problems": problems,
-                                "arch": machine()}, indent=2))
+                                "arch": machine(), "elsewhere": elsewhere(entries),
+                                "signature_problem": said, "signature_fixes": fixes}, indent=2))
                 return 0
             for problem in problems:
                 print(f"sandbox-ai toolchain: {shown(problem, 500)}", file=sys.stderr)
             state = f"signed by {signature['signer']}" if signature["state"] == "good" else \
                 f"NOT signed by a trusted key ({signature.get('reason')})"
             out(f"the catalog is {state}")
+            if "no signing key is trusted" in str(signature.get("reason") or "") and newer_offered(argv) is not None:
+                return 0  # (a newer sandbox-ai brings the keys: updated after one question, the catalog shown again)
             if not rows:
                 out(f"it has no toolchain for this machine ({machine()})")
                 return 0
@@ -2216,6 +2319,10 @@ def main(argv, out=print):
                  + (" ..." if len(row["commands"]) > 8 else "")] for row in rows)])))
             for line in built_here_lines(rows):
                 out(line)
+            other = elsewhere(entries)
+            if other:  # (never silently left out: what this machine cannot have, and where it is)
+                out("only for other machines: " + ", ".join(f"{item['name']} ({', '.join(item['arch'])})"
+                                                            for item in other))
             older = next((row for row in rows if "@" in row["toolchain"]), None)
             if older:
                 out(f"NAME is what `sandbox-ai toolchain add` and --toolchain take: {older['name']} for its newest, "
@@ -2282,15 +2389,44 @@ def main(argv, out=print):
         if len(args.args) > 2:
             raise ValueError(f"give [RUN] NAME{'[@VERSION]' if args.command == 'attach' else ''}")
         run, value = args.args if len(args.args) == 2 else (None, args.args[0])
-        record = net.choose(net.running(), run, command=f"toolchain {args.command}")
+        try:
+            record = net.choose(net.running(), run, command=f"toolchain {args.command}")
+        except ValueError as exc:
+            if not (args.command == "attach" and args.json):
+                raise
+            # (a RUN that does not run: the refusal as JSON too - it printed nothing on standard output; audit r2, C17)
+            print(f"sandbox-ai toolchain: {shown(str(exc), 4000)}", file=sys.stderr)
+            return module("agent_sandbox").live_refused(exc, out=out)
         if args.command == "attach":
-            attach_offered(record, value, offline=args.offline, out=out)
+            try:
+                try:
+                    attach_offered(record, value, offline=args.offline, out=out, yes=args.yes, as_json=args.json)
+                except ValueError as exc:
+                    # (another version attached, or a mount left half: its detach asked - No first, it takes the
+                    # commands away from the running sandbox - and done here, then the attach again; dead-end r9)
+                    detaching = getattr(exc, "detach", None)
+                    if args.json or not detaching or not module("fixes").choice_asked(detaching["question"]):
+                        raise
+                    print(f"sandbox-ai toolchain: {shown(str(exc), 4000)}", file=sys.stderr)
+                    detach(record, detaching["name"], force=detaching["force"], out=out)
+                    attach_offered(record, value, offline=args.offline, out=out, yes=args.yes, as_json=args.json)
+            except ValueError as exc:
+                if not args.json:
+                    raise
+                mode = record.get("mode") if isinstance(record.get("mode"), str) else None
+                print(f"sandbox-ai toolchain: {shown(str(exc), 4000)}", file=sys.stderr)
+                return module("agent_sandbox").live_refused(exc, mode=mode, out=out)
         else:
             detach(record, value, force=args.force, out=out)
         return 0
     except (ValueError, OSError) as exc:
         print(f"sandbox-ai toolchain: {exc}", file=sys.stderr)
-        return 1
+        if getattr(exc, "update", False) and not getattr(args, "json", False):
+            status = newer_offered(argv)
+            return 1 if status is None else status
+        # (only a restart gives it: asked on a terminal and done here - audit r2, C14)
+        status = None if getattr(args, "json", False) else module("fixes").restart_offered(exc)
+        return 1 if status is None else status
 
 
 if __name__ == "__main__":

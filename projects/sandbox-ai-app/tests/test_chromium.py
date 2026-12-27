@@ -248,7 +248,7 @@ def test_the_window_opens_a_terminal_window_instead(qapp, monkeypatch):
                             in_terminal=lambda argv, title: ["xterm", "-e", *argv]),
         terminals=SimpleNamespace(open=lambda argv, title, directory, done: done(None)),
         show_page=shown.append, own_starts=[], project=None)
-    window.terminal_window = lambda argv, title: ui.MainWindow.terminal_window(window, argv, title)
+    window.terminal_window = lambda argv, title, **kw: ui.MainWindow.terminal_window(window, argv, title, **kw)
     assert ui.MainWindow.in_terminal(window, ["sandbox-ai", "plugins", "claude"], "plugins") is True
     assert started == [["xterm", "-e", "sandbox-ai", "plugins", "claude"]] and shown == []
     # A tab when the check passes: no terminal window.
@@ -256,3 +256,11 @@ def test_the_window_opens_a_terminal_window_instead(qapp, monkeypatch):
     started.clear()
     assert ui.MainWindow.in_terminal(window, ["sandbox-ai", "plugins", "claude"], "plugins") is True
     assert started == [] and shown == ["terminals"]
+    # No terminal emulator for a terminal window (the setting says window): the app's own tab instead, no dead end.
+    tabs = []
+    window.sai = SimpleNamespace(settings=lambda: {"terminal": "window"}, in_terminal=lambda argv, title: None)
+    window.terminals = SimpleNamespace(open=lambda argv, title, directory, done: tabs.append(argv) or done(object()))
+    window.in_terminal = lambda argv, title, **kw: ui.MainWindow.in_terminal(window, argv, title, **kw)
+    started.clear()
+    assert ui.MainWindow.in_terminal(window, ["sandbox-ai", "plugins", "claude"], "plugins") is True
+    assert tabs == [["sandbox-ai", "plugins", "claude"]] and started == []

@@ -232,7 +232,11 @@ together.
   so, not with an empty answer. On another host,
   `sandbox-ai hosts run HOST -- ... --artex` and `hosts run HOST -- artex console` say the SSH tunnel's command with
   the console's real port; `hosts run HOST --artex-tunnel -- artex console RUN` opens it until Ctrl+C. The web
-  interface's *ARTEX console…* shows the address and user, the password only on request (a POST of its own).
+  interface's *ARTEX console…* shows the address and user, the password only on request (a POST of its own), and
+  *Open console* opens it from any browser, whatever host it runs on: the service gives the console a port of its own
+  beside the service's (the same address and certificate), lets a connection through only with a live login of the
+  web interface (its session cookie, taken out before ARTEX sees the request), names the console its own Host and
+  Origin, and reaches another host's console through an SSH forward it holds (`artex_web_proxy.py`).
 - **Its image's build hash**: `sandbox-ai build artex` labels the image `sandbox-ai.build-hash` with the SHA-256 of
   `Containerfile.artex` and every file of `artex-build/` (`artex.build_hash`). A start refuses an image of another
   hash, or of none (built before the label): its patches may not be this version's - `sandbox-ai build artex`

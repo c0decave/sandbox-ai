@@ -352,7 +352,12 @@ def check_osv(source, work, max_days=OSV_MAX_DAYS, keys=None):
         Path(work).mkdir(parents=True, exist_ok=True)
         scratch = Path(tempfile.mkdtemp(prefix="osv-check-", dir=work))
         try:
-            info = packages.sync(where, scratch / "osv-malicious", keys=keys, out=lambda line: None, timeout=120)
+            # (old=True: how old it may be is this check's own, MAX_DAYS)
+            info = packages.sync(where, scratch / "osv-malicious", keys=keys, out=lambda line: None, timeout=120,
+                                 old=True)
+            # (and the copy in format 1 beside it: what sandbox-ai until 0.2.86 asks for)
+            packages.sync(where, scratch / "format-1" / "osv-malicious", keys=keys, out=lambda line: None,
+                          timeout=120, old=True, only=1)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
     except packages.NotPublished:
@@ -366,7 +371,11 @@ def check_osv(source, work, max_days=OSV_MAX_DAYS, keys=None):
         return result
     result.update({"generated": info["generated"], "age_days": info["age_days"], "signer": info["signer"],
                    "entries": info["total"]})
-    if info["age_days"] > max_days:
+    if info["format"] != packages.FORMAT:
+        result["problem"] = (f"the release osv-malicious at {source} holds the copy in format {info['format']} only "
+                             f"(no osv-malicious-{packages.FORMAT}.json: RubyGems, NuGet, Maven and Packagist are "
+                             "missing): scripts/publish_osv.py publishes both")
+    elif info["age_days"] > max_days:
         result["problem"] = (f"the release osv-malicious at {source} is {info['age_days']} days old (made "
                              f"{info['generated']}; at most {max_days}): scripts/publish_osv.py refreshes it")
     else:

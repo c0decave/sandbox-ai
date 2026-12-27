@@ -330,3 +330,37 @@ def test_a_forwarded_signal_does_not_thaw_a_child_that_is_not_stopped(tmp_path):
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+def test_on_macos_a_forwarded_signal_is_never_followed_by_sigcont_which_podman_turns_into_sigstop(monkeypatch):
+    """Live on the Mac (2026-12-21): every `sandbox-ai stop` took 51 s and said "removed pod ... left behind by an
+    earlier run". The supervisor forwarded SIGTERM and then SIGCONT to its `podman run` - on macOS Podman's remote
+    client, which passes a signal on by its number: macOS's SIGCONT (19) is Linux's SIGSTOP, so the sandbox's PID 1
+    stopped in the middle of its own end, its container never ended and the stop killed the supervisor after 30 s.
+    There, the signal alone goes on (no frozen child to thaw: a pod is paused by Podman, not by signals)."""
+    import threading
+    sent, ended = [], threading.Event()
+
+    class Child:
+        pid = 4242
+
+        def poll(self):
+            return None if not ended.is_set() else -signal.SIGTERM
+
+        def send_signal(self, sig):
+            sent.append(sig)
+            if sig == signal.SIGTERM:
+                ended.set()
+
+        def wait(self):
+            ended.wait(10)
+            return -signal.SIGTERM
+    # even a stopped child is never thawed on macOS
+    monkeypatch.setitem(s.wait_child.__globals__, "child_stopped", lambda _pid: True)
+    for platform, expected in (("darwin", [signal.SIGTERM]), ("linux", [signal.SIGTERM, signal.SIGCONT])):
+        sent.clear()
+        ended.clear()
+        monkeypatch.setattr(s.sys, "platform", platform)
+        threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM)).start()  # sandbox-ai stop
+        assert s.wait_child(Child()) == -signal.SIGTERM
+        assert sent == expected, platform

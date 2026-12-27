@@ -82,14 +82,10 @@ class FilesPageFrameMixin:
         self.right.layout().insertWidget(0, self.host_gap)
         self.show_host_row(False)
         self.fill_host_box()
-        # The two panes half and half (a width the human dragged, or the one the app kept from before, stays).
-        splitter = self.split = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.left)
-        splitter.addWidget(self.right)
-        splitter.setChildrenCollapsible(False)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([1, 1])
+        # The two panes half and half (a width the human dragged, or the one the app kept from before, stays), in the
+        # page's tree of panes (files_page_06_panes: split, moved, taken out into tabs and windows of their own).
+        self.pane_order = []  # (the panes activated lately, the latest first: other())
+        splitter = self.panes_init()
         self.keep_split = False  # True: a position moved by the human or kept by the app (state.splitter) wins
         splitter.splitterMoved.connect(lambda *_: setattr(self, "keep_split", True))
         # Below the panes the files docked into the page (file_dock.py: Dock in a file's window), one tab each; not there
@@ -98,7 +94,7 @@ class FilesPageFrameMixin:
         self.file_dock = FileDock(self)
         self.dock_split = QSplitter(Qt.Orientation.Vertical)
         self.dock_split.setChildrenCollapsible(False)
-        self.dock_split.addWidget(splitter)
+        self.dock_split.addWidget(self.pane_tabs)
         self.dock_split.addWidget(self.file_dock)
         self.dock_split.setStretchFactor(0, 1)
         self.dock_split.setStretchFactor(1, 1)
@@ -151,6 +147,8 @@ class FilesPageFrameMixin:
         self.job_roots = []  # the roots of the job running (Cancel interrupts a remote one's stalled request)
         layout.addWidget(self.task)
         layout.addWidget(self.message)
+        self.host_failures = {}  # (what each host said when its folders were not read: said once - host_failed)
+        self.denied_init(layout)  # (Permissions…, Owner…, Take ownership… below a refusal: files_denied)
         layout.addWidget(explanation(tr("Symbolic links are shown but never followed or copied; copies stop at {limit} "
                                         "MiB.", limit=files.LIMIT >> 20)))
         self.progress, self.progress_text = None, ""
@@ -221,6 +219,8 @@ class FilesPageFrameMixin:
             self.read_host_folders()
 
     def halve(self):
+        if not isValid(self.split) or self.split is not self.main_tree.root or self.split.count() != 2:
+            return  # (the panes were split or moved: their sizes are the human's)
         total = sum(self.split.sizes())
         if not self.keep_split and total > 0:
             self.split.setSizes([total - total // 2, total // 2])
@@ -249,12 +249,27 @@ class FilesPageFrameMixin:
         """The sandbox side's folders are being read (in the background)."""
         return getattr(self.left, "roots_reading", False)
 
-    def show_start(self, host, folder):
+    def show_start(self, host, folder, anywhere=False):
         """The left pane on a start's folder FOLDER (a terminal tab's "File manager"): on this machine its folder among
         the sandboxes' folders; on sandbox-ai's host HOST that folder of its sandboxes (`list --folders` there, read
-        first when it has not been: selected once it came; a host that does not list it says so)."""
+        first when it has not been: selected once it came; a host that does not list it says so). ANYWHERE: a folder
+        of HOST that is no sandbox's (a start's log folder, an MCP server's exchange folder): the host's own entry,
+        at that folder."""
         if not folder:
             return False
+        if anywhere and host not in (None, LOCAL_HOST):
+            if host not in self.sandbox_hosts():
+                self.message.setText(tr("{host} does not list {folder} among its sandboxes' folders.",
+                                        host=printable(host), folder=printable(folder)))
+                return True
+            self.pending_start = None
+            place = HOST_PREFIX + host
+            self.left.after_connect = (place, "/".join(files.parts(folder.lstrip("/"))))
+            if self.left.roots.currentData() == place:
+                self.left.choose_root()
+            else:
+                self.left.show_places(select=place)
+            return True
         if host in (None, LOCAL_HOST):
             self.pending_start = None
             wanted = real_folder(folder)
@@ -299,6 +314,12 @@ class FilesPageFrameMixin:
     # -- the panes --
 
     def other(self, pane):
+        """The pane F5 and F6 copy and move into: the one activated last before PANE (of the page's own two, the other
+        one)."""
+        live = self.all_panes()
+        for other in getattr(self, "pane_order", []):
+            if other is not pane and other in live and isValid(other):
+                return other
         return self.right if pane is self.left else self.left
 
     def folder_sources(self):
@@ -488,7 +509,24 @@ class FilesPageFrameMixin:
                        timeout=HOST_FOLDERS_WAIT * 1.5, what=f"the folders of {name}'s sandboxes",
                        done=lambda found, error, name=name, token=token: self.host_folders_read(name, token, found,
                                                                                                error))
-        self.left.show_places()
+        for pane in self.sandbox_panes():
+            pane.show_places()
+
+    def host_failed(self, name, error):
+        """Host NAME's sandboxes' folders were not read (ERROR, new or another than before): said in the status line
+        whole, with the fix of what the host said - Unlock…, its update, its SSH fix, the lines in a terminal there -
+        or Try again; then they are read again. (The chooser's entry alone - greyed, the command in brackets - had
+        nothing to press: audit r6 F9.)"""
+        from . import ran
+        why = tr("no answer within {seconds} s", seconds=HOST_FOLDERS_WAIT) if isinstance(error, TimeoutError) \
+            else str(error)
+        # (its words are that host's, whoever read them: the fix runs there - ran.py)
+        with ran.handling([(time.monotonic(), name, ran.lines_of((1, "", why)))]):
+            self.message.setText(tr("{host}: its sandboxes are not available", host=printable(name))
+                                 + said_fix.bracketed(why, 1500))
+        self.message.fix_runs(self.read_host_folders)
+        if self.message.fix_entry() is None:
+            self.message.offer(tr("Try again"), self.read_host_folders)
 
     def host_folders_read(self, name, token, found, error):
         """Host NAME's sandboxes' folders came (FOUND), or not (ERROR): its section of the left chooser anew."""
@@ -500,9 +538,15 @@ class FilesPageFrameMixin:
             why = tr("no answer within {seconds} s", seconds=HOST_FOLDERS_WAIT) if isinstance(error, TimeoutError) \
                 else printable(error)[:300]
             applog.log("INFO", "files", f"the folders of {name}'s sandboxes: not read ({applog.redact(why)})")
+            before = self.host_failures.get(name)
             self.host_folders[name] = ("failed", [], why)
+            self.host_failures[name] = str(error)
+            if before != str(error) and not self.task.running:
+                self.host_failed(name, error)
         else:
             self.host_folders[name] = ("listed", list(found), None)
+        if error is None:
+            self.host_failures.pop(name, None)
         waiting, self.follow_waiting = self.follow_waiting, None
         select = None
         pending = getattr(self, "pending_start", None)
@@ -549,28 +593,35 @@ class FilesPageFrameMixin:
         """The list of sandbox-ai's hosts changed (the Hosts page, the hosts file): the host filter, both choosers'
         places and the hosts' sandboxes' folders anew (read now while the page is shown, else once it is)."""
         self.fill_host_box()
-        self.right.show_places()
+        for pane in self.host_panes():
+            pane.show_places()
         self.read_host_folders()
         if not self.isVisible():
             names = self.sandbox_hosts()
             for name in [name for name in self.host_folders if name not in names]:
                 del self.host_folders[name]
-            self.left.show_places()
+            for pane in self.sandbox_panes():
+                pane.show_places()
 
     def mark_active(self):
-        for pane in (self.left, self.right):
+        for pane in self.all_panes():
             font = pane.title.font()
             font.setBold(pane is self.active)
             pane.title.setFont(font)
+        for tree in getattr(self, "pane_trees", ()):
+            tree.mark()  # (the border of the active pane, while a tree has more than one)
         # (not while a job runs: a focus change re-enabled it, which running() had switched off)
         busy = getattr(self, "task", None) is not None and self.task.running
-        set_enabled(self.buttons["own"], self.active.mode() == "sandbox" and not busy,
-                    tr("Taking ownership works only below a sandbox's folder."))
-        set_enabled(self.buttons["chown"], not self.active.remote() and not busy,
-                    tr("Owners are not changed on a remote system from here."))
+        # (a sandbox's folder here, or the files of one of sandbox-ai's hosts: `sandbox-ai folder own` there checks it)
+        set_enabled(self.buttons["own"], (self.active.mode() == "sandbox" or self.own_host(self.active) is not None)
+                    and not busy, tr("Taking ownership works only below a sandbox's folder."))
+        set_enabled(self.buttons["chown"], not busy)
 
     def activate(self, pane):
         self.active = pane
+        order = getattr(self, "pane_order", None)
+        if order is not None and (not order or order[0] is not pane):
+            self.pane_order = [pane, *(other for other in order if other is not pane)][:pane_tree.LEAVES_MAX * 2]
         self.mark_active()
 
     def focus_path(self, pane=None):
@@ -589,8 +640,9 @@ class FilesPageFrameMixin:
 
     def eventFilter(self, watched, event):  # noqa: N802
         # Events reach the filter while the panes are still being built: the panes are looked up, not assumed.
-        pane = next((pane for pane in (getattr(self, "left", None), getattr(self, "right", None))
-                     if pane is not None and watched is pane.table), None)
+        pane = getattr(watched, "pane", None) if isinstance(watched, FileTable) else None
+        if pane is not None and (not isValid(pane) or getattr(pane, "table", None) is not watched):
+            pane = None
         if pane is None:
             return super().eventFilter(watched, event)
         if event.type() == QEvent.Type.FocusIn:
@@ -647,8 +699,16 @@ class FilesPageFrameMixin:
         if (key in entries and not new_file or (control and key in (Key.Key_C, Key.Key_X))) and pane.waiting():
             return True  # the rows are the folder's before (the new one's listing is on its way)
         if key in (Key.Key_Tab, Key.Key_Backtab) and not control:
-            self.other(pane).table.setFocus(Qt.FocusReason.TabFocusReason)
-            self.activate(self.other(pane))
+            # (the next pane of its tree - of the page's own two, the other one; Shift+Tab the one before)
+            tree = self.tree_of(pane) if hasattr(self, "pane_trees") else None
+            leaves = tree.leaves() if tree is not None else []
+            if len(leaves) > 1 and tree.frame_of(pane) in leaves:
+                at = leaves.index(tree.frame_of(pane))
+                going = leaves[(at + (-1 if key == Key.Key_Backtab else 1)) % len(leaves)].content
+            else:
+                going = self.other(pane)
+            going.table.setFocus(Qt.FocusReason.TabFocusReason)
+            self.activate(going)
         elif key in (Key.Key_Return, Key.Key_Enter) and alt:
             self.properties(pane)
         elif key in (Key.Key_Return, Key.Key_Enter):
@@ -729,7 +789,7 @@ class FilesPageFrameMixin:
             if side.quick.text() and not all(side.quick_matches(name) for name in select):
                 side.quick.clear()
             side.select(select)
-        for side in (self.left, self.right):
+        for side in self.all_panes():
             side.list(then=(lambda _listed, side=side: shown(side)) if side is pane and select else None)
 
     # -- background work --
@@ -749,6 +809,7 @@ class FilesPageFrameMixin:
         job began (one at a time, as copies are). Never while a job runs: a rename, a new folder or the permissions
         asked for before it began (their dialogs block nothing) changed what a copy or move was working on."""
         if self.task.running:
+            self.taken(False)
             self.message.setText(tr("Wait until the copy, move or delete running now has finished (or cancel it)."))
             return False
         if not getattr(root, "remote", False):
@@ -757,8 +818,10 @@ class FilesPageFrameMixin:
             stop = threading.Event()
 
             def slow(ended):
+                self.denied_next = self.denied_taken  # (the same step, as the page's job: what it said it works in)
                 return self.run_job([root], lambda cancelled: ended(lambda: cancelled() and (stop.set() or True)),
                                     done, text)
+            self.taken()
             return local_step(lambda: work(stop.is_set), done, self, slow=slow)
         started = self.run_job([root], work, done, text)
         if not started:
@@ -772,6 +835,7 @@ class FilesPageFrameMixin:
         started = self.task.thread(work, done, text, cancellable=True)
         if started:
             self.job_roots = [root for root in roots if root is not None]
+        self.taken(bool(started))  # (the folder this job said it works in: what a refusal of permissions is about)
         return started
 
     def cancelling(self):

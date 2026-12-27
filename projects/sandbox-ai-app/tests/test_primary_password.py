@@ -174,7 +174,7 @@ def test_a_locked_store_is_unlocked_with_the_password_typed_once_then_locked_aga
     assert wait(lambda: page.protect_button.text() == "Lock" and "unlocked" in page.store_label.text())
     assert "sandbox-ai secrets lock" in page.protect_button.toolTip(), "the tooltip follows the step"
     assert page.sai.calls[-1] == ("unlock", "the right password", "local") and "unlocked for 8 hours" in page.message.text()
-    assert "Primary password" in widgets.SHOWN[-1][0] and "the right password" not in repr(widgets.SHOWN)
+    assert widgets.SHOWN[-1][0] == "Unlock secrets - this computer" and "the right password" not in repr(widgets.SHOWN)
     page.protect_button.click()
     assert wait(lambda: page.protect_button.text() == "Unlock…")
     assert page.sai.calls[-1] == ("lock", "local")

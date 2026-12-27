@@ -391,3 +391,25 @@ def test_a_session_made_a_team_gets_what_to_tell_its_lead_in_its_task_field(ops,
     assert ["team", "from-session", "web", "--json"] in asked
     assert lead.task.text() == "You lead the team web: post tasks.", "only put there: sent on Return"
     settle(qapp, wait, operator)
+
+
+def test_the_file_managers_connections_end_with_its_pane(ops, qapp, wait):
+    """Weekly review R3-B (B6): the Files pane of an operator window of a host's sandbox connects over SFTP (an ssh of
+    its own); closing the pane or the window left that ssh running until the app ended - one more for every time the
+    window was opened. They end with the pane."""
+    import threading
+    operator = ops.open_operator(running(ops))
+    settle(qapp, wait, operator)
+    page = operator.open_pane("files").widget().page
+    closed = []
+
+    class Root:
+        remote, alive, key = True, True, "ssh://lab"
+
+        def close(self):
+            closed.append(threading.current_thread() is threading.main_thread())
+    page.remotes["ssh://lab"] = Root()
+    operator.close()
+    assert wait(lambda: closed, 10), "the pane's ssh was left running"
+    assert closed == [False], "closed in the background (ssh's end is waited for), once"
+    assert page.remotes == {} if OW.alive(page) else True

@@ -316,7 +316,7 @@ def test_statistics_of_a_log_directory(sai, tmp_path):
     mcp.mkdir(parents=True)
     (mcp / "supervisor.log").write_text('sandbox-ai-mcp-call {"time": "t", "tool": "read_file"}\n')
     data = sai.statistics(logs)
-    assert data["requests"] == 2 and data["model_calls"] == {"claude-x": 1} and data["tokens"]["input_tokens"] == 10
+    assert data["requests"] == 2 and data["model_calls"] == {"claude-x": 1} and data["tokens"] == {"in": 10, "out": 5}
     assert data["pushes"] == {"ok": 0, "refused": 1} and data["programs"] == [("git", 1)]
     assert [call[:2] for call in data["tool_calls"]["files"]] == [("t", "read_file")]
     assert backend.split_credential(data["credentials"][0][0]) in (("x-api-key", "api.anthropic.com"),
@@ -755,8 +755,9 @@ def test_a_sandbox_ai_command_in_a_sandbox_folder_is_never_run(tmp_path, monkeyp
 def test_devices_and_limits_of_a_running_sandbox_are_commands(monkeypatch, tmp_path):
     calls = []
     s = backend.SandboxAI(runner=lambda argv, **k: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
-    assert s.add_device("claude-abc", "/dev/video0")[0] == 0 and calls[-1][-4:] == ["devices", "add", "claude-abc",
-                                                                                     "/dev/video0"]
+    # (0.2.87: a live action is asked with --json - its refusal and its fixes come structured: live_run)
+    assert s.add_device("claude-abc", "/dev/video0")[0] == 0 and calls[-1][-5:] == ["devices", "add", "claude-abc",
+                                                                                     "/dev/video0", "--json"]
     assert s.remove_device("claude-abc", "/dev/video0")[0] == 0 and calls[-1][-3] == "remove"
     assert s.set_limits("claude-abc", "4g", "", "none")[0] == 0
     assert calls[-1][-6:] == ["limits", "claude-abc", "--memory", "4g", "--pids", "none"]
@@ -775,8 +776,9 @@ def test_workspaces_of_a_running_sandbox_are_commands():
     calls = []
     s = backend.SandboxAI(runner=lambda argv, **k: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
     assert s.add_workspace("claude-abc", "/home/me/docs")[0] == 0
-    assert calls[-1][-4:] == ["workspace", "add", "claude-abc", "/home/me/docs"]
-    assert s.add_workspace("claude-abc", "/home/me/docs", True)[0] == 0 and calls[-1][-1] == "--ro"
+    # (0.2.87: a live action is asked with --json - its refusal and its fixes come structured: live_run)
+    assert calls[-1][-5:] == ["workspace", "add", "claude-abc", "/home/me/docs", "--json"]
+    assert s.add_workspace("claude-abc", "/home/me/docs", True)[0] == 0 and calls[-1][-2:] == ["--ro", "--json"]
     assert s.remove_workspace("claude-abc", "/workspaces/docs")[0] == 0
     assert calls[-1][-4:] == ["workspace", "remove", "claude-abc", "/workspaces/docs"]
     assert s.remove_workspace("claude-abc", "docs", True)[0] == 0 and calls[-1][-2:] == ["docs", "--force"]
@@ -957,10 +959,10 @@ def test_devices_workspaces_and_limits_of_a_sandbox_on_another_host_are_its_comm
     s = backend.SandboxAI(runner=json_runner(calls, {}))
     tail = ["hosts", "run", "ct1", "--"]
     assert s.add_device("web", "/dev/video0", host="ct1")[0] == 0
-    assert calls[-1][3:] == tail + ["devices", "add", "web", "/dev/video0"]
+    assert calls[-1][3:] == tail + ["devices", "add", "web", "/dev/video0", "--json"]  # (0.2.87: live_run)
     assert s.remove_device("web", "/dev/video0", host="ct1")[0] == 0 and calls[-1][3:][4:6] == ["devices", "remove"]
     assert s.add_workspace("web", "/srv/data", True, host="ct1")[0] == 0
-    assert calls[-1][3:] == tail + ["workspace", "add", "web", "/srv/data", "--ro"]
+    assert calls[-1][3:] == tail + ["workspace", "add", "web", "/srv/data", "--ro", "--json"]
     assert s.remove_workspace("web", "data", True, host="ct1")[0] == 0
     assert calls[-1][3:] == tail + ["workspace", "remove", "web", "data", "--force"]
     assert s.set_limits("web", "4g", "", "none", host="ct1")[0] == 0
@@ -1142,6 +1144,7 @@ def test_a_kept_start_and_its_run_are_one_row(tmp_path, monkeypatch):
     web = [i for i in found if i.run == "claude-web-1a2b" or i.name == "web"]
     assert [(i.kind, i.key, i.state, i.run) for i in web] == [("session", "session:web-1a2b", "running",
                                                                "claude-web-1a2b")], "one row, running"
+    assert web[0].created == "2026-11-08T09:59:00Z", "when the session was made (its notes: R2A-4), not its run"
     assert [i.key for i in found if i.kind == "run"] == ["run:claude-plain-77"], "a run without a start stays apart"
 
 

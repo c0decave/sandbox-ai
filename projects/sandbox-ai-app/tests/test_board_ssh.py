@@ -8,7 +8,7 @@ import time
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
-from PySide6.QtWidgets import QComboBox, QLabel  # noqa: E402
+from PySide6.QtWidgets import QComboBox, QLabel, QPushButton  # noqa: E402
 
 from sandbox_ai_app import backend, board as B, board_icons, help_texts, i18n, live_parts, safeguards_view  # noqa: E402
 from test_remote_parity import MADE, answer, asked, cleaned, env, sai, synchronous  # noqa: E402,F401
@@ -128,7 +128,8 @@ def test_a_second_part_takes_the_next_key_and_a_host_without_keys_says_how_to_ad
     known_keys(board, [])
     board.board.of_kind("ssh")[0].props["name"] = "typed-name"
     inspect(board, "ssh")
-    assert any("ssh-keys add NAME --secret SECRET --for HOST" in text for text in texts(board))
+    assert not any("ssh-keys add NAME" in text for text in texts(board)), "no command to copy: its button"
+    assert board.findChild(QPushButton, "ssh_key_add_button") is not None
 
 
 def test_a_host_without_ssh_keys_commands_is_told_to_update_and_a_host_with_none_where_to_add_one(board, sai, wait):
@@ -141,25 +142,79 @@ def test_a_host_without_ssh_keys_commands_is_told_to_update_and_a_host_with_none
     assert wait(lambda: "ct1" in board.__dict__.get("ssh_problems", {}), 20)
     inspect(board, "ssh")
     shown = " ".join(texts(board))
-    assert "SSH keys of ct1 could not be read" in shown and "older than 0.2.76" in shown and "update" in shown.lower()
-    assert "Keep a key first" not in shown
+    assert "SSH keys of ct1 could not be read" in shown and "older than 0.2.76" in shown
+    update = board.findChild(QPushButton, "update_button")
+    assert update is not None and update.text() == "Update sandbox-ai on ct1"  # (the update itself: update_offer)
+    assert board.findChild(QPushButton, "ssh_key_add_button") is None
     known_keys(board, [])
     board.ssh_problems.clear()
     inspect(board, "ssh")
-    assert "kept on ct1, where the start runs" in " ".join(texts(board))
+    keep = board.findChild(QPushButton, "ssh_key_add_button")
+    assert keep is not None and "kept as a secret on ct1, where the start runs" in keep.toolTip()
 
 
-def test_the_artex_part_of_a_start_on_another_host_says_its_console_is_there_behind_an_ssh_tunnel(board, monkeypatch):
-    monkeypatch.setattr(board.sai, "artex_ssh_hint", lambda host, port: None)  # (a host sandbox-ai cannot say)
-    node = inspect(board, "artex")
-    shown = " ".join(texts(board))
-    assert "console is on ct1's 127.0.0.1, not this computer's" in shown and "-L 8787:127.0.0.1:8787" in shown
-    node.props["--artex-port"] = "9000"
+def fake_key(kind):
+    """A fake key file of KIND (its header built here: no key header spelled out for the privacy check of pushes)."""
+    dashes = "-" * 5
+    return f"{dashes}BEGIN {kind} PRIVATE KEY{dashes}\nZmFrZQ==\n{dashes}END {kind} PRIVATE KEY{dashes}\n"
+
+
+def test_a_new_key_is_kept_on_the_boards_host_and_the_part_names_it(board, sai, wait, monkeypatch, tmp_path):
+    """(user, 2026-12-23: "Wir wollen immer direkt aus der App eine Lösung haben!") Keep a new key…: a key file of
+    this computer (its base64: a secret is one line, on standard input) as a secret of ct1, `ssh-keys add` there, and
+    the part names the key; a key with a passphrase is refused before anything is sent."""
+    from sandbox_ai_app import ssh_key_add, widgets
+    known_keys(board, [])
+    node = inspect(board, "ssh")
+    key = tmp_path / "id_test"
+    key.write_text(fake_key("OPENSSH"))
+    stored, added = [], []
+    monkeypatch.setattr(sai, "set_secret", lambda name, value, host="local", **k: stored.append((name, value, host))
+                        or (0, "", ""))
+    monkeypatch.setattr(sai, "secret_exists", lambda name, host="local": False)
+    real = sai.host_run
+
+    def host_run(host, *args, **kw):
+        if args[:2] == ("ssh-keys", "add"):
+            added.append((host, *args))
+            return 0, "the key web is kept", ""
+        return real(host, *args, **kw)
+    monkeypatch.setattr(sai, "host_run", host_run)
+
+    def fill(dialog, path=str(key)):
+        dialog.name.setText("web")
+        dialog.targets.setText("deploy@www.example.org, 192.0.2.10:2222")
+        dialog.from_file.setChecked(True)
+        dialog.path.setText(path)
+        return True
+    assert board.add_ssh_key(node.id, "ct1", run=fill)
+    assert wait(lambda: added, 20)
+    import base64
+    assert stored == [("ssh_key_web", base64.b64encode(key.read_bytes()).decode(), "ct1")]
+    assert added == [("ct1", "ssh-keys", "add", "web", "--secret", "ssh_key_web", "--for",
+                      "deploy@www.example.org,192.0.2.10:2222")]
+    assert wait(lambda: board.board.node(node.id).props["name"] == "web", 10)
+    locked = tmp_path / "id_locked"
+    locked.write_text(fake_key("ENCRYPTED"))
+    widgets.SHOWN.clear()
+    board.add_ssh_key(node.id, "ct1", run=lambda dialog: fill(dialog, str(locked)))
+    assert wait(lambda: any("passphrase" in text for _title, text, _d in widgets.SHOWN), 10)
+    assert len(stored) == 1, "nothing sent"
+    assert ssh_key_add.secret_for("my-key") == "ssh_key_my_key"
+    # its secret there already: asked first (secret-replace); No keeps it
+    monkeypatch.setattr(sai, "secret_exists", lambda name, host="local": True)
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
+    widgets.SHOWN.clear()
+    board.add_ssh_key(node.id, "ct1", run=fill)
+    assert wait(lambda: any("is there already on ct1" in text for _title, text, _d in widgets.SHOWN), 10)
+    assert len(stored) == 1, "not replaced"
+
+
+def test_the_artex_part_of_a_start_on_another_host_opens_its_console_from_the_app(board, monkeypatch):
+    """Its console is on ct1's 127.0.0.1: the part's Open the console makes the tunnel itself (artex_open; live check
+    against a Mac host, 0.2.87) - no ssh -N -L to copy."""
     inspect(board, "artex")
-    assert "-L 9000:127.0.0.1:9000" in " ".join(texts(board))
-    # Review round 4 of 0.2.84, finding 6: the host's real command (its address, port, key), not USER@ADDRESS.
-    monkeypatch.setattr(board.sai, "artex_ssh_hint",
-                        lambda host, port: f"ssh -N -L {port}:127.0.0.1:{port} -p 2222 tester@192.0.2.10")
-    inspect(board, "artex")
     shown = " ".join(texts(board))
-    assert "ssh -N -L 9000:127.0.0.1:9000 -p 2222 tester@192.0.2.10" in shown and "USER@ADDRESS" not in shown, shown
+    assert "ssh -N -L" not in shown and "--artex-tunnel" not in shown
+    button = board.findChild(QPushButton, "artex_console_button")
+    assert button is not None and button.text() == "Open the console"

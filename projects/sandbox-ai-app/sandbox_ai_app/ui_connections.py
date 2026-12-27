@@ -7,43 +7,70 @@ import time
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout,
-    QWidget,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QMenu, QTextEdit
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QMenu
 
 from .widgets import append_rows, flow, MONO, plain_label, row_key, selected_rows, show_text, table
 from . import backend, limits_text, remote_chooser as RC, widgets
+from . import said_fix
 from .state import choose_folder
 from .files import printable, printable_text
 from .i18n import N_, tr
 
+from .conn_page_filters import (  # noqa: F401
+    ConnectionFilters, FILTER_PAUSE, METHODS, OUTCOMES, pair, SEARCH_MARKS_MOST, utf16_offsets,
+)
 from .ui_common import alive, buddy, LOCAL, STATE_WAIT
-from .ui_hooks import background, fill, inform, warn
+from .ui_hooks import background, fill, warn
 from .usage_view import UsageFeed
 
 
 CONNECTIONS_LIMIT = 5000  # records the Connections page keeps (backend.read_connections reads as many)
-FILTER_PAUSE = 200  # ms after the last key before a filter of the Connections page is applied
 REMOTE_LOG_SECONDS = 5  # between two reads of another host's connections while the Connections page follows
-SEARCH_MARKS_MOST = 2000  # matches of the search marked in the panes of one record
+
+
+def record_seconds(record):
+    """The time of a connection record or an activity entry as seconds since the epoch, None when it has none."""
+    from datetime import datetime, timezone
+    text = record.get("time") if isinstance(record, dict) else None
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        return text / 1000 if text > 1e11 else float(text)
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00")) if isinstance(text, str) else None
+    except ValueError:
+        return None
+    if at is None:
+        return None
+    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()  # (no zone: UTC, as sandbox-ai reads it)
+
+
+def matching_record(entry, records):
+    """The record of RECORDS (a host's connection log) the list entry ENTRY (its activity) was made of: the same
+    event, method, URL, destination and status, the nearest in time within two seconds; None when none is."""
+    at, best = record_seconds(entry), None
+    for record in records:
+        if any(key in entry and key in record and entry[key] != record[key]
+               for key in ("event", "method", "url", "destination", "status")):
+            continue
+        if not any(key in entry and key in record for key in ("url", "destination")):
+            continue
+        when = record_seconds(record)
+        apart = abs(when - at) if at is not None and when is not None else None
+        if apart is None or apart > 2:
+            continue
+        if best is None or apart < best[0]:
+            best = (apart, record)
+    return best[1] if best else None
+
+
+
 EXPORTS = (("curl", N_("Copy as curl command")), ("python", N_("Copy as Python script")),
            ("ruby", N_("Copy as Ruby script")), ("hex", N_("Copy as hex dump")))
 CAPTURE_EXPORTS = ("python", "hex")  # what a connection that was no HTTP can be copied as (capture_view.py)
 UDP_EXPORTS = ("python", "hex")  # and a UDP flow of the UDP relay (datagram_view.py)
-METHODS = ("", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT")
-OUTCOMES = (("", N_("any outcome")), ("allowed", N_("allowed")), ("refused", N_("refused")),
-            ("asked", N_("asked")), ("pentest-all", N_("passed by pentest-all")), ("error", N_("error")))
-
-
-def utf16_offsets(text):
-    """A function from a position in TEXT (code points) to the text edit's (UTF-16 units): the same unless TEXT has a
-    character beyond the BMP (an emoji counts two there)."""
-    if all(ord(ch) < 0x10000 for ch in text):
-        return lambda index: index
-    return lambda index: len(text[:index].encode("utf-16-le")) // 2
 
 
 def log_run(name):
@@ -65,9 +92,10 @@ class PaneSplit(QSplitter):
         return QSize(hint.width(), min(hint.height(), self.HINT_HEIGHT))
 
 
-class ConnectionsPage(QWidget):
+class ConnectionsPage(ConnectionFilters, QWidget):
     """The connection proxy's log: every request, push and refusal. While "follow" is on and the page is
-    shown, the log is read again when it changed (log_state: inode, size, time), never more often."""
+    shown, the log is read again when it changed (log_state: inode, size, time), never more often. Its filters and
+    search: conn_page_filters.py."""
 
     def __init__(self, sai):
         super().__init__()
@@ -90,19 +118,9 @@ class ConnectionsPage(QWidget):
         self.file = QComboBox()
         self.file.setMinimumWidth(280)
         self.file.currentIndexChanged.connect(lambda _=0: self.load())
-        self.filter = QLineEdit()
-        self.filter.setPlaceholderText(tr("filter (host, URL, event)"))
-        self.filter.setMinimumWidth(220)
-        # Typing filters after a pause (FILTER_PAUSE ms), not at every key: up to CONNECTIONS_LIMIT records each time.
-        self.filter_timer = QTimer(self)
-        self.filter_timer.setSingleShot(True)
-        self.filter_timer.setInterval(FILTER_PAUSE)
-        self.filter_timer.timeout.connect(self.show_records)
-        self.filter.textChanged.connect(lambda _="": self.filter_timer.start())
-        self.refused = QCheckBox(tr("only refused and errors"))
-        self.refused.toggled.connect(lambda _=False: self.show_records())
         self.follow = QCheckBox(tr("follow"))
         self.follow.setChecked(True)
+        self.follow.setToolTip(tr("Read the log again while it grows, and keep its newest request in view"))
         # The request and its answer as they went over the wire (wire_view), unless Parsed is on: sandbox-ai's own
         # representation, and how it is shown (request_view): as recorded, only what the agent sent, or as it went upstream.
         self.parsed = QCheckBox(tr("Parsed"))
@@ -112,6 +130,12 @@ class ConnectionsPage(QWidget):
         self.view_box = widgets.request_view_box(self, lambda _=0: self.details())
         self.view_box.hide()  # (its views are of the parsed record: offered with Parsed on)
         self.parsed.toggled.connect(lambda _=False: self.parsed_changed())
+        # Format JSON: a body that is JSON (JSON Lines, server-sent events with JSON data) indented, request and answer
+        # alike; off by default - the wire as it went - and remembered (register_page_state)
+        self.format_json = QCheckBox(tr("Format JSON"))
+        self.format_json.setToolTip(tr("Show a JSON body indented, in the request and the answer; Save body as… keeps "
+                                       "the bytes as they came"))
+        self.format_json.toggled.connect(lambda _=False: self.details())
         # The panes beside the request: the server's answer (shown by default) and the TLS proxy's debug record (offered
         # only while the default tls_debug is on); each can be hidden, and stays as it was left (register_page_state).
         self.show_response = QCheckBox(tr("Response"))
@@ -126,21 +150,28 @@ class ConnectionsPage(QWidget):
         self.run_label = QLabel(tr("Run"))
         layout.addWidget(self.hosts)
         self.run_label.setBuddy(self.file)
-        self.filter.setAccessibleName(tr("Filter"))
         widgets.compact_combo(self.directory, 30)  # long log folders: elided here, whole in the list
-        layout.addWidget(flow(buddy(tr("Logs"), self.directory), self.directory, browse, self.run_label, self.file,
-                              self.filter, self.refused, self.follow, self.parsed, self.view_box, self.show_response,
-                              self.show_proxy,
-                              self.summary_button))
-        self.build_search(layout)
-        self.remote_note = plain_label(role="secondary")
+        # Where from (the source), then the filters and the search (conn_page_filters.py); the view's own boxes sit
+        # where they act: follow beside the count above the table, Parsed and the panes' boxes above the panes.
+        layout.addWidget(flow(pair(buddy(tr("Logs"), self.directory), self.directory), browse,
+                              pair(self.run_label, self.file), self.summary_button))
+        self.build_filters(layout)
+        self.remote_note = widgets.explanation()  # (what another host's rows are: with the setting explanations on)
         self.remote_note.hide()
         layout.addWidget(self.remote_note)
+        # What could not be read (a host's list of starts, its log, this machine's log): the page's error, with its
+        # fix beside it (Unlock…, Update…, the host's SSH fix, Run in a terminal…) and the read again after it - never
+        # an explanation hidden by default nor words in the detail pane (audit r8 A8-1, A8-3).
+        self.read_error = plain_label(selectable=True)
+        self.read_error.setAccessibleName(tr("Not read"))
+        self.read_error.hide()
+        layout.addWidget(self.read_error)
         # An --llm provider whose credits are used up (the proxy told the agent: HTTP 402): named here, not only a row
         self.credits_note = plain_label(selectable=True)
         self.credits_note.setAccessibleName(tr("Credits used up"))
         self.credits_note.hide()
         layout.addWidget(self.credits_note)
+        self.build_status(layout, self.follow)
         split = self.split = QSplitter(Qt.Orientation.Vertical)
         # A ModelTable: thousands of records are shown in one step (a filter applied again, a new log).
         self.table = table([tr("Time"), tr("Event"), tr("Method"), tr("Status"), tr("Target"), tr("Bytes"),
@@ -153,8 +184,10 @@ class ConnectionsPage(QWidget):
             "with the share used, per-minute buckets with what is left, and when it resets (sandbox-ai llm limits)"),
             Qt.ItemDataRole.ToolTipRole)
         self.table.itemSelectionChanged.connect(self.details)
-        # Copy as curl / Python / Ruby (the button's menu), a refused certificate's lifts, then Copy
-        widgets.list_menu(self.table, lambda: [*self.copy_entries(), None, *self.certificate_menu_entries()])
+        # Copy as curl / Python / Ruby (the button's menu), a refused certificate's lifts, this host only or without it,
+        # then Copy
+        widgets.list_menu(self.table, lambda: [*self.copy_entries(), None, *self.certificate_menu_entries(),
+                                               *self.host_menu_entries()])
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setFont(MONO)
@@ -187,8 +220,13 @@ class ConnectionsPage(QWidget):
         part_row.addWidget(self.request_part, 1)
         part_row.addWidget(self.copy_as)
         request_layout.addLayout(part_row)
-        self.request_notes = plain_label(role="secondary", selectable=True)  # (what is not shown byte for byte, and why)
+        # What happened on a connection that was no HTTP or a UDP flow (an ICMP error, why it ended, bytes not kept or
+        # not readable): always shown; how the request is shown (not byte for byte, cut, rebuilt ...): an explanation
+        self.request_facts = plain_label(role="secondary", selectable=True)
+        self.request_facts.hide()
+        self.request_notes = widgets.explanation(selectable=True)
         self.request_notes.hide()
+        request_layout.addWidget(self.request_facts)
         request_layout.addWidget(self.request_notes)
         request_layout.addWidget(self.detail, 1)
         self.response = ResponsePane()
@@ -200,7 +238,21 @@ class ConnectionsPage(QWidget):
         self.panes.setSizes([420, 420, 360])
         self.proxy.hide()
         split.addWidget(self.table)
-        split.addWidget(self.panes)
+        # Above the panes, what they show: Parsed (and its views) and Format JSON, the Response and TLS proxy panes
+        lower = QWidget()
+        lower_layout = QVBoxLayout(lower)
+        lower_layout.setContentsMargins(0, 0, 0, 0)
+        lower_layout.setSpacing(2)
+        pane_bar = QHBoxLayout()
+        pane_bar.setContentsMargins(0, 0, 0, 0)
+        for widget in (self.parsed, self.view_box, self.format_json):
+            pane_bar.addWidget(widget)
+        pane_bar.addStretch(1)
+        for widget in (self.show_response, self.show_proxy):
+            pane_bar.addWidget(widget)
+        lower_layout.addLayout(pane_bar)
+        lower_layout.addWidget(self.panes, 1)
+        split.addWidget(lower)
         split.setSizes([400, 220])
         layout.addWidget(split, 1)
         # base: the key of records[0]; keys stay with their records when old ones drop out of the window read.
@@ -224,250 +276,6 @@ class ConnectionsPage(QWidget):
         self.timer.setInterval(backend.setting("connections_interval"))  # started while the page is shown
         self.refresh_directories()
 
-    # -- the filters and the search (conn_filter.py) --
-
-    def build_search(self, layout):
-        """The row of filters (host, method, status, outcome, content type, size, time; combinable, applied after
-        FILTER_PAUSE as the text filter, cleared with one button) and the row of the search: over the wire message of
-        request and answer, case and regular expression on request, its matches marked in the panes (next, previous, a
-        count), the table narrowed to the records that hold it - those searched in a thread."""
-        def line(placeholder, tip, width=110):
-            edit = QLineEdit()
-            edit.setPlaceholderText(placeholder)
-            edit.setToolTip(tip)
-            edit.setAccessibleName(placeholder)
-            edit.setMaximumWidth(width * 2)
-            edit.setMinimumWidth(width)
-            edit.textChanged.connect(lambda _="": self.filter_timer.start())
-            return edit
-        self.f_host = line(tr("host"), tr("Only requests to this host; *.example.org: it and every name below it"), 140)
-        self.f_method = QComboBox()
-        self.f_method.setEditable(True)
-        self.f_method.addItems(list(METHODS))
-        self.f_method.lineEdit().setPlaceholderText(tr("method"))
-        self.f_method.setAccessibleName(tr("Method"))
-        self.f_method.setToolTip(tr("Only requests of this method"))
-        self.f_method.editTextChanged.connect(lambda _="": self.filter_timer.start())
-        self.f_status = line(tr("status"), tr("Only answers of this status: 404, a class like 4xx, none (no answer) or "
-                                              "refused; several with commas"), 90)
-        self.f_outcome = QComboBox()
-        for data, text in OUTCOMES:
-            self.f_outcome.addItem(tr(text), data)
-        self.f_outcome.setAccessibleName(tr("Outcome"))
-        self.f_outcome.setToolTip(tr("Only requests the proxy let through, refused, asked a human about, let through "
-                                     "because of pentest-all, or that ended in an error"))
-        self.f_outcome.currentIndexChanged.connect(lambda _=0: self.show_records())
-        self.f_type = line(tr("content type"), tr("Only answers whose media type holds this (image, json …)"), 100)
-        self.f_min = line(tr("min. size"), tr("Only requests of at least this many bytes in and out (10k, 2M)"), 70)
-        self.f_max = line(tr("max. size"), tr("Only requests of at most this many bytes in and out (10k, 2M)"), 70)
-        self.f_protocol = line(tr("protocol"), tr("Only connections that spoke this protocol: http, tls, postgres, mysql, "
-                                                  "redis, smtp, ssh, tcp …; several with commas"), 90)
-        self.f_since = line(tr("from"), tr("Only requests from this time on: 10:15, 2026-12-19, 2026-12-19T10:15"), 80)
-        self.f_until = line(tr("to"), tr("Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15"), 80)
-        self.clear_filters = QPushButton(tr("Clear filters"))
-        self.clear_filters.setToolTip(tr("Show every request again: all filters emptied"))
-        self.clear_filters.clicked.connect(lambda _=False: self.clear_all_filters())
-        self.filter_widgets = (self.f_host, self.f_status, self.f_type, self.f_min, self.f_max, self.f_since,
-                               self.f_until, self.f_protocol)
-        layout.addWidget(flow(self.f_host, self.f_method, self.f_status, self.f_outcome, self.f_protocol, self.f_type,
-                              self.f_min, self.f_max, self.f_since, self.f_until, self.clear_filters))
-        self.filter_note = plain_label(selectable=True)
-        self.filter_note.hide()
-        layout.addWidget(self.filter_note)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText(tr("search in requests and answers"))
-        self.search.setAccessibleName(tr("Search in requests and answers"))
-        self.search.setToolTip(tr("Search the whole message of each request and its answer as it went over the wire: "
-                                  "the request line, the headers, the bodies as logged"))
-        self.search.setClearButtonEnabled(True)
-        self.search.setMinimumWidth(220)
-        self.search_case = QCheckBox(tr("Aa"))
-        self.search_case.setToolTip(tr("Upper and lower case differ"))
-        self.search_case.setAccessibleName(tr("Match case"))
-        self.search_regex = QCheckBox(tr(".*"))
-        self.search_regex.setToolTip(tr("The search is a regular expression"))
-        self.search_regex.setAccessibleName(tr("Regular expression"))
-        self.search_only = QCheckBox(tr("only matching"))
-        self.search_only.setToolTip(tr("Show only the requests whose request or answer holds the search"))
-        self.search_previous = QPushButton(tr("Previous"))
-        self.search_next = QPushButton(tr("Next"))
-        self.search_previous.clicked.connect(lambda _=False: self.step_search(-1))
-        self.search_next.clicked.connect(lambda _=False: self.step_search(1))
-        self.search_count = QLabel("")
-        self.search_timer = QTimer(self)
-        self.search_timer.setSingleShot(True)
-        self.search_timer.setInterval(FILTER_PAUSE)
-        self.search_timer.timeout.connect(self.apply_search)
-        self.search.textChanged.connect(lambda _="": self.search_timer.start())
-        self.search.returnPressed.connect(lambda: self.step_search(1))
-        for box in (self.search_case, self.search_regex, self.search_only):
-            box.toggled.connect(lambda _=False: self.apply_search())
-        layout.addWidget(flow(self.search, self.search_case, self.search_regex, self.search_only, self.search_previous,
-                              self.search_next, self.search_count))
-        self.search_hits, self.search_hits_spec, self.search_job, self.search_token = {}, None, None, 0
-        self.search_found, self.search_at = [], -1
-
-    def keep_search_state(self, s):
-        """The filters and the search, kept in the app's state S (register_page_state)."""
-        for name, edit in (("host", self.f_host), ("status", self.f_status), ("type", self.f_type),
-                           ("min", self.f_min), ("max", self.f_max), ("since", self.f_since), ("until", self.f_until),
-                           ("protocol", self.f_protocol), ("method", self.f_method.lineEdit()), ("search", self.search)):
-            s.text(f"connections-f-{name}", edit)
-        s.choice("connections-f-outcome", self.f_outcome)
-        for name, box in (("case", self.search_case), ("regex", self.search_regex), ("only", self.search_only)):
-            s.check(f"connections-search-{name}", box)
-
-    def clear_all_filters(self):
-        for edit in self.filter_widgets:
-            edit.blockSignals(True)
-            edit.clear()
-            edit.blockSignals(False)
-        self.f_method.blockSignals(True)
-        self.f_method.setEditText("")
-        self.f_method.blockSignals(False)
-        self.f_outcome.blockSignals(True)
-        self.f_outcome.setCurrentIndex(0)
-        self.f_outcome.blockSignals(False)
-        self.filter.clear()
-        self.show_records()
-
-    def finder(self):
-        """sandbox-ai's conn_filter module, None where this sandbox-ai has none (an older one: no filters)."""
-        try:
-            return self.sai.module("conn_filter")
-        except (OSError, ImportError, AttributeError):
-            return None
-
-    def current_filters(self):
-        """The filters as given (conn_filter.Filters), None when none is: a wrong one is said and left out."""
-        found = self.finder()
-        if found is None:
-            return None
-        given = {"host": self.f_host.text(), "method": self.f_method.currentText(), "status": self.f_status.text(),
-                 "outcome": self.f_outcome.currentData() or "", "content_type": self.f_type.text(),
-                 "min_size": self.f_min.text(), "max_size": self.f_max.text(), "since": self.f_since.text(),
-                 "until": self.f_until.text(), "protocol": self.f_protocol.text()}
-        good, wrong = {}, []
-        for key, value in given.items():
-            if not str(value).strip():
-                continue
-            try:
-                found.Filters(**{key: value})
-            except ValueError as exc:
-                wrong.append(str(exc))
-                continue
-            except TypeError:  # (an older sandbox-ai: no such filter)
-                wrong.append(tr("This sandbox-ai cannot filter by {what} yet: update it.", what=key))
-                continue
-            good[key] = value
-        widgets.set_notice(self.filter_note, "\n".join(printable(text) for text in wrong), "warn" if wrong else None)
-        self.filter_note.setVisible(bool(wrong))
-        filters = found.Filters(**good)
-        return None if filters.empty else filters
-
-    def active_search(self):
-        """(conn_filter.Search or None, the error of a wrong regular expression or None)."""
-        found = self.finder()
-        if found is None or not self.search.text():
-            return None, None
-        try:
-            return found.Search(self.search.text(), regex=self.search_regex.isChecked(),
-                                case=self.search_case.isChecked()), None
-        except ValueError as exc:
-            return None, str(exc)
-
-    def apply_search(self):
-        """The search as given now: its matches marked in the chosen record's panes, and - with only matching - the
-        records that hold it looked for in a thread (the table then shows those)."""
-        self.search_timer.stop()
-        search, error = self.active_search()
-        spec = (self.search.text(), self.search_regex.isChecked(), self.search_case.isChecked())
-        narrowing = search is not None and self.search_only.isChecked()
-        if narrowing and spec != self.search_hits_spec:
-            self.search_hits, self.search_hits_spec = {}, spec
-            self.search_token += 1
-            token, snapshot = self.search_token, list(enumerate(self.records, self.base))
-            self.search_job = token
-
-            captured = self.captured_reader()
-
-            def look():  # (a connection that was no HTTP: its captured bytes are searched too)
-                return {key: search.hits(captured(record)) for key, record in snapshot}
-            background(look, owner=self, timeout=600,
-                       done=lambda found, failed: alive(self) and self.searched(token, spec, found, failed))
-        elif not narrowing:
-            self.search_job = None
-            self.search_token += 1
-        self.show_records()
-        self.mark_search(search, error)
-
-    def searched(self, token, spec, found, error):
-        if token != self.search_token:
-            return  # (another search began meanwhile)
-        self.search_job = None
-        if error is None and isinstance(found, dict) and spec == self.search_hits_spec:
-            self.search_hits.update(found)
-        self.show_records()
-
-    def search_narrowing(self):
-        search, _ = self.active_search()
-        return search if search is not None and self.search_only.isChecked() else None
-
-    def search_edits(self):
-        """The text panes the search marks in: the request, and the answer's All, Headers and Body (Body not while the
-        Response pane's own search is used)."""
-        edits = [self.detail]
-        if not self.response.isHidden():
-            edits += [self.response.all, self.response.headers]
-            if not self.response.search.text():
-                edits.append(self.response.text)
-        return edits
-
-    def mark_search(self, search=None, error=None):
-        """Every match of the search marked in the panes of the chosen record; the first one chosen."""
-        if search is None and error is None:
-            search, error = self.active_search()
-        self.search_found, self.search_at = [], -1
-        colour = QColor(255, 140, 0, 110)
-        for edit in self.search_edits():
-            selections = []
-            if search is not None:
-                text = edit.toPlainText()
-                place = utf16_offsets(text)
-                for start, end in search.spans(text, SEARCH_MARKS_MOST - len(self.search_found)):
-                    cursor = QTextCursor(edit.document())
-                    cursor.setPosition(place(start))
-                    cursor.setPosition(place(end), QTextCursor.MoveMode.KeepAnchor)
-                    selection = QTextEdit.ExtraSelection()
-                    selection.cursor, selection.format = cursor, QTextCharFormat()
-                    selection.format.setBackground(colour)
-                    selections.append(selection)
-                    self.search_found.append((edit, cursor))
-            edit.setExtraSelections(selections)
-        self.search_count.setToolTip(widgets.safe_tooltip(printable_text(error)) if error else "")
-        if error:
-            self.search_count.setText(tr("not a regular expression"))
-        elif search is None:
-            self.search_count.setText("")
-        elif not self.search_found:
-            self.search_count.setText(tr("none found"))
-        else:
-            self.step_search(0)
-
-    def step_search(self, step):
-        """The next (STEP 1), previous (-1) or first (0) match of the search, shown in its pane (round at the ends)."""
-        if not self.search_found:
-            return
-        self.search_at = 0 if step == 0 or self.search_at < 0 else (self.search_at + step) % len(self.search_found)
-        edit, cursor = self.search_found[self.search_at]
-        if edit is not self.detail:
-            index = self.response.tabs.indexOf(edit)
-            self.response.tabs.setCurrentIndex(index if index >= 0 else self.response.body_tab)
-        edit.setTextCursor(cursor)
-        edit.ensureCursorVisible()
-        self.search_count.setText(tr("{at} of {count}", at=self.search_at + 1, count=len(self.search_found)) +
-                                  ("+" if len(self.search_found) >= SEARCH_MARKS_MOST else ""))
-
     # -- another host: its sandboxes' connections through sandbox-ai there (activity --kind=network, logs --json) --
 
     def host(self):
@@ -481,9 +289,10 @@ class ConnectionsPage(QWidget):
         this machine: its log folders and files, as before."""
         remote = self.remote()
         self.file.setVisible(not remote)
-        self.parsed.setVisible(not remote)  # (a host's events hold no request to show)
-        self.view_box.setVisible(not remote and self.parsed.isChecked())
-        self.show_response.setVisible(not remote)  # (nor an answer)
+        # (a host's request chosen is read there as its proxy recorded it: its views, its answer - host_record)
+        self.view_box.setVisible(self.parsed.isChecked())
+        self.host_records = {}
+        self.read_well()  # (what the host before did not answer is not this one's)
         self.panes_changed()
         self.run_label.setVisible(not remote)
         self.remote_note.setVisible(remote)
@@ -503,6 +312,17 @@ class ConnectionsPage(QWidget):
         else:
             self.refresh_directories()
 
+    def not_read(self, text, again):
+        """TEXT (what could not be read, and why) as the page's error; AGAIN: the read once more after its fix."""
+        widgets.set_notice(self.read_error, text, "error")
+        self.read_error.fix_runs(again)
+        self.read_error.show()
+
+    def read_well(self):
+        if self.read_error.text():
+            widgets.set_notice(self.read_error, "")
+        self.read_error.hide()
+
     def remote_text(self):
         return tr("The connections the proxy on {host} logged: refusals, pushes and the first request to each host, "
                   "repeats counted (sandbox-ai activity there); Summary… reads its logs in short (sandbox-ai logs).",
@@ -521,7 +341,7 @@ class ConnectionsPage(QWidget):
         host = self.host()
         self.remote_token += 1
         token = self.remote_token
-        self.remote_note.setText(tr("Asking {host}…", host=self.hosts.label(host)))
+        self.remote_note.setText(self.remote_text())
         background(lambda: self.sai.host_instances(host), timeout=90,  # a look, not work quitting would interrupt
                    done=lambda found, error: alive(self) and self.remote_listed(host, token, select, found, error))
 
@@ -545,8 +365,11 @@ class ConnectionsPage(QWidget):
         self.remote_sources = sources + [entry for entry in typed if entry[1] not in [e[1] for e in sources]]
         if select and select not in [entry[1] for entry in self.remote_sources]:
             self.remote_sources.append(self.typed_source(select))
-        self.remote_note.setText(tr("{host}: no answer", host=self.hosts.label(host)) + f" ({printable_text(error)[:300]})"
-                                 if error is not None else self.remote_text())
+        if error is not None:
+            self.not_read(tr("{host}: no answer", host=self.hosts.label(host)) + said_fix.bracketed(error, 300),
+                          lambda: self.refresh_remote_sources(select))
+        else:
+            self.read_well()
         self.fill_remote_sources(select)
 
     def typed_source(self, source):
@@ -586,9 +409,11 @@ class ConnectionsPage(QWidget):
         source, host = self.summary_source(), self.host()
         title = tr("Logs on {host}", host=self.hosts.label(host)) if host != LOCAL else tr("Logs")
         if source is None:
-            inform(self, title, tr("Choose a log folder first (a start whose project is not known has none here)."),
-                   modal=False)
-            return
+            # (no log folder for what is chosen - a start whose project is not known: the folder is chosen here, then
+            # its summary - never "Choose a log folder first" with OK: audit r8 A8-13)
+            source = self.choose_folder()
+            if source is None:
+                return
         background(self.sai.host_log_summary, host, source, owner=self, source=self.summary_button, timeout=150,
                    done=lambda data, error: self.summary_read(title, data, error))
 
@@ -627,6 +452,11 @@ class ConnectionsPage(QWidget):
         self.list_files()
 
     def browse(self):
+        self.choose_folder()
+
+    def choose_folder(self):
+        """A log folder chosen (this machine's from its folders; a host's from that host's - remote_chooser) and made
+        the source: the arguments of `sandbox-ai logs` for it, or None (nothing chosen)."""
         if self.remote():  # a folder on that host: chosen from its folders (remote_chooser)
             path = RC.choose_folder(self, self.hosts.host(), tr("Log folder"), "logs", sai=self.sai)
             ok = bool(path)
@@ -636,12 +466,15 @@ class ConnectionsPage(QWidget):
                 if entry[1] not in [e[1] for e in self.remote_sources]:
                     self.remote_sources.append(entry)
                 self.fill_remote_sources(entry[1])
-            elif ok and path:
+                return entry[2]
+            if ok and path:
                 warn(self, tr("Log folder"), tr("Not an absolute path: {path}", path=printable(path)), modal=False)
-            return
+            return None
         path = choose_folder(self, tr("Log folder"), "logs")
         if path:
             self.refresh_directories(select=path)
+            return ["--log-dir", str(path)] if backend.valid_directory(str(path)) else None
+        return None
 
     def open_for_workspace(self, workspace):
         if workspace:
@@ -693,13 +526,13 @@ class ConnectionsPage(QWidget):
     def parsed_changed(self):
         """Parsed on: sandbox-ai's own representation (and the views of it); off: the wire. Shown again for the chosen
         record."""
-        self.view_box.setVisible(self.parsed.isChecked() and not self.remote())
+        self.view_box.setVisible(self.parsed.isChecked())
         self.details()
 
     def wire_views(self):
         """sandbox-ai's wire_view module where the wire is shown (Parsed off, this machine's log), else None (an older
         sandbox-ai has none: the parsed record, as before)."""
-        if self.parsed.isChecked() or self.remote():
+        if self.parsed.isChecked():
             return None
         try:
             return self.sai.module("wire_view")
@@ -717,7 +550,7 @@ class ConnectionsPage(QWidget):
         except (OSError, ValueError, AttributeError):
             debug = False  # (an older sandbox-ai, or defaults that cannot be read: no debug panes)
         self.show_proxy.setVisible(debug)
-        self.response.setVisible(self.show_response.isChecked() and not remote)
+        self.response.setVisible(self.show_response.isChecked())
         self.proxy.setVisible(debug and self.show_proxy.isChecked())
         if self.table.selectionModel() is not None and selected_rows(self.table):
             self.details()
@@ -779,9 +612,10 @@ class ConnectionsPage(QWidget):
             self.load(force=True)  # another source or host was chosen meanwhile
             return
         if error is not None:
-            self.detail.setPlainText(tr("{host}: no answer", host=self.hosts.label(key[1])) +
-                                     f" ({printable_text(error)[:500]})")
+            self.not_read(tr("{host}: no answer", host=self.hosts.label(key[1])) + said_fix.bracketed(error, 500),
+                          lambda: self.load(force=True))
             return
+        self.read_well()
         if self.state is not None and self.state[0] == key and records == self.records:
             return
         self.apply((key, len(records)), records)
@@ -797,8 +631,10 @@ class ConnectionsPage(QWidget):
             return
         if error is not None:
             # Not recorded as read: the next tick (or load) tries again.
-            self.detail.setPlainText(tr("Cannot read {path}: {error}", path=printable(path), error=printable_text(error)))
+            self.not_read(tr("Cannot read {path}: {error}", path=printable(path), error=printable_text(error)),
+                          lambda: self.load(force=True))
             return
+        self.read_well()
         state, read = result
         if read is None:
             return
@@ -831,6 +667,7 @@ class ConnectionsPage(QWidget):
             self.show_records()
             return
         self.shown = [entry for entry in self.shown if entry[3] >= base] + rows
+        self.filters_shown()
         if self.follow.isChecked() and rows:
             self.table.scrollToBottom()
 
@@ -858,10 +695,12 @@ class ConnectionsPage(QWidget):
 
     def rows(self, records, first):
         """[(row, record, bad, key)] of the RECORDS the filters let through; FIRST: the key of records[0]. Each record's
-        row is made once (row_cache, by key): filtering again only compares texts."""
-        text = self.filter.text().lower()
-        refused = self.refused.isChecked()
-        filters, narrowing = self.current_filters(), self.search_narrowing()
+        row is made once (row_cache, by key): filtering again only compares texts. The filters: filter_plan
+        (conn_page_filters.py)."""
+        text, problems, methods, filters, outcome_of = self.filter_plan(self.records)
+        narrowing, missing = self.search_narrowing(), []
+        # (the search without only matching: a record come since is searched too - the requests found, Next reach it)
+        looking = narrowing is None and self.search_hits_spec is not None and self.search_hits_spec == self.search_spec()
         show = self.limits_show()
         if show != self.row_show:  # (the rows kept say "left" or "used" of the setting they were made with)
             self.row_show, self.row_cache = show, {}
@@ -883,21 +722,27 @@ class ConnectionsPage(QWidget):
             destination = record.get("destination")
             if not bad and row[1] and isinstance(destination, str) and isinstance(record.get("time"), str):
                 passed.setdefault(destination, []).append(record["time"])  # (it went through then)
-            if refused and not bad:
+            # (the row's own colour, as "only refused and errors" was; an error the row does not colour: outcome_of)
+            if problems and not bad and not (outcome_of is not None and outcome_of(record) in ("refused", "error")):
                 continue
-            if text and text not in lowered:
+            if methods and row[2].upper() not in methods:  # (the Method column: a connection's protocol, too)
+                continue
+            if text is not None and not text.matches(lowered, record):
                 continue
             if filters is not None and not filters.matches(record):
                 continue
             if narrowing is not None:
                 hit = self.search_hits.get(key)
-                if hit is None:
-                    if self.search_job is not None:
-                        continue  # (being searched in a thread: shown once it is known)
-                    hit = self.search_hits[key] = narrowing.hits(record)  # (a record appended since: one at a time)
+                if hit is None:  # (being searched in a thread, or come since: searched, shown once it is known)
+                    missing.append((key, record))
+                    continue
                 if not hit:
                     continue
+            elif looking and key not in self.search_hits:
+                missing.append((key, record))
             shown.append((row, record, bad, key))
+        if missing:
+            self.search_missing(missing)
         return self.allowed_later(shown, passed)
 
     @staticmethod
@@ -930,6 +775,7 @@ class ConnectionsPage(QWidget):
         fill(self.table, [row for row, _, _, _ in shown],
              ["warn" if bad == "warn" else "bad" if bad else None for _, _, bad, _ in shown],
              keys=[key for _, _, _, key in shown])
+        self.filters_shown()
         if self.follow.isChecked() and shown:
             self.table.scrollToBottom()
 
@@ -989,6 +835,7 @@ class ConnectionsPage(QWidget):
             self.response.clear()
             self.proxy.clear()
             self.request_notes.hide()
+            self.request_facts.hide()
             return
         shown, left = backend.with_bodies(record, self.records)
         if len(rows) == 1:
@@ -999,7 +846,11 @@ class ConnectionsPage(QWidget):
         path = self.file.currentData()
         self.detail_token = getattr(self, "detail_token", 0) + 1
         captured = isinstance(record, dict) and isinstance(record.get("capture"), dict)
-        if not (left or captured) or not path or self.remote():
+        if self.remote():
+            if len(rows) == 1:
+                self.host_record(record, mode)
+            return
+        if not (left or captured) or not path:
             return
         token = self.detail_token
         reader = self.captured_reader()
@@ -1014,6 +865,33 @@ class ConnectionsPage(QWidget):
         def read():  # (a body logged once before, and the bytes of a connection that was no HTTP: from the files)
             return reader(backend.with_bodies(record, (), path)[0] if left else record)
         background(read, owner=self, timeout=60, done=found)
+
+    def host_record(self, entry, mode):
+        """The request ENTRY of a host's list (its activity: a summary) as that host's proxy recorded it - its headers
+        and body, its answer -, read there in the background (backend.host_connection_records, kept for
+        REMOTE_LOG_SECONDS per source) and shown in its place; none found (an older log, an older sandbox-ai): the
+        entry stays."""
+        host, source = self.host(), self.directory.currentData()
+        if not isinstance(source, list) or not source:
+            return
+        key, token = (host, tuple(source)), self.detail_token
+        kept = getattr(self, "host_records", {}).get(key)
+
+        def found(records, error):
+            if not alive(self) or error is not None or records is None:
+                return
+            self.host_records = {key: (time.monotonic(), records)}
+            full = matching_record(entry, records)
+            if full is not None and token == self.detail_token and key == (self.host(), tuple(
+                    self.directory.currentData() or ())):
+                shown = backend.with_bodies(full, records)[0]
+                self.exported = shown
+                self.copy_as_state(shown)
+                self.show_details(shown, mode)
+        if kept is not None and time.monotonic() - kept[0] < REMOTE_LOG_SECONDS:
+            found(kept[1], None)
+            return
+        background(lambda: self.sai.host_connection_records(host, source), owner=self, timeout=180, done=found)
 
     def captured_reader(self):
         """A function from a record to it with the bytes captured of its connection (a connection that was no HTTP:
@@ -1043,7 +921,7 @@ class ConnectionsPage(QWidget):
         """RECORD (its bodies in) in the three panes: the request as MODE shows it - without the parts that have a
         pane of their own, while it is shown -, the answer, the TLS proxy's debug record. A connection that was no HTTP:
         its conversation as it went (Parsed: the light reading of its protocol, then the record)."""
-        from .response_panes import note_text, shown_text, wrapped
+        from .response_panes import show_notes, wrapped
         parsed = self.captured_parsed(record) if self.parsed.isChecked() else []
         udp = isinstance(record, dict) and record.get("event") == "udp"  # (a flow of the UDP relay, --allow-udp)
         datagrams = self.datagrams_parsed(record) if udp and self.parsed.isChecked() else None
@@ -1055,19 +933,18 @@ class ConnectionsPage(QWidget):
         # (a record that holds no request - a connection refused, a DNS answer, a relayed stream: the record as it is)
         self.request_part.setVisible(view is not None and view["source"] != "none")
         if view is not None and view["source"] != "none":
-            text = shown_text(wire.render(view, wire.PARTS[max(0, self.request_part.currentIndex())]))
-            notes = [note_text(note) for note in view["notes"]]
-            self.request_notes.setText("\n".join(notes))
-            self.request_notes.setVisible(bool(notes))
+            text = self.wire_text(record, wire, view, wire.PARTS[max(0, self.request_part.currentIndex())])
+            show_notes(self.request_notes, self.request_facts, view["notes"])
         else:
             self.request_notes.hide()
+            self.request_facts.hide()
             own = [name for name, pane in (("response", self.response), ("tls_proxy", self.proxy))
                    if not pane.isHidden()]
             request = {key: value for key, value in self.viewed(record, mode).items() if key not in own} \
                 if own and isinstance(record, dict) else self.viewed(record, mode)
             if datagrams is not None:  # (a UDP flow: each datagram read - SNMP, DNS -, then the record with them)
                 parsed, request = datagrams
-            text = json.dumps(request, indent=2, ensure_ascii=True)
+            text = self.record_text(request)
             if parsed:
                 text = "\n".join(printable_text(line) for line in parsed) + "\n\n" + text
         wrapped(self.detail, text)  # (a body of one long line: not wrapped)
@@ -1075,10 +952,53 @@ class ConnectionsPage(QWidget):
         views = self.answer_views()
         if views is not None:
             if not self.response.isHidden():
+                self.response.pretty = self.format_json.isChecked()
                 self.response.show_record(record, views, wire)
             if not self.proxy.isHidden():
                 self.proxy.show_record(record, views)
         self.mark_search()
+
+    def wire_text(self, record, wire, view, part):
+        """The text of PART (all, headers, body) of the request VIEW (wire_view.message of RECORD) as shown: with Format
+        JSON its body indented when it is JSON (the body as the log keeps it: no chunk framing), a cut body ending in a
+        line CUT_MARK."""
+        from .response_panes import CUT_MARK, cut_of, formatted_json, head_type, payload_text, shown_text
+        if part == "headers":
+            return shown_text(view.get("head") or "")
+        body = view.get("body") or {}
+        pretty = formatted_json(payload_text(record, "request", self.answer_views()), head_type(view.get("head"))) \
+            if self.format_json.isChecked() and body.get("kind") == "text" else None
+        text = shown_text(wire.render(view, part)) if pretty is None else shown_text(
+            pretty if part == "body" or not view.get("head") else view["head"] + "\n\n" + pretty)
+        if body.get("kind") in ("text", "conversation") and cut_of(view.get("notes")):
+            text += "\n" + CUT_MARK
+        return text
+
+    def record_text(self, request):
+        """REQUEST (the record as the view box shows it) as indented JSON; with Format JSON a body of it whose text is
+        JSON is in it as that JSON, indented, in place of the string."""
+        from .response_panes import formatted_json, json_value, shown_text
+        bodies = []
+        if self.format_json.isChecked() and isinstance(request, dict):
+            request = dict(request)
+            for side in ("request", "response"):
+                part = request.get(side)
+                body = part.get("body") if isinstance(part, dict) else None
+                text = body.get("text") if isinstance(body, dict) else None
+                pretty = json_value(text) if isinstance(text, str) and formatted_json(text) is not None else None
+                if pretty is not None:
+                    bodies.append(pretty)
+                    request[side] = {**part, "body": {**body, "text": f"\0format-{len(bodies) - 1}\0"}}
+        text = json.dumps(request, indent=2, ensure_ascii=True)
+        for number, pretty in enumerate(bodies):
+            mark = json.dumps(f"\0format-{number}\0")
+            at = text.find(mark)
+            if at < 0:
+                continue
+            line = text[text.rfind("\n", 0, at) + 1:at]
+            indent = " " * (len(line) - len(line.lstrip(" ")))
+            text = text[:at] + shown_text(pretty).replace("\n", "\n" + indent) + text[at + len(mark):]
+        return text
 
     def datagrams_parsed(self, record):
         """([line], record) of a UDP flow with Parsed on: the light reading of its datagrams (datagram_view.parsed:

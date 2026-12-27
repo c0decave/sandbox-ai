@@ -507,9 +507,10 @@ class TestActionsWindow(QDialog):
             self.message.setText(tr("Cannot read what the run decides: {error}", error=printable_text(out[-200:])))
             return
         if older:
-            self.too_old = tr("The sandbox-ai on {host} is older than 0.2.76: it does not know the URL guard's decisions "
-                              "(security test allowances). Update the host (Hosts › Update sandbox-ai), then use this "
-                              "window.", host=printable(self.host))
+            from . import backend
+            self.too_old = backend.too_old(tr("The sandbox-ai on {host} is older than 0.2.76: it does not know the URL "
+                                              "guard's decisions (security test allowances).",
+                                              host=printable(self.host)), self.host)
             self.notice.setText(self.too_old)
             self.notice.setProperty("role", "notice-warn")
             self.notice.show()

@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtCore import Qt, QTimer, Signal
 
-from . import agents_live_view, applog, ask_choice as AC, backend, bridges as BR, button_icons, widgets
+from . import agents_live_view, applog, ask_choice as AC, backend, bridges as BR, button_icons, canary_pause, widgets
+from . import restart_question, said_fix
 from .start_tree import ID_ROLE, KEY_ROLE, KIND_ROLE, orphans, ORPHANS, owners, related, row_id, SearchEdit, StartTree
 from .session_components import SessionComponents
 from .widgets import ago, find_row, fit_columns, flow, key_text, local_time, plain_label, safe_tooltip
@@ -512,7 +513,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         # The SSH sessions of the running sandboxes that have an SSH proxy (a key of mode proxy): watched live, typed into,
         # ended and replayed in terminal tabs (sandbox-ai ssh-keys sessions|watch|inject|kill|replay); shown while one runs.
         from .ssh_sessions_view import SshSessionsBox
-        self.ssh_box = SshSessionsBox(sai, lambda argv, title: self.terminal(argv, title, embedded=True))
+        self.ssh_box = SshSessionsBox(sai, lambda argv, title: self.terminal(argv, title, embedded=True),
+                                      hosts=lambda: sorted(name for name, found in self.remote.items()
+                                                           if any(i.state in ("running", "paused") for i in found)))
         layout.addWidget(self.ssh_box)
         self.ssh_box.setVisible(False)  # (before it is shown: a widget shown without a parent is a window of its own)
         # The scheduled runs of this machine or a host (sandbox-ai schedule): an agent started on a timetable or a
@@ -545,6 +548,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         # remote_flight: {host: token of its read running}; remote_again: hosts to read once more when their read is
         # done (after an action there); ended_flight: the same for "Ended" (sandbox-ai list --all there, apart).
         self.remote, self.remote_problems, self.remote_flight, self.remote_again = {}, {}, {}, set()
+        self.remote_fixes = {}  # {host: what fixes why it does not answer} (host_problem_fix; none: not in it)
         self.remote_seen, self.hosts_problem, self.remote_names = {}, None, []
         self.hosts_reading, self.hosts_again, self.ended_flight, self.flights = False, False, {}, 0
         self.hosts_polled = False
@@ -730,10 +734,15 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
                                "are listed)", quiet=None)
                 self.remote_seen[name] = time.time()
                 self.remote_problems.pop(name, None)
+                self.remote_fixes.pop(name, None)
                 self.remote_failures.pop(name, None)
                 self.remote_next.pop(name, None)
             else:
                 self.remote_problems[name] = printable_text(error)[:300]
+                self.remote_fixes.pop(name, None)
+                fix = self.host_problem_fix(name, error)
+                if fix is not None:
+                    self.remote_fixes[name] = fix
                 applog.changed(("host answers", name), "WARNING", "hosts", f"{printable(name)} does not answer "
                                f"(its sandboxes are not listed): {applog.error_text(error)}", quiet="DEBUG")
                 # Not asked again by the timer before REMOTE_SHOWN_SECONDS * 2^failures (at most REMOTE_BACKOFF): a
@@ -861,6 +870,50 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         seen = self.remote_seen.get(instance.host)
         return int(time.time() - seen) if seen else 0
 
+    @staticmethod
+    def host_problem_fix(host, error):
+        """What fixes from here why HOST does not answer (ERROR: its read's failure, whole): ("too-old", from_here)
+        - its sandbox-ai's update -, ("ssh", problem) - a changed host key, a refused key, no sandbox-ai there, a
+        host that is not reached (tested again, its Hosts page: ssh_offer.reach) -, or None."""
+        from . import ssh_offer
+        said = str(error)
+        old = backend.too_old_said(said)
+        if isinstance(error, getattr(backend, "HostTooOld", ())) or old is not None and old[0] in (None, host):
+            return "too-old", bool(old[1]) if old else False
+        ssh = ssh_offer.problem_of(said, ran_on=host)
+        return ("ssh", ssh[1]) if ssh is not None and ssh[0] == host else None
+
+    def unanswered(self, host, text):
+        """TEXT - words of this page that say HOST does not answer (a button's reason, the summary's part) - noted
+        with what fixes that from here (remote_fixes), so that whatever shows it offers the fix by itself: a button
+        greyed with it stays enabled and asks it on a click, its menu entry too (widgets.set_enabled), the summary
+        has the fix's button beside it (widgets.ElidedLabel). Audit r3 A3: "{host} does not answer" had nothing to
+        press; the fix was on the Hosts page. Returns TEXT."""
+        fix = getattr(self, "remote_fixes", {}).get(host)
+        if fix is not None and fix[0] == "too-old":
+            backend.too_old(text, host, fix[1])
+        elif fix is not None:
+            backend.ssh_noted(text, host, fix[1])
+        return text
+
+    def host_fix_entry(self, host):
+        """The menu entry (context_menu's tuple) that fixes why HOST does not answer, then reads it again; None
+        when nothing here fixes it."""
+        from . import ssh_offer, update_offer
+        fix = getattr(self, "remote_fixes", {}).get(host)
+        if fix is None:
+            return None
+        again = lambda: self.refresh_remote([host])  # noqa: E731
+        if fix[0] == "too-old":
+            return (update_offer.label(host), True, None,
+                    lambda: update_offer.run(self, self.sai, host, again, fix[1]))
+        return ssh_offer.fix_label(host, fix[1]), True, None, ssh_offer.host_fix(self, host, fix[1], again)
+
+    def refresh(self):
+        """The page's read again (widgets.page_read: what a fix done from one of its lines or buttons runs)."""
+        self.refresh_soon(again=True)
+        self.refresh_remote(list(getattr(self, "remote_problems", {})))
+
     # -- the starts that ended --
 
     def ended_toggled(self):
@@ -983,7 +1036,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         """{cells, color, tip, sort} of the row of the start I. BELONGS: (the start it is shown below, how:
         start_tree.owners), "orphan" (an MCP server that belongs to no start), or None (a start of its own)."""
         memory = backend.memory_share(i) if i.state in ("running", "paused") else None
-        state = tr(STATE_TITLES.get(i.state, i.state)) if i.state else ""
+        state = canary_pause.title(i, tr(STATE_TITLES.get(i.state, i.state))) if i.state else ""
         terminal = terminal_of(i)
         if terminal == "starting":  # running, its terminal not there yet: its start goes on (and where it is)
             step = str((i.record or {}).get("terminal_step") or "")
@@ -1031,6 +1084,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         leftover = leftover if isinstance(leftover, str) and leftover else None
         if leftover:
             state = tr("{state}, leftover: no start uses it", state=state or "?")
+        newer = restart_question.newer_image(i)  # (sandbox-ai list: its image was built anew since it started - never restarted unasked)
+        if newer:
+            state = tr("{state}, newer image", state=state or "?")
         cells = [tr(KIND_TITLES.get(i.kind, i.kind)), printable(i.name), printable(i.project), printable(i.agent),
                  printable(i.backend), local_time(i.started), state,
                  "" if i.proxy is None else tr("on") if i.proxy else tr("off"),
@@ -1059,6 +1115,10 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
             tip.append(tr("Its network is cut by the kill switch ({mode}): {what}. Kill switch › Lift the cut gives it "
                           "back.", mode=cut, what="; ".join(tr(next(text for key, _, text in CUT_CHOICES if key == part))
                                                             for part in cut.split("+"))))
+        if newer:
+            color = "warn" if color != "bad" else color
+            tip.append(tr("A newer image of it is there: Restart with it takes it (sandbox-ai resume NAME --restart; "
+                          "its state is kept, the agent continues). Until then it runs on the one it started with."))
         if leftover:
             color = "warn" if color != "bad" else color
             tip.append(tr("A leftover: {why}. Stop it (sandbox-ai gc ends all of them): it serves nobody.",
@@ -1082,7 +1142,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         if asking:
             tip.append(tr("It waits for an answer on the Approvals page."))
         if ended_by and (i.record or {}).get("ended_evidence"):
-            tip.append(tr("Why it ended: {evidence}. More: sandbox-ai why {name}",
+            tip.append(tr("Why it ended: {evidence}. More: Why…",
                           evidence=printable(str(i.record["ended_evidence"]))[:300], name=printable(i.name)))
         if stale is not None:
             tip.append(tr("{host} does not answer: {problem}", host=printable(i.host),
@@ -1296,7 +1356,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         if getattr(self, "remote", None):
             text += " · " + tr("{count} on other hosts", count=elsewhere)
         for name, problem in sorted(getattr(self, "remote_problems", {}).items()):
-            text += " · " + tr("{host}: no answer", host=printable(name)) + f" ({printable_text(problem)[:120]})"
+            # (noted with what fixes it: the fix's button stands beside the line - unanswered)
+            text += " · " + self.unanswered(name, tr("{host}: no answer", host=printable(name))) + \
+                said_fix.bracketed(problem, 120)
         if getattr(self, "hosts_problem", None):
             text += " · " + tr("the list of hosts could not be read: {error}", error=self.hosts_problem)
         if self.project:

@@ -188,8 +188,8 @@ def test_a_preset_file_is_imported(page, tmp_path, monkeypatch):
     assert "--offline" in page.preview.toPlainText(), "the board is built from the preset"
     other = tmp_path / "theirs.json"
     other.write_text(json.dumps({"format": "sandbox-ai preset", "version": 1, "id": "x"}))
-    assert page.drop_paths([str(other)], QPointF(0, 0)) is None
-    assert "preset of sandbox-ai itself" in widgets.SHOWN[-1][1]
+    monkeypatch.setattr(page, "choose_drop", lambda choices, point=None: None)
+    assert page.drop_paths([str(other)], QPointF(0, 0)) is None, "a sandbox-ai preset: kept only when chosen"
     broken = tmp_path / "broken.json"
     broken.write_text(json.dumps({"format": presets.FORMAT, "version": 1, "id": "x", "options": ["--copy-auth"]}))
     monkeypatch.setattr(page, "choose_drop", lambda choices, point=None: "preset")

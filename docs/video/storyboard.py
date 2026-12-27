@@ -1715,18 +1715,11 @@ SERIES = {
                      "bullets": [
                          T("Agents started in the app, sessions attached in the app", "In der App gestartete Agenten, in der App verbundene Sessions"),
                          T("One tab per start; its MCP servers and helpers open none", "Ein Tab je Start; seine MCP-Server und Helfer öffnen keinen"),
-                         T("Sessions, below the tabs: every start, here and on your hosts", "Sitzungen, unter den Tabs: jeder Start, hier und auf Ihren Hosts"),
                          T("Right-click a tab: its files, a shell, While it runs with Add… and Remove…", "Rechtsklick auf einen Tab: seine Dateien, eine Shell, Während sie läuft mit Hinzufügen… und Entfernen…"),
                      ],
                      "captions": [
                          T("A start opens one tab, for its agent. Its MCP servers, helpers and the other members of a team open none, unless you ask for one.",
                            "Ein Start öffnet einen Tab, für seinen Agenten. Seine MCP-Server, Helfer und die übrigen Mitglieder eines Teams öffnen keinen, außer Sie wollen es."),
-                         T("At the bottom, below the tabs, Sessions lists every start that runs here or on a host, however it was started. Open terminal attaches to it.",
-                           "Ganz unten, unter den Tabs, listet Sitzungen jeden Start, der hier oder auf einem Host läuft, egal wie er gestartet wurde. Terminal öffnen verbindet sich damit.",
-                           show=[P("terminals.sessions", "box+arrow")]),
-                         T("The chooser next to it says from which host the sessions are listed.",
-                           "Die Auswahl daneben bestimmt, von welchem Host die Sessions gelistet werden.",
-                           show=[P("terminals.host", "box+arrow")]),
                      ]},
                     {"kind": "bullets", "heading": T("Tabs you arrange, terminals that come back", "Tabs zum Ordnen, Terminals, die wiederkommen"),
                      "bullets": [

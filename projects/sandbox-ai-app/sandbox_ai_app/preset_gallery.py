@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
@@ -31,9 +32,13 @@ from .model_combo import searchable
 from .i18n import language as i18n_language, tr
 from .short_notices import short_notice
 from .state import choose_file
-from .widgets import MONO, FlowLayout, ask_first, background, explanation, plain_label, safe_tooltip, warn
+from .widgets import MONO, FlowLayout, ask_first, background, confirm, explanation, plain_label, safe_tooltip, warn
 
 THUMB = QSize(248, 124)
+# A placeholder's hint that is a command line ("sandbox-ai vpn add ts --tailscale"): never shown in the form - its field's
+# button does it (New VPN profile…, Add a server…), or the start provides it (a catalog's MCP server, an image variant).
+COMMAND_HINT = re.compile(r"\bsandbox-ai [a-z]")
+CATALOG_ENTRY = re.compile(r"\bmcp add ([A-Za-z0-9][A-Za-z0-9_.:-]{0,80})")
 
 
 def needs_demo_device(preset):
@@ -525,7 +530,7 @@ class PresetGallery(QDialog):
         text = self.search.text()
         for cards, flow, preset in self.queue[:count]:
             board = self.build(preset)
-            card_ = PresetCard(preset, board, B.badges(board, self.policy)[0])
+            card_ = PresetCard(preset, board, B.badges(board, self.policy, host=self.host)[0])
             card_.chosen.connect(self.choose)
             card_.clicked.connect(lambda chosen: self.choose(chosen, reveal=False))
             card_.opened.connect(lambda _card: self.create())
@@ -655,7 +660,7 @@ class PresetGallery(QDialog):
         card_.select(True)
         preset = card_.preset
         board = self.build(preset)
-        score = B.badges(board, self.policy)[0]
+        score = B.badges(board, self.policy, host=self.host)[0]
         category = self.catalogue.category_label(preset) if self.catalogue is not None else \
             tr(dict(PR.CATEGORIES).get(preset.category, preset.category))
         self.title.setText(preset.text(preset.title))
@@ -765,7 +770,7 @@ class PresetGallery(QDialog):
     def made_ready(self, preset, fill_later=False):
         values = {}
         if preset.placeholders and not fill_later:
-            form = PlaceholderForm(self.sai, preset, self, agent=self.agent, host=self.host)
+            form = PlaceholderForm(self.sai, preset, self, agent=self.agent, host=self.host, folder=self.directory)
             if widgets.AUTO_ANSWER is None and widgets.exec_dropped(form) != QDialog.DialogCode.Accepted:
                 return False
             values = form.values()
@@ -883,6 +888,13 @@ class PresetGallery(QDialog):
         return True
 
 
+def sandbox_place(path):
+    """True for PATH that is where a sandbox sees its folders (/work, /workspaces/NAME): the agent's view of a folder,
+    no folder of a machine (prerequisites.SANDBOX_PLACES)."""
+    path = str(path).rstrip("/") or "/"
+    return any(path == place or path.startswith(place + "/") for place in ("/work", "/workspaces"))
+
+
 class PlaceholderForm(QDialog):
     """What a preset leaves to the user, one row each, with what sandbox-ai on HOST knows offered: VPN profiles
     (sandbox-ai vpn list --json there), LLM servers (sandbox-ai llm list --json there), MCP servers (this machine: the
@@ -891,9 +903,11 @@ class PlaceholderForm(QDialog):
     listed; "Add a server…" registers and checks one on this machine (for AGENT: the preset's own, else the one given)
     without leaving the preset, as "New VPN profile…" does (on HOST)."""
 
-    def __init__(self, sai, preset, parent=None, agent=None, host="local"):
+    def __init__(self, sai, preset, parent=None, agent=None, host="local", folder=None):
         super().__init__(parent)
         self.sai, self.preset, self.fields, self.later = sai, preset, {}, False
+        # The project's folder on HOST: the preset's workspace value by default (PR.workspace_markers).
+        self.folder = str(folder) if folder else ""
         self.host = host or "local"
         self.agent = preset.agent or agent
         self.endpoints = {}
@@ -928,8 +942,11 @@ class PlaceholderForm(QDialog):
                                   "the agent (sandbox-ai llm check)"))
                 new.clicked.connect(lambda _=False, marker=placeholder.marker: self.new_llm(marker))
                 column.addWidget(new)
-            if placeholder.hint:
+            if placeholder.hint and not COMMAND_HINT.search(str(placeholder.hint)):
                 column.addWidget(plain_label(preset.text(placeholder.hint), role="secondary"))
+            elif placeholder.kind == "mcp" and CATALOG_ENTRY.search(str(placeholder.hint)):
+                # (the catalog entry it names is what to type: the start adds it from its catalog, asked first)
+                widget.lineEdit().setPlaceholderText(CATALOG_ENTRY.search(str(placeholder.hint))[1])
             form.addRow(plain_label(label), box)
             self.fields[placeholder.marker] = widget
         buttons = QDialogButtonBox()
@@ -971,6 +988,8 @@ class PlaceholderForm(QDialog):
             combo.setCurrentIndex(max(0, combo.findData(default)))
             return combo
         if placeholder.kind == "folder":
+            if not default and self.folder and placeholder.marker in PR.workspace_markers(self.preset):
+                default = self.folder  # (the workspace: the project's folder, unless another is chosen)
             return PathEdit(default, host=self.host)  # a folder of the host it starts on: its folders listed
         if getattr(placeholder, "names", "") == "secret":  # the host's secrets to choose from (names only)
             from .name_fields import NameField
@@ -1082,6 +1101,28 @@ class PlaceholderForm(QDialog):
         else:
             widget.setCurrentText(value)
 
+    def accept(self):
+        """Create: a folder that is the sandbox's own path (/work, /workspaces/...) is said - the launcher refused it
+        ("Workspace /work does not exist"). On this machine, where it is not there, the form stays; on another host,
+        which this machine cannot look at, the human decides (Use it: taken; user rule 2026-11-16)."""
+        for marker, widget in self.fields.items() if not self.later else ():
+            if not isinstance(widget, PathEdit):
+                continue
+            path = widget.edit.text().strip()
+            if not path or not sandbox_place(path) or (self.host == "local" and os.path.isdir(path)):
+                continue
+            text = tr("{path}: this is where the sandbox sees its folder, not a folder on this computer. Choose the "
+                      "project's folder here.", path=printable(path)) if self.host == "local" else \
+                tr("{path}: this is where the sandbox sees its folder, not a folder on {machine}. Choose the "
+                   "project's folder there.", path=printable(path), machine=printable(self.host))
+            if self.host == "local":
+                warn(self, tr("Fill in"), text)
+            elif confirm(self, tr("Fill in"), text, tr("Use this folder"), reject=tr("Choose another")):
+                continue
+            widget.edit.setFocus()
+            return
+        super().accept()
+
     def values(self):
         """{placeholder: value} of the rows filled in, or None for "Fill in later"."""
         if self.later:
@@ -1185,8 +1226,8 @@ class SavePresetDialog(QDialog):
                 self.workspaces.setEnabled(bool(session[2]))
             form.addRow("", self.replace)
             self.replace.setVisible(self.replacing)
-            form.addRow(plain_label(tr("Secrets are never kept: a board with one is not saved. Paths of this "
-                                       "computer are named in a note of the preset."), role="secondary"))
+            form.addRow(explanation(tr("Secrets are never kept: a board with one is not saved. Paths of this "
+                                       "computer are named in a note of the preset.")))
         buttons = QDialogButtonBox()
         buttons.addButton(tr("Save"), QDialogButtonBox.ButtonRole.AcceptRole).setDefault(True)
         buttons.addButton(tr("Cancel"), QDialogButtonBox.ButtonRole.RejectRole)

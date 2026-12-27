@@ -90,7 +90,7 @@ def rows_of(box):
 def test_the_section_has_a_bar_per_account_and_window(page, wait):
     read_done(page, wait)
     boxes = page.usage.boxes
-    assert sorted(b.title.text() for b in boxes.values()) == ["Anthropic plan login", "OpenAI API key a1b2c3d4",
+    assert sorted(b.title.text() for b in boxes.values()) == ["Claude plan login", "OpenAI API key a1b2c3d4",
                                                               "melious (LLM server)"]
     claude = boxes["anthropic/subscription/login"]
     five, week = rows_of(claude)
@@ -201,7 +201,7 @@ def test_the_section_is_on_the_page_and_its_buttons_are_on_the_right_click_too(p
     assert entries == [page.usage.refresh_button, page.usage.poll_button, page.usage.copy_button]
     page.usage.copy_button.click()
     text = QtWidgets.QApplication.clipboard().text()
-    assert "Anthropic plan login:" in text and "  [####--------]  37 % left  5h  resets in 2 h" in text
+    assert "Claude plan login:" in text and "  [####--------]  37 % left  5h  resets in 2 h" in text
 
 
 # --- Poll now: `sandbox-ai llm limits --poll` for what the user allowed (Settings > Usage limits) -------------------------
@@ -449,7 +449,7 @@ def test_the_indicator_is_hidden_without_data_and_shows_the_most_used_window(ind
     assert indicator.text == "melious monthly 0 %"
     assert indicator.level == "bad" and not indicator.isHidden()
     tip = indicator.toolTip()
-    assert "Usage limits - click to open\n\nAnthropic plan login - as of 2 min ago" in tip
+    assert "Usage limits - click to open\n\nClaude plan login - as of 2 min ago" in tip
     assert "  5h: 37 % left - resets in 2 h" in tip and "  weekly: 15 % left" in tip and "OpenAI API key a1b2c3d4" in tip
     assert indicator.accessibleName() == "Usage limit: melious monthly 0 % left"
 

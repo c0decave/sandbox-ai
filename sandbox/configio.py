@@ -22,6 +22,8 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  "response_body_limit", "response_media", "tls_debug",
                  # the KiB of each direction of a connection that is no HTTP the proxy captures (0: none; default 256)
                  "tcp_capture_limit",
+                 # the MiB of one run's captures of a pcap service (--service pcap; services.PCAP_LIMIT_DEFAULT)
+                 "pcap_limit",
                  # the folder of your own privacy rules (privacy.py) for every start without --privacy-rules
                  "privacy_rules",
                  # which writes the privacy check's warnings are asked about (--privacy-writes): every, publish
@@ -39,6 +41,8 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  "decide",
                  # the CA files of the servers whose certificate the system does not trust (--upstream-ca): {HOST: FILE}
                  "upstream_ca",
+                 # mirrors and registries of your own for the package guard (--package-registry): {HOST[/PREFIX]: ECOSYSTEM}
+                 "package_registries",
                  # the pentest profile of every start (--pentest-profile), by name (pentest_profiles.py)
                  "pentest_profile",
                  # the instructions of every start (--instructions): a prompt of the library by name, or a file
@@ -61,6 +65,9 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  # the copy of the known malicious packages (packages.py): daily (the default: built at the
                  # installation, refreshed once a day by the update timer) or off
                  "packages_sync",
+                 # the images in use rebuilt by the update timer when a rebuild is advised (image_refresh.py): daily
+                 # (the default) or off
+                 "images_refresh",
                  # the limits an account or key has left (limits.py): {"passive", "warn", "interval", "poll", ...}
                  "usage_limits"}
 

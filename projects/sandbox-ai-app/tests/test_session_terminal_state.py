@@ -9,7 +9,7 @@ import time
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
-from sandbox_ai_app import backend, terminal  # noqa: E402
+from sandbox_ai_app import backend, terminal, widgets  # noqa: E402
 from sandbox_ai_app.ui import terminal_of  # noqa: E402
 from test_ui import env, window  # noqa: E402,F401 - the isolated home and window of the UI tests
 
@@ -37,26 +37,11 @@ def test_the_rows_say_starting_and_no_terminal(window, monkeypatch):
     monkeypatch.setattr(page, "several", lambda: False)
     page.update_buttons()
     attach = page.session_buttons["attach"]
-    assert not attach.isEnabled() and "Error: the VPN tunnel did not come up" in attach.toolTip()
+    assert widgets.fix_of(attach) and "Error: the VPN tunnel did not come up" in attach.toolTip()
     assert page.stop_button.isEnabled(), "it can be stopped"
     monkeypatch.setattr(page, "current", lambda: starting)
     page.update_buttons()
     assert page.session_buttons["attach"].isEnabled(), "attach waits for a start that goes on"
-
-
-def test_the_terminals_sessions_list_says_it_too(window):
-    page = window.terminals
-    page.entries = terminal.grouped("local", [
-        {"name": "slow", "kind": "session", "agent": "codex", "state": "running", "attachable": True,
-         "terminal": "starting", "terminal_step": "preparing the kits and plugins…"},
-        {"name": "stuck", "kind": "session", "agent": "codex", "state": "running", "attachable": False,
-         "attach_why": "no-terminal", "terminal": "missing", "terminal_log": "Error: no relay"}])
-    page.shown_rows = None
-    page.show_starts()
-    states = {page.list.item(r, 0).text(): page.list.item(r, 2).text() for r in range(page.list.rowCount())}
-    assert states == {"slow": "starting: preparing the kits and plugins…", "stuck": "no terminal (see log)"}
-    row = next(r for r in range(page.list.rowCount()) if page.list.item(r, 0).text() == "stuck")
-    assert "Runs without its terminal" in page.list.item(row, 4).text()
 
 
 def test_the_backend_reads_it_from_the_sessions_files(window, env):

@@ -67,7 +67,7 @@ def test_the_question_and_the_words_each_answer_gives(qapp):
 def test_the_again_words_carry_the_kept_answer_and_the_restart_takes_them():
     key = ("local", "web")
     answer = {key: (["host:cdn.example.net"], True), (*key, "kept"): True}
-    assert stop_keep.again_words(answer, key) == ["--again", "--take-kept"]
+    assert stop_keep.again_words(answer, key) == ["--again-only=host:cdn.example.net", "--take-kept"]
     assert stop_keep.again_words({key: ([], False), (*key, "kept"): False}, key) == ["--no-again", "--no-take-kept"]
     assert stop_keep.again_words({(*key, "kept"): True}, key) == ["--take-kept"], "only the kept question was asked"
     assert backend.again_args(["--again", "--take-kept"]) == ["--again", "--take-kept"]

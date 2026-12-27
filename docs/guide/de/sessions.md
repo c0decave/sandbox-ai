@@ -17,6 +17,14 @@ Namen, Lösen, Behalten und Fortsetzen eines Starts; tmux-Modus; Projektkonfigur
 
 - **Jeder Start hat einen Namen** und steht in `sandbox-ai list`; Ctrl-b d (oder das Schließen des Terminals) löst ihn, der Agent arbeitet weiter, `sandbox-ai attach NAME` geht wieder hinein.
 - **Anhalten und fortsetzen:** `sandbox-ai stop NAME` beendet einen Start, behält aber sein HOME und seine Optionen; `sandbox-ai resume NAME` holt ihn zurück, und der Agent setzt seine Unterhaltung fort. `sandbox-ai delete NAME` entfernt ihn.
+- **Was einem Fortsetzen fehlt:** `sandbox-ai resume NAME --fix-plan` gibt es als JSON aus (wie `--fix-plan` eines Starts, mit den Optionen des Fortsetzens; nichts wird gemacht oder gestartet). App und Weboberfläche fragen vor dem Fortsetzen einmal, beheben es auf diesem Host und setzen dann fort.
+- **Eine Sitzung, die nicht läuft:** `attach`, `shell` und die Live-Befehle (`net`, `mode`, `workspace add`, `toolchain attach` …) fragen im Terminal einmal, setzen sie fort oder starten sie und machen dann weiter; `--fix` antwortet ohne Terminal mit Ja, `--json` nennt die Wörter, die sie starten. Dasselbe für eine pausierte Sandbox (`browser`, `tor`, `kits`, `mcp start`, `bridge`, `secrets`, `usage`, `net show`). Ein Start unter dem Namen einer pausierten Sitzung setzt diese fort.
+- **Von einem Köder pausiert:** `list` zeigt `paused by a canary` (`--json`: `paused_by`, `canary`). Fortsetzen oder Neustarten ist Ihre ausdrückliche Antwort: eine Terminalfrage, die den Köder nennt (Nein zuerst), oder `sandbox-ai canaries resume NAME`; nie `--fix`, `--yes` oder ein Skript (`canary-paused`). `stop` und `delete` beenden sie wie immer; nach einem `stop` bleibt die Markierung (`stopped; a canary had paused it`), und das nächste `resume` fragt weiterhin. Kopieren, Verschieben, Duplizieren und Exportieren stellen dieselbe Frage, und die Kopie kommt markiert an. Die pausierte Sitzung setzt das nie fort: das tut nur die Köder-Antwort. `session new-from` und `session copy --config-only` nehmen nur ihre Einstellungen (kein Gespräch, kein HOME): eine Zeile sagt, dass ein Köder die Quelle pausiert hatte, und mit `--start` kommt die Frage vor dem Start. Siehe [Köderdateien](security.md#köderdateien-canaries).
+- **Nur ein Neustart bringt es:** Ein Live-Anhängen, das einen neuen Start braucht, fragt „jetzt neu starten?“ (Nein zuerst) und startet gleich dort neu; ein aufbewahrter Start, dessen Ordner fehlt, bietet an, ihn leer neu anzulegen.
+- **Ein neueres Image:** Eine laufende Sitzung behält das Image, mit dem sie startete; sie wird nie ungefragt neu gestartet. Sobald ihr Image neu gebaut ist (der Update-Timer, `outdated --update`, das einmal fragt, ob sie neu starten), sagt `list` „runs on an older image“ (`older_image` in `--json`), und `sandbox-ai resume NAME --restart` nimmt das neue; App und Weboberfläche haben **Damit neu starten** (die Pause eines Canary wird zuerst erfragt).
+- **`session import` fragt** im Terminal, wenn es eine Sitzung dieses Namens hier schon gibt (ersetzen oder ein anderer Name) oder der Pfad ihres Workspace hier fehlt (der Ordner, in dem er hier liegt); für Skripte: `--replace`, `--as NAME`, `--map WORKSPACE=FOLDER`.
+- **Ein Ordner, der sich mit dem Workspace überschneidet,** wird von `workspace add` auch für einen angehaltenen Start abgelehnt; ein Fortsetzen mit einem solchen von früher bietet den Start ohne ihn an (`workspace:DIR` im Plan).
+- **Eine Projektdatei, der nicht vertraut wird:** `keep` und `rules reload` zeigen sie und fragen an Ort und Stelle nach dem Vertrauen, dann geht es weiter.
 - **Was Sie auf „immer“ gestellt haben, und ein Neustart:** Eine Sitzung, die mit `--no-config` (oder einem anderen `--config`, oder mit `--last-config` neu gestartet) läuft, liest die Projektdatei nicht; ihr Neustart hat nicht, was `net allow --keep` dort behielt. Sie sagt es, und `resume NAME --restart --take-kept` übernimmt es für diesen Start (`--no-take-kept` startet ohne; App und Weboberfläche fragen). `sandbox-ai keep NAME --kept-always` listet es.
 - **Speicherplatz:** aufbewahrte Starts sammeln sich an; `sandbox-ai gc` räumt die alten weg ([Speicherplatz](#speicherplatz-was-sandbox-ai-aufbewahrt-und-gc)); `--no-keep` hinterlässt für Skripte nichts.
 - **Die Einstellungen eines Projekts** stehen in `.sandbox-ai.json`; `sandbox-ai wizard` schreibt sie ([Projektkonfiguration und Wizard](#projektkonfiguration-und-wizard)).
@@ -176,10 +184,20 @@ anklicken, oder Strg+Umschalt+P geht zum nächsten Bereich), sein eigenes Kopier
 Einfügen und seine eigenen Meldungen und schließt sich allein (*Bereich schließen*,
 Strg+Umschalt+W, oder wenn seine Shell gut endet); das eigene Terminal der Sitzung
 bleibt, bis sein Tab schließt, der letzte Bereich, der schließt, schließt den Tab, und
-das Schließen des Tabs beendet jeden Bereich. Ziehen Sie den Griff zwischen zwei
-Bereichen, um ihre Größe zu ändern. Bis zu 12 Bereiche in einer Ansicht. Bereiche
-werden nach einem Neustart der App nicht wiederhergestellt (der Tab der Sitzung
-schon).
+das Schließen des Tabs beendet jeden Bereich. Bis zu 12 Bereiche in einer Ansicht.
+Bereiche werden nach einem Neustart der App nicht wiederhergestellt (der Tab der
+Sitzung schon).
+
+**Bereiche verschieben.** Die Linie zwischen zwei Bereichen leuchtet unter der Maus
+auf: Ziehen ändert ihre Größe, ein Doppelklick macht sie gleich groß. Jeder Bereich
+hat einen Griff (sechs Punkte: im Kopf einer Shell, sonst oben rechts im Terminal):
+auf den Rand eines anderen Bereichs gezogen kommt er dorthin, auf dessen Mitte tauschen
+die beiden, auf einen Bereich eines anderen Tabs geht er dorthin (der Tab unter der
+Maus öffnet sich). Ein Klick auf den Griff und der Rechtsklick haben *Nach
+links/rechts/oben/unten verschieben*, *Tauschen mit…*, *In einen neuen Tab
+verschieben* und *In ein neues Fenster verschieben*; von dort bringt ihn *Zurück in
+TAB* (oder der zurückgezogene Griff) wieder zurück. Die Shell läuft die ganze Zeit
+weiter; das eigene Terminal der Sitzung bleibt in seinem Tab.
 
 **Was die Sandbox auf Ihrem Terminal darf.** `sandbox-ai attach` und
 `sandbox-ai shell` schreiben, was die Sandbox sendet, auf *Ihr* Terminal,
@@ -426,7 +444,7 @@ Wunsch; aufgelistet und gefragt, oder `--yes`) in je ein Archiv daneben (`home.t
 sonst `home.tar.xz`): geschrieben, ganz zurückgelesen und über eine Prüfsumme jedes Eintrags verglichen, bevor das
 HOME entfernt wird - Links bleiben Links, nichts wird verfolgt. `resume`, `resume --review-home`,
 `resume --restore-home` und ein Start dieses Namens entpacken es zuerst unter der Sperre des Starts
-(`gc --unpack NAME` von Hand); ein Archiv, das nicht so zurückgelesen wird, wie es gepackt wurde, bleibt, und der
+(`gc --unpack NAME` von Hand; `session files` und `session memory` fragen, ob sie es entpacken); ein Archiv, das nicht so zurückgelesen wird, wie es gepackt wurde, bleibt, und der
 Start hält an - er startet nie mit einem leeren HOME. `gc --usage` kennzeichnet einen gepackten Start und nennt, was
 `--pack --older-than 30` packen würde.
 
@@ -568,7 +586,8 @@ nicht zu den gespeicherten Optionen: Dafür die Datei ändern. Ein Start, dessen
 gespeicherte `--mcp`-Server auf diesem Rechner nicht mehr definiert sind (aus
 `~/.config/sandbox-ai/mcp.json` entfernt, oder eigene Server eines Projekts bei
 gespeichertem `--no-config`), wird abgelehnt, bevor etwas startet, mit ihren
-Namen und dem Weg ohne sie: `sandbox-ai resume NAME --drop-option mcp=SERVER`.
+Namen und dem Weg ohne sie: `sandbox-ai resume NAME --drop-option mcp=SERVER`. Im Terminal fügt das Fortsetzen
+sie aus den Katalogen hinzu (gefragt) oder setzt, Nein zuerst, ohne sie fort.
 Jeder Start lehnt einen MCP-Server, den kein Katalog definiert, vorab ab (auch
 sein Probelauf), und eine neue Sitzung, deren erster Start scheitert, wird nicht
 aufbewahrt: Derselbe Start läuft nach der Behebung einfach erneut.

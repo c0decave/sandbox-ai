@@ -333,6 +333,21 @@ def cwd(pid, proc=PROC):
         return None
 
 
+# Linux's O_PATH: a descriptor that names a file without opening it for reading. macOS has none: read-only and
+# non-blocking there (a FIFO is never waited on; a socket is refused by the kernel, see open_path).
+HAS_O_PATH = hasattr(os, "O_PATH")
+O_PATH = getattr(os, "O_PATH", os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+
+
+def open_path(path, flags=0, dir_fd=None):
+    """A descriptor that names PATH (below DIR_FD) for fstat, fd_path and the *at calls, with FLAGS (O_DIRECTORY,
+    O_NOFOLLOW ...; O_CLOEXEC always): Linux's O_PATH, and where there is none (macOS) a read-only, non-blocking
+    open - the one place the host-side code gets such a descriptor, so that nothing there names a constant only
+    Linux has (live audit r3, R1: `workspace add` on a macOS host ended in an AttributeError). OSError as os.open
+    raises it; without O_PATH a socket cannot be opened at all (EOPNOTSUPP) and a file needs its read permission."""
+    return os.open(path, O_PATH | flags | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
+
+
 def fd_path(fd):
     """Where the open file FD really is (Linux: /proc/self/fd; macOS: fcntl F_GETPATH), or None."""
     if sys.platform != "darwin":

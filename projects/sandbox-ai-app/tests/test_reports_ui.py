@@ -214,3 +214,42 @@ def test_an_existing_file_is_replaced_only_when_asked(window, monkeypatch, wait,
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)  # replaced once the human said so
     reports.make_report(window, window.sai, "work", "A report of work", names=["work"])
     assert wait(lambda: written, 15) and written[-1][0] == str(target)
+
+
+def test_a_hosts_report_of_a_log_folder_and_as_a_pdf(tmp_path, monkeypatch):
+    """0.2.87 (remote parity P15, P27): the report of a log folder (or project) on a host is made there
+    (`report --log-dir DIR` over SSH; Statistics › Report…), and a host's report comes as a PDF too - its data
+    (`report --json` there) rendered on this machine. Before: "Only for this machine's logs", HTML or Markdown only."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    sai, asked = backend.SandboxAI(), []
+    data = {"title": "Report of far-logs", "runs": [], "findings": []}
+    real = sai.module("report")
+    try:
+        gathered = real.gather(real.resolve([], None, False, None, tmp_path, parts=False), None, None)
+    except Exception:  # noqa: BLE001 - (an empty folder is no scope of this version: the data's shape is its own)
+        gathered = None
+
+    def host_run(host, *args, **kw):
+        asked.append((host, args))
+        if "--json" in args:
+            return 0, json.dumps(gathered or data), ""
+        return 0, "# Report of far-logs\n", ""
+    monkeypatch.setattr(sai, "host_run", host_run)
+    out = tmp_path / "r.md"
+    assert sai.host_report("far", str(out), "md", [], False, "2h", False, "/srv/logs") == str(out)
+    assert asked[-1] == ("far", ("report", "--format", "md", "--no-parts", "--since", "2h", "--log-dir", "/srv/logs"))
+    assert out.read_text() == "# Report of far-logs\n"
+    sai.host_report("far", str(out), "html", [], True, None, False, None, "/srv/project")
+    assert asked[-1][1] == ("report", "--format", "html", "--project", "/srv/project")
+    sai.host_report("far", str(out), "md", ["run-1"])
+    assert asked[-1][1] == ("report", "--format", "md", "--", "run-1")
+    for names, folder in (([], None), (["run-1"], "/srv/logs"), ([], "relative")):
+        with pytest.raises(ValueError):
+            sai.host_report("far", str(out), "md", names, True, None, False, folder)
+    if gathered is not None:
+        pdf = tmp_path / "r.pdf"
+        sai.host_report("far", str(pdf), "pdf", ["run-1"])
+        assert asked[-1][1] == ("report", "--json", "--", "run-1") and pdf.read_bytes().startswith(b"%PDF-")
+    monkeypatch.setattr(sai, "host_run", lambda host, *args, **kw: (0, "not json", ""))
+    with pytest.raises(ValueError, match="damaged"):
+        sai.host_report("far", str(out), "pdf", ["run-1"])

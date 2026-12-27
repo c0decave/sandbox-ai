@@ -361,7 +361,7 @@ def mount_point(name, base_identity):
     """(fd of /mcp, fd of /mcp/NAME) in the current mount namespace, neither through a link. /mcp must be the folder of
     mount points of the start (BASE_IDENTITY: device, inode)."""
     try:
-        base = os.open(AGENT_ROOT, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        base = module("procinfo").open_path(AGENT_ROOT, os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         raise OSError(errno.ENOENT, f"the sandbox has no {AGENT_ROOT} of its own") from None
     try:
@@ -369,7 +369,7 @@ def mount_point(name, base_identity):
         if [info.st_dev, info.st_ino] != list(base_identity):
             raise OSError(errno.ESTALE, f"{AGENT_ROOT} in the sandbox is not the folder of mount points of its session "
                                         "(started by an older sandbox-ai): nothing is mounted there; restart it")
-        target = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=base)
+        target = module("procinfo").open_path(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
     except BaseException:
         os.close(base)
         raise

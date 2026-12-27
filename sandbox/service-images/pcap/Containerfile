@@ -1,0 +1,29 @@
+# tcpdump for --service pcap: every packet of the sandbox's network into rotating pcap files of the run, on this host
+#
+# Build it once: sandbox-ai images build-image pcap --builtin pcap (a start with --service pcap offers it). tcpdump and
+# libpcap are Debian's own packages of the release, pinned by version (tcpdump 4.99.3-1 and libpcap 1.10.3-1, in
+# Debian 12 since January 2023); the FROM below names an exact release (Debian 12.12, 2025-09-06),
+# pulled once and pinned by the digest it got. No tshark: Debian's libwireshark and its libraries are about 100 MB,
+# tcpdump is 2 MB - Wireshark on your machine reads the files. Its build fetches those packages (the network, said
+# when it builds). Nothing in it phones home: tcpdump only reads and writes files.
+#
+# As a service (service.json: cap=NET_RAW,files=/pcap,memory=256m,pids=64) it runs beside the agent in the sandbox's
+# pod, in its network namespace: tcpdump -i any -p (every interface - the loopback with the agent's connections to
+# the connection proxy, and the pod's way out -, no promiscuous mode) as the user pcap (10001), with CAP_NET_RAW
+# alone (a packet socket needs it; NET_ADMIN is not needed: no promiscuous mode, no interface is changed), given by
+# Podman as an ambient capability (no-new-privileges: no file capability would hold). Its files go to /pcap, a folder
+# of the run on this host (sandbox-ai service files START): PCAP_FILES files of PCAP_FILE_MB each (the setting
+# pcap_limit), the oldest overwritten; PCAP_FILTER (filter=) is the BPF filter. A read-only root, no ports.
+FROM docker.io/library/debian:12.12-slim
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       tcpdump=4.99.3-1 libpcap0.8=1.10.3-1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && tcpdump --version \
+    && groupadd --gid 10001 pcap && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
+       --shell /usr/sbin/nologin pcap
+COPY pcap-service /usr/local/bin/pcap-service
+USER 10001:10001
+# The script execs tcpdump, which is PID 1 then: it handles SIGTERM itself (its files complete) and starts no
+# children to reap - no init needed (Debian 12 has no tini).
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/pcap-service"]

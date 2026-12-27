@@ -18,6 +18,12 @@ from test_web import (  # noqa: F401
 )
 
 
+def bare(posts):
+    """POSTS ([path, body]) without "open_only" (what the page adds for a row it shows open: approvals --open-only,
+    r3 M6), for the comparisons of the rest."""
+    return [[path, {k: v for k, v in body.items() if k != "open_only"}] for path, body in posts]
+
+
 def test_adding_and_testing_a_host_makes_its_key_private(logged_in, home):
     key = private_key(home / "home/.ssh/id_ct1")
     logged_in.runner.answers[("--version",)] = (0, "sandbox-ai 0.1.66\n", "")
@@ -86,7 +92,8 @@ def test_the_update_terminal(home, monkeypatch):
     monkeypatch.setattr(hosts, "update_terminal", lambda host, version=None: seen.append((host, version)) or ["ssh"])
     assert w.terminal_command({"host": "ct1", "kind": "update"}) == ("ct1", ["ssh"]) and seen == [("ct1", None)]
     assert w.terminal_command({"host": "ct1", "kind": "update", "version": "0.1.67"})[0] == "ct1"
-    for query in ({"host": "local", "kind": "update"}, {"host": "ct1", "kind": "update", "version": "x"}):
+    # (this machine updates in a terminal too since 0.2.87: its own installation, test_web_direct_fix)
+    for query in ({"host": "local", "kind": "update", "installation": "user"}, {"host": "ct1", "kind": "update", "version": "x"}):
         with pytest.raises(w.Refused):
             w.terminal_command(query)
 
@@ -352,7 +359,8 @@ def test_a_refused_terminal_says_why_in_its_close_frame(server, monkeypatch):
     monkeypatch.setattr(w, "TERMINALS_PER_SESSION", 0)
     sock, head, rest, _ = websocket(server, f"host=local&kind=attach&name=web&csrf={csrf}", cookie)
     assert head.startswith("HTTP/1.1 101"), head
-    reason = b"refused: at most 0 terminals at once"
+    # (a refusal the page has a fix or words of its own for: its code, host and value - dead-end round 2, W13)
+    reason = b"refused:too-many-terminals::0"
     sock.settimeout(10)
     received = bytes(rest)
     with contextlib.suppress(ConnectionError, socket.timeout, ssl.SSLError):
@@ -466,6 +474,11 @@ def test_a_connection_refused_for_want_of_a_place_says_why_in_the_log(server):
         assert said == ["sandbox-ai web: refused a connection from 127.0.0.1: 2 connections open already "
                         "(at most 2 at once; most from 127.0.0.1: 2)"], said
         # the two refused within REFUSED_EVERY are said when it ends (one timer for them), with their count
+        # (a connection is closed first and counted then: the third request's error can reach this thread before
+        # the accept loop counted it - fired at once, the timer said 1, on a busy machine)
+        deadline = time.monotonic() + 30
+        while srv.refused < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
         (timer,) = timers
         assert timer.started and 0 < timer.interval <= w.REFUSED_EVERY, timer.interval
         timer.fire()
@@ -822,6 +835,8 @@ const cell = (r, cls) => r.all().find(n => (n.className || "").split(" ").includ
   result.sameRow = row("local 1-1") === kept;
   result.background = calls.filter(c => c.method === "GET").map(c => [c.path, c.headers["X-Background"] || null]);
   // Allow answers at once (no question in the row, not for "always" either); the note says it, with Undo
+  result.alwaysTitle = button(kept, "Allow always").getAttribute("title") || button(kept, "Allow always").title;
+  result.alwaysLines = kept.all().filter(n => n.className === "hint" && n.textContent.includes("Allow always:")).length;
   button(kept, "Allow always").fire("click"); await settle();
   result.asked = Boolean(kept.all().find(n => n.className === "confirm"));
   result.postedAtOnce = calls.filter(c => c.method === "POST").length;
@@ -905,19 +920,24 @@ def test_the_approvals_table_is_kept_between_polls(tmp_path):
     assert result["later"] == ["35 s", "35 s", "5 s", "timed out - still answerable"] and result["tickRequests"] == 0
     assert result["expired"] == ["countdown warn", True, False, True], "timed out: still answerable (Deny stays)"
     assert result["tabs"] == ["Open (4)", "Allowed (0)", "Refused (0)", "Timed out (0)", "All (4)"]
-    assert result["polled"] == ["local 1-1", "ct1 1-1", "ct1 1-4", "local 1-3"]
+    # (a new one where it belongs, not at the end: this machine's first, the oldest first - as the app; user 2026-12-26:
+    # "die einträge ... schwanken in ihrer position", tests/test_web_approvals_order.py)
+    assert result["polled"] == ["local 1-1", "local 1-3", "ct1 1-1", "ct1 1-4"]
     assert result["sameRow"], "an unchanged row stays"
     assert result["background"][:2] == [["/api/approvals", None], ["/api/approvals/all", "1"]], \
         "the page's own load counts; every state is read in the background"
     assert not result["asked"] and result["postedAtOnce"] == 1, "no question first: the click answers"
     assert "Allowed always (this project, later starts too): connect to pypi.org:443" in result["note"] and result["undo"]
-    assert "Allow always: pypi.org" in result["note"], "an always says what it keeps"
+    assert "Allow always: pypi.org" not in result["note"] and result["alwaysLines"] == 0, \
+        "what an always keeps is said once: in its button's tooltip (r3 M5)"
+    assert "Allow always: pypi.org" in result["alwaysTitle"]
     assert result["browserButtons"] == ["Open here and allow", "Allow for this run", "Allow always",
                                         "Deny for this run", "Deny once"], "never a plain Allow (it opens there)"
     assert result["opened"] == [["https://login.example.org/device?code=1", "_blank", "noopener,noreferrer"]]
     assert result["denyLabels"] == ["run", "once"], "the Deny button says what it does"
     assert result["postsBeforeBlock"] == 2
-    assert result["posts"] == [
+    assert result["posts"][0][1].get("open_only") is True, "an open row: --open-only (r3 M6)"
+    assert bare(result["posts"]) == [
         ["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "always"}],
         ["/api/hosts/ct1/approvals/1-1", {"decision": "allow", "scope": "once", "no_open": True}],
         ["/api/hosts/local/approvals/1-3", {"decision": "deny", "scope": "always"}],
@@ -925,11 +945,11 @@ def test_the_approvals_table_is_kept_between_polls(tmp_path):
     assert "Denied for the rest of this run: look up x.org" in result["noteAfter"], result["noteAfter"]
     assert result["revived"] == [True, "30 s"], "a question the host still has open is answerable again"
     rows, notices, title = result["partly"]
-    assert rows == ["ct1 1-4", "local 5-1"], "the rows of a host that could not be asked stay"
+    assert rows == ["local 5-1", "ct1 1-4"], "the rows of a host that could not be asked stay"
     assert any("Could not check ct1" in n and "No route to host" in n for n in notices) and title == "(1) sandbox-ai"
     assert result["badge"] == ["?", "could not check"] and result["count"] is None
     assert any("Could not check" in text and "could not be reached" in text for text in result["notice"])
-    assert result["rowsAfterError"] == ["ct1 1-4", "local 5-1"], "a failed check takes no row away"
+    assert result["rowsAfterError"] == ["local 5-1", "ct1 1-4"], "a failed check takes no row away"
     assert len(result["newToasts"]) == 1 and "on ct1" in result["newToasts"][0]
     assert result["toastsAfter"] == [], "the toast of a question goes with it"
     assert "code 1008" in result["close"][0] and "at most 8 terminals" in result["close"][0]
@@ -998,7 +1018,7 @@ def test_the_approvals_tabs_every_state_answers_and_errors_in_passing(tmp_path):
     result = run_driver(tmp_path, STATES_DRIVER, "states")
     assert result["tabs"] == ["Open (1)", "Allowed (1)", "Refused (1)", "Timed out (2)", "All (5)"]
     assert result["shown"] == ["local 1-1"]
-    assert result["timedOut"] == ["local 1-2", "local 1-5"]
+    assert result["timedOut"] == ["local 1-5", "local 1-2"], "the newest first, as the app (of one second: the higher id)"
     assert result["timedOutButtons"] == ["Allow for this run", "Allow once", "Allow always",
                                          "Deny for this run", "Deny once", "Block always",
                                          # Release more, last in a connection's row (a bare address: only Add a
@@ -1016,7 +1036,7 @@ def test_the_approvals_tabs_every_state_answers_and_errors_in_passing(tmp_path):
                                   "Deny for this run (2)", "Ask again (0)"]
     assert sorted(path for path, _ in result["bulkPosts"]) == ["/api/hosts/local/approvals/1-1",
                                                               "/api/hosts/local/approvals/1-2"]
-    assert all(body == {"decision": "deny", "scope": "run"} for _, body in result["bulkPosts"])
+    assert all(body == {"decision": "deny", "scope": "run"} for _, body in bare(result["bulkPosts"]))
 
 
 CLOSED_DRIVER = FAKE_DOM + r"""
@@ -1166,11 +1186,12 @@ def test_the_approvals_rows_have_one_button_per_scope(tmp_path):
     assert [off for _, off, _ in result["http"]] == [False, False, True]
     assert "at most for the rest of this run" in result["http"][2][2]
     assert [off for _, off, _ in result["canary"]] == [False, True, True] and "canary" in result["canary"][1][2]
-    assert result["row"] == ["a r p d", "a: allow once, r: allow for this run, p: allow always, d: deny for this run"]
+    assert result["row"] == ["Enter a r p d Escape", "Enter: the highlighted answer, a: allow once, r: allow for this run, "
+                             "p: allow always, d: deny for this run, Esc: clear the selection"]
     assert [note.split(":")[0] for note in result["notes"]] == [
         "Allowed once", "Allowed for this run (until this sandbox stops)", "Allowed always (this project, later starts too)"]
     assert result["offKey"] == 0, "a key of a button that is off sends nothing"
-    assert result["posts"] == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "once"}],
+    assert bare(result["posts"]) == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "once"}],
                                ["/api/hosts/local/approvals/1-2", {"decision": "allow", "scope": "run"}],
                                ["/api/hosts/local/approvals/1-3", {"decision": "allow", "scope": "always"}],
                                ["/api/hosts/local/approvals/1-6", {"decision": "allow", "scope": "run"}],
@@ -1224,7 +1245,7 @@ def test_a_question_of_a_kind_offers_to_answer_the_whole_kind_for_the_run(tmp_pa
     assert result["none"] == []
     assert [[d, off] for d, _, off, _ in result["held"]] == [["allow", True], ["deny", False]]
     assert "administrator's policy" in result["held"][0][3]
-    assert result["posts"] == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "run", "all_of_kind": True}],
+    assert bare(result["posts"]) == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "run", "all_of_kind": True}],
                                ["/api/hosts/local/approvals/1-3", {"decision": "deny", "scope": "run", "all_of_kind": True}]]
     assert any(note.startswith("Denied all of this kind for this run") for note in result["note"])
 
@@ -1275,7 +1296,7 @@ def test_a_push_offers_to_allow_its_host_without_asking_and_keeps_it_for_the_pro
     assert result["none"] == [] and result["bad"] == []
     assert [[h, off] for h, _, off, _ in result["held"]] == [["github.com", True]]
     assert "administrator's policy" in result["held"][0][3]
-    assert result["posts"] == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "run",
+    assert bare(result["posts"]) == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "run",
                                                                    "all_of_kind": True, "host": True, "keep": True}]]
     assert any(note.startswith("Allowed: every push to github.com") for note in result["note"])
     assert result["undo"] == 0
@@ -1305,7 +1326,7 @@ def test_a_default_decision_for_the_url_guard_asks_an_older_host_to_be_updated(l
                   {"test-actions": "none"}, {"exfil": "ask"}):
         status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "decide", "value": value})
         assert status == 409 and out["code"] == "host-too-old", (value, out)
-        assert out["params"]["version"] == "0.2.75" and "update it on the page Hosts" in out["error"]
+        assert out["params"]["version"] == "0.2.75" and "does not know" in out["error"] and "page Hosts" not in out["error"]
     assert not [call for call in logged_in.runner.calls if call[1][:2] == ["defaults", "set"]], "nothing was sent"
     assert logged_in("POST", "/api/hosts/ct1/defaults", {"key": "decide", "value": {"pushes": "deny"}})[0] == 200
     assert logged_in("POST", "/api/hosts/ct2/defaults", {"key": "decide", "value": {"relays": "ask"}})[0] == 200
@@ -1425,7 +1446,7 @@ def test_questions_toasts_countdowns_keys_and_the_sessions_end(tmp_path):
     assert result["noneLeft"] == [] and result["closedStays"] == []
     assert result["countdowns"] == [["local 4-1", "30 s"], ["ct1 4-2", "18 s"], ["ct1 4-3", "no time limit"],
                                     ["ct1 4-4", "33 s"], ["ct1 4-5", "no time limit"]], "a slow host's age is taken off"
-    assert result["userinfo"] == [False, ["Deny once"], True], "a user part makes no link, the real host is named"
+    assert result["userinfo"] == [False, ["Deny for this run", "Deny once"], True], "a user part makes no link, the real host is named"
     assert result["refused"][0] == ["Allow once", "Allow for this run", "Allow always",
                                     "Deny for this run", "Deny once"] and result["refused"][1] is False
     assert result["refused"][2] and result["refusedOff"] == [True, True, True], "no allow: each off, saying why"
@@ -1433,8 +1454,8 @@ def test_questions_toasts_countdowns_keys_and_the_sessions_end(tmp_path):
     assert any("20 seconds left: connect to d.org:443 (web on local)" in s for s in result["spoken"])
     assert any("10 seconds left" in s for s in result["spoken"]) and len([s for s in result["spoken"] if "seconds left" in s]) <= 8
     assert result["focusable"] == "0" and not result["keyAsk"]
-    assert result["keyAllowed"] == [["/api/hosts/ct1/approvals/4-2", {"decision": "allow", "scope": "once"}]]
-    assert result["denied"] == [["/api/hosts/local/approvals/4-1", {"decision": "deny", "scope": "run"}]]
+    assert bare(result["keyAllowed"]) == [["/api/hosts/ct1/approvals/4-2", {"decision": "allow", "scope": "once"}]]
+    assert bare(result["denied"]) == [["/api/hosts/local/approvals/4-1", {"decision": "deny", "scope": "run"}]]
     assert result["afterStalePoll"] == [False, 3], "an older poll does not bring the answered question back"
     assert result["answeredKept"] is True and result["answeredForgotten"] is True, "forgotten once a newer list lacks it"
     assert result["banner"] and "Session ends in 1:40" in result["banner"] and "Stay logged in" in result["banner"]
@@ -2228,7 +2249,8 @@ def test_confirmations_are_bound_to_what_was_asked_and_the_page_reads_well(tmp_p
     assert result["ended"] == ["(session ended) sandbox-ai", [["sandbox-ai: the session ended", "sandbox-ai-session"]]]
     script = (WEB / "app.js").read_text()
     render = script.split("async function render()")[1].split("\n}")[0]
-    assert render.rstrip().endswith("poll();\n  show(state.page);"), "the poll first, the page takes its answer"
+    # (then the terminal asked for before xterm.js was fetched and the page loaded again: openPendingTerminal)
+    assert render.rstrip().endswith("poll();\n  show(state.page);\n  openPendingTerminal();"), "the poll first, the page takes its answer"
 
 
 def test_the_page_never_uses_the_browsers_dialogs_or_markup_from_data():

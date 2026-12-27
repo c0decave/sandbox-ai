@@ -571,6 +571,8 @@ def test_remote_host_gets_the_choices(monkeypatch):
     calls = []
 
     def run(host, args, timeout=120, **kwargs):
+        if args == ["version", "--verbose"]:  # (an older one: its version is asked too - weekly review B2)
+            return 0, "sandbox-ai 0.2.10\n", ""
         calls.append(args)
         if "--hide-secrets" in args and len(calls) == 1:
             return 2, "", "sandbox-ai: error: unrecognized arguments: --hide-secrets"

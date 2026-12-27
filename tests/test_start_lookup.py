@@ -674,3 +674,49 @@ def test_e2e_a_restart_with_another_agent_builds_its_team_image_before_the_stop(
     assert created and "localhost/team-omp-qwen-sandbox:latest" in created[-1], created
     assert len(builds) == len([c for c in calls if "build" in c[:2]]) and all(i < stops[0] for i in builds), \
         "built once, before the stop - the supervisor builds nothing again"
+
+
+# --- class review R5-2: every start path's "image not known" names the build of the image the start uses ------------
+
+@pytest.mark.parametrize("stderr", ["Error: no such image\n", "Error: image not found\n",
+                                    "Error: {image}: image not known\n"])
+def test_a_missing_team_image_said_any_way_names_the_team_build(stderr):
+    a = s.parse_args(["claude", "--with", "opencode"])
+    text = s.podman_failure(a, subprocess.CalledProcessError(125, ["podman"], output="",
+                                                             stderr=stderr.format(image=a.image)))
+    assert text.endswith("-> the image is not built on this host: sandbox-ai build team"), text
+
+
+def test_a_missing_variant_names_the_variant_build():
+    a = s.parse_args(["claude"])
+    a.image_variant, a.image = "py", "localhost/claude-sandbox-py:latest"
+    text = s.podman_failure(a, subprocess.CalledProcessError(125, ["podman"], output="",
+                                                             stderr="Error: no such image\n"))
+    assert "sandbox-ai build --variant py" in text and "build claude" not in text, text
+
+
+def test_a_missing_own_image_is_not_the_agents_build():
+    a = s.parse_args(["claude"])
+    a.image = "registry.example.org/team/agent:1.0"
+    text = s.podman_failure(a, subprocess.CalledProcessError(125, ["podman"], output="",
+                                                             stderr="Error: image not found\n"))
+    assert "registry.example.org/team/agent:1.0" in text and "build claude" not in text, text
+
+
+def test_the_pod_create_failure_names_the_build_of_the_start_image(monkeypatch):
+    """The pod's infra image is the start's image (--infra-image a.image): its "image not known" is the team's."""
+    a = s.parse_args(["claude", "--with", "omp"])
+    hint = s.podman_hint(a, "Error: no such image")
+    assert hint == "the image is not built on this host: sandbox-ai build team --with omp", hint
+
+
+def test_every_hint_reads_as_typed():
+    """No hint keeps a placeholder ({agent}) or Go's doubled braces once formatted ({{{{...}}}} is {{...}})."""
+    a = s.parse_args(["claude"])
+    for message in ("Error: image not known", "no space left on device", "insufficient UIDs or GIDs",
+                    "write to uid_map failed", "pause process", "/dev/net/tun", "could not find pasta",
+                    "newuidmap", "XDG_RUNTIME_DIR", "cgroup"):
+        hint = s.podman_hint(a, message)
+        assert hint and "{agent}" not in hint and "{{{{" not in hint and "{{" not in hint.replace(
+            "{{.Store.GraphRoot}}", ""), (message, hint)
+    assert "podman info --format '{{.Store.GraphRoot}}'" in s.podman_hint(a, "no space left on device")

@@ -192,7 +192,7 @@ def notify(level, where, message):
     for function in list(_listeners):
         try:
             function(entry)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a listener that fails (a closed log window) never fails the entry
             pass
 
 
@@ -310,7 +310,7 @@ def keep_rotated():
                 pass
         try:
             stream.close()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the rotated file is closed as far as it can be
             pass
 
 
@@ -512,7 +512,7 @@ def delivered_by():
             page = next((w for w in _parents(widget) if type(w).__name__.endswith(("Page", "Dialog"))), None)
             return " / ".join(part for part in (type(window).__name__, type(page).__name__ if page else None,
                                                  type(widget).__name__) if part)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - no focus known: the place is left out
         pass
     return None
 
@@ -548,7 +548,7 @@ def unraisable_hook(unraisable):
                      delivered=f"no caller ({unraisable.err_msg or 'unraisable'}: {where!r:.80})")
         write(text)
         notify("ERROR", "unraisable", text.split("\n", 1)[1] if "\n" in text else text)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - nowhere left to report it
         pass
 
 
@@ -609,7 +609,7 @@ def install(debug_mode=False):
     try:
         from PySide6.QtCore import qInstallMessageHandler
         qInstallMessageHandler(qt_message)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - no Qt: its own warnings go to standard error as before
         pass
     write(f"{header('INFO', 'start')}, {platform.platform()}, argv {backstop(sys.argv[1:])}, log {log_path()}"
           f"{', debug mode' if debugging() else ''}"

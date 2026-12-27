@@ -15,6 +15,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
+from . import backend
 from .i18n import N_
 from .unlock_offer import UnlockButton
 from .widgets import explanation, plain_label
@@ -79,6 +80,10 @@ class MessageArea(QScrollArea):
     def clear(self):
         self.label.clear()
 
+    def offer(self, words, run):
+        """A button WORDS with the message that runs RUN (its label's: gone with the next text)."""
+        return self.label.offer(words, run)
+
     def setWordWrap(self, on):  # noqa: N802 - (it always wraps)
         self.label.setWordWrap(True)
 
@@ -129,11 +134,22 @@ class CredentialTab(QWidget):
         # message then has Unlock… beside it (unlock_offer), whatever the tab was doing; the human does it again.
         self.unlock_button = UnlockButton(self, None)
         self.message.shown.connect(self.unlock_button.show_for)
+        # (a host whose sandbox-ai is too old for what the tab asked: its update beside the message - update_offer)
+        from .update_offer import UpdateButton
+        self.update_button = UpdateButton(self)
+        self.message.shown.connect(lambda text: self.update_button.show_found(backend.too_old_said(text)))
+        # (a host's SSH failure with a fix from here - a changed host key, a refused key: its fix beside the message)
+        from . import ssh_offer
+        self.ssh_fix_button = ssh_offer.FixButton(self, lambda: (getattr(self, "refresh", None) or (lambda: None))())
+        self.message.shown.connect(lambda text: self.ssh_fix_button.show_for(
+            *(ssh_offer.said_in(self, text) or (None, None))))
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 0, 0, 0)
         bottom.setSpacing(SPACING)
         bottom.addWidget(self.message, 1)
         bottom.addWidget(self.unlock_button, 0, Qt.AlignmentFlag.AlignTop)
+        bottom.addWidget(self.update_button, 0, Qt.AlignmentFlag.AlignTop)
+        bottom.addWidget(self.ssh_fix_button, 0, Qt.AlignmentFlag.AlignTop)
         outer.addLayout(bottom)
 
     def title(self):

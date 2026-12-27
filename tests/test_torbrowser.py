@@ -137,8 +137,10 @@ def test_tor_browser_is_refused_with_cairns_board():
 
 
 def test_tor_browser_on_macos_is_refused_as_the_live_view_is(monkeypatch):
+    # (the view itself works on a macOS host since 381be8002, so "Linux-only" left the text: what is refused there
+    # is Tor Browser, whose SocksPort no Tor start on a Mac opens)
     monkeypatch.setattr(s, "on_machine", lambda a: True)
-    with pytest.raises(ValueError, match="Linux-only"):
+    with pytest.raises(ValueError, match="does not run on macOS yet: no Tor start there opens its SocksPort"):
         b.check(start("--browser", "torbrowser"), s)
 
 
@@ -170,7 +172,7 @@ def test_its_container_is_of_its_own_image_and_group_for_you_only():
 def test_notes_say_it_is_not_inspected_and_what_does_not_apply(tmp_path):
     a = checked("--browser", "torbrowser")
     notes = " ".join(b.notes(a))
-    for words in ("Tor Browser 16.0.1", "for you only", "past the connection proxy: not inspected",
+    for words in ("Tor Browser 16.0.3", "for you only", "past the connection proxy: not inspected",
                   "the privacy check does not see what you upload", "approvals and canaries do not apply",
                   "The kill switch (sandbox-ai net cut) still stops it", "security level is safer",
                   "New identity"):
@@ -566,14 +568,14 @@ def test_the_connection_log_says_once_that_it_is_not_inspected():
 # -- the image: the pinned release, its signature, nothing else --------------------------------------------------
 
 def test_the_pin():
-    assert fetch.VERSION == "16.0.1" and fetch.RELEASED == "2026-11-10"
+    assert fetch.VERSION == "16.0.3" and fetch.RELEASED == "2026-11-24"
     assert set(fetch.SHA256) == {"x86_64", "aarch64"} == set(fetch.PLATFORMS)
     assert all(len(value) == 64 and int(value, 16) for value in fetch.SHA256.values())
     assert fetch.KEY_FINGERPRINT == "EF6E286DDA85EA2A4BA7DE684E2C6E8793298290"
     assert [url for url, _ in fetch.urls("x86_64")] == [
-        "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.1/tor-browser-linux-x86_64-16.0.1.tar.xz",
-        "https://dist.torproject.org/torbrowser/16.0.1/tor-browser-linux-x86_64-16.0.1.tar.xz"]
-    assert fetch.urls("aarch64")[0][1].endswith("/tor-browser-linux-aarch64-16.0.1.tar.xz.asc")
+        "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.3/tor-browser-linux-x86_64-16.0.3.tar.xz",
+        "https://dist.torproject.org/torbrowser/16.0.3/tor-browser-linux-x86_64-16.0.3.tar.xz"]
+    assert fetch.urls("aarch64")[0][1].endswith("/tor-browser-linux-aarch64-16.0.3.tar.xz.asc")
     containerfile = (ROOT / "sandbox" / "Containerfile.torbrowser").read_text()
     assert f"LABEL sandbox-ai.torbrowser-version={fetch.VERSION}" in containerfile
 
@@ -722,7 +724,7 @@ def test_install_checks_the_sha256_and_the_signature_then_unpacks_without_its_to
     dest.parent.mkdir()
     manifest = fetch.install("x86_64", dest, opener, run, work=tmp_path)
     assert opener.asked[:1] == [sig] and opener.asked[-2:] == [second_sig, second]
-    assert manifest["version"] == "16.0.1" and manifest["sha256"] == hashlib.sha256(data).hexdigest()
+    assert manifest["version"] == "16.0.3" and manifest["sha256"] == hashlib.sha256(data).hexdigest()
     assert manifest["signing_key"] == fetch.KEY_FINGERPRINT and manifest["platform"] == "linux-x86_64"
     assert sorted(manifest["removed"]) == sorted(fetch.TOR_REMOVED)
     assert (dest / "Browser" / "firefox").read_bytes() == b"\x7fELF fake"

@@ -25,7 +25,109 @@ def folder_name(value):
 
 
 def notes_folder(host, session):
-    return backend.settings_file().parent / "notes" / folder_name(host or LOCAL) / folder_name(session)
+    """The folder of notes kept by a session's name (before 0.2.87; session_folder takes it over)."""
+    return host_folder(host) / folder_name(session)
+
+
+def host_folder(host):
+    return backend.settings_file().parent / "notes" / folder_name(host or LOCAL)
+
+
+BY_ID = "_id"     # notes/HOST/_id/ID: a session's notes by its id (a session's name begins with a letter or digit)
+ENDED = "_ended"  # notes/HOST/_ended/ID-STAMP: the notes of an earlier session of that id, kept apart
+STAMP = ".session"  # in a session's folder: when the session it belongs to was made
+
+
+def session_folder(host, ident, name="", created=""):
+    """The folder of the notes of the session IDENT on HOST (made, 0700): kept by its id, which a rename keeps, not by
+    the name shown (class review round 2, R2A-4: renamed, its notes were gone; a new session of an old name got
+    another's). NAME: the name shown - the folder kept by that name before is taken over. CREATED: when the session
+    was made - a session id is its first name, so an earlier session of that id (ended and removed, deleted) had the
+    same one: its notes are kept apart (ENDED), never shown to this one."""
+    root = host_folder(host)
+    folder = root / BY_ID / folder_name(ident or name)
+    try:
+        folder.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stamped = _stamp(folder)
+        if stamped and created and stamped != str(created):
+            set_aside(host, ident or name)
+        for legacy in dict.fromkeys(root / folder_name(word) for word in (name, ident) if word):
+            if legacy.is_dir() and not legacy.is_symlink() and note_names(legacy):
+                if not folder.exists():
+                    os.replace(legacy, folder)
+                else:
+                    _merge(legacy, folder)
+        folder.mkdir(exist_ok=True, mode=0o700)
+        if created and not _stamp(folder):
+            write_private(folder / STAMP, str(created)[:64])
+    except OSError as exc:
+        applog.log("WARNING", "notes", f"the notes of session {printable(ident)} on {printable(host)}: {exc}")
+    return folder
+
+
+def set_aside(host, ident):
+    """The notes of the session IDENT on HOST moved apart (ENDED: kept, never shown to a session); nothing when none."""
+    root = host_folder(host)
+    folder = root / BY_ID / folder_name(ident)
+    if not folder.is_dir() or folder.is_symlink():
+        return
+    stamp = re.sub(r"[^0-9A-Za-z]", "", _stamp(folder) or "")[:20] or "unknown"
+    aside = root / ENDED / folder_name(f"{ident}-{stamp}")
+    aside.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    number = 1
+    while aside.exists():
+        number += 1
+        aside = aside.with_name(folder_name(f"{ident}-{stamp}-{number}"))
+    os.replace(folder, aside)
+
+
+def carry_notes(host, ident, to_host, to_ident, move=False):
+    """After a copy (MOVE: a move) of the session IDENT of HOST to TO_HOST as TO_IDENT: its notes go along - all on this
+    machine, notes/TO_HOST/_id/TO_IDENT (an earlier session's notes of that id there set aside first); a move leaves
+    none behind. The copy's own creation time is taken at its first open (no stamp carried)."""
+    source = host_folder(host) / BY_ID / folder_name(ident)
+    if not source.is_dir() or source.is_symlink() or not note_names(source):
+        return
+    target = host_folder(to_host) / BY_ID / folder_name(to_ident)
+    if target == source:
+        return
+    set_aside(to_host, to_ident)
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if move:
+        os.replace(source, target)
+    else:
+        target.mkdir(mode=0o700)
+        _merge(source, target, keep=True)
+    with _suppressed():
+        os.unlink(target / STAMP)
+
+
+def _stamp(folder):
+    try:
+        path = Path(folder) / STAMP
+        return "" if path.is_symlink() else path.read_text(encoding="utf-8", errors="replace")[:64].strip()
+    except OSError:
+        return ""
+
+
+def write_private(path, text):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _merge(source, target, keep=False):
+    """The notes of SOURCE into TARGET where TARGET has none of that name (casefolded); SOURCE removed unless KEEP."""
+    for name in note_names(source):
+        if taken_name(target, name) is None:
+            write_note(target, name, read_note(source, name))
+        if not keep:
+            remove_note(source, name)
+    if not keep:
+        with _suppressed():
+            os.unlink(Path(source) / STAMP)
+        with _suppressed():
+            os.rmdir(source)
 
 
 def valid_name(name):

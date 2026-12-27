@@ -8,7 +8,7 @@ Qwen Code reads system settings that override the user's and the workspace's fro
 /etc/qwen-code, like the other agents' managed settings. "$version" is the settings format's current one, so Qwen Code
 never tries to migrate (rewrite) the file.
 
-The review behind every default here: docs/QWEN_CODE_REVIEW.md (Qwen Code 0.26.4).
+The review behind every default here: docs/QWEN_CODE_REVIEW.md (Qwen Code 0.26.4, updated to 0.29.5).
 
 Standard library only.
 """
@@ -19,10 +19,10 @@ import re
 # old when it was taken in. PACKAGE@VERSION from npm, its dependencies locked with versions published before
 # LOCK_BEFORE (scripts/agent_npm_lock.py, Containerfile.qwen.lock).
 PACKAGE = "@qwen-code/qwen-code"
-VERSION = "0.26.4"
-COMMIT = "715a550cfca0135e00d4015d1ca82a8167e81fff"
-INTEGRITY = ("sha512-YeRiUaH3d+JxPiYUS4eGalsKRTuIEUo75JWPWdVBoptdbAH3FJdWbGtjs/syECEUTH5qk0nu8tRb1HMEKn0I2Q==")
-LOCK_BEFORE = "2026-10-30T00:00:00Z"
+VERSION = "0.29.5"
+COMMIT = "a0e171c6590aee49c8f4301c77daabe8f466e959"
+INTEGRITY = ("sha512-NBJyw3RpgjubZzd/isc4L5H17ZjA4Exsu2akCkluc+QUAq3Qzp3ZgUZupLlPSwHyYZe60Uwl3RqnVARR+nf6Iw==")
+LOCK_BEFORE = "2026-12-07T00:00:00Z"
 MANAGED_DIR = "/etc/qwen-code"
 SETTINGS = MANAGED_DIR + "/settings.json"
 SESSION_DIR = "qwen"  # in the session directory, mounted read-only at MANAGED_DIR

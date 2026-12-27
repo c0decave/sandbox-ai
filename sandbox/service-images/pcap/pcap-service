@@ -1,0 +1,20 @@
+#!/bin/sh
+# pcap-service - what sandbox-ai's service pcap runs: tcpdump on every interface of the sandbox's network namespace
+# (-i any; -p: no promiscuous mode, so CAP_NET_RAW alone), packet by packet (-U: a file is readable while it is
+# written) into /pcap/capture-START.pcapN, PCAP_FILES files of PCAP_FILE_MB million bytes each, the oldest
+# overwritten. START (UTC) keeps the files of a run before a restart (sandbox-ai service restart): never overwritten.
+# PCAP_FILTER: the BPF filter (filter=), one argument. tcpdump ends on SIGTERM with its files complete.
+set -eu
+say() { printf 'pcap: %s\n' "$*"; }
+fail() { printf 'pcap: ERROR: %s\n' "$*" >&2; exit 1; }
+[ -d /pcap ] && [ -w /pcap ] || fail "/pcap is not a writable folder (the service's files=/pcap)"
+umask 022
+size=${PCAP_FILE_MB:-10}
+count=${PCAP_FILES:-10}
+case "$size$count" in *[!0-9]*|"") fail "PCAP_FILE_MB and PCAP_FILES are numbers" ;; esac
+out="/pcap/capture-$(date -u +%Y%m%d-%H%M%S).pcap"
+say "capturing every interface into ${out}0..$((count - 1)) (${size} MB each)${PCAP_FILTER:+, filter: $PCAP_FILTER}"
+if [ -n "${PCAP_FILTER:-}" ]; then
+    exec tcpdump -i any -p -n -U -s 0 -C "$size" -W "$count" -w "$out" "$PCAP_FILTER"
+fi
+exec tcpdump -i any -p -n -U -s 0 -C "$size" -W "$count" -w "$out"

@@ -186,6 +186,18 @@ def too_old(host, found):
             f"it: sandbox-ai hosts update {shown(host, 40)}")
 
 
+def updated_version(host, text, since):
+    """(version, key) of HOST's sandbox-ai once it is as new as SINCE: its update offered first (hosts.update_offered:
+    asked once on a terminal, --fix: done) and its version read again; else the refusal TEXT (code host-too-old) -
+    r8 C8-4, each said only "update it: sandbox-ai hosts update HOST"."""
+    hosts = b.module("hosts")
+    if hosts.update_offered(host, text, again="make the bridge"):
+        found, key = hosts.ask_version(host, refresh=True)
+        if key is None or tuple(key) >= since:
+            return found, key
+    raise hosts.too_old_error(host, text)
+
+
 def relay_too_old(host, found):
     return (f"{shown(host, 40)} runs sandbox-ai {shown(found, 40)}: a bridge between sessions of two other hosts "
             f"needs {RELAY_SINCE_TEXT} or later on both (their halves describe their sessions to each other through "
@@ -198,11 +210,9 @@ def remote_side(host, name, relay=False):
     hosts) is refused here (the stub's hello is the last word)."""
     found, key = b.module("hosts").ask_version(host)
     if key is not None and tuple(key) < REMOTE_SINCE:
-        raise ValueError(too_old(host, found) + " (as sandbox-ai hosts list last found it; after an update: "
-                         "sandbox-ai hosts list --refresh)")
+        found, key = updated_version(host, too_old(host, found), REMOTE_SINCE)
     if relay and key is not None and tuple(key) < RELAY_SINCE:
-        raise ValueError(relay_too_old(host, found) + " (as sandbox-ai hosts list last found it; after an update: "
-                         "sandbox-ai hosts list --refresh)")
+        found, key = updated_version(host, relay_too_old(host, found), RELAY_SINCE)
     return {"host": host, "start_name": name, "name": f"{host}:{name}", "run": None, "remote": True, "agent": None,
             "workspace_mode": None, "host_id": None, "ready": False}
 
@@ -1420,8 +1430,9 @@ def delegate_add(host, a_name, b_name, allow, both=False, until=None, ask="first
     hosts = b.module("hosts")
     found, key = hosts.ask_version(host)
     if key is not None and tuple(key) < REMOTE_SINCE:
-        raise ValueError(f"{shown(host, 40)} runs sandbox-ai {shown(found, 40)}, which has no bridges: they came with "
-                         f"{REMOTE_SINCE_TEXT}; update it: sandbox-ai hosts update {shown(host, 40)}")
+        updated_version(host, f"{shown(host, 40)} runs sandbox-ai {shown(found, 40)}, which has no bridges: they came "
+                              f"with {REMOTE_SINCE_TEXT}; update it: sandbox-ai hosts update {shown(host, 40)}",
+                        REMOTE_SINCE)
     if a_name == b_name:
         raise ValueError("a bridge joins two different sessions")
     if ask not in b.ASK_POLICIES:

@@ -117,12 +117,12 @@ def test_every_list_of_the_app_offers_its_pages_actions(window):
     assert widgets.button_text(k.use_button) in texts(k.table)
     act = window.activity
     assert texts(act.table) == ["Show in Connections", "Show in the File manager"]
-    assert texts(act.safeguards.tree) == ["Copy the fix", "Refresh"]
+    assert texts(act.safeguards.tree) == ["Allow…", "Refresh"]  # (0.2.87, a5541e33a: the fix is done, not copied)
     assert texts(act.canaries.tree)[:3] == ["Canaries of the run", "Show the tokens…", "Resume…"]
     assert texts(window.traffic.table)[:2] == ["Open in a window", "Export…"]
     t = window.team
     assert texts(t.table)[:2] == ["Talk to the lead", "Post a task…"]
-    assert texts(window.terminals.list) == ["Open terminal", "Refresh"]
+    assert not hasattr(window.terminals, "list")  # (0.2.87, c3149c063: the Terminals page lists no starts any more)
     assert texts(window.board.findings) == ["Details…", "Show the part"]  # (Details…: what a double click opens)
     files = window.files
     from sandbox_ai_app.files import Entry

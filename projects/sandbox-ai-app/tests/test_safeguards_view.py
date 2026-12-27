@@ -59,13 +59,56 @@ def test_records_are_listed_newest_first_in_the_themes_colours(qapp, wait):
     view.tree.setCurrentItem(rows[1])
     detail = view.detail.toPlainText()
     assert "curl (pid 41)" in detail and "To allow it" in detail and "--allow-tcp 203.0.113.7:443" in detail
-    assert view.copy_button.isEnabled()
-    view.copy_fix()
-    assert QtWidgets.QApplication.clipboard().text() == FIREWALL["fix"]
+    assert view.fix_button.isEnabled() and view.fix_button.text() == "Allow…"
+    view.tree.setCurrentItem(rows[0])
+    assert not view.fix_button.isEnabled(), "words only (a larger --memory at a start): nothing to do from here"
     view.tree.setCurrentItem(rows[2])
-    assert not view.copy_button.isEnabled() and "Stays refused" in view.detail.toPlainText()
+    assert not view.fix_button.isEnabled() and "Stays refused" in view.detail.toPlainText()
     view.kind.setCurrentIndex(view.kind.findData("oom"))
     assert view.tree.topLevelItemCount() == 1 and view.status.text().startswith("Records: 1;")
+
+
+class Sessions:
+    def __init__(self):
+        self.allowed = []
+
+    def allow_for(self, host, run, arguments, op="allow"):
+        self.allowed.append((host, run, list(arguments)))
+
+
+class Window(QtWidgets.QWidget):
+    def __init__(self):
+        super().__init__()
+        self.sandboxes = Sessions()
+
+
+def test_the_fix_is_done_from_the_tab_allow_for_the_running_sandbox_or_a_restart_with_it(qapp, wait, monkeypatch):
+    """User 2026-12-25: never "Copy the fix" - Allow… goes through the Sessions page's allow_for (what sandbox-ai there
+    takes, asked as Allow… asks), an option a start must have through the restart question."""
+    window = Window()
+    view = SafeguardsView(FakeSai([FIREWALL]))
+    view.setParent(window)
+    view.set_host("ct1")
+    view.show_records([FIREWALL])
+    view.tree.setCurrentItem(view.tree.topLevelItem(0))
+    view.fix_button.click()
+    assert window.sandboxes.allowed == [("ct1", "claude-1", ["--allow-tcp", "203.0.113.7:443"])]
+    placeholder = {**FIREWALL, "fix": "sandbox-ai net allow RUN --allow-host x.example", "id": "d4"}
+    assert safeguards_view.fix_action(placeholder) == ("allow", "claude-1", ["--allow-host", "x.example"])
+    device = {**FIREWALL, "kind": "device", "fix": "--allow-device /dev/ttyUSB0", "id": "e5"}
+    assert safeguards_view.fix_action(device) == ("restart", "claude-1", ["--allow-device", "/dev/ttyUSB0"])
+    restarted = []
+    from sandbox_ai_app import restart_question
+    monkeypatch.setattr(restart_question, "offer_restart", lambda page, sai, host, name, words, **k: restarted.append(
+        (host, name, words)) or True)
+    view.show_records([device])
+    view.tree.setCurrentItem(view.tree.topLevelItem(0))
+    assert view.fix_button.text() == "Restart with it"
+    view.fix_button.click()
+    assert restarted == [("ct1", "claude-1", ["resume", "claude-1", "--restart", "--allow-device", "/dev/ttyUSB0"])]
+    assert safeguards_view.fix_action(POLICY) is None and safeguards_view.fix_action(OOM) is None
+    assert safeguards_view.fix_action({**FIREWALL, "fix": "sandbox-ai net allow claude-1"}) is None
+    window.deleteLater()
 
 
 def test_live_records_errors_an_old_sandbox_ai_and_escapes(qapp, wait):
@@ -241,3 +284,45 @@ def test_the_real_command_and_the_defaults_file(qapp, tmp_path, monkeypatch):
         sai.save_sandbox_default("safeguard_mute", ["loud"])
     sai.save_sandbox_default("safeguard_mute", None)
     assert json.loads(sai.sandbox_defaults_file().read_text()) == {"version": 1}
+
+
+def test_a_single_records_popup_carries_its_fix_as_its_action(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "setting", lambda name, settings=None: True if name == "notify_safeguards" else
+                        backend.SETTINGS[name])
+    sai, shown, clock = LiveSai(tmp_path, muted=set()), [], Clock()
+
+    def notify(level, title, text, entry=None):
+        shown.append((title, entry))
+    alerts = SafeguardAlerts(sai, notify, interval=0, clock=clock)
+    alerts.take([{**FIREWALL, "id": "p1"}, {**OOM, "id": "p2"}])
+    assert shown[0] == ("claude-1: connection dropped by the firewall", {**FIREWALL, "id": "p1"})
+    assert shown[1][1] is None, "words only: the way to the tab, as before"
+
+
+def test_the_safeguards_of_a_hosts_running_start_are_announced_too(qapp, tmp_path, monkeypatch):
+    """0.2.87 (remote parity P20): before, only this machine's sandboxes raised a popup. The hosts with a running
+    start are read (`safeguards --all --json` there); what a host had when it was first read is no news."""
+    monkeypatch.setattr(backend, "setting", lambda key, default=None: True)
+    sai, shown, clock = LiveSai(tmp_path), [], Clock()
+    there = {"lab": [{**FIREWALL, "id": "old", "run": "far-1"}]}
+    asked = []
+
+    def safeguards(run=None, tail=1000, host="local"):
+        asked.append((run, host))
+        if host == "gone":
+            raise ValueError("ssh: no answer")
+        return list(there[host])
+    sai.safeguards = safeguards
+
+    def notify(level, title, text, entry=None):
+        shown.append((str(title), entry))
+    alerts = SafeguardAlerts(sai, notify, interval=0, clock=clock, hosts=lambda: ["gone", "lab"])
+    assert alerts.read_hosts(["gone", "lab"]) == [] and asked == [(None, "gone"), (None, "lab")]
+    there["lab"].append({**FIREWALL, "id": "new", "run": "far-1"})
+    new = alerts.read_hosts(["gone", "lab"])
+    assert new == [{**FIREWALL, "id": "new", "run": "far-1", "host": "lab"}]
+    assert alerts.read_hosts(["lab"]) == [], "announced once"
+    alerts.read_done(({"dns"}, [], new), None)
+    assert len(shown) == 1 and "far-1" in shown[0][0] and "lab" in shown[0][0]
+    assert shown[0][1] is None or shown[0][1]["host"] == "lab"
+    assert alerts.read_hosts([]) == [] and alerts.host_seen == {}, "no start runs there any more: forgotten"

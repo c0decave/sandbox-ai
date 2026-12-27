@@ -75,7 +75,7 @@ def test_a_fix_says_what_is_missing_what_is_done_and_whether_it_is_offered():
     assert f.what(item) == "build it: sandbox-ai build claude (~5 min)"
     tool = f.tool_fix(["podman", "pasta"], manager=("apt", ["sudo", "apt", "install", "-y"]))
     assert tool["verdict"] == "manual" and tool["commands"] == [["sudo", "apt", "install", "-y", "podman", "passt"]]
-    assert "never runs sudo" in tool["why"]
+    assert tool["why"] == f.ROOT_WHY and "sudo asks for the password itself" in tool["why"]
     nothing = f.fix("mcp", "x", "the MCP server x is not added", "define it yourself", manual="no catalog lists it")
     assert nothing["verdict"] == "manual" and nothing["commands"] == []
 
@@ -195,8 +195,13 @@ def test_a_login_the_start_goes_on_without_is_offered_but_never_a_reason_to_stop
     assert any("not needed: going on without it" in line for line in said)
     # alone it is no question at all: nothing the start needs is missing that sandbox-ai could do
     with pytest.raises(ValueError):
-        resolve([login(), f.tool_fix(["tmux"], manager=("apt", ["sudo", "apt", "install"]))],
-                read=lambda question: pytest.fail("asked"))
+        resolve([login(), f.fix("mcp", "x", "the MCP server x is not added", "define it yourself",
+                                manual="no catalog lists it")], read=lambda question: pytest.fail("asked"))
+    # (what needs root is asked about on a terminal since 0.2.87 - test_cli_sudo_asked.py; declined: the refusal)
+    read = reader("n")
+    with pytest.raises(ValueError, match="sudo apt install tmux"):
+        resolve([login(), f.tool_fix(["tmux"], manager=("apt", ["sudo", "apt", "install"]))], read=read)
+    assert len(read.asked) == 1
 
 
 # --- no terminal, --fix, --fix-only -----------------------------------------------------------------------------
@@ -249,14 +254,18 @@ def test_fix_only_does_exactly_what_it_names():
 # --- a fix that fails, and one that did not help ----------------------------------------------------------------
 
 def test_a_failing_fix_stops_the_start_with_the_end_of_its_output_and_the_command_to_retry():
+    """A fix that fails stops no other (review 2026-12-21, R2-5: fixes 3..n were never tried nor named - the app
+    makes every step since 12-09): each is done, and the refusal names what failed and what was done."""
     runner = Runner(fail=["sandbox-ai toolchain add go"])
     with pytest.raises(ValueError) as failed:
         resolve([image(), toolchain(), unsigned_server()], fix_all=True, run_command=runner)
     text = str(failed.value)
-    assert runner.ran == ["sandbox-ai build claude", "sandbox-ai toolchain add go"]  # (nothing after it is tried)
+    assert runner.ran[:2] == ["sandbox-ai build claude", "sandbox-ai toolchain add go"]
+    assert len(runner.ran) == 3, "the fix after the failed one is done too"
     assert "fix 2/3 failed: sandbox-ai toolchain add go ended with exit status 3" in text
     assert "  | STEP 2/3: RUN make\n  | error: it broke" in text
     assert "Try it again with: sandbox-ai toolchain add go" in text and "nothing was started" in text
+    assert text.index("failed:") < text.index("Done: ") and "Done: fix 1/3, fix 3/3" in text, text
 
 
 def test_a_fix_that_ran_and_did_not_help_is_not_tried_twice():
@@ -312,7 +321,12 @@ def test_a_missing_tool_is_the_distributions_package_command_never_run(tmp_path,
     path.write_text(release)
     manager = f.package_manager(path, platform, which=lambda name: None)
     item = f.tool_fix(["podman", "pasta", "newuidmap"], manager=manager)
-    assert item["commands"] == [expected] and item["verdict"] == "manual"
+    assert item["commands"] == [expected]
+    # Homebrew needs no root and never says so (live audit 2026-12-25, R21): a host package all the same - asked
+    # about on a terminal (with_root), run by the app's Fix in a terminal, never by --fix alone
+    assert item["verdict"] == "manual"
+    assert ("root" in item.get("why", "")) == (platform != "darwin")
+    assert platform != "darwin" or (item["why"] == f.PACKAGE_WHY and f.with_root([item], True)[0]["verdict"] == "offered")
 
 
 def test_an_unknown_distribution_gets_words_not_a_wrong_command(tmp_path):

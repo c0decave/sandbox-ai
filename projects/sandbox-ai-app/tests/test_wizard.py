@@ -324,7 +324,8 @@ def test_the_git_page_shows_how_tokens_get_there(wizard, tmp_path, monkeypatch, 
     assert edit.completer() is not None and "GH_PUSH, PYPI_TOKEN" in edit.toolTip()
     kind.setCurrentIndex(kind.findData("env"))
     assert "variable of the shell" in edit.placeholderText() and edit.completer() is None
-    assert "git-logins add" in page.help.text() and "publish-logins add pypi" in page.help.text()
+    # (no commands to copy since cca8bfe1f: the Credentials page does git, publishing logins and identities)
+    assert "Credentials page" in page.help.text() and "sandbox-ai " not in page.help.text()
     assert page.validatePage()
 
 

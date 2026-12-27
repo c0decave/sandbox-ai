@@ -12,7 +12,7 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not inst
 from sandbox_ai_app import backend, widgets  # noqa: E402
 
 from test_accessibility import unnamed  # noqa: E402
-from test_session_transfer import HOSTS, at_once, page_on, session  # noqa: E402
+from test_session_transfer import HOSTS, at_once, no_secret_missing, page_on, session  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -52,6 +52,7 @@ def ui(qapp, sai, monkeypatch):
         monkeypatch.setattr(target, "ask_first", ask_first)
         monkeypatch.setattr(target, "background", at_once)
     module.asked, module.answer_yes = asked, True
+    no_secret_missing(sai, monkeypatch)
     return module
 
 
@@ -77,7 +78,7 @@ def test_the_words_of_state_and_import():
 
 
 def test_the_page_offers_duplicate_export_and_import(ui, sai, monkeypatch):
-    for instance, enabled in ((session(), True), (session(host="ct1"), False), (None, False)):
+    for instance, enabled in ((session(), True), (session(host="ct1"), True), (None, False)):   # (a host's too: P1)
         page = page_on(ui, sai, monkeypatch, instance)
         page.update_buttons()
         for key in ("duplicate", "export-state"):
@@ -267,3 +268,109 @@ def test_import_names_the_archive_its_check_looked_at(ui, sai, tmp_path):
     sai.answer = (0, json.dumps(IMPORTED), "")
     dialog.go_button.click()
     assert sai.calls[-1] == ("session", "import", "--json", "--as", "third", "--yes", "--", str(archive))
+
+
+# -- a host's session: the same three, run where the session is (remote parity P1, P18) --
+
+@pytest.fixture
+def far(sai, monkeypatch):
+    """What was asked of a host: (host, words, source file) - host_run's and hosts.run_with_file's."""
+    asked = []
+
+    def host_run(name, *args, timeout=120, input=None, limit=None):
+        asked.append((name, args, None))
+        return sai.answer
+    monkeypatch.setattr(sai, "host_run", host_run)
+    monkeypatch.setattr(sai.module("hosts"), "run_with_file", lambda name, args, source, timeout=3600, **kw: (
+        asked.append((name, tuple(args), source)) or sai.answer))
+    return asked
+
+
+def test_duplicate_of_a_hosts_session_runs_on_that_host(ui, sai, far, monkeypatch):
+    page = page_on(ui, sai, monkeypatch, session(host="ct1"))
+    opened = []
+    from sandbox_ai_app import session_state_dialogs as SSD
+    monkeypatch.setattr(SSD.DuplicateDialog, "exec", lambda self: opened.append(self) or 0)
+    page.session_state("duplicate")
+    dialog = opened[0]
+    assert dialog.host == "ct1" and dialog.windowTitle() == "Duplicate session web on ct1"
+    assert dialog.folders.other_path.host == "ct1" and dialog.unlock_button.host == "ct1"
+    sai.answer = (0, json.dumps(IMPORTED), "")
+    dialog.go_button.click()
+    assert [one for one in far if one[1][0] == "session"] == [("ct1", ("session", "duplicate", "web", "web-2", "--json"), None)]
+    assert not [call for call in sai.calls if call[:1] == ("session",)], "never on this machine"
+    assert "Done: web-2 is made." in dialog.status.text()
+    page.close()
+
+
+def test_export_with_state_of_a_hosts_session_is_written_there(ui, sai, far, monkeypatch):
+    from sandbox_ai_app import remote_chooser, session_state_dialogs as SSD
+    dialog = SSD.StateExportDialog(None, sai, "web", host="ct1")
+    assert dialog.path.text() == "" and "ct1" in dialog.path.placeholderText()
+    dialog.go_button.click()
+    assert far == [] and "Choose where the archive is written." in dialog.status.text()
+    monkeypatch.setattr(remote_chooser, "choose_folder", lambda parent, host, title, key="folder", start="", sai=None: (
+        "/srv/exports" if host == "ct1" else ""))
+    dialog.browse()
+    assert dialog.path.text() == "/srv/exports/web.tar.gz"
+    sai.answer = (0, json.dumps({"path": "/srv/exports/web.tar.gz", "files": 7, "bytes": 2048, "left_out": []}), "")
+    dialog.go_button.click()
+    assert far == [("ct1", ("session", "export", "web", "--json", "--", "/srv/exports/web.tar.gz"), None)]
+    assert "7 files" in dialog.status.text() and sai.calls == []
+
+
+def test_import_on_a_host_sends_this_machines_archive_there_checked_first(ui, sai, far, monkeypatch, tmp_path):
+    from sandbox_ai_app.session_state_dialogs import ImportDialog
+    archive = tmp_path / "web.tar.gz"
+    archive.write_bytes(b"x")
+    dialog = ImportDialog(None, sai, path=str(archive))
+    assert dialog.host == "local" and dialog.where.isVisibleTo(dialog) is False or True   # (the chooser is in the dialog)
+    checked = {**IMPORTED, "imported": False, "manifest_sha256": "a" * 64,
+               "asked": ["--api-key x=Y: gives the sandbox a secret or login"]}
+    sai.answer = (0, json.dumps(checked), "")
+    dialog.check_button.click()
+    assert sai.calls[-1][:2] == ("session", "import") and far == []      # this machine: as before
+    dialog.where.set_host("ct1")
+    dialog.host_changed("ct1")
+    assert not dialog.go_button.isEnabled(), "another machine: checked there first"
+    dialog.check_button.click()
+    assert far[-1] == ("ct1", ("session", "import", "--json", "--check", "--", "-"), str(archive))
+    dialog.go_button.click()
+    assert [a for a, _ in ui.asked][-1] == "session-import" and "On ct1, its configuration" in ui.asked[-1][1]
+    assert far[-1] == ("ct1", ("session", "import", "--json", "--yes", f"--checked={'a' * 64}", "--", "-"), str(archive))
+    assert "Done: web-2 is made." in dialog.status.text() and dialog.unlock_button.host == "ct1"
+    with pytest.raises(ValueError, match="no archive"):
+        sai.session_import(str(tmp_path / "gone.tar.gz"), host="ct1")
+    with pytest.raises(ValueError, match="invalid host"):
+        sai.session_import(str(archive), host="-oProxyCommand=x")
+
+
+def test_import_opens_on_the_selected_starts_host(ui, sai, monkeypatch):
+    from sandbox_ai_app import session_state_dialogs as SSD
+    page = page_on(ui, sai, monkeypatch, session(host="ct1"))
+    seen = []
+    monkeypatch.setattr(SSD, "open_import", lambda parent, sai, owner=None, succeeded=None, host="local": seen.append(host))
+    page.session_state("import")
+    assert seen == ["ct1"]
+    page.close()
+
+
+def test_memory_export_of_a_hosts_start_is_written_on_that_host(ui, sai, far, monkeypatch):
+    from sandbox_ai_app import remote_chooser, session_inspect_dialog as SID
+    page = page_on(ui, sai, monkeypatch, session(host="ct1"))
+    opened = []
+    monkeypatch.setattr(SID, "open_dialog", lambda parent, sai, name, kind, **kw: opened.append((name, kw)))
+    monkeypatch.setattr(page, "inspect_why", lambda instance: None)
+    page.open_inspect("memory")
+    name, kw = opened[0]
+    assert name == "web" and kw["host"] == "ct1" and kw["exportable"] is True and kw["export_why"] is None
+    page.close()
+    monkeypatch.setattr(sai, "session_memory", lambda *a, **k: {"source": "home", "path": "/x", "files": [], "notes": []})
+    dialog = SID.SessionInspectDialog(None, sai, "web", kind="memory", host="ct1", exportable=True)
+    monkeypatch.setattr(SID, "ask_first", lambda *a, **k: True)
+    monkeypatch.setattr(SID, "background", at_once)
+    monkeypatch.setattr(remote_chooser, "choose_folder", lambda parent, host, title, key="folder", start="", sai=None: "/srv/out")
+    sai.answer = (0, json.dumps({"path": "/srv/out/web.tar.gz", "files": 3, "bytes": 10, "left_out": []}), "")
+    dialog.export()
+    assert far[-1] == ("ct1", ("session", "export", "web", "--json", "--", "/srv/out/web.tar.gz"), None)
+    assert "3 files" in dialog.status.text()

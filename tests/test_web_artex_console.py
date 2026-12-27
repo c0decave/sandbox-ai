@@ -84,16 +84,11 @@ def test_r4_1_the_card_shows_an_error_of_the_host_as_an_error():
     assert '/\\berror:/.test(said) ? "notice error" : "notice warn"' in card, "an ended ARTEX: an error, not a warning"
 
 
-def test_r4_7_for_this_machine_the_card_never_offers_a_tunnel_to_local():
-    """Review round 4 of 0.2.84, finding 7: for the host "local" the card said "local's 127.0.0.1" and offered
-    `hosts run local --artex-tunnel`, which hosts run refuses. This machine has its own text."""
+def test_r4_7_the_card_never_offers_a_tunnel_it_opens_the_console_itself():
+    """Review round 4 of 0.2.84, finding 7 (for "local" it offered `hosts run local --artex-tunnel`) and the direct-fix
+    round (audit 4 F19): no SSH recipe on any host - Open console opens it through the service."""
     script = (ROOT / "sandbox/web/app.js").read_text()
     card = script[script.index("function artexCard("):]
     card = card[:card.index("\n}\n")]
-    assert 's.host === "local"' in card or "s.host === 'local'" in card
-    assert "The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on" in card
-    texts = (ROOT / "sandbox/web/i18n.js").read_text()
-    assert "\"The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on" in texts
-    for lang in ("pl", "fi"):
-        assert "The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on" in \
-            (ROOT / f"sandbox/web/lang/{lang}.js").read_text(), lang
+    assert "ssh -" not in card and "--artex-tunnel" not in card and "USER@ADDRESS" not in card
+    assert '"Open console"' in card and "/artex/open" in card

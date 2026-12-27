@@ -83,14 +83,17 @@ class Refused(ValueError):
 def target(start):
     """(entry, record): the running start START behind a Tor profile - its run's record (run.json) with the name of its
     Tor container ("vpn_container") -; Refused when it has none now."""
-    entry = mcp().starts_module().find(start)
+    entry = mcp().starts_module().find_awake(start, "its Tor")
     shown = printable(entry["name"])
-    if entry.get("state") == "paused":
-        raise Refused(f"{shown} is paused: its Tor is frozen with it; resume it first (sandbox-ai resume {shown})",
-                      "paused")
+    if entry.get("state") == "paused":  # (its Tor is frozen with it; a canary's pause is the human's to answer)
+        paused = module("fixes").paused_refusal(entry.get("directory"), shown, "ask its Tor")
+        raise Refused(str(paused), paused.code)
     if entry.get("state") not in ("running", "orphaned"):
         raise Refused(f"{shown} does not run ({entry.get('state')}): there is no Tor to ask", "not-running")
-    record = mcp().net_module().running().get(entry.get("run") or "")
+    starts = mcp().starts_module()
+    record, now = starts.registered_run(entry, waiting=starts.waiting_note(shown))  # (still starting: waited for)
+    if record is None and now.get("state") == "running":
+        raise Refused(starts.still_starting(shown), "starting")
     if record is None:
         raise Refused(f"{shown}: its run is not found (has it ended?)", "not-running")
     if record.get("vpn_type") != "tor" or not record.get("vpn_profile"):
@@ -324,6 +327,11 @@ def main(argv, out=print):
             out(json.dumps({"ok": False, "error": printable(exc), "code": getattr(exc, "code", "refused")}, indent=2))
         else:
             print(f"sandbox-ai tor: {printable(exc)}", file=sys.stderr)
+            if getattr(exc, "code", None) == "old-container" and args.start:
+                # (only a restart brings a Tor container that answers: asked once, No first, and run here - r9)
+                restarted = module("fixes").restart_offered(exc, words=["resume", args.start, "--restart"])
+                if restarted is not None:
+                    return restarted
         return 1
     if as_json:
         out(json.dumps(result, indent=2))

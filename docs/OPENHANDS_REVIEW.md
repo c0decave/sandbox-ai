@@ -211,3 +211,25 @@ kit hooks likewise. What holds: the network, MCP and device rules, its web fetch
   1.34 -> 1.40 in 16 days), so the 14-day rule keeps it several releases behind; a large install (about 1.3 GB);
   the page's install event before consent upstream (never here); the settings are applied through the agent server's
   API after it starts rather than read from a file it cannot change; not live-tested in a sandbox when reviewed; it has been since (see above). The review is repeated for every release taken in.
+
+## Update to 1.54.0 / 1.69.0 (2026-12-27)
+
+| | |
+|---|---|
+| Agent Canvas | `1.54.0`: npm `@openhands/agent-canvas@1.54.0`, published 2026-12-12, the newest at least 14 days old (1.55.0 of 2026-12-18 is younger); integrity `sha512-pHpM0eVDpBXwNgA3EOB1bq3UO/NAtgq09I2TR4qXj6SXY8aMJ8EF9Pzg8bZkIwWH6Nfs9PhCjWGTtEolNrj6kQ==`; tag `v1.54.0` = commit `720355c9b4bab9f5b9ffad5f133d886819f193c8`. 1.34.0 was 46 days behind it (`scripts/pin_age.py --check`) |
+| Agent Server | `1.69.0` (the Canvas' `config/defaults.json`: `versions.agentServer`; published 2026-12-12): `openhands-agent-server`, `-sdk`, `-tools`, `-workspace`; tag `v1.69.0` = commit `fc1719954702f65c97f9eb8d36fc93f5d3b88e57`. 1.58.1 was 50 days behind it |
+| Automation backend | `1.40.0` (`versions.automation`, published 2026-12-12); tag `1.40.0` = commit `4e7e281f01e700b072b158aad60b7ff606a35c0a` |
+| Locks | `scripts/agent_npm_lock.py openhands` and `scripts/openhands_lock.py`, `LOCK_BEFORE` 2026-12-13 |
+
+What changed for sandbox-ai (the Canvas tarballs of 1.34.0 and 1.54.0, the agent server and SDK wheels of 1.58.1 and
+1.69.0 compared):
+- Telemetry: the same switches (`AGENT_CANVAS_DISABLE_TELEMETRY`, `VITE_DO_NOT_TRACK`, `__AGENT_CANVAS_DO_NOT_TRACK__`,
+  the agent server's `telemetry/policy.py` unchanged, Laminar/OpenTelemetry still only with a key or an endpoint);
+  the same services in the bundles (PostHog, Sentry, Datadog as before); the consent is still
+  `misc_settings.telemetry.consent`.
+- The launcher's variables: only new ones (none removed); its uvx call adds `--constraints FILE` (pinned
+  dependencies; the image's uvx takes it as an option with a value), the sources stay `--from`/`--with` of the
+  pinned versions.
+- Hooks: the agent server still takes them per conversation only (the same hooks modules), so the tool rules stay
+  refused for OpenHands.
+- Not verified here: the image build and a start (no Podman in this sandbox): CI's `agents-live (openhands)` runs it.

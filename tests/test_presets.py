@@ -461,6 +461,8 @@ class FakeHosts:
         status, found, err = self.hosts[name]
         return status, found if isinstance(found, str) else json.dumps(found), err
 
+    run_reached = run  # (one named host is reached with the connection's fix offered: hosts.run_reached)
+
 
 def remote_list(*extra):
     """What `presets list --json` prints on a host with the built-in presets and EXTRA (yours there)."""

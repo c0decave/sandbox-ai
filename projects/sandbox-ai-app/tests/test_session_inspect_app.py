@@ -136,7 +136,7 @@ def test_the_buttons_and_the_right_click_for_each_kind_of_start(qapp, recorded, 
         recorded.answers.append((0, json.dumps(MEMORY if key == "memory" else FILES), ""))
         page.transfer_buttons[key].click()
         page.close()
-    assert opened == [("web", "memory", "local", True), ("web", "files", "ct1", False)]
+    assert opened == [("web", "memory", "local", True), ("web", "files", "ct1", True)]   # (a host's too: written there, P18)
     assert ("session", "memory", "web", "--from=auto", "--json") in recorded.calls
     assert any(call[:3] == ("hosts", "run", "ct1") and "session" in call and "files" in call
                for call in recorded.calls)

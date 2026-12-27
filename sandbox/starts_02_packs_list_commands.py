@@ -71,6 +71,16 @@ def with_storage(found):
             else entry for entry in found]
 
 
+def with_marks(found):
+    """FOUND with the storage sizes (with_storage) and "older_image": True on each start that runs on an older image
+    than its name has now (image_refresh.marked: a restart takes the newer one; Podman asked only when one runs)."""
+    found = with_storage(found)
+    try:
+        return module("image_refresh").marked(found)
+    except Exception:  # noqa: BLE001 - a listing never fails for its marks
+        return found
+
+
 def compact_transcripts(found, days, dry_run=False, skipped=None, deadline=None):
     """The transcripts older than DAYS days of the kept HOMEs of FOUND compacted in place (storage.compact_home) -
     also of a start that runs, is paused or orphaned: its agent only appends to the newest file of a conversation,
@@ -276,6 +286,8 @@ def global_plan(measured):
     pieces = [(part("leftovers").get("bytes", 0), f"the leftovers of {part('leftovers').get('count', 0)} ended "
                "start(s)"), (part("compress").get("saves", 0), "the logs of ended runs compressed"),
               (part("rootfs").get("bytes", 0), "the MCP root file systems no server uses"),
+              (part("mcp_archives").get("bytes", 0), f"{part('mcp_archives').get('count', 0)} source archive(s) of "
+               "mcp add --build unused for 14 days"),
               (old_logs, f"{aged.get('found', 0)} log file(s) older than {aged.get('days')} days (log_days)"),
               (due.get("bytes", 0), f"{due.get('count', 0)} kept start(s) past their expiry, with their HOME")]
     pieces = [(value, text) for value, text in pieces if value]
@@ -756,6 +768,14 @@ def show_gc(result, out=print, as_json=False):
                f"the default age limit of the logs; switch it off: {LOG_DAYS_OFF})"))
     for error in (aged.get("errors") or [])[:5]:
         out(f"left as it was: {printable(error)}")
+    archives = result.get("mcp_archives") or {}
+    if archives.get("found"):
+        out(("would remove" if result["dry_run"] else "removed")
+            + f" {len(archives['removed']) if not result['dry_run'] else archives['found']} source archive(s) of mcp "
+            f"add --build unused for {archives['days']} days ("
+            + size(archives["freed"] if not result["dry_run"] else archives["bytes"]) + ")")
+    for error in (archives.get("errors") or [])[:5]:
+        out(f"left as it was: {printable(error)}")
     for item in result.get("checkpoints") or []:
         if item.get("error"):
             out(f"left as it was: the checkpoints of {printable(item.get('project') or item['store'])}: "
@@ -780,7 +800,7 @@ def show_gc(result, out=print, as_json=False):
             or (result.get("rules") or {}).get("actions")
             or result.get("remote_mounts")
             or result.get("log_folders") or result.get("expiring") or result.get("rootfs")
-            or result.get("checkpoints")
+            or result.get("checkpoints") or archives.get("found")
             or mcp_logs.get("rotated") or mcp_logs.get("compressed") or mcp_logs.get("approvals")
             or compacted.get("compressed") or compacted.get("split") or compacted.get("dropped")):
         never = (result.get("expiry") or {}).get("origin") in ("off", "invalid") and result["days"] is None
@@ -877,6 +897,8 @@ def usage(days=None, logs_days=None):
         "logs_older_than": old_logs,
         # the logs' age limit (log_days): what plain gc removes, or from when (the default's grace)
         "log_days": expire_logs(dry_run=True),
+        # the source archives of mcp add --build that plain gc removes (unused for 14 days)
+        "mcp_archives": build_archives_usage(),
         "rootfs": rootfs_usage(),
         "caches": {"count": sum(1 for item in stopped_kept if item["home"]["caches"]),
                    "bytes": sum(sum(item["home"]["caches"].values()) for item in stopped_kept)},
@@ -896,6 +918,16 @@ def usage(days=None, logs_days=None):
 
 
 PACK_DAYS = 30  # gc --usage names what gc --pack --older-than 30 would pack
+
+
+def build_archives_usage():
+    """{"count", "bytes", "days"} of the source archives of mcp add --build that plain gc removes."""
+    statedirs = module("statedirs")
+    try:
+        found = statedirs.old_build_archives()
+    except OSError:
+        found = []
+    return {"count": len(found), "bytes": sum(item["bytes"] for item in found), "days": statedirs.BUILD_ARCHIVE_DAYS}
 
 
 def start_expiry(item, expiry, when=None):
@@ -930,7 +962,7 @@ def free_by_part(would):
     old_logs = aged.get("bytes", 0) if aged.get("found") and not (
         aged.get("removed_from") and (seconds(aged["removed_from"]) or 0) > time.time()) else 0
     return {"starts": starts_, "logs": entry("compress").get("saves", 0) + old_logs,
-            "data": entry("rootfs").get("bytes", 0),
+            "data": entry("rootfs").get("bytes", 0), "cache": entry("mcp_archives").get("bytes", 0),
             "podman_images": entry("images").get("bytes", 0)}
 
 
@@ -1543,11 +1575,13 @@ def row(entry, colour, mark="", under=None):
     return [t.style(mark, "muted", colour) + t.style(printable(entry["name"]), kind_style(entry), colour),
             t.style(entry["kind"], kind_style(entry), colour),
             printable(entry.get("agent") or "-"),
-            t.style(entry["state"] + (", expired" if entry.get("expired") else "")
+            t.style(entry["state"] + ("" if entry.get("paused_by") != "canary" else " by a canary" if entry["state"] == "paused"
+                                    else "; a canary had paused it")
+                    + (", expired" if entry.get("expired") else "")
                     + {"starting": " (starting)", "missing": " (no terminal: see its log)",
                        "ended": " (no agent: its tmux session ended; see its log)"}.get(entry.get("terminal"), ""),
                     STATE_STYLES.get(entry["state"], "muted") if entry.get("terminal") not in ("missing", "ended")
-                    else "bad", colour)
+                    and not entry.get("paused_by") else "bad", colour)
             + (t.style(f", {ASK_ALLOW_STATE}", "bad", colour) if entry.get("ask") == "allow" else ""),
             module("textout").ago(entry.get("started")),
             entry.get("home") or "-",
@@ -1654,6 +1688,12 @@ def show(found, out=print, as_json=False, colour=None, flat=False, marks=None, t
             out(t.style(f"{shown} runs on an older sandbox-ai ({printable(started_by)}; installed: "
                         f"{printable(installed)})", "warn", colour) + ": it keeps that one's proxy and runtime until "
                 f"it is restarted - {way}")
+    for entry in found:  # (image_refresh.marked: the image its name has now was built since it started)
+        if entry.get("older_image") is True and entry.get("state") in ("running", "paused"):
+            shown = printable(entry["name"])
+            way = f"sandbox-ai resume {shown} --restart" if entry.get("directory") else \
+                f"end it (sandbox-ai stop {shown}) and start it anew"
+            out(t.style(f"{shown} runs on an older image", "warn", colour) + f": a newer one is there - {way}")
     said = hidden_text(hidden or [])
     if said:
         out(t.style(said, "muted", colour))
@@ -1781,7 +1821,7 @@ def watched_entries(since=None, timeout=None, include_all=False, listing=None, s
     else after TIMEOUT seconds (approvals.watch_timeout: at most 25) with the same stamp."""
     approvals = module("approvals")
     deadline = clock() + approvals.watch_timeout(approvals.WATCH_MAX if timeout is None else timeout)
-    listing = listing or (lambda: with_storage(entries(include_all)))
+    listing = listing or (lambda: with_marks(entries(include_all)))
     seen = list_watch_signal()
     found = listing()
     stamp = list_stamp(found)
@@ -2001,6 +2041,9 @@ def parser():
                                   "root's own sandbox-ai copy (sandbox-ai list --all-users shows them)")
         if command == "delete":
             sub.add_argument("-y", "--yes", action="store_true", help="confirm the removal of its HOME")
+            sub.add_argument("--damaged", action="store_true",
+                             help="remove a damaged start (its session.json cannot be read) with its directory and "
+                                  "the HOME in it; refused while a process still runs for it")
             sub.add_argument("--artex-data", choices=("keep", "delete"),
                              help="ARTEX's data of the start (its findings, a Podman volume): keep it or delete it "
                                   "too, without asking (default: asked on a terminal, else kept; sandbox-ai artex "
@@ -2047,6 +2090,9 @@ def parser():
                              help="start it with its project file (.sandbox-ai.json) as its last start read it - not "
                                   "as it is now, when it changed since (by its agent?) and is not trusted; for this "
                                   "start only")
+            sub.add_argument("--fix-plan", action="store_true",
+                             help="print as JSON what this resume lacks and what would fix each, as a start's "
+                                  "--fix-plan does (with the options given here); nothing is saved, made or started")
             module("sessions").add_again_options(sub)
             module("sessions").add_kept_options(sub)
             sub.add_argument("--drop-option", action="append", default=[], metavar="OPTION[=VALUE]",
@@ -2065,6 +2111,26 @@ Any option of the launcher after NAME changes the start's saved options at this 
 value; --drop-option takes one out. The start gets the checks of a new start first (the administrator's policy,
 the security mode, private locations, its project file's trust): refused, nothing changes. Not changed by a
 rebirth: its name, HOME and backend, --config, and the workspaces (--workspace adds one)."""
+
+
+def fix_plan_of(name, out=print, **resume):
+    """`sandbox-ai resume NAME --fix-plan [OPTIONS]`: what its resume lacks, as JSON (sessions.resume_fix_plan); a
+    start that is no kept session (a run: it is thawed or ended, never started again) lacks nothing."""
+    entry = find(name)
+    if entry.get("directory") and entry["kind"] != "mcp" and entry["state"] != "damaged":
+        try:
+            plan = module("sessions").resume_fix_plan(entry["id"], **resume)
+        except ValueError as exc:
+            # A refusal no fix lifts: said as JSON too ({"fixes": [], "error"}, as team start --fix-plan) - standard
+            # output was empty, and the app had only text (audit r2, C17).
+            out(json.dumps({"fixes": [], "error": launcher_printable(str(exc))}, indent=1))
+            print(f"sandbox-ai resume: {launcher_printable(str(exc))}", file=sys.stderr)
+            return 1
+    else:
+        fixes = launcher().FIXES
+        plan = {"fixes": [], "questions": fixes.QUESTIONS[0], "mode": launcher().MODES.NAMES[2]}
+    out(json.dumps(plan, indent=1))
+    return 0
 
 
 def launcher_long_forms(argv):
@@ -2349,6 +2415,8 @@ def main(argv, out=print, ask=None, err=None):
                 raise ValueError("--review-home shows, --restore-home puts back: one at a time")
             if (getattr(args, "path", None) or (args.command == "resume" and args.yes)) and not restore:
                 raise ValueError("--path and --yes go with --restore-home")
+            if getattr(args, "fix_plan", False) and (review or restore):
+                raise ValueError("--fix-plan goes without --review-home and --restore-home")
             if (review or restore) and (getattr(args, "workspace", None) or getattr(args, "mount", None)
                                         or getattr(args, "mcp", None) or getattr(args, "restart", False)
                                         or getattr(args, "drop_option", None) or getattr(args, "last_config", False)
@@ -2358,6 +2426,10 @@ def main(argv, out=print, ask=None, err=None):
             kept_choice = module("sessions").kept_choice(args) if args.command == "resume" else None
             if args.command == "stop":  # what it got during its run, into its project file: asked or as set
                 keep_module().at_stop(args.name, decision=args.keep, out=out)
+            if getattr(args, "fix_plan", False):
+                return fix_plan_of(args.name, out, workspaces=args.workspace, mounts=args.mount, mcp=args.mcp,
+                                   options=extra, dropped=args.drop_option, last_config=args.last_config,
+                                   restart=args.restart)
             return act(args.command, args.name, out, wait=getattr(args, "wait", None), yes=getattr(args, "yes", False),
                        review=review, as_json=getattr(args, "json", False),
                        workspaces=getattr(args, "workspace", []), mounts=getattr(args, "mount", []),
@@ -2366,7 +2438,8 @@ def main(argv, out=print, ask=None, err=None):
                        again=module("sessions").again_choice(args) if args.command == "resume" else None,
                        **({"last_config": True} if getattr(args, "last_config", False) else {}),
                        **({"take_kept": kept_choice} if kept_choice is not None else {}),
-                       **({"artex_data": args.artex_data} if getattr(args, "artex_data", None) else {}))
+                       **({"artex_data": args.artex_data} if getattr(args, "artex_data", None) else {}),
+                       **({"damaged": True} if getattr(args, "damaged", False) else {}))
         if args.folders:
             if args.history or args.flat or args.all or args.stopped or args.mcp or args.all_users or \
                     args.user is not None:
@@ -2391,8 +2464,7 @@ def main(argv, out=print, ask=None, err=None):
             out(json.dumps({"stamp": stamp, "entries": found}, indent=2))
             return 0
         found = entries(args.all)
-        if args.json:
-            found = with_storage(found)
+        found = with_marks(found) if args.json else module("image_refresh").marked(found)
         if args.json or args.all:  # --json: everything, as before (scripts, the app, the web interface)
             show(found, out, args.json, colour, args.flat, trunc=not args.no_trunc)
         else:

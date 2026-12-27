@@ -46,6 +46,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -143,21 +144,33 @@ def agent_title(agent):
 
 # --- the running start ---------------------------------------------------------------------------------------------
 
+def refused(text, code=None, restart=None, resume=None, fixes=None):
+    """A refusal TEXT with its structure for --json (launcher.live_refusal): CODE paused (RESUME the start first) or
+    restart (RESTART: the words after sandbox-ai of the new start that gives it), FIXES what makes what it lacks."""
+    error = ValueError(text)
+    for key, value in (("code", code), ("restart", restart), ("resume", resume), ("fixes", fixes)):
+        if value:
+            setattr(error, key, value)
+    return error
+
+
 def target(start):
     """(entry, record, live): the running agent start START (sandbox-ai list), its run (run.json with "directory") and
     the run's "kits_live" (its kit folders on this host, whether the plugin store is mounted). ValueError when nothing
     can be given to it while it runs."""
     starts = mcp().starts_module()
-    entry = starts.find(start)
+    entry = starts.find_awake(start, "the attach", stopped=True)
     shown = printable(entry["name"])
     if entry.get("kind") == "mcp":
         raise ValueError(f"{shown} is an MCP server's sandbox: kits and plugins are for an agent's sandbox")
-    if entry.get("state") == "paused":
-        raise ValueError(f"{shown} is paused: resume it first (sandbox-ai resume {shown}), then attach")
+    if entry.get("state") == "paused":  # (the human's pause or a canary's: fixes.paused_refusal)
+        raise launcher().FIXES.paused_refusal(entry.get("directory"), shown, "attach", entry["name"])
     if entry.get("state") != "running":
         raise ValueError(f"{shown} does not run ({entry.get('state')}): attach is for a running sandbox; a kit for its "
                          f"later starts: sandbox-ai resume {shown} --kit KIT")
-    record = mcp().net_module().running().get(entry.get("run") or "")
+    record, now = starts.registered_run(entry, waiting=starts.waiting_note(shown))  # (still starting: waited for)
+    if record is None and now.get("state") == "running":
+        raise ValueError(starts.still_starting(shown))
     if record is None:
         raise ValueError(f"{shown}: its run is not found (has it ended?)")
     if record.get("kind") != "agent":
@@ -170,9 +183,10 @@ def target(start):
     session = record.get("session_dir")
     if staging is None or not isinstance(session, str) or staging != Path(session) / "kits" or \
             not isinstance(live.get("kinds"), dict):
-        raise ValueError(f"{shown} was started by an older sandbox-ai, which gives nothing to a running "
-                         f"sandbox, or without any kit (--no-default-kit and no --kit): restart it "
-                         f"(sandbox-ai resume {shown} --restart) and attach again")
+        raise refused(f"{shown} was started by an older sandbox-ai, which gives nothing to a running "
+                      f"sandbox, or without any kit (--no-default-kit and no --kit): restart it "
+                      f"(sandbox-ai resume {shown} --restart) and attach again", "restart",
+                      ["resume", entry["name"], "--restart"])
     if staging.is_symlink() or not staging.is_dir() or staging.stat().st_uid != os.getuid():
         raise ValueError(f"{shown}: its kit folder {printable(staging)} is missing, not yours or a symlink")
     return entry, record, live
@@ -574,7 +588,18 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
     "path"}], "notes", "kept", "reload": [advice per kind], "restarted", "message"}."""
     if sum(value is not None for value in (kit, skill, command, agent_file)) != 1:
         raise ValueError("name one thing to attach: KIT, --skill DIR, --command FILE or --agent-file FILE")
-    entry, record, live = target(start)
+    try:
+        entry, record, live = target(start)
+    except ValueError as exc:
+        # (a kit: the restart takes it in - `resume NAME --restart` alone kept the start's options, came back without
+        # the kit and the attach was refused again: weekly review R2-A, B5)
+        words = getattr(exc, "restart", None)
+        if kit is None or not isinstance(words, list) or len(words) != 3 or words[0::2] != ["resume", "--restart"]:
+            raise
+        words = [*words, "--kit", kit]
+        text = str(exc).replace(f"(sandbox-ai resume {printable(words[1])} --restart) and attach again",
+                                f"with it (sandbox-ai {shlex.join(words)})")
+        raise refused(text, "restart", words) from None
     shown = printable(entry["name"])
     run_agent = live.get("agent")
     if run_agent not in kits().LAYOUT:
@@ -611,9 +636,10 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
     missing = [kind for kind in entries if kind not in live["kinds"] or not (staging / kind).is_dir()
                or (staging / kind).is_symlink()]
     if missing:
-        raise ValueError(f"{shown} has no read-only folder for {', '.join(missing)} (it was started without any kit "
-                         f"for them): put it into a kit of the start and restart it (sandbox-ai resume {shown} --kit "
-                         "KIT --restart)")
+        raise refused(f"{shown} has no read-only folder for {', '.join(missing)} (it was started without any kit "
+                      f"for them): put it into a kit of the start and restart it (sandbox-ai resume {shown} --kit "
+                      "KIT --restart)", "restart" if kit is not None else None,
+                      ["resume", entry["name"], "--restart", "--kit", kit] if kit is not None else None)
     check = checker(entry, record, notes)
     added = []
     with run_lock(record):
@@ -861,31 +887,112 @@ def shell_runner(key, argv):
     return mcp().starts_module().module("sessions").shell(key, argv, tty=False)
 
 
-def restart_agent(start, out=print, target_found=None):
+def restart_agent(start, out=print, target_found=None, accept_changes=False):
     """`sandbox-ai kits restart-agent START`: the agent of the running START started again in its tmux window - tmux
     respawn-window with the start's restart script - inside the sandbox, which goes on: its network, MCP servers, kits
-    and attached parts stay, the conversation continues (the agent's continue flags). {"start", "run", "agent",
-    "restarted", "message"}."""
+    and attached parts stay, the conversation continues (the agent's continue flags). Not when files the agent loads
+    at its start (hooks, MCP servers, settings) changed in the workspace since the start (planted_changes), unless
+    ACCEPT_CHANGES (the human's --accept-workspace-changes). {"start", "run", "agent", "restarted", "message"}."""
     entry, record, live = target_found or target(start)
     shown = printable(entry["name"])
     if not live.get("restart") or not entry.get("id") or not entry.get("directory"):
         raise ValueError(f"{shown} cannot start its agent again inside the sandbox (no detached tmux session: a task, "
                          f"--no-tmux or a run without a kept start); stop it and start it anew")
+    if not accept_changes:
+        planted_changes(shown, record.get("run"))
+    elif record.get("run"):  # (accepted: they are the start's record now - the next restart asks about what is new)
+        with contextlib.suppress(OSError, ValueError):
+            module("workspace_review").accept_start(record["run"])
     script = Path(record["session_dir"]) / RESTART_FILE
     if script.is_symlink() or not script.is_file():
-        raise ValueError(f"{shown} has no restart script (started by an older sandbox-ai): sandbox-ai resume {shown} "
-                         "--restart")
+        raise refused(f"{shown} has no restart script (started by an older sandbox-ai): sandbox-ai resume {shown} "
+                      "--restart", "restart", ["resume", entry["name"], "--restart"])
     status = shell_runner(entry["id"], ["tmux", "respawn-window", "-k", "-t", "sandbox:agent", "-c", "/work",
                                         f"sh {RESTART_TARGET}"])
     if status != 0:
-        raise ValueError(f"{shown}: the agent was not started again (tmux respawn-window: exit status {status}); "
-                         f"restart the start instead: sandbox-ai resume {shown} --restart")
+        raise refused(f"{shown}: the agent was not started again (tmux respawn-window: exit status {status}); "
+                      f"restart the start instead: sandbox-ai resume {shown} --restart", "restart",
+                      ["resume", entry["name"], "--restart"])
     agent = live.get("agent")
     message = (f"{shown}: {agent_title(agent)} started again in its tmux window; its conversation continues "
                "(the sandbox, its network, MCP servers and kits stay)")
     mcp().LOG.info("kits", f"restart-agent {entry['name']}")
     out(message)
     return {"start": entry["name"], "run": record.get("run"), "agent": agent, "restarted": True, "message": message}
+
+
+def planted_changes(shown, run):
+    """ValueError naming the files an agent loads at its start that changed in the workspace since the start of RUN
+    (workspace_review.agent_start_changes: an MCP server or another agent with the workspace may have planted a hook
+    or a server there; security review 2026-12-21, G-02); nothing when none did or the start has no record."""
+    try:
+        changes = module("workspace_review").agent_start_changes(run) if run else None
+    except ValueError:  # (not a run id of a record)
+        changes = None
+    if not changes:
+        return
+    paths = [f"{change['path']} ({change['change']})" for change in changes]
+    raise WorkspaceChanged(f"{shown}: since its start, files its agent runs or reads at a start changed in the "
+                           f"workspace: {', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''} - look at them "
+                           f"(sandbox-ai workspace review, or the files); start it again anyway: sandbox-ai kits "
+                           f"restart-agent {shown} --accept-workspace-changes",
+                           [{"path": str(change["path"])[:300], "change": change["change"]} for change in changes[:50]])
+
+
+class WorkspaceChanged(ValueError):
+    """restart-agent refused for the files planted_changes found: ANSWER is what --json prints (run_cli) - the code
+    and the changed files, for the app's "Accept and restart"."""
+
+    def __init__(self, message, changes):
+        super().__init__(message)
+        self.answer = {"code": "workspace-changes", "changes": changes}
+
+
+CONNECTORS_ENV = "ENABLE_CLAUDEAI_MCP_SERVERS"  # agent_sandbox.CLAUDE_CONNECTORS_ENV
+CONNECTORS_FILE = ("claude-code", "managed-settings.json")  # in the session directory, /etc/claude-code in the sandbox
+
+
+def claude_connectors(start, enable, restart=False, out=print, target_found=None):
+    """`sandbox-ai kits connectors START on|off`: Claude Code's claude.ai connectors (Gmail, Drive, Calendar, Claude
+    Docs, artifacts) on or off in the running START - the variable in its managed settings (the session directory's,
+    mounted read-only: never the agent's to change), which Claude Code reads when it starts: RESTART starts it again
+    now (restart_agent). Their calls bypass sandbox-ai's MCP gateway (security review 2026-12-21, G-05).
+    {"start", "connectors", "restarted", "message"}."""
+    entry, record, live = target_found or target(start)
+    shown = printable(entry["name"])
+    folder = Path(record.get("session_dir") or "/nonexistent") / CONNECTORS_FILE[0]
+    path = folder / CONNECTORS_FILE[1]
+    try:
+        if folder.is_symlink() or path.is_symlink() or not path.is_file():
+            raise ValueError
+        document = json.loads(path.read_text())
+        env = document.get("env") if isinstance(document, dict) else None
+        if not isinstance(env, dict):
+            raise ValueError
+    except (OSError, ValueError, RecursionError):
+        raise ValueError(f"{shown} has no Claude Code whose settings sandbox-ai keeps (its managed settings)") from None
+    if enable:
+        env.pop(CONNECTORS_ENV, None)
+    else:
+        env[CONNECTORS_ENV] = "false"
+    temporary = folder / f".{CONNECTORS_FILE[1]}.{os.getpid()}.{os.urandom(4).hex()}"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(json.dumps(document, indent=2) + "\n")
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, path)
+    mcp().LOG.info("kits", f"connectors {'on' if enable else 'off'} {entry['name']}")
+    state = ("on: their calls bypass sandbox-ai's MCP rules and approvals" if enable else "off")
+    if restart:
+        restart_agent(start, out=lambda _: None, target_found=(entry, record, live))
+        message = f"{shown}: claude.ai connectors {state}; Claude Code started again"
+    else:
+        message = (f"{shown}: claude.ai connectors {state}; from Claude Code's next start "
+                   f"(now: sandbox-ai kits restart-agent {shown})")
+    out(message)
+    return {"start": entry["name"], "connectors": bool(enable), "restarted": bool(restart), "message": message,
+            "reload": [] if restart else [{"kind": "connectors", "reload": "restart", "command": None,
+                                           "text": f"now: sandbox-ai kits restart-agent {shown}"}]}
 
 
 # --- plugins ----------------------------------------------------------------------------------------------------------
@@ -1021,18 +1128,20 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
         raise ValueError(f"{agent_title(agent)} takes no plugins of the plugin store (Claude Code, Codex and OpenCode "
                          "2 do)")
     if agent != "claude" and not keep:
-        raise ValueError(f"{agent_title(agent)} gets a plugin only at its sandbox's start (a read-only mount of its "
-                         f"own): add --keep (it is kept for its later starts), then restart it: sandbox-ai resume "
-                         f"{shown} --restart")
+        raise refused(f"{agent_title(agent)} gets a plugin only at its sandbox's start (a read-only mount of its "
+                      f"own): add --keep (it is kept for its later starts), then restart it: sandbox-ai resume "
+                      f"{shown} --restart", "keep")  # (plugins_cli asks to keep it, then the restart - r9 s5a)
     if keep and not entry.get("directory"):
         raise ValueError(f"{shown} is a run without a kept start: --keep has no options to keep it in")
     if agent == "claude" and not live.get("plugin_store"):
         raise ValueError(f"{shown} started without the plugin store (it held nothing then, or --no-plugins): keep the "
                          f"plugin for its later starts (--keep) and restart it (sandbox-ai resume {shown} --restart)")
     if restart and (agent != "claude" or not live.get("restart")):
-        raise ValueError(f"{shown}: --restart starts the agent again inside the sandbox; "
-                         + ("Codex and OpenCode 2 need the sandbox's restart for a plugin: sandbox-ai resume "
-                            f"{shown} --restart" if agent != "claude" else "it has no detached tmux session"))
+        raise refused(f"{shown}: --restart starts the agent again inside the sandbox; "
+                      + ("Codex and OpenCode 2 need the sandbox's restart for a plugin: sandbox-ai resume "
+                         f"{shown} --restart" if agent != "claude" else "it has no detached tmux session"),
+                      "restart" if agent != "claude" else None,
+                      ["resume", entry["name"], "--restart"] if agent != "claude" else None)
     installed_now = install(plugin, runner, out)
     _, installed = k.installed("claude")
     found = plugins_module().plugin_findings(plugin, installed.get(plugin))
@@ -1046,10 +1155,17 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
             info = staged[0]
             hooks = {"count": len(info["hooks"]), "trusted": bool(info["trusted"]), "errors": info["errors"][:3]}
             if not info["trusted"] and not live.get("managed_hooks"):
-                raise ValueError(f"{printable(plugin)} brings {len(info['hooks'])} hook(s) not approved, and this "
-                                 "sandbox's Claude Code runs a plugin's hooks itself (no managed hooks this run): review "
-                                 f"and approve them first (sandbox-ai plugins claude trust-hooks {printable(plugin)}), "
-                                 "then attach again")
+                # (approving them is a review: its command shows each hook and asks - in a terminal, then attach
+                # again; --json gives it as a fix, audit G8)
+                raise refused(f"{printable(plugin)} brings {len(info['hooks'])} hook(s) not approved, and this "
+                              "sandbox's Claude Code runs a plugin's hooks itself (no managed hooks this run): review "
+                              f"and approve them first (sandbox-ai plugins claude trust-hooks {printable(plugin)}), "
+                              "then attach again", fixes=[launcher().FIXES.fix(
+                                  "plugin-hooks", plugin, f"the hooks of {plugin} are not approved",
+                                  "review its hooks and approve them (each is shown first)",
+                                  [["sandbox-ai", "plugins", "claude", "trust-hooks", plugin]], duration="your review",
+                                  security="an approved hook runs in the sandbox whenever its event comes",
+                                  terminal=True)])
     else:
         staged = k.stage_store_plugins(agent, [plugin], installed)
         if staged and staged[0]["errors"]:
@@ -1204,13 +1320,14 @@ def plugins_parser():
 
 def run_cli(work, json_out):
     """Run WORK(out) (a function of this module); its result as JSON with JSON_OUT (the lines it says go to the error
-    output then), else its lines. The exit status."""
+    output then; a refusal as launcher.live_refusal's object - its code, restart, fixes), else its lines. The exit
+    status."""
     out = (lambda line: print(line, file=sys.stderr)) if json_out else print
     try:
         try:
             result = work(out)
         except ValueError as exc:
-            if not getattr(exc, "fixes", None):
+            if not getattr(exc, "fixes", None) or json_out:
                 raise
             # What it lacks, with what makes it (fixes.py): offered on a terminal, as a start does - else (or only
             # yours to do) refused with the commands; done, it is tried again once.
@@ -1218,15 +1335,49 @@ def run_cli(work, json_out):
             result = work(out)
     except (OSError, ValueError) as exc:
         print(f"sandbox-ai: {printable(exc)}", file=sys.stderr)
-        return 1
+        if json_out:  # (what a program needs to offer the way on: one line)
+            answer = exc.answer if isinstance(getattr(exc, "answer", None), dict) else {}
+            print(json.dumps({**launcher().live_refusal(exc), **answer}))
+            return 1
+        status = launcher().FIXES.restart_offered(exc)  # (asked on a terminal, done here - audit r2, C14)
+        return 1 if status is None else status
     if json_out:
         print(json.dumps(result, indent=2))
+    elif isinstance(result, dict):
+        return reload_offered(result) or 0
     return 0
+
+
+def reload_offered(result, fixes=None):
+    """What the agent of RESULT's start needs to see what came while it runs (RESULT's "reload", advice): on a terminal
+    asked once and done here - its agent started again inside the sandbox (kits restart-agent), or the sandbox started
+    again (its conversation continues) - instead of the line to type (dead-end r9 s5a). The exit status of what ran;
+    None when nothing was asked or it was declined."""
+    fixes = fixes or launcher().FIXES
+    start, texts = result.get("start"), [str(item.get("text") or "") for item in result.get("reload") or []
+                                          if isinstance(item, dict)]
+    if not isinstance(start, str) or result.get("restarted") or not texts:
+        return None
+    if any("kits restart-agent" in text for text in texts):
+        return fixes.next_offered("start the agent again (its conversation continues)",
+                                  ["sandbox-ai", "kits", "restart-agent", start])
+    if any("--restart" in text for text in texts):
+        return fixes.restart_offered(None, ["resume", start, "--restart"])
+    return None
 
 
 def plugins_cli(argv):
     a = plugins_parser().parse_args(argv)
     if a.command == "attach":
-        return run_cli(lambda out: plugin_attach(a.start, a.plugin, a.keep, a.restart, out=out,
-                                                 allow_findings=a.allow_findings), a.json)
+        def work(out):
+            try:
+                return plugin_attach(a.start, a.plugin, a.keep, a.restart, out=out, allow_findings=a.allow_findings)
+            except ValueError as exc:
+                # (an agent that gets a plugin only at a start: kept for its later starts when asked, then its
+                # restart offered by run_cli - dead-end r9 s5a; it named --keep and the restart to type)
+                if getattr(exc, "code", None) != "keep" or a.json or not launcher().FIXES.step_asked(
+                        "keep it for its later starts", ["sandbox-ai", "plugins", "attach", a.start, a.plugin, "--keep"]):
+                    raise
+                return plugin_attach(a.start, a.plugin, True, a.restart, out=out, allow_findings=a.allow_findings)
+        return run_cli(work, a.json)
     return run_cli(lambda out: plugin_detach(a.start, a.plugin, a.restart, out=out), a.json)

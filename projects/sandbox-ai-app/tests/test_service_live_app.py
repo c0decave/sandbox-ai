@@ -50,7 +50,7 @@ def test_the_sessions_own_services_come_first_then_a_free_one(ui, sai, monkeypat
     monkeypatch.setattr(SL, "exec_dropped", pick)
     widgets.SHOWN.clear()
     page.add_service()
-    assert seen == [["db:image=postgres,port=5432"]]
+    assert seen == [["db:image=postgres,port=5432", "pcap", "bench"]], "then sandbox-ai's own packet capture and workbench"
     assert ran(sai, "local", "service", "add") == ("local", "service", "add", "--json", "--", "api",
                                                    "db:image=postgres,port=5432")
     assert any("has the service db now" in text for _title, text, _ in widgets.SHOWN)
@@ -99,3 +99,37 @@ def test_the_operator_has_a_services_section(ui, sai, monkeypatch, qapp):
     assert 'section("services", N_("Services")' in source
     assert "self.main.sandboxes.add_service(self.instance)" in source
     assert "self.main.sandboxes.remove_service(self.instance)" in source
+
+
+def test_audit_r3_r5_an_unbuilt_service_image_is_built_after_asking_and_the_service_added(ui, sai, monkeypatch):
+    """Live audit r3, R5: the service's image was not built on the host - the dialog only named the build command.
+    sandbox-ai's answer carries the build as a fix (code "fixes"): asked once, built on that host, then the add again
+    - without a second "Add the service?"."""
+    from sandbox_ai_app import live_fixes
+    from test_live_fixes import item
+    instance = session(host="mac")
+    page = page_on(ui, sai, monkeypatch, instance)
+    monkeypatch.setattr(live_fixes, "background", at_once)
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", None, raising=False)
+    build = item("service:redis", "the service image redis (sandbox-ai's own Containerfile) is not built on this host",
+                 "build it from sandbox-ai's own Containerfile",
+                 [["sandbox-ai", "images", "build-image", "redis", "--builtin", "redis"]])
+    text = "--service redis: no image redis of yours"
+    calls = []
+
+    def said(host, args):
+        calls.append(args)
+        if len(calls) == 1:
+            return 1, json.dumps({"ok": False, "error": text, "refused": text, "code": "fixes", "restart": None,
+                                  "resume": None, "fixes": [build]}), ""
+        return 0, json.dumps(ADDED), ""
+    sai.answers[("service", "add")] = said
+    sai.answers[("images", "build-image")] = lambda host, args: (0, "", "")
+    widgets.SHOWN.clear()
+    asked = len(ui.asked)
+    page.add_service(spec="redis")
+    assert ran(sai, "mac", "images", "build-image") == ("mac", "images", "build-image", "redis", "--builtin", "redis")
+    assert len(calls) == 2, "the add again after the build"
+    assert len([one for one in ui.asked[asked:] if one[0] == "service-add"]) == 1, "asked to add once"
+    assert any("has the service db now" in shown for _t, shown, _ in widgets.SHOWN)
+    assert not any("did not start" in shown for _t, shown, _ in widgets.SHOWN)

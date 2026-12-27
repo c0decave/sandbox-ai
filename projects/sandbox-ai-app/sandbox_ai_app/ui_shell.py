@@ -67,14 +67,14 @@ PROJECT_STATES = {"none": N_("no .sandbox-ai.json yet"), "trusted": N_(".sandbox
                   "untrusted": N_(".sandbox-ai.json not trusted yet"), "unreadable": N_(".sandbox-ai.json cannot be read")}
 # What each state means for a start in the project: the project bar's icon says it on hover.
 PROJECT_STATE_MEANINGS = {
-    "none": N_("This folder has no project configuration: a start here takes only the options you give it. Save as "
-               "project configuration… on the Board page writes one."),
+    "none": N_("This folder has no project configuration: a start here takes only the options you give it. A click "
+               "here opens Save as project configuration…, which writes one."),
     "trusted": N_("You reviewed this file and trusted exactly its content: every start in this folder applies its "
                   "options. If it changes, it is not used until you trust it again."),
     "changed": N_("The file changed since you trusted it: the launcher refuses to start here until you review and "
-                  "trust it again (Review and trust… on the Board page)."),
+                  "trust it again: a click here shows it for that."),
     "untrusted": N_("Nobody has trusted this file yet: the launcher refuses to start here until you review and trust "
-                    "it (Review and trust… on the Board page)."),
+                    "it: a click here shows it for that."),
     "unreadable": N_("The file is there but cannot be read: the launcher cannot use it.")}
 PROJECT_WARNINGS = ("changed", "untrusted", "unreadable")  # states that hold up a start in the project
 
@@ -110,6 +110,36 @@ class KnownProjects(QObject):
             self.refresh()
 
 
+# What a click on the project bar's state does (go_to: the Expert view's own action; dead-end audit r5 S15: the
+# tooltip said "Review and trust… on the Board page" and nothing could be pressed).
+PROJECT_STATE_ACTIONS = ("none", "changed", "untrusted")
+
+
+class StateIcon(QLabel):
+    """The project bar's state icon: pressed (the mouse, Return or Space) it does ACT when it has one."""
+
+    def __init__(self):
+        super().__init__()
+        self.act = None
+
+    def set_action(self, act):
+        self.act = act
+        self.setCursor(Qt.CursorShape.PointingHandCursor if act else Qt.CursorShape.ArrowCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus if act else Qt.FocusPolicy.NoFocus)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802 - Qt's name
+        if self.act is not None and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
+            self.act()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):  # noqa: N802 - Qt's name
+        if self.act is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.act()
+            return
+        super().keyPressEvent(event)
+
+
 class ProjectBar(QWidget):
     """The header row at the top of the window: at its left the state of the current project's .sandbox-ai.json as an
     icon (its name and meaning on hover) - no count of what runs and no folder (the user 2026-12-15: "kann weg"; the
@@ -128,7 +158,7 @@ class ProjectBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 2, 12, 2)
         # The state of its .sandbox-ai.json as an icon (theme.TRUST_GLYPHS); hovering says which and what it means.
-        self.state, self.state_key = QLabel(), None
+        self.state, self.state_key = StateIcon(), None
         self.state.setFixedSize(QSize(20, 20))
         layout.addWidget(self.state)
         layout.addStretch(1)
@@ -163,6 +193,7 @@ class ProjectBar(QWidget):
         state, the tooltip also what it means (and DETAIL: why it cannot be read)."""
         self.state_key, self.state_detail = (state, detail) if state in PROJECT_STATES else (None, "")
         self.state.setVisible(self.state_key is not None)
+        self.state.set_action(self.state_action if self.state_key in PROJECT_STATE_ACTIONS else None)
         if self.state_key is None:
             self.state.clear()
             self.state.setToolTip("")
@@ -174,6 +205,15 @@ class ProjectBar(QWidget):
         self.state.setToolTip(safe_tooltip(f"{name}\n{meaning}"))
         self.state.setAccessibleName(name)
         self.state.setAccessibleDescription(meaning)
+
+    def state_action(self):
+        """The state's own way on, in the Expert view: the file reviewed for the trust (changed, not trusted yet), or
+        Save as project configuration… (none yet)."""
+        from . import go_to
+        path = self.path
+        if self.state_key == "none":
+            return go_to.open(self, "launch", "write_button")
+        return go_to.open(self, "launch", lambda page: page.load_project(path))
 
 
 MENU_LOGO_PX = 18  # the logo at the menu bar's left
@@ -327,14 +367,13 @@ class ProjectTabs(widgets.ArrowTabBar):
 # and the Board: they choose where a start runs, kept with the project and the board.
 FOLLOWERS = {
     "approvals": lambda page: ([page.host_filter, page.always_host, page.history_host], page.follow_note),
-    "terminals": lambda page: ([getattr(page, "host", None)], getattr(page, "follow_note", None)),  # (with sai)
     "mcp": lambda page: ([page.host_choice], page.follow_note),
     "llm": lambda page: ([page.host_box], page.follow_note),
     # (whose sandboxes the left pane offers: that host's, the pane showing one of them)
     "files": lambda page: ([page.host_box], page.follow_note),
     **{key: (lambda page: ([page.hosts.box], page.hosts.note))
        for key in ("kits", "images", "credentials", "team", "connections", "activity", "traffic", "statistics",
-                   "monitor")},
+                   "monitor", "prompts")},
 }
 # Pages with a canvas or terminal of their own that fills the page: never in a scroll area.
 UNSCROLLED_PAGES = ("board", "terminals")

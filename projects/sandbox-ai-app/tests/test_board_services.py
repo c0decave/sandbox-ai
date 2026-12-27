@@ -14,7 +14,10 @@ pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not ba
 SPECS = ["db:image=postgres,port=5432,env=POSTGRES_PASSWORD=dev,env=HOST_VAR,secret=PGPASS=pg,data=/var/lib/pg,"
          "keep=yes,user=999:999,memory=1g",
          "cache:image=redis,port=6379,ready=none,read-only=no,cpus=0.5,pids=512",
-         "search"]
+         "search",
+         # sandbox-ai 0.2.88: capabilities for the service alone, its files folder, the pcap filter, its command
+         "cap:image=pcap,cap=NET_RAW+NET_ADMIN,files=/pcap,filter=tcp port 443,entrypoint=/bin/sh '-c x',"
+         "cmd=redis-server --port 7000"]
 
 
 @pytest.fixture(scope="module")
@@ -104,13 +107,13 @@ def test_a_service_always_names_its_image(sai):
 def test_services_are_parts_of_their_own(sai):
     board = B.from_argv(sai, "claude", [w for spec in SPECS for w in ("--service", spec)])
     services = board.of_kind("service")
-    assert [n.props["name"] for n in services] == ["db", "cache", "search"]
+    assert [n.props["name"] for n in services] == ["db", "cache", "search", "cap"]
     assert services[0].title() == "Service (container): db" and services[0].key() == "service:db"
     agent, proxy = board.first("agent"), board.first("proxy")
     assert all((agent.id, n.id) in board.edges and (n.id, proxy.id) in board.edges for n in services)
     board.disconnect(agent.id, services[1].id)  # not connected: not started
     assert "cache:" not in " ".join(B.to_argv(sai, board))
-    assert B.project_document(sai, board)[0]["options"].count("--service") == 2  # in the project file's options
+    assert B.project_document(sai, board)[0]["options"].count("--service") == 3  # in the project file's options
 
 
 def test_a_service_sandbox_ai_refuses_keeps_its_text_and_is_a_problem(sai):
@@ -211,6 +214,34 @@ def test_the_service_part_is_set_up_in_the_inspector(page, wait):
     assert any("UNCHECKED" in page.findings.item(i).text() for i in range(page.findings.count()))
     page.undo.undo()
     assert page.board.first("service").props["secrets"] == []
+
+
+def test_the_service_part_takes_capabilities_and_a_command(page, wait):
+    """cap= (what each allows said under it, as a warning), files=, entrypoint= and cmd= (words as a shell splits
+    them), the same text as sandbox-ai's --service."""
+    from PySide6 import QtWidgets
+    page.load_user_images()
+    assert wait(lambda: page.user_images is not None, 30)
+    page.add_node("service")
+    page.inspect(page.board.first("service"))
+    edits = page.inspector_holder.findChildren(QtWidgets.QLineEdit)
+    caps = next(e for e in edits if "NET_RAW" in e.placeholderText())
+    caps.setText("net_raw + NET_ADMIN")
+    caps.editingFinished.emit()
+    page.inspect(page.board.first("service"))
+    labels = [w.text() for w in page.inspector_holder.findChildren(QtWidgets.QLabel)]
+    assert any("NET_RAW: reads every packet" in text and "the agent gets none" in text for text in labels), labels
+    edits = page.inspector_holder.findChildren(QtWidgets.QLineEdit)
+    command = next(e for e in edits if "redis-server --port 7000" in e.placeholderText())
+    command.setText("redis-server --port '7 000'")
+    command.editingFinished.emit()
+    files = next(e for e in page.inspector_holder.findChildren(QtWidgets.QLineEdit) if "/pcap" in e.placeholderText())
+    files.setText("/out")
+    files.editingFinished.emit()
+    node = page.board.first("service")
+    assert node.props["caps"] == ["NET_RAW", "NET_ADMIN"] and node.props["files"] == "/out"
+    assert node.props["cmd"] == ["redis-server", "--port", "7 000"]
+    assert B.service_spec(node.props).endswith(",cap=NET_RAW+NET_ADMIN,files=/out,cmd=redis-server --port '7 000'")
 
 
 def test_a_new_service_part_has_no_image_until_one_is_chosen(page):

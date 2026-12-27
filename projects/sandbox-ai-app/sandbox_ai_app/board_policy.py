@@ -125,6 +125,12 @@ class BoardPolicy:
         self.load_host_policy(force=True)
         self.refresh()
 
+    def read_again(self):
+        """After a fix of what the verdict or the policy's note says (the store unlocked, the host updated): the
+        host's policy is read again and the launcher asked again (audit r6 F3: the line stayed)."""
+        self.load_host_policy(force=True)
+        self.check()
+
     def policy_source_changed(self):
         """The setting policy_source was changed (Settings): the board is judged by the other policy now."""
         self.load_host_policy()

@@ -201,7 +201,7 @@ adds Firefox and WebKit.
 - **risk (handled): nothing is downloaded, silently or at all.** In a sandbox the skill folder is a read-only copy,
   so `npm run setup` fails at its first write, and the firewall refuses registry.npmjs.org (unless `--allow-npm`) and
   the CDN (unless allowed). To make the skill work, `sandbox-ai images recipe playwright --from AGENT` builds a
-  variant with Playwright 1.64.1 (2026-10-14; `playwright` and `playwright-core`, both Apache-2.0, pinned by SHA-512 in
+  variant with Playwright 1.65.2 (2026-12-01; `playwright` and `playwright-core`, both Apache-2.0, pinned by SHA-512 in
   `sandbox/recipes/playwright/package-lock.json`, installed with `npm ci --ignore-scripts`) linked into
   `/usr/local/lib/node` - one of Node's global folders, which `run.js`'s `require.resolve('playwright', {paths:
   [skillDir]})` and the agent's CommonJS scripts search - and Debian's Chromium (signed by Debian's archive key) with

@@ -261,9 +261,8 @@ class AgentPartsTab(QWidget):
             self.loaded_once = False
 
     def hint_for_host(self):
-        host = self.host()
-        self.status.setText("" if host == LOCAL else tr("The agents of {host} (over SSH); imports go into its kits.",
-                                                         host=self.page.hosts.label(host)))
+        # (which host: the chooser above says it; that imports go into its kits: the import's own dialog)
+        self.status.setText("")
 
     def refresh(self):
         self.loaded_once = True
@@ -377,7 +376,7 @@ class AgentPartsTab(QWidget):
         if token != self.preview_token or host != self.host():
             return
         if error is not None:
-            self.preview.setPlainText(tr("Cannot show the part: {error}", error=printable_text(error)))
+            widgets.refused_in(self.preview, tr("Cannot show the part: {error}", error=printable_text(error)))
             return
         self.preview.setPlainText(preview_text(result))
 
@@ -391,7 +390,9 @@ class AgentPartsTab(QWidget):
                  tr("Select the parts to import first: nothing is imported without a choice."))
             return None
         if self.data_host != self.host():
-            warn(self, tr("Kits & plugins"), tr("The parts shown are not those of the host chosen: Read again first."))
+            self.refresh()  # (read by the dialog itself - audit r3 A7: "… Read again first.")
+            warn(self, tr("Kits & plugins"), tr("The parts shown were not those of the host chosen: its own are read "
+                                                "now."))
             return None
         return parts
 

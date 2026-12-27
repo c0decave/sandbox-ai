@@ -22,9 +22,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "sandbox" / "Containerfile.nanobot.lock"
 PYTHON = "3.12"
-VERSION = "0.4.0"  # sandbox/nanobot.py: VERSION
-# The newest day a file may be published: 14 days before the release was taken in (2026-11-14).
-CUTOFF = "2026-10-31T00:00:00Z"
+VERSION = "0.5.0"  # sandbox/nanobot.py: VERSION
+# The newest day a file may be published: 14 days before the release was taken in (2026-12-27).
+CUTOFF = "2026-12-13T00:00:00Z"
 # Beside nanobot itself: the Telegram channel's packages (nanobot/channels/telegram/manifest.py: dependencies),
 # which nanobot would otherwise install at run time with pip.
 EXTRA = ("python-telegram-bot[socks,webhooks]>=22.6,<23.0", "socksio>=1.0.0,<2.0.0",

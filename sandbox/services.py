@@ -40,12 +40,22 @@ A service (--service NAME[:KEY=VALUE,...], repeatable; also in a project file's 
     memory=SIZE cpus=N pids=N   its limits (default 512m, 1, 256)
     device=DEVICE      a device of this host for the service alone, never for the agent (repeatable): a path under
                        /dev or usb:VENDOR:PRODUCT[:SERIAL], checked as --device is; not in the modes high and paranoid
+    cap=CAP[+CAP...]   Linux capabilities for its container alone (NET_RAW, NET_ADMIN, ... or ALL; the agent's gets
+                       none of them): every one is taken, what each means is said at the start
+    files=PATH         a folder of the run on this host at PATH (its log directory's service-files/): what it writes
+                       there stays (sandbox-ai service files START, get START FILE)
+    filter=EXPR        the pcap service's BPF filter (tcp port 443)
+    cmd=COMMAND        the image's command replaced (words as a shell splits them; no shell runs them)
+    entrypoint=COMMAND the image's entry point replaced (the same)
 
   sandbox-ai's own Containerfiles (sandbox-ai images templates; service-images/NAME) may bring the keys their
   service needs (service.json "spec": its ports, its device, its limits): --service NAME of such an image starts with
   them, and what you give yourself replaces them key by key. android-emulator (the Android emulator, headless, with
   /dev/kvm for itself: adb connect android-emulator:5555) and adb (an adb server for the USB device you give it) are
-  such services; an image that is built from Google's SDK downloads is built once you accepted their license
+  such services, and pcap (tcpdump with NET_RAW alone: every packet of the sandbox's network into rotating pcap files
+  of the run; the setting pcap_limit), and bench (a workbench: Debian with root where the agent installs anything,
+  reached with `ssh bench`; its key pair made at every start, /work the agent's, its installs kept with the start:
+  bench.py); an image that is built from Google's SDK downloads is built once you accepted their license
   (images build-image NAME --builtin NAME [--accept-android-sdk-license]).
 
 Standard library only.
@@ -1031,7 +1041,67 @@ SERVICE_NAME = r"[a-z0-9][a-z0-9-]{0,23}"
 SERVICE_LIMIT = 8
 DEFAULTS = {"memory": "512m", "cpus": "1", "pids": 256, "ready_timeout": 60}
 SPEC_KEYS = ("image", "port", "ready", "ready-timeout", "env", "secret", "data", "keep", "user", "read-only",
-             "memory", "cpus", "pids", "device")
+             "memory", "cpus", "pids", "device", "cap", "files", "filter", "cmd", "entrypoint")
+# cap=: Linux capabilities for the service's container alone (podman --cap-add after its --cap-drop=ALL; the agent's
+# container never gets one). Every one is taken - the human decides, none is refused for what it allows -, and what
+# each means is said once at the start (notes). The kernel's list (linux/capability.h), by number; ALL: every one.
+CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP",
+                "LINUX_IMMUTABLE", "NET_BIND_SERVICE", "NET_BROADCAST", "NET_ADMIN", "NET_RAW", "IPC_LOCK",
+                "IPC_OWNER", "SYS_MODULE", "SYS_RAWIO", "SYS_CHROOT", "SYS_PTRACE", "SYS_PACCT", "SYS_ADMIN",
+                "SYS_BOOT", "SYS_NICE", "SYS_RESOURCE", "SYS_TIME", "SYS_TTY_CONFIG", "MKNOD", "LEASE", "AUDIT_WRITE",
+                "AUDIT_CONTROL", "SETFCAP", "MAC_OVERRIDE", "MAC_ADMIN", "SYSLOG", "WAKE_ALARM", "BLOCK_SUSPEND",
+                "AUDIT_READ", "PERFMON", "BPF", "CHECKPOINT_RESTORE")
+# What each means for a service in the sandbox's pod (its network namespace and IPC are the agent's, its user
+# namespace the pod's, its processes its own): one line each.
+CAP_MEANINGS = {
+    "ALL": "every capability: root of the pod's user namespace - it can undo the sandbox's firewall and kill switch",
+    "NET_RAW": "reads every packet of the sandbox's network and can send raw packets past its firewall",
+    "NET_ADMIN": "can change the sandbox's own network: its firewall and kill switch rules, routes, interfaces",
+    "NET_BIND_SERVICE": "can listen on ports below 1024",
+    "NET_BROADCAST": "can send broadcasts and listen to multicast",
+    "SYS_ADMIN": "mounts, namespaces and much more: close to root of the pod's user namespace",
+    "SYS_PTRACE": "can read and change the memory of the processes of its own container",
+    "SETUID": "can become any user - also the connection proxy's, which the firewall lets past its checks",
+    "SETGID": "can take any group - also Tor Browser's, which the firewall lets reach Tor",
+    "SETPCAP": "can change the capabilities of its own processes",
+    "SETFCAP": "can give files capabilities",
+    "DAC_OVERRIDE": "reads and writes any file of its container, whoever owns it",
+    "DAC_READ_SEARCH": "reads any file and folder of its container, whoever owns it",
+    "FOWNER": "acts as the owner of any file of its container",
+    "FSETID": "keeps setuid and setgid bits when it changes a file",
+    "CHOWN": "can give files of its container to any user",
+    "KILL": "can signal any process of its container",
+    "IPC_OWNER": "reaches the shared memory and message queues of the agent's container (the pod shares IPC)",
+    "IPC_LOCK": "can lock memory",
+    "LINUX_IMMUTABLE": "can make files immutable or append-only",
+    "MKNOD": "can make device files (none of them opens in a user namespace)",
+    "SYS_MODULE": "kernel modules (the host's kernel: refused in a rootless user namespace)",
+    "SYS_RAWIO": "raw I/O ports and memory of the host (refused in a rootless user namespace)",
+    "SYS_BOOT": "reboot (refused in a user namespace)",
+    "SYS_TIME": "the host's clock (refused in a user namespace)",
+    "SYS_CHROOT": "can chroot",
+    "SYS_NICE": "can raise the priority of its processes",
+    "SYS_RESOURCE": "can pass its resource limits",
+    "SYS_PACCT": "process accounting",
+    "SYS_TTY_CONFIG": "can configure terminals",
+    "LEASE": "can take leases on files",
+    "AUDIT_WRITE": "writes to the kernel's audit log",
+    "AUDIT_CONTROL": "can change the kernel's audit rules",
+    "AUDIT_READ": "reads the kernel's audit log",
+    "MAC_OVERRIDE": "can pass the host's AppArmor or SELinux rules",
+    "MAC_ADMIN": "can change the host's AppArmor or SELinux rules",
+    "SYSLOG": "reads and clears the kernel's log",
+    "WAKE_ALARM": "can wake the host",
+    "BLOCK_SUSPEND": "can keep the host from suspending",
+    "PERFMON": "performance monitoring of the processes it sees",
+    "BPF": "can load BPF programs",
+    "CHECKPOINT_RESTORE": "can checkpoint and restore processes",
+}
+FILES_FOLDER = "service-files"  # (the log directory's folder of what services wrote there: files=)
+PCAP_TEMPLATE = "pcap"  # sandbox-ai's own packet capture (service-images/pcap): filter= and the setting pcap_limit
+PCAP_LIMIT_DEFAULT = 100  # MiB of one run's captures of a pcap service (the setting pcap_limit), in PCAP_FILES files
+PCAP_LIMIT_RANGE = (1, 1 << 20)
+PCAP_FILES = 10
 # device=: a path (under /dev: the launcher's own check, as for --device, says so at the start - services.check), or
 # a USB device by its IDs (devices.py finds its nodes); no comma, as in every value of a --service.
 DEVICE_VALUE = re.compile(r"/[A-Za-z0-9._+@/-]{1,200}|usb:[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}(?::[A-Za-z0-9._+-]{1,64})?")
@@ -1056,7 +1126,47 @@ RESERVED_SERVICES = ("artex",)  # (--artex's own: ARTEX_VOLUME)
 def default_service(name):
     return {"name": name, "image": name, "ports": [], "ready": None, "ready_timeout": DEFAULTS["ready_timeout"],
             "env": [], "secrets": [], "data": [], "keep": False, "user": None, "read_only": True,
-            "memory": DEFAULTS["memory"], "cpus": DEFAULTS["cpus"], "pids": DEFAULTS["pids"], "devices": []}
+            "memory": DEFAULTS["memory"], "cpus": DEFAULTS["cpus"], "pids": DEFAULTS["pids"], "devices": [],
+            "caps": [], "files": None, "filter": None, "cmd": None, "entrypoint": None}
+
+
+def cap_meaning(cap):
+    """What the capability CAP (a name of CAPABILITIES, or ALL) lets a service do, in one line."""
+    return CAP_MEANINGS.get(cap, f"the kernel's CAP_{cap} (man 7 capabilities)")
+
+
+def parse_caps(name, value):
+    """[CAP] of cap=VALUE of the service NAME (CAP[+CAP...], any case, with or without CAP_): each a Linux capability
+    (CAPABILITIES) or ALL alone; ValueError naming the near ones for a name that is none."""
+    words = [word.strip().upper() for word in value.split("+")]
+    if not value or not all(words):
+        raise ValueError(f"--service {name}: cap= is CAP[+CAP...]: Linux capabilities such as NET_RAW (man 7 "
+                         "capabilities), or ALL")
+    found = []
+    for word in words:
+        cap = word.removeprefix("CAP_")
+        if cap != "ALL" and cap not in CAPABILITIES:
+            import difflib
+            near = difflib.get_close_matches(cap, CAPABILITIES, n=3, cutoff=0.6)
+            raise ValueError(f"--service {name}: cap={word} is no Linux capability"
+                             + (f"; near: {', '.join(near)}" if near else "") + " (man 7 capabilities)")
+        if cap not in found:
+            found.append(cap)
+    if "ALL" in found and len(found) > 1:
+        raise ValueError(f"--service {name}: cap=ALL alone (it is every capability)")
+    return found
+
+
+def folder_value(name, key, value):
+    """The absolute folder of the image of KEY=VALUE (data=, files=) of the service NAME, normalised; ValueError for
+    a system folder or another path."""
+    # One leading slash: normpath keeps two (POSIX), and //etc would be no system folder below.
+    path = "/" + os.path.normpath(value).lstrip("/") if value.startswith("/") else ""
+    if not path or not re.fullmatch(r"/[A-Za-z0-9._/@+-]{1,200}", path) or ".." in path.split("/") or \
+            path in MASKED_DATA or any(path.startswith(p + "/") for p in ("/proc", "/sys", "/dev")):
+        raise ValueError(f"--service {name}: {key}= is an absolute path of a folder in the image (letters, "
+                         f"digits, . _ / @ + -), not a system folder: {value!r}")
+    return path
 
 
 def yes_no(key, value):
@@ -1071,6 +1181,20 @@ def port_number(value, what):
     if not re.fullmatch(r"[0-9]{1,5}", value) or not 0 < int(value) < 65536:
         raise ValueError(f"{what} is a TCP port 1-65535: {value!r}")
     return int(value)
+
+
+def image_refusal(name, value):
+    """Why image=VALUE of the service NAME is refused: a registry reference is pulled once and named (the command,
+    as it is to be typed); anything else is not a name of one of your images (class review R2C-7)."""
+    try:
+        parsed = parse_reference(value) if ("/" in value or ":" in value or "@" in value) else None
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        own = default_name(parsed)
+        return (f"--service {name}: image= takes the name of one of your images, not a registry reference; take it "
+                f"once: sandbox-ai images pull {shlex.quote(value)} --as {own}, then image={own}")
+    return f"--service {name}: image={value!r} is not the name of one of your images (sandbox-ai images list)"
 
 
 def parse_spec(value):
@@ -1092,8 +1216,7 @@ def parse_spec(value):
             raise ValueError(f"--service {name}: {item!r}: expected KEY=VALUE with KEY one of {', '.join(SPEC_KEYS)}")
         if key == "image":
             if not valid_name(item_value):
-                raise ValueError(f"--service {name}: image={item_value!r} is the name of one of your images "
-                                 "(sandbox-ai images list)")
+                raise ValueError(image_refusal(name, item_value))
             service["image"] = item_value
         elif key == "port":
             port = port_number(item_value, f"--service {name}: port=")
@@ -1123,12 +1246,7 @@ def parse_spec(value):
                 raise ValueError(f"--service {name}: {variable} is set twice")
             service["secrets"].append({"name": variable, "secret": secret})
         elif key == "data":
-            # One leading slash: normpath keeps two (POSIX), and //etc would be no system folder below.
-            path = "/" + os.path.normpath(item_value).lstrip("/") if item_value.startswith("/") else ""
-            if not path or not re.fullmatch(r"/[A-Za-z0-9._/@+-]{1,200}", path) or ".." in path.split("/") or \
-                    path in MASKED_DATA or any(path.startswith(p + "/") for p in ("/proc", "/sys", "/dev")):
-                raise ValueError(f"--service {name}: data= is an absolute path of a folder in the image (letters, "
-                                 f"digits, . _ / @ + -), not a system folder: {item_value!r}")
+            path = folder_value(name, "data", item_value)
             if path in service["data"]:
                 raise ValueError(f"--service {name}: data={path} is named twice")
             service["data"].append(path)
@@ -1161,6 +1279,30 @@ def parse_spec(value):
             if item_value in service["devices"]:
                 raise ValueError(f"--service {name}: device={item_value} is named twice")
             service["devices"].append(item_value)
+        elif key == "cap":
+            service["caps"] += [cap for cap in parse_caps(name, item_value) if cap not in service["caps"]]
+            if "ALL" in service["caps"] and len(service["caps"]) > 1:
+                raise ValueError(f"--service {name}: cap=ALL alone (it is every capability)")
+        elif key == "files":
+            if service["files"] is not None:
+                raise ValueError(f"--service {name}: files= is given once (one folder of the run)")
+            service["files"] = folder_value(name, "files", item_value)
+        elif key in ("cmd", "entrypoint"):
+            # The image's command (CMD) or entry point (ENTRYPOINT) replaced: words as a shell would split them,
+            # handed to Podman one by one - no shell runs them.
+            try:
+                words = shlex.split(item_value) if re.fullmatch(ENV_VALUE, item_value) else []
+            except ValueError:
+                words = []
+            if not words or len(words) > 64:
+                raise ValueError(f"--service {name}: {key}= is a command line such as redis-server --port 7000 "
+                                 "(quoted as in a shell, no commas or control characters)")
+            service[key] = words
+        elif key == "filter":
+            if not item_value or not re.fullmatch(ENV_VALUE, item_value):
+                raise ValueError(f"--service {name}: filter= is a BPF filter such as tcp port 443 (no commas or "
+                                 "control characters)")
+            service["filter"] = item_value
     if len(service["devices"]) > DEVICE_LIMIT:
         raise ValueError(f"--service {name}: at most {DEVICE_LIMIT} devices")
     if len(service["data"]) > 8 or len(service["ports"]) > 16 or len(service["env"]) + len(service["secrets"]) > 64:
@@ -1169,6 +1311,8 @@ def parse_spec(value):
         raise ValueError(f"--service {name}: ready={service['ready']} is none of its ports (port=)")
     if service["keep"] and not service["data"]:
         raise ValueError(f"--service {name}: keep=yes keeps its data folders: name them with data=PATH")
+    if service["files"] is not None and service["files"] in service["data"]:
+        raise ValueError(f"--service {name}: {service['files']} is named with files= and data= too")
     return service
 
 
@@ -1198,6 +1342,15 @@ def spec_text(service):
         if str(service.get(key, DEFAULTS[key])) != str(DEFAULTS[key]):
             items.append(f"{key}={service[key]}")
     items += [f"device={device}" for device in service.get("devices", [])]
+    if service.get("caps"):
+        items.append("cap=" + "+".join(service["caps"]))
+    if service.get("files"):
+        items.append(f"files={service['files']}")
+    if service.get("filter"):
+        items.append(f"filter={service['filter']}")
+    for key in ("entrypoint", "cmd"):
+        if service.get(key):
+            items.append(f"{key}={shlex.join(service[key])}")
     return service["name"] + (":" + ",".join(items) if items else "")
 
 
@@ -1278,7 +1431,7 @@ def service_record(value, service, found, damaged=None):
                                                   "no network)",
                    [["sandbox-ai", "images", "build-image", image, "--builtin", image]], duration="a minute or two",
                    security="its FROM is a third party's image (pulled once, pinned by digest), not reviewed by "
-                            "sandbox-ai: UNCHECKED, like your images")])
+                            "sandbox-ai: UNCHECKED, like your images" + template_caps_note(image))])
     given = any(item.partition("=")[0].strip() == "image" for item in value.partition(":")[2].split(",") if item)
     lacks = (f"no image {image} of yours" if given else
              f"no image of yours named {image} (without image= a service's name is its image)")
@@ -1290,6 +1443,17 @@ def service_record(value, service, found, damaged=None):
                            [["sandbox-ai", "images", "pull", "REFERENCE", "--as", image]],
                            manual="which image it is (its registry's reference, or your Containerfile: sandbox-ai "
                                   f"images build-image {image} --file Containerfile) is yours to say")])
+
+
+def template_caps_note(template):
+    """"; its service gets CAP (what it means), ..." for sandbox-ai's own Containerfile TEMPLATE whose service brings
+    cap= (service.json), else ""."""
+    try:
+        caps = parse_spec(f"{template}:{template_info(template).get('spec')}").get("caps") \
+            if template_info(template).get("spec") else []
+    except ValueError:
+        caps = []
+    return ("; its service gets " + ", ".join(f"{cap} ({cap_meaning(cap)})" for cap in caps)) if caps else ""
 
 
 def template_fix(image, service, terms, again=False):
@@ -1383,6 +1547,9 @@ def check(a, l=None, found=None):
             continue
         if entry.get("builtin"):  # the keys sandbox-ai's own Containerfile brings for its service (service.json)
             service = parse_spec(with_template(value, entry["builtin"]))
+        if service["filter"] is not None and entry.get("builtin") != PCAP_TEMPLATE:
+            raise ValueError(f"--service {service['name']}: filter= is the pcap service's (an image of sandbox-ai's "
+                             f"own Containerfile {PCAP_TEMPLATE}: --service {PCAP_TEMPLATE}:filter=...); give it there")
         user = service["user"] or entry.get("user")
         if user is None:
             raise ValueError(f"--service {service['name']}: the user its image runs as ({entry.get('config_user')!r}) "
@@ -1424,6 +1591,12 @@ def notes(a):
                          "images can be set to a higher one")
         if service["read_only"] is False:
             found.append(f"service {service['name']}: its root file system is writable (read-only=no)")
+        if service.get("caps"):  # (said once, here: never refused for what it allows - the human decides)
+            found.append(f"service {service['name']}: capabilities for it alone (the agent gets none): "
+                         + "; ".join(f"{cap} {cap_meaning(cap)}" for cap in service["caps"]))
+        if service.get("files"):
+            found.append(f"service {service['name']}: its files ({service['files']}) go to {files_dir(a, service)} "
+                         "on this host (sandbox-ai service files)")
         paths = [item["path"] for item in service.get("device_entries") or []]
         if paths:
             found.append(f"service {service['name']}: it alone gets {', '.join(paths)} (the driver runs in your "
@@ -1438,7 +1611,7 @@ def notes(a):
                     found.append(f"warning: service {service['name']}: your user cannot open {path} directly "
                                  "(only through a supplementary group, which no container keeps), so the service "
                                  "cannot either; see docs/guide/environment.md (Hardware) for a udev rule")
-    return found
+    return found + bench_module().notes(a)
 
 
 def container_name(pod, service):
@@ -1494,8 +1667,11 @@ def volume_name(key, service, index):
 
 
 def data_mounts(a, service):
-    """[(path, kind, volume or None)]: kept volumes for keep=yes in a kept start, else tmpfs."""
+    """[(path, kind, volume or None)]: kept volumes for keep=yes in a kept start, else tmpfs (a workbench's:
+    bench.data_mounts)."""
     key = volume_key(a) if service.get("keep") else None
+    if bench_module().is_bench(service):
+        return bench_module().data_mounts(a, service, key, volume_name)
     return [(path, "volume", volume_name(key, service, index)) if key else (path, "tmpfs", None)
             for index, path in enumerate(service.get("data", []))]
 
@@ -1511,6 +1687,65 @@ def enforceable(a, l):
     return keys
 
 
+def files_dir(a, service):
+    """The folder of this host that SERVICE's files= folder is (made by make_files_dir when it starts):
+    OWNER/SERVICE-TIME in the log directory's service-files/ (without a log directory: the state folder's), OWNER the
+    session's key or the run's id (files_owner) - one for the service's whole run (kept in SERVICE), a new one at
+    every start of it."""
+    found = service.get("files_dir")
+    if found:
+        return Path(found)
+    log_dir = getattr(a, "log_dir", None)
+    base = Path(log_dir).expanduser() if log_dir else \
+        Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai"
+    folder = base / FILES_FOLDER / files_owner(a) / f"{service['name']}-{time.strftime('%Y%m%d-%H%M%S')}"
+    service["files_dir"] = str(folder)
+    return folder
+
+
+def files_owner(a):
+    """Whose files a service's files= folder holds: a session's key (its runs, resumes too: --start-id), else the
+    run's id (a.files_owner: `sandbox-ai service add` says it) - `sandbox-ai service files START` looks there."""
+    owner = getattr(a, "files_owner", None) or (
+        getattr(a, "start_id", None) if getattr(a, "tmux_socket_dir", None) and not getattr(a, "mcp_socket_dir", None)
+        else None) or getattr(a, "run_id", None) or "run"
+    return re.sub(r"[^A-Za-z0-9_.-]", "-", str(owner))[:128]
+
+
+def make_files_dir(folder):
+    """FOLDER (files_dir) made: the folders above it yours alone (0700), FOLDER itself writable for the service's own
+    user (0777: rootless Podman maps it to another ID of yours) - nobody else reaches it through them."""
+    folder = Path(folder)
+    for above in reversed([folder.parent, folder.parent.parent]):
+        above.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if above.stat().st_mode & 0o077:
+            above.chmod(0o700)
+    folder.mkdir(exist_ok=True)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError(f"{folder} is not a folder")
+    folder.chmod(0o777)
+
+
+def pcap_limit():
+    """MiB of one run's captures of a pcap service: the setting pcap_limit (your defaults), else PCAP_LIMIT_DEFAULT."""
+    with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
+        value = json.loads(launcher().defaults_file().read_text()).get("pcap_limit")
+        if type(value) is int and PCAP_LIMIT_RANGE[0] <= value <= PCAP_LIMIT_RANGE[1]:
+            return value
+    return PCAP_LIMIT_DEFAULT
+
+
+def pcap_environment(service):
+    """The variables of the pcap service (service-images/pcap/pcap-service) of SERVICE: its filter, the size of each
+    file and how many it keeps (pcap_limit in PCAP_FILES files; tcpdump -C MB -W COUNT)."""
+    if (service.get("record") or {}).get("builtin") != PCAP_TEMPLATE:
+        return []
+    limit = pcap_limit()
+    count = min(PCAP_FILES, limit)
+    found = [f"PCAP_FILE_MB={max(1, limit // count)}", f"PCAP_FILES={count}"]
+    return found + ([f"PCAP_FILTER={service['filter']}"] if service.get("filter") else [])
+
+
 def create_command(a, pod, service, session, l=None, limits=None):
     """(podman create command, the environment it needs) of SERVICE in POD: created only (launch proves its
     namespaces before it starts it); secrets and your variables come from the environment (--env NAME), never the
@@ -1520,7 +1755,10 @@ def create_command(a, pod, service, session, l=None, limits=None):
     entry = service["record"]
     argv = l.podman_command(a, "create", "--pull=never", "--pod", pod, "--name", container_name(pod, service),
                             "--label", f"{l.RUN_LABEL}={a.run_id}", "--label", f"{SERVICE_LABEL}={service['name']}",
-                            "--user", service["user"], "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                            "--user", service["user"], "--cap-drop=ALL",
+                            # cap=: for this container alone (the agent's has none of them)
+                            *(f"--cap-add={cap}" for cap in service.get("caps") or []),
+                            "--security-opt=no-new-privileges",
                             # --init: the host's catatonit as its PID 1 - not where the host has none and the
                             # image's ENTRYPOINT is an init of its own (prepare: service["init"])
                             *(["--init"] if service.get("init", True) else []),
@@ -1538,14 +1776,18 @@ def create_command(a, pod, service, session, l=None, limits=None):
     # The sandbox's own resolver and pinned names: its lookups meet the same DNS (stub, allow-list) as the agent's.
     for name in ("resolv.conf", "hosts"):
         argv += l.mount_option(Path(session) / name, f"/etc/{name}", "ro")
+    bench = bench_module().is_bench(service)
     for path, kind, volume in data_mounts(a, service):
         if kind == "volume":
-            argv += ["--volume", f"{volume}:{path}:rw,nosuid,nodev,U"]
+            # (a workbench's /etc, /usr ...: filled from the image, its owners kept - U would make every file root's)
+            argv += ["--volume", f"{volume}:{path}:rw,nosuid,nodev" + ("" if bench else ",U")]
         else:
             # The service's own: the runtime gives a tmpfs the mode of the image's folder but keeps it root's -
             # redis's /data (755, its user's in the image) was not writable for the service (CI 2026-11-14). Podman
             # refuses the kernel's uid=/gid= ("unknown mount option", CI 2026-11-15); U chowns it to --user.
             argv += ["--tmpfs", f"{path}:rw,noexec,nosuid,nodev,size={service['memory']},U"]
+    if service.get("files"):  # files=: a folder of the run on this host (made by prepare_member)
+        argv += l.mount_option(files_dir(a, service), service["files"], "rw")
     for item in service.get("device_entries") or []:  # device=: for this container alone (checked: service_devices)
         # A directory as a bind mount, not --device: Podman would copy only the devices present now.
         argv += ["--mount", f"type=bind,src={item['path']},dst={item['path']},rw,dev,nosuid"] \
@@ -1560,7 +1802,15 @@ def create_command(a, pod, service, session, l=None, limits=None):
     for item in service.get("secrets", []):
         argv += ["--env", item["name"]]
         env[item["name"]] = item.get("value", "")
-    return argv + [entry["id"].removeprefix("sha256:")], env
+    for item in pcap_environment(service):
+        argv += ["--env", item]
+    if bench:  # its port, its keys (from the environment), the run's CA, the agent's workspaces
+        more, own = bench_module().create_extras(a, service, session, l)
+        argv += more
+        env.update(own)
+    if service.get("entrypoint"):  # entrypoint=: the image's ENTRYPOINT replaced (a JSON list: no shell)
+        argv += ["--entrypoint", json.dumps(service["entrypoint"])]
+    return argv + [entry["id"].removeprefix("sha256:"), *(service.get("cmd") or [])], env
 
 
 def plan(a, l=None):
@@ -1582,7 +1832,13 @@ def plan(a, l=None):
                       "env": [item["name"] for item in service["env"]],
                       "devices": [item["path"] for item in service.get("device_entries") or []],
                       "secrets": [item["secret"] for item in service["secrets"]],
-                      "capabilities": "none (--cap-drop=ALL, no-new-privileges)",
+                      # (none: --cap-drop=ALL, no-new-privileges; cap= adds these for it alone)
+                      "capabilities": list(service.get("caps") or []),
+                      "capabilities_mean": {cap: cap_meaning(cap) for cap in service.get("caps") or []},
+                      **({"command": service["cmd"]} if service.get("cmd") else {}),
+                      **({"entrypoint": service["entrypoint"]} if service.get("entrypoint") else {}),
+                      **({"files": {"path": service["files"], "host": str(files_dir(a, service))}}
+                         if service.get("files") else {}),
                       "network": "the sandbox's own: its firewall, connection proxy, allow-list, approvals, kill "
                                  "switch and VPN, as the agent's",
                       "started": "after the sandbox's firewall and proxy are up, before the agent"})
@@ -1684,7 +1940,7 @@ def prepare(a, l=None, run=None):
             done = run(l.podman_command(a, "image", "exists", image_id), stdin=subprocess.DEVNULL, capture_output=True,
                        timeout=60)
         except FileNotFoundError:
-            raise ValueError("Required tool missing: podman") from None
+            raise fixes_module().tools_missing(["podman"]) from None
         if done.returncode != 0:
             how = add_again(service["image"], entry)
             raise fixes_module().Missing(
@@ -1736,6 +1992,20 @@ _artex = None
 
 
 _ssh_proxy = None
+_bench = None
+
+
+def bench_module():
+    """bench.py (the workbench, --service bench: its keys, its kept folders, its container's extras), loaded once."""
+    global _bench
+    if _bench is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_bench_for_services", HERE / "bench.py")
+        with LOADING:
+            if _bench is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _bench = loaded
+    return _bench
 
 
 def ssh_proxy_module():
@@ -1813,14 +2083,18 @@ def supervisor_config(a):
     Browser's does not (it trusts no CA of the run)."""
     return [{"name": service["name"], "ready": ready_port(service), "timeout": service["ready_timeout"],
              **({"ca": True} if (service.get("browser") and not service.get("tor_browser")) or service.get("artex")
-                else {})}
+                or bench_module().is_bench(service) else {})}
             for service in members(a)]
 
 
 def record_entries(a, pod):
     """The services in run.json: sandbox-ai list shows them."""
     return [{"name": service["name"], "image": service["image"], "reference": service["record"]["image"],
-             "ports": service["ports"], "container": container_name(pod, service), "unchecked": True}
+             "ports": service["ports"], "container": container_name(pod, service), "unchecked": True,
+             "caps": list(service.get("caps") or []), "ready": ready_port(service),
+             "ready_timeout": service.get("ready_timeout") or DEFAULTS["ready_timeout"],
+             **({"bench": True} if bench_module().is_bench(service) else {}),
+             **({"files": str(files_dir(a, service))} if service.get("files") else {})}
             for service in getattr(a, "services", None) or []]
 
 
@@ -1933,6 +2207,11 @@ def prepare_member(a, pod, service, session, l, run, limits, readlink=None):
                        text=True, timeout=60)
             if made.returncode != 0:
                 raise ValueError(f"the volume {volume} for {path}: {(made.stderr or '').strip()[-300:]}")
+    if service.get("files"):  # files=: its folder of the run on this host, there before its container is
+        try:
+            make_files_dir(files_dir(a, service))
+        except OSError as exc:
+            raise ValueError(f"its folder {files_dir(a, service)} (files=): {exc.strerror or exc}") from None
     # Created, initialised (its namespaces made, nothing of the image run: podman init), proven, and only then
     # started: nothing of it ever runs outside the pod's user namespace or the VPN's network namespace.
     argv, env = (browser_module().create_command if service.get("browser") else

@@ -54,3 +54,19 @@ WIDGETS_PARTS = (
 
 for _part in WIDGETS_PARTS:
     run_part(globals(), _part)
+
+
+def copy_to_clipboard(text, selection=False):
+    """TEXT onto the clipboard (SELECTION: the primary selection, where there is one); True when it holds TEXT
+    afterwards - read back, which Qt answers at once for its own data. False: it did not take it (Wayland without
+    the focus, an owner lost or refusing): say NOT_COPIED then, never "Copied" (class review R2-10)."""
+    board = QApplication.clipboard()
+    mode = QtGui.QClipboard.Mode.Selection if selection else QtGui.QClipboard.Mode.Clipboard
+    if selection and not board.supportsSelection():
+        return False
+    board.setText(text, mode)
+    return board.text(mode) == text
+
+
+def not_copied():
+    return tr("Not copied: the clipboard did not take it.")

@@ -1,0 +1,5 @@
+{
+  "spec": "cap=NET_RAW,files=/pcap,memory=256m,pids=64",
+  "build_network": true,
+  "about": "tcpdump beside the agent: every packet of the sandbox's network into rotating pcap files of the run (filter=: a BPF filter)"
+}

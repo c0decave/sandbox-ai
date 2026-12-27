@@ -283,6 +283,9 @@ def test_app_installed_with_command_and_menu_entry(tmp_path):
     assert not (app / ".git").exists() and not list(app.glob("*.egg-info"))
     entry = (home / ".local/share/applications/sandbox-ai-app.desktop").read_text()
     assert f"Exec={home}/.local/bin/sandbox-ai-app\n" in entry and "Terminal=false" in entry
+    # The menu shows the app's own icon (logo 5, the app's icons/app.svg), not a generic terminal (user 2026-12-21)
+    icon = data / "current/projects/sandbox-ai-app/sandbox_ai_app/icons/app.svg"
+    assert f"Icon={icon}\n" in entry and icon.is_file() and "utilities-terminal" not in entry
     assert not (data / "app-env").exists()  # --no-app-deps
     # Without PySide6 the command says what to do instead of failing with a traceback.
     started = subprocess.run([str(link)], capture_output=True, text=True, env=environment(tmp_path))
@@ -1644,12 +1647,17 @@ def test_update_mode_notify_download_apply_and_rollback_through_sandbox_ai(tmp_p
     nothing = sai("update", "--scheduled", when=at + 2 * 86400)
     assert "downloaded" not in nothing.stdout and not fetched(tmp_path).exists(), "the version left is not taken again"
 
-    # mode off: the timer stays while packages_sync is daily (the default: the copy of the known malicious packages is
-    # refreshed by it), and says so; with packages_sync off it is gone
+    # mode off: the timer stays while a daily job wants it - packages_sync daily (the default: the copy of the known
+    # malicious packages is refreshed by it) or images_refresh daily (the default: the images in use rebuilt when a
+    # rebuild is advised) - and says so; with both off it is gone (docs/guide/install.md, update mode off)
     off = sai("update", "mode", "off")
     assert off.returncode == 0 and (units / "sandbox-ai-update.timer").exists(), off.stderr
     assert "refreshes once a day" in off.stdout
     sai("defaults", "set", "packages_sync", "off")
+    off = sai("update", "mode", "off")
+    assert off.returncode == 0 and (units / "sandbox-ai-update.timer").exists(), "images_refresh daily keeps it"
+    assert "refreshes once a day" in off.stdout
+    sai("defaults", "set", "images_refresh", "off")
     off = sai("update", "mode", "off")
     assert off.returncode == 0 and not (units / "sandbox-ai-update.timer").exists(), off.stderr
     assert "systemctl --user disable --now sandbox-ai-update.timer" in (tmp_path / "fake.log").read_text()
@@ -1732,7 +1740,10 @@ def osv_dumps():
     import zipfile
     advisories = {"npm": [("MAL-2025-1", "evil-pkg", ["0.0.1"])], "PyPI": [("MAL-2025-3", "reqeusts", ["1.0"])],
                   "crates.io": [("MAL-2025-5", "evil-crate", ["1.0.0"])],
-                  "Go": [("MAL-2025-7", "github.com/e/m", ["v1"])]}
+                  "Go": [("MAL-2025-7", "github.com/e/m", ["v1"])],
+                  "RubyGems": [("MAL-2025-20", "evil-gem", ["1.0.0"])], "NuGet": [("MAL-2025-21", "Evil.Pkg", ["1.0.0"])],
+                  "Maven": [("MAL-2025-22", "org.evil:lib", ["1.0"])],
+                  "Packagist": [("MAL-2025-23", "evil/pkg", ["1.0.0"])]}
     result = {}
     for theirs, entries in advisories.items():
         buffer = io.BytesIO()
@@ -1823,7 +1834,7 @@ def _the_installation_builds_the_copy_from_osv(tmp_path, osv_server):
     assert (copy_of(tmp_path) / "npm.list").is_file(), result.stderr[-2500:]
     assert "evil-pkg" in (copy_of(tmp_path) / "npm.list").read_text()
     assert "fetching" in result.stderr and "npm:" in result.stderr, "the progress of the dumps is shown"
-    assert len([path for path in FakeOsv.asked if path.endswith("/all.zip")]) == 4
+    assert len([path for path in FakeOsv.asked if path.endswith("/all.zip")]) == 8  # (one dump per ecosystem)
     state = json.loads((copy_of(tmp_path) / "state.json").read_text())
     assert state["signed"] is False and "OSV" in state["source"]
     assert list((tmp_path / "home/.local/share/sandbox-ai").glob(".osv-dumps-*")) == []  # the dumps are gone

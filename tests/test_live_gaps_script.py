@@ -358,9 +358,10 @@ def test_a_mac_without_its_tools_or_its_podman_machine(tmp_path):
 def test_on_linux_the_macos_checks_say_they_run_on_a_mac(tmp_path):
     found, _ = found_on(tmp_path, host())
     assert not found["macos"].ok
-    for name in ("macos-doctor", "macos-devices", "macos-app", "macos-update"):
+    for name in ("macos-doctor", "macos-devices", "macos-stop", "macos-app", "macos-update"):
         assert LG.missing_for(LG.BY_NAME[name], found, ["podman"])[0] == "macos: Linux: the macOS checks run on a Mac"
-    assert {check.name for check in LG.MAC_CHECKS} == {"macos-doctor", "macos-devices", "macos-app", "macos-update"}
+    assert {check.name for check in LG.MAC_CHECKS} == {"macos-doctor", "macos-devices", "macos-stop", "macos-app",
+                                                       "macos-update"}
     assert not any(check.network for check in LG.MAC_CHECKS), "the macOS checks send nothing from the Mac"
 
 

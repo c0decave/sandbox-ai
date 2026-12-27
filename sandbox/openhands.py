@@ -22,7 +22,7 @@ read-only at /etc/openhands) and the image's command applies it through the agen
 up, at every start: the telemetry consent (denied, managed), the approvals, and the start's --llm, --api-key, --model,
 --effort and --mcp. What the user changes in the UI afterwards is kept until a start sets that value again.
 
-The review behind every default here: docs/OPENHANDS_REVIEW.md (Agent Canvas 1.34.0, Agent Server 1.58.1).
+The review behind every default here: docs/OPENHANDS_REVIEW.md (Agent Canvas 1.34.0, Agent Server 1.58.1; updated to 1.54.0 and 1.69.0).
 
 Standard library only.
 """
@@ -35,18 +35,18 @@ import sys
 # versions.agentServer, versions.automation). Every dependency, npm's and Python's, published before LOCK_BEFORE
 # (scripts/agent_npm_lock.py openhands, scripts/openhands_lock.py).
 PACKAGE = "@openhands/agent-canvas"
-VERSION = "1.34.0"
-COMMIT = "6c120073f5a1e1c838ba6fdd9a075c79ff997b98"
-INTEGRITY = "sha512-1/XtmD1IcaXevKzjakUQDVCpV4W5f7s1+mP9YTQ6LqaopNsHeR7mVzzlnrKhY6K86xajz7jgI8d4vBrXRCL9Eg=="
-SERVER_VERSION = "1.58.1"  # openhands-agent-server, -sdk, -tools, -workspace (one release of the SDK repository)
-SERVER_COMMIT = "60192ed54db73ac658ac1a07462916126c32d3a0"
-AUTOMATION_VERSION = "1.26.0"  # openhands-automation (it pins openhands-sdk==1.58.1)
-AUTOMATION_COMMIT = "3e8c54cb7c4f72f46178acef2ac8d3afc7cbe118"
+VERSION = "1.54.0"
+COMMIT = "720355c9b4bab9f5b9ffad5f133d886819f193c8"
+INTEGRITY = "sha512-pHpM0eVDpBXwNgA3EOB1bq3UO/NAtgq09I2TR4qXj6SXY8aMJ8EF9Pzg8bZkIwWH6Nfs9PhCjWGTtEolNrj6kQ=="
+SERVER_VERSION = "1.69.0"  # openhands-agent-server, -sdk, -tools, -workspace (one release of the SDK repository)
+SERVER_COMMIT = "fc1719954702f65c97f9eb8d36fc93f5d3b88e57"
+AUTOMATION_VERSION = "1.40.0"  # openhands-automation (the Canvas 1.54.0 release: versions.automation)
+AUTOMATION_COMMIT = "4e7e281f01e700b072b158aad60b7ff606a35c0a"
 PYTHON_PACKAGES = (f"openhands-agent-server=={SERVER_VERSION}", f"openhands-sdk=={SERVER_VERSION}",
                    f"openhands-tools=={SERVER_VERSION}", f"openhands-workspace=={SERVER_VERSION}",
                    f"openhands-automation=={AUTOMATION_VERSION}")
 PYTHON = "3.12"  # CPython from uv's builds (the Canvas asks uvx for >=3.12,<3.15)
-LOCK_BEFORE = "2026-10-31T00:00:00Z"
+LOCK_BEFORE = "2026-12-13T00:00:00Z"
 REPOSITORY = "https://github.com/OpenHands/OpenHands"
 SDK_REPOSITORY = "https://github.com/OpenHands/software-agent-sdk"
 MANAGED_DIR = "/etc/openhands"
@@ -212,7 +212,7 @@ def check(a, hooks_active=False, companions=()):
     names = parse(getattr(a, "openhands_enable", None)) if a.agent == "openhands" or "openhands" in companions else []
     if hooks_active:
         raise ValueError("rules for the agent's own tools (a ruleset's \"tool\" rules, the security mode "
-                         "paranoid's) cannot be enforced for OpenHands: its agent server 1.58.1 takes hooks only with "
+                         "paranoid's) cannot be enforced for OpenHands: its agent server 1.69.0 takes hooks only with "
                          "each conversation, from its client (the Canvas sends the project's .openhands/hooks.json, "
                          "which the agent can write, or the conversation's settings), and has no layer a start can "
                          "install for every conversation; start without them, in the mode high or laxer (the "

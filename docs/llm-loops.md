@@ -26,7 +26,7 @@ against the OpenCode in our images.
 
 ## What the agents do themselves (checked in their sources)
 
-- **OpenCode 1.x** (our images install `opencode-ai@latest`, 1.19.5 on 2026-11-12): a `doom_loop` check in
+- **OpenCode 1.x** (our images pin `opencode-ai` 1.19.6, `OPENCODE_VERSION`; 1.19.5 when checked on 2026-11-12): a `doom_loop` check in
   `packages/opencode/src/session/processor.ts` (`DOOM_LOOP_THRESHOLD = 3`): when the last three parts of the current
   assistant message are calls of the same tool with the same (JSON) input, it asks the permission `doom_loop`
   ("Continue after repeated failures"). The default rule is `doom_loop: "ask"` (`agent/agent.ts`); the config key is
@@ -203,7 +203,7 @@ steps, retries, tool calls, tokens, time, false-positive blocks).
 
 ### Checked (2026-11-12)
 
-- Our images install `opencode-ai@latest` (`Containerfile.opencode`, `OPENCODE_VERSION=latest`): 1.19.5 on npm on
+- Our images then installed `opencode-ai@latest` (now pinned: `OPENCODE_VERSION=1.19.6`): 1.19.5 on npm on
   2026-11-12, an OpenCode **1.x**. OpenCode 2 is the separate package `@opencode/cli` (2.2.7), which the images do not
   install; the plugin's peer dependencies (`@opencode/plugin` ^2.2.5) are OpenCode 2's, so it does not apply to our
   OpenCode. The report's v2 keys (`agents`, `permissions`, `providers`, `compaction.keep.tokens`,

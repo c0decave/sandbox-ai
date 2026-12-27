@@ -187,7 +187,13 @@ class Broker:
                     connection.close()
                     continue
                 self.connections[side].add(connection)
-            threading.Thread(target=self.serve_connection, args=(side, connection), daemon=True).start()
+            try:
+                threading.Thread(target=self.serve_connection, args=(side, connection), daemon=True).start()
+            except RuntimeError:  # no thread to be had (the pids limit): this connection only, no longer counted
+                with self.lock:
+                    self.connections[side].discard(connection)
+                connection.close()
+                time.sleep(0.1)
 
     def serve_connection(self, side, connection):
         write_lock = threading.Lock()
@@ -1241,6 +1247,10 @@ def main(argv, out=print):
                     + ("; reconnecting (this machine slept or lost the connection)" if row.get("reconnecting")
                        else "")
                     + (f"; {shown(row['reason'], 200)}" if row.get("reason") and row["state"] != "active" else ""))
+            for row in rows:  # (what a gone broker left: closed here when asked - dead-end r9 s5a)
+                if row.get("orphaned") and not row.get("host") and module("fixes").step_asked(
+                        f"close what bridge {row['id']} left", ["sandbox-ai", "bridge", "revoke", row["id"]]):
+                    revoke(row["id"], out)
             return 0
         if args.command == "show":
             host, ident = remote().qualified_id(args.id)
@@ -1275,5 +1285,10 @@ def main(argv, out=print):
             return 0
     except (ValueError, OSError) as exc:
         print(f"sandbox-ai bridge: {exc}", file=sys.stderr)
+        # (a side that only a restart lets take the bridge: asked on a terminal, restarted here, then the add once
+        # more - dead-end r9 s5a)
+        if args.command == "add" and not args.json and getattr(exc, "restart", None) and \
+                module("fixes").restart_offered(exc) == 0:
+            return main(argv, out)
         return 1
     return 2
