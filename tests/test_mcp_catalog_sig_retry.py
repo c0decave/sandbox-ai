@@ -78,3 +78,11 @@ def test_a_catalog_read_that_fails_for_a_moment_is_read_again(mcp):
     fetch, calls = flaky([busy(), TimeoutError("slow")], document)
     assert [entry["name"] for entry in mcp.read_catalog("https://example.org/catalog.json", fetch)] == ["x"]
     assert len(calls) == 3
+
+
+def test_a_read_that_fails_otherwise_is_read_once(mcp):
+    """Only a moment's failure is read again: any other one (a file not there, a refusal of the fetch) once."""
+    fetch, calls = flaky([OSError("https://example.org/catalog.json.sig: not there")] * 5)
+    with pytest.raises(OSError):
+        mcp.read_signature("https://example.org/catalog.json", fetch)
+    assert len(calls) == 1

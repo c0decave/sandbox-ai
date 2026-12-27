@@ -230,15 +230,16 @@ READ_RETRY_SECONDS = 2  # seconds before the next read, times the reads so far
 
 
 def passing(exc):
-    """Whether reading a file failed for a moment - a dropped connection, a busy server (429, 5xx: GitHub's raw files
-    in CI 2026-12-26 answered "Backend.max_conn reached" now and then), a timeout - and not because it is not there
-    (404, 403, 410, no such file), which is read once."""
+    """Whether reading a file failed for a moment - a dropped or refused connection, a busy server (429, 5xx: GitHub's
+    raw files in CI 2026-12-26 answered "Backend.max_conn reached" now and then), a timeout - and not because it is not
+    there (404, 403, 410, no such file) or for any other reason, which is read once."""
+    import http.client
+    import socket
     import urllib.error
-    if isinstance(exc, (FileNotFoundError, IsADirectoryError, PermissionError, NotADirectoryError)):
-        return False
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code >= 500 or exc.code in (408, 425, 429)
-    return isinstance(exc, (OSError, TimeoutError))
+    return isinstance(exc, (urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout,
+                            http.client.IncompleteRead))  # (socket.timeout: no TimeoutError before 3.10)
 
 
 def read_again(source, fetch=None):
