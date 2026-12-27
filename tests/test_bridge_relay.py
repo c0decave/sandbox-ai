@@ -455,7 +455,9 @@ def test_what_cannot_be_relayed_is_refused_and_leaves_nothing(three, world, monk
 
 def test_two_sessions_of_one_other_host_are_bridged_there(three, world):  # noqa: F811
     alpha, beta = world.make("alpha"), world.make("beta")
-    data = world.add("host1:alpha", "host1:beta", "message,files:ro:/work/src", until="10:30", ask="never")
+    # (an HH:MM two hours ahead: a fixed one failed CI whenever it ran in the minute before it - #247 at 10:29)
+    later = time.strftime("%H:%M", time.localtime(time.time() + 7200))
+    data = world.add("host1:alpha", "host1:beta", "message,files:ro:/work/src", until=later, ask="never")
     ident = data["id"]
     assert data["host"] == "host1" and data["a"]["name"] == "host1:alpha" and data["b"]["name"] == "host1:beta"
     host, args = three.ran[-1]
