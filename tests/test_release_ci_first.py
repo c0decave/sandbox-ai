@@ -221,3 +221,14 @@ def test_ci_from_main_and_retag_exclude_each_other(world, capsys):  # noqa: F811
     except SystemExit as exc:
         code = exc.code
     assert code == 2
+
+
+def test_a_run_once_seen_is_followed_by_its_id_when_the_listing_leaves_it_out(world, capsys):  # noqa: F811
+    """GitHub's listing by commit left a queued ci.yml out now and then (2026-12-27: "#246 queued", "not started",
+    then "no run of ci.yml ... after 20 min"): a run once seen is asked for by its id, never "not started" again."""
+    world.pending["ci.yml"] = 4
+    world.hidden["ci.yml"] = 2
+    assert drive(world) == 0, output(capsys)
+    lines = [line for line in output(capsys).splitlines() if "ci: " in line]
+    started = next(index for index, line in enumerate(lines) if "ci.yml #" in line)
+    assert not any("ci.yml not started" in line for line in lines[started:]), lines

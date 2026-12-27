@@ -72,6 +72,7 @@ class World:
         self.ci_outcome = {"release.yml": "success", "ci.yml": "success"}
         self.runs = {}            # (workflow, sha) -> run document
         self.pending = {}         # workflow -> how many more queries see its new run in progress
+        self.hidden = {}          # workflow -> how many more listings leave its started run out (GitHub's listing does)
         self.polls = []           # (workflow, sha, status seen, GitHub's tag then or "")
         self.run_ids = iter(range(1000, 10**6))
         self.failed_jobs = []     # [(name, annotation text or None, log text)]
@@ -165,7 +166,16 @@ class World:
         assert "/".join(parts[:3]) == f"repos/{SLUG}", path
         rest = parts[3:]
         if rest[:2] == ["actions", "workflows"]:
-            return self.ok({"workflow_runs": self.workflow_runs(rest[2], query)})
+            found = self.workflow_runs(rest[2], query)
+            if found and found[0]["status"] != "completed" and self.hidden.get(rest[2]) and \
+                    self.runs[(rest[2], query["head_sha"])].get("_listed"):
+                self.hidden[rest[2]] -= 1
+                return self.ok({"workflow_runs": []})
+            if found:
+                self.runs[(rest[2], query["head_sha"])]["_listed"] = True
+            return self.ok({"workflow_runs": found})
+        if rest[:2] == ["actions", "runs"] and len(rest) == 3:
+            return self.ok(dict(self.run_by_id(int(rest[2]))))
         if rest[:2] == ["actions", "runs"] and rest[3] == "jobs":
             return self.ok({"jobs": self.jobs(int(rest[2])) if query.get("page", "1") == "1" else []})
         if rest[0] == "check-runs" and rest[2] == "annotations":

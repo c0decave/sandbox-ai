@@ -1127,9 +1127,10 @@ class Driver:
         """WANTED {workflow: commit}: waits until each one's run is completed; {workflow: run}."""
         start = time.monotonic()
         timeout, appear = int(self.c["ci_timeout_minutes"]) * 60, int(self.c["ci_appear_minutes"]) * 60
-        last = None
+        last, seen = None, {}
         while True:
-            runs = {name: self.find_run(name, sha) for name, sha in wanted.items()}
+            runs = {name: self.find_run(name, sha) or self.run_seen(seen.get(name)) for name, sha in wanted.items()}
+            seen.update({name: run for name, run in runs.items() if run})
             line = ", ".join(self.describe_run(name, run) for name, run in runs.items())
             if line != last:
                 self.out.line(f"  ci: {line}")
@@ -1144,6 +1145,13 @@ class Driver:
             if waited > timeout:
                 raise Stop(f"CI did not finish in {timeout // 60} min: run release.py {self.v} again to keep waiting")
             self.sleep(int(self.c["ci_poll_seconds"]))
+
+    def run_seen(self, run):
+        """RUN (one found before) as GitHub has it now, by its id: the listing by commit leaves a queued run out now and
+        then (2026-12-27: ci.yml #246 queued, then "not started", then "no run ... after 20 min"); None without one."""
+        if not run or not run.get("id"):
+            return None
+        return self.gh_api(f"repos/{self.slug()}/actions/runs/{run['id']}") or run
 
     def stop_if_red(self, runs, then):
         red = [(name, run) for name, run in runs.items() if run.get("conclusion") != "success"]
