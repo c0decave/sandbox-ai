@@ -93,12 +93,17 @@ def test_every_failed_test_is_named_with_its_whole_assertion(output):
     assert '"attempt 119": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"' in lookup  # (not cut after 300 characters)
     assert "assert 'failed: no answer from 192.168.50.1' == ['198.51.100.7']" in lookup
     assert lookup.startswith('AssertionError: {"tcp internet": "connected", "tcp lan": "refused", "attempt 0": ')
-    # Why the live tests give their assertions a text (json.dumps), never the results themselves: pytest writes an
-    # object given as an assertion's message shortened (reprlib: four entries of a dict and "...") - at every
-    # verbosity. That was all CI's kill switch job said of the probe's eleven attempts.
+    # Why the live tests give their assertions a text (json.dumps), never the results themselves: pytest before 9.2
+    # writes an object given as an assertion's message shortened (reprlib: four entries of a dict and "...") - at
+    # every verbosity. That was all CI's kill switch job said of the probe's eleven attempts. pytest 9.2 (CI's pin
+    # for Python 3.10 and later since 63b4714b7; 3.9 keeps 8.4) writes it whole with -vv, still shortened with -v.
     shortened = found["test_lookup_with_the_results_themselves"].splitlines()[0]
-    assert shortened.startswith("AssertionError: {'") and shortened.endswith(", ...}"), shortened
-    assert "'attempt 119'" not in shortened and len(shortened) < 400
+    assert shortened.startswith("AssertionError: {'"), shortened
+    if tuple(int(part) for part in pytest.__version__.split(".")[:2]) >= (9, 2):
+        assert shortened.endswith("'attempt 119': 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'}"), shortened
+    else:
+        assert shortened.endswith(", ...}"), shortened
+        assert "'attempt 119'" not in shortened and len(shortened) < 400
     assert not any(line.startswith("E ") for line in lookup.splitlines()), "pytest's prefix is not repeated"
     assert found["test_cut[local]"].splitlines()[:2] == ["Failed: net cut local:", "line 0 of local"]
     assert found["test_cut[local]"].splitlines()[-1] == "line 4 of local"

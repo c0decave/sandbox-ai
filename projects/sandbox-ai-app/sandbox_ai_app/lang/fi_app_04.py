@@ -2577,6 +2577,9 @@ TEXTS = {
     'Not read': 'Ei luettu',
     'The emergency stop could not be done.': 'Hätäpysäytystä ei voitu tehdä.',
     'Try again on {host}': 'Yritä uudelleen: {host}',
+    'Not cut on this machine.': 'Ei katkaistu tällä koneella.',
+    'Not lifted on this machine.': 'Ei poistettu tällä koneella.',
+    'Try again on this machine': 'Yritä uudelleen tällä koneella',
     "A helper waits for its session's tasks between them: it ends with {session}": 'Apulainen odottaa istuntonsa tehtävien välillä: se päättyy istunnon {session} mukana',
     'An MCP server waits between calls: if no running sandbox uses {server} any more, stop it (that ends it for every sandbox that uses it)': 'MCP-palvelin odottaa kutsujen välillä: jos mikään käynnissä oleva hiekkalaatikko ei enää käytä palvelinta {server}, pysäytä se (se lopettaa sen jokaiselta sitä käyttävältä hiekkalaatikolta)',
     'Choose a record first.': 'Valitse ensin tietue.',
@@ -2685,6 +2688,7 @@ TEXTS = {
     "{path} could not be kept among sandbox-ai's presets: {error}": 'Tiedostoa {path} ei voitu säilyttää sandbox-ai:n pohjien joukossa: {error}',
     'The prompts could not be read: {error}': 'Kehotteita ei voitu lukea: {error}',
     'No central {agent} login is stored on {host} yet: Log in… keeps one for every sandbox there.': '{host}: keskitettyä {agent}-kirjautumista ei ole vielä tallennettu. Kirjaudu… säilyttää sellaisen jokaiselle siellä olevalle hiekkalaatikolle.',
+    'No central {agent} login is stored on this computer yet: Log in… keeps one for every sandbox here.': 'Tällä koneella ei ole vielä tallennettu keskitettyä {agent}-kirjautumista. Kirjaudu… säilyttää sellaisen jokaiselle täällä olevalle hiekkalaatikolle.',
     # weekly review R2-C (0.2.89)
     'permission denied': 'käyttö estetty',
     'not permitted': 'ei sallittu',

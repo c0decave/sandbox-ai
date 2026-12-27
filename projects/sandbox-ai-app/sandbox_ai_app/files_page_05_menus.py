@@ -1044,12 +1044,12 @@ class FilesPageMenusMixin:
         """The items OVER of CHOSEN hold more than a delete walks (files.OverBudget; nothing of them was deleted): the
         human decides - asked once, they are deleted without a limit."""
         items = [item for item in chosen.items if item[0] in over]
-        if not items or not confirm(
-                self, tr("Delete without the limit?"),
+        if not items or not ask_first(
+                self, "files-delete", tr("Delete without the limit?"),
                 tr("{list}: more than {count} files and folders - nothing of it was deleted. Delete it anyway, "
                    "without the limit? It may take long; Cancel stops it (what is deleted by then stays deleted).",
                    list=", ".join(printable(item[0]) for item in items[:10]), count=files.WALK_ENTRIES),
-                tr("Delete without the limit"), destructive=True):
+                tr("Delete without the limit")):
             return False
         import copy
         again = copy.copy(chosen)

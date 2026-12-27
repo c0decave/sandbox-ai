@@ -910,6 +910,15 @@ TEXTS = {
     'Try again on {host}': {
         'en': 'Try again on {host}',
         'de': 'Auf {host} erneut versuchen'},
+    'Not cut on this machine.': {
+        'en': 'Not cut on this machine.',
+        'de': 'Auf diesem Rechner nicht gekappt.'},
+    'Not lifted on this machine.': {
+        'en': 'Not lifted on this machine.',
+        'de': 'Auf diesem Rechner nicht aufgehoben.'},
+    'Try again on this machine': {
+        'en': 'Try again on this machine',
+        'de': 'Auf diesem Rechner erneut versuchen'},
     "A helper waits for its session's tasks between them: it ends with {session}": {
         'en': "A helper waits for its session's tasks between them: it ends with {session}",
         'de': 'Ein Helfer wartet zwischen den Aufgaben seiner Sitzung: Er endet mit {session}'},
@@ -1227,6 +1236,9 @@ TEXTS = {
     'No central {agent} login is stored on {host} yet: Log in… keeps one for every sandbox there.': {
         'en': 'No central {agent} login is stored on {host} yet: Log in… keeps one for every sandbox there.',
         'de': 'Auf {host} ist noch keine zentrale {agent}-Anmeldung gespeichert: Anmelden… speichert eine für jede Sandbox dort.'},
+    'No central {agent} login is stored on this computer yet: Log in… keeps one for every sandbox here.': {
+        'en': 'No central {agent} login is stored on this computer yet: Log in… keeps one for every sandbox here.',
+        'de': 'Auf diesem Rechner ist noch keine zentrale {agent}-Anmeldung gespeichert: Anmelden… speichert eine für jede Sandbox hier.'},
     # weekly review R2-C (0.2.89)
     'permission denied': {
         'en': 'permission denied',

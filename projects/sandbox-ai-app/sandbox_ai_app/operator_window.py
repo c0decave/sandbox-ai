@@ -858,6 +858,11 @@ class FilesPane(QWidget):
         if folders:
             self.page.show_start(host, folders[0])
 
+    def focus_target(self):
+        """What takes the keyboard when the pane is gone to: the list of its file manager's active pane (not the first
+        field that takes focus - the panes' tab row, hidden while there is one tab, takes none)."""
+        return getattr(self.page.active, "table", None)
+
     def may_close(self):
         """Whether the pane may close (its file manager goes with it, and its editors - children of it - too): an
         editor with changes not saved asks (its own question: "Keep editing" keeps the pane), a copy still running is

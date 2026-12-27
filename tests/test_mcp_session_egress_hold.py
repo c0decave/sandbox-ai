@@ -429,6 +429,18 @@ def ask_stub(port, name, qtype=1, tries=10):
     raise AssertionError(f"the stub did not answer for {name}")
 
 
+def ask_stub_after(port, name, seconds=30):
+    """ask_stub once the launcher has worked off a flood: while every one of its lookup threads is taken it answers
+    SERVFAIL (mcp_egress.Watch: no thread to be had), which a resolver asks again - on a slow runner the flood's
+    questions still held them when the next one came (CI #249, Python 3.10)."""
+    deadline = time.monotonic() + seconds
+    while True:
+        found = ask_stub(port, name)
+        if found[0] != rt.DNS_RCODES["servfail"] or time.monotonic() > deadline:
+            return found
+        time.sleep(0.2)
+
+
 def test_a_real_stub_gives_a_flooding_server_no_lookup_of_this_host_and_one_question_per_name(tmp_path, monkeypatch):
     import subprocess
     import sys
@@ -461,13 +473,13 @@ def test_a_real_stub_gives_a_flooding_server_no_lookup_of_this_host_and_one_ques
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as flood:
             for index in range(2000):  # (a server that tunnels through lookups: none leaves, none gets a thread each)
                 flood.sendto(packet(f"chunk{index}.evil.example.com", ident=index % 65536), ("127.0.0.1", port))
-        assert ask_stub(port, "evil.example.com") == (rt.DNS_RCODES["nxdomain"], 0)
+        assert ask_stub_after(port, "evil.example.com") == (rt.DNS_RCODES["nxdomain"], 0)
         assert looked == ["github.com"], "not one of the server's names reached this host's resolver"
         questions = [json.loads(path.read_text()) for path in (run / "approvals").glob("*.json")]
         assert 0 < len(questions) <= sm.PENDING_LIMIT and all(q["kind"] == "mcp-egress" and q["server"] == "playwright"
                                                                and q["session"] == "demo" for q in questions)
         assert OTHER not in rules.read_text()
-        assert ask_stub(port, "github.com") == (0, 1), "the stub still answers after the flood"
+        assert ask_stub_after(port, "github.com") == (0, 1), "the stub still answers after the flood"
     finally:
         watch.close()
     open_now = [path for path in (run / "approvals").glob("*.json") if not path.with_suffix(".done").exists()]

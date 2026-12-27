@@ -683,6 +683,8 @@ def test_late_fixes(scenario, monkeypatch):
     store = {"happy": {}, "sad": {"FOO": "v"}, "edge": {}}[scenario]
     monkeypatch.setattr(s, "load_secret_store_module",
                         lambda: SimpleNamespace(get=lambda name, ask=True: store.get(name)))
+    # the host's tools: all there (a runner as a user without Podman would add the tools' fix; tested on its own)
+    monkeypatch.setattr(s, "lacking_tools", lambda a: [])
     a = SimpleNamespace(services=[], probe=False, secret_env=["FOO"] if scenario != "edge" else ["BAR=FOO", "FOO"])
     found = s.late_fixes(a)
     if scenario == "happy":  # a --secret-env secret that is not kept: asked for before the session's supervisor

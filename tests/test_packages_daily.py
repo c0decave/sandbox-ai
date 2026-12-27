@@ -535,7 +535,8 @@ def test_the_command_line_starts_the_daily_refresh_when_there_is_no_timer_even_i
                start=lambda: started.append(1))
     assert started == [1]                                   # one background run at a time
     (home / "config/sandbox-ai").mkdir(parents=True, exist_ok=True)
-    (home / "config/sandbox-ai/defaults.json").write_text('{"packages_sync": "off"}')
+    # (images_refresh daily also starts a run for a user, never for root: off too, so nothing else is due)
+    (home / "config/sandbox-ai/defaults.json").write_text('{"packages_sync": "off", "images_refresh": "off"}')
     U.cli_hint("status", [], stream=io.StringIO(), clock=lambda: T0 + 5 * DAY, interactive=True,
                start=lambda: started.append(1))
     assert started == [1]                                   # packages_sync off: no refresh, mode off: no check

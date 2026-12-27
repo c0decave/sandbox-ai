@@ -443,8 +443,8 @@ def orphan_text(name, end=None):
     return f"{why}. Save your work in it, then: sandbox-ai stop {shown}, then: sandbox-ai resume {shown}"
 
 
-FULL = re.compile(r"database or disk is full|no space left on device|disk quota exceeded", re.I)
-HELD = re.compile(r"removing container ([0-9a-f]{12,64}) from pod[^\n]*dependency exists", re.I)
+FULL = LazyRegex(r"database or disk is full|no space left on device|disk quota exceeded", re.I)
+HELD = LazyRegex(r"removing container ([0-9a-f]{12,64}) from pod[^\n]*dependency exists", re.I)
 HELD_MOST = 8  # containers of one pod removed with what depends on them, at most (stop_pod, launcher.run_pod)
 
 

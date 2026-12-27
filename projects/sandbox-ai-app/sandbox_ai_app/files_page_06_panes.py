@@ -110,6 +110,7 @@ class FilesPagePanesMixin:
         splitter.setSizes([1, 1])
         tree.seed(splitter)
         self.pane_tabs = QTabWidget()
+        inset_close_tabs(self.pane_tabs)  # (the app's one tab row, the [x] inside its tab - as the terminals')
         self.pane_tabs.setObjectName("filePaneTabs")
         self.pane_tabs.setDocumentMode(True)
         self.pane_tabs.setTabBarAutoHide(True)

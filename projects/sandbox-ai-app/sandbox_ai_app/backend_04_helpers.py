@@ -169,6 +169,17 @@ def too_old(text, host, from_here=False):
     return text
 
 
+def forget_too_old(host, texts=None):
+    """HOST's sandbox-ai is no longer too old (updated, or it answers or fails for another reason now): the words noted
+    for it (too_old) - only those of TEXTS where given - no longer offer its update. Words as general as "{host}: no
+    answer" (the Sessions page's) otherwise offered Update for whatever kept them later - a locked store's Unlock
+    lost to them."""
+    texts = None if texts is None else set(texts)
+    for words, (whose, _here) in list(TOO_OLD_SAID.items()):
+        if whose == host and (texts is None or words in texts):
+            TOO_OLD_SAID.pop(words, None)
+
+
 def local_too_old(what):
     """ "This sandbox-ai has no WHAT yet: update it." in the app's language - what a method of SandboxAI raises where
     this machine's sandbox-ai lacks something (a default's key, a command). tr() notes it as too old

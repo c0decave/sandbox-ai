@@ -979,9 +979,11 @@ class BoardFindingsMixin:
                 combo.setCurrentIndex(max(0, combo.findData(B.login_choice(node_.props, central))))
                 combo.blockSignals(False)
                 host = self.host()
-                go_to.said(self, tr("Login from"), tr("No central {agent} login is stored on {host} yet: Log in… "
-                                                      "keeps one for every sandbox there.", agent=agent,
-                                                      host=printable(host) if host != LOCAL else tr("this computer")),
+                text = tr("No central {agent} login is stored on this computer yet: Log in… keeps one for every "
+                          "sandbox here.", agent=agent) if host == LOCAL else \
+                    tr("No central {agent} login is stored on {host} yet: Log in… keeps one for every sandbox there.",
+                       agent=agent, host=printable(host))
+                go_to.said(self, tr("Login from"), text,
                            tr("Log in…"), "credentials", "login", host=host, tab="logins", args=(False, agent),
                            warning=False)
                 return

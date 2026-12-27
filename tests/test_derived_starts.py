@@ -390,6 +390,7 @@ def live(monkeypatch):
         for folder in (agent_home, tmux, session):
             folder.mkdir(parents=True)
         (session / "hosts").write_text("127.0.0.1 localhost\n")  # (the sandbox's /etc/hosts, the run's)
+        (state / "start-done").write_text("")  # (its start is over: its terminal was ready - sessions.START_DONE)
         supervisor = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", "agent_sandbox.py",
                                        "--tmux-socket-dir", str(tmux)])
         procs.append(supervisor)

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QMainWindow  # noqa: E402
 
 from sandbox_ai_app import backend, remote_chooser, said_fix, ui_connections, update_offer, widgets  # noqa: E402
 from r6_fake import REFUSED, Asks, Launcher, fix_button, password, settle, wait  # noqa: E402
-from test_ui import env  # noqa: E402,F401
+from test_ui import env, window  # noqa: E402,F401
 
 LISTED = [{"name": "web1", "kind": "session", "state": "running", "project": "/srv/p"}]
 
@@ -38,6 +38,9 @@ def made(qapp, env, monkeypatch):  # noqa: F811
     """made(MODES, ANSWER): (the page in a window, its faked launcher)."""
     monkeypatch.setattr(widgets, "AUTO_ANSWER", None)
     monkeypatch.setattr(said_fix, "NOTED", {})
+    # (what earlier tests' pages noted as too old - "h1: no answer" of a Sessions page whose h1 was too old - is not
+    # this page's: CI #249 ran them in one process and offered Update for a locked h1)
+    monkeypatch.setattr(backend, "TOO_OLD_SAID", {})
     tops = []
 
     def make(modes, answer=None):
@@ -150,3 +153,41 @@ def test_summary_without_a_log_folder_chooses_one_and_goes_on(made, qapp, monkey
     assert wait(qapp, lambda: read == [("h1", ["--project", "/srv/p"])]), read
     assert not [one for one in shown if "Choose a log folder first" in one[1]]
     assert launcher is not None
+
+
+LOCKED_SAID = "h1: no answer (sandbox-ai: the secrets are locked (encrypted with the primary password): sandbox-ai " \
+              "secrets unlock)"
+
+
+def test_a_hosts_too_old_words_go_with_its_update(monkeypatch):
+    """Once h1 is updated, what said it was too old no longer offers its update: its later "h1: no answer (the
+    secrets are locked)" is Unlock's (CI #249). Another host's words stay."""
+    monkeypatch.setattr(backend, "TOO_OLD_SAID", {})
+    backend.too_old("h1: no answer", "h1", True)
+    backend.too_old("ct1: no answer", "ct1", True)
+    assert backend.too_old_said(LOCKED_SAID) == ("h1", True)
+    update_offer.finished(None, "h1", lambda: None)
+    assert backend.too_old_said(LOCKED_SAID) is None
+    assert backend.too_old_said("ct1: no answer") == ("ct1", True)
+
+
+@pytest.mark.parametrize("now", ["answers", "locked"])
+def test_the_sessions_pages_no_answer_is_forgotten_once_the_host_is_not_too_old(window, monkeypatch, now):  # noqa: F811
+    """The Sessions page notes "{host}: no answer" as a too old host's (unanswered): when that host answers again, or
+    fails for another reason (its secrets locked), those words are forgotten - not only once it is updated here."""
+    monkeypatch.setattr(backend, "TOO_OLD_SAID", {})
+    page = window.sandboxes
+    monkeypatch.setattr(page, "remote_names", ["h1"], raising=False)
+    monkeypatch.setattr(page, "merge_remote", lambda *a, **k: None)
+    monkeypatch.setattr(page, "read_host", lambda *a, **k: None)
+    monkeypatch.setattr(page, "list_watching", lambda name: False)
+    page.remote_flight["h1"] = 1
+    page.host_read("h1", None, backend.HostTooOld("h1", ("list",), [], needs="0.2.89"), 1)
+    assert page.remote_fixes["h1"][0] == "too-old"
+    assert page.unanswered("h1", "h1: no answer") == "h1: no answer"
+    assert backend.too_old_said(LOCKED_SAID) == ("h1", True)
+    page.remote_flight["h1"] = 2
+    page.host_read("h1", [] if now == "answers" else None, None if now == "answers" else ValueError(LOCKED_SAID[15:-1]),
+                   2)
+    assert backend.too_old_said(LOCKED_SAID) is None, backend.TOO_OLD_SAID
+    assert "h1" not in page.too_old_noted

@@ -50,6 +50,7 @@ class Running:
                      "created": "2026-12-21T08:00:00Z", "started": "2026-12-21T08:00:00Z", "pod": POD, "name": KEY,
                      "ready": True, "run": RUN, "pid": self.holder.pid}
         (self.session / "session.json").write_text(json.dumps(self.data))
+        (self.session / "start-done").write_text("")  # (its start is over - sessions.START_DONE: not waited for)
         self.run = self.host.runtime / "sandbox-ai" / "runs" / RUN
         (self.run / "approvals").mkdir(parents=True)
         self.record = {"run": RUN, "agent": "codex", "backend": "podman", "workspace": str(self.host.workspace),

@@ -2577,6 +2577,9 @@ TEXTS = {
     'Not read': 'Nie odczytano',
     'The emergency stop could not be done.': 'Nie udało się wykonać awaryjnego zatrzymania.',
     'Try again on {host}': 'Spróbuj ponownie na {host}',
+    'Not cut on this machine.': 'Nie odcięto na tym komputerze.',
+    'Not lifted on this machine.': 'Nie zdjęto na tym komputerze.',
+    'Try again on this machine': 'Spróbuj ponownie na tym komputerze',
     "A helper waits for its session's tasks between them: it ends with {session}": 'Pomocnik czeka między zadaniami swojej sesji: kończy się wraz z {session}',
     'An MCP server waits between calls: if no running sandbox uses {server} any more, stop it (that ends it for every sandbox that uses it)': 'Serwer MCP czeka między wywołaniami: jeśli żadna działająca piaskownica nie używa już {server}, zatrzymaj go (kończy go to dla każdej piaskownicy, która go używa)',
     'Choose a record first.': 'Najpierw wybierz wpis.',
@@ -2685,6 +2688,7 @@ TEXTS = {
     "{path} could not be kept among sandbox-ai's presets: {error}": 'Nie udało się zachować {path} wśród szablonów sandbox-ai: {error}',
     'The prompts could not be read: {error}': 'Nie udało się odczytać promptów: {error}',
     'No central {agent} login is stored on {host} yet: Log in… keeps one for every sandbox there.': 'Na {host} nie ma jeszcze centralnego logowania {agent}: Zaloguj… zapisuje je dla każdej piaskownicy tam.',
+    'No central {agent} login is stored on this computer yet: Log in… keeps one for every sandbox here.': 'Na tym komputerze nie ma jeszcze centralnego logowania {agent}: Zaloguj… zapisuje je dla każdej piaskownicy tutaj.',
     # weekly review R2-C (0.2.89)
     'permission denied': 'odmowa dostępu',
     'not permitted': 'niedozwolone',

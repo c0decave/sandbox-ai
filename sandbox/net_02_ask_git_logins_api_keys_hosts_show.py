@@ -54,9 +54,12 @@ def ask(directory, request, timeout=ASK_SECONDS, fds=()):
 def start_going_on(record):
     """The run RECORD (run.json) is one whose start still goes on: its launcher runs, and its kept start's folder
     has no START_DONE yet (sessions.start_done: its terminal was ready once - written at every start's end of
-    starting, removed as one begins). A run without a kept start: False (nothing says it is starting)."""
+    starting, removed as one begins). A run without a kept start: False (nothing says it is starting). Asked by the
+    run's own launcher: False - it asks at its start's end (keep.remember_at_end of a start whose pod was never made)
+    and makes no supervisor while it waits (20 s of every failed start: CI #249)."""
     start = record.get("start")
-    if not isinstance(start, str) or not alive(record.get("pid"), record.get("pid_start")):
+    if not isinstance(start, str) or record.get("pid") == os.getpid() or \
+            not alive(record.get("pid"), record.get("pid_start")):
         return False
     try:
         folder = sessions_module().session_dir(start)

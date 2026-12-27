@@ -59,8 +59,8 @@ def test_folders_are_mounted_with_the_chosen_mode_and_listed(m):
     options = ("--workspace", str(lib), "--mount", f"{data}:/mnt/data:ro", "--mount",
                f"{scratch}:/mnt/scratch:rw", "--intro")  # (a second project folder beside the matrix's /work)
     plan = m.plan(*options)
-    assert plan["workspaces"] == [{"host": str(m.work), "sandbox": "/work"},
-                                  {"host": str(lib), "sandbox": "/workspaces/lib"}]
+    assert plan["workspaces"] == [{"host": str(m.work), "sandbox": "/work", "mode": "rw"},
+                                  {"host": str(lib), "sandbox": "/workspaces/lib", "mode": "rw"}]
     assert plan["workspace_mode"] == "rw"
     assert plan["mounts"] == [f"{data}:/mnt/data:ro", f"{scratch}:/mnt/scratch:rw"]
     run = m.run(*options)
@@ -72,6 +72,7 @@ def test_folders_are_mounted_with_the_chosen_mode_and_listed(m):
     assert "- `/mnt/data` - an extra folder or file, read-only" in text
     assert "- `/mnt/scratch` - an extra folder or file, read-write" in text
     assert str(m.tmp) not in text, "sandbox paths only"
+    assert [w["mode"] for w in m.plan(*options, "--workspace-ro")["workspaces"]] == ["ro", "ro"]
     readonly = m.run(*options, "--workspace-ro")
     assert mounted(m, readonly, m.work, "/work", "ro") and mounted(m, readonly, lib, "/workspaces/lib", "ro")
     assert "- `/work` - the project (you start here), read-only" in intro(readonly)

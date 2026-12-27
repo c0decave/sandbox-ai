@@ -635,6 +635,9 @@ def list_fixes_offered(found, fixes=None):
     below the catalog's raised (mcp set NAME --recommended), a newer image of its catalog taken (mcp update NAME),
     and - No first, they end what they serve now - an instance on an older image restarted, a leftover stopped
     (dead-end r9 s5a: each was a line to type). The commands that ran."""
+    if not any(e.get("below_recommended") or e.get("newer") or e.get("older") or
+               any(i.get("leftover") for i in e.get("instances") or []) for e in found):
+        return []  # (nothing to offer: the launcher, 2 MB, stays unloaded - performance round 5)
     fixes = fixes or getattr(launcher(), "FIXES", None)
     if fixes is None or not fixes.on_terminal():
         return []

@@ -1795,12 +1795,13 @@ def test_the_page_splits_options_confirms_in_place_and_keeps_the_starts_table(tm
     assert result["yes"] == [[["POST", "/api/x", '{"confirm":true}']], True]
     assert result["buttons"] == [["Attach", "Shell", "Pause", "Stop", "Network…", "Resources…", "Security mode…",
                                   "Rename…", "Export",
-                                  "Duplicate…", "More…", "History", "Parts…", "Logs…", "Checkpoints…", "Memory…",
-                                  "Session files…", "Storage…"],
+                                  "Duplicate…", "New from…", "Saved options…", "More…", "History", "Parts…", "Logs…",
+                                  "Checkpoints…", "Memory…", "Session files…", "Storage…"],
                                  ["Stop", "Attach to…", "History", "Logs…"],
-                                 ["Resume", "Delete", "Rename…", "Export", "Duplicate…", "More…", "History", "Why…",
-                                  "Logs…", "Checkpoints…", "Memory…", "Session files…", "Storage…"]], \
-        "an MCP server has no Pause, Network, Resources or Rename"
+                                 ["Resume", "Delete", "Rename…", "Export", "Duplicate…", "New from…", "Saved options…",
+                                  "More…", "History", "Why…", "Logs…", "Checkpoints…", "Memory…", "Session files…",
+                                  "Storage…"]], \
+        "an MCP server has no Pause, Network, Resources, Rename, New from or Saved options (1a37dff0c)"
     assert "Stop web on ct1?" in result["stopAsk"] and "its HOME is kept" in result["stopAsk"]
     same, asking, names, polled = result["refreshed"]
     assert same and asking, "an unchanged row stays, its Stop still asked"

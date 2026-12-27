@@ -79,6 +79,21 @@ def test_sandbox_ai_itself_adds_the_usual_folders(tmp_path):
     assert empty["PATH"].endswith(str(homebrew)) and not empty["PATH"].startswith(":")
 
 
+def bare_without(name, folder):
+    """FOLDER: a PATH folder with every command of BARE but NAME (links to them), the bare path of a host that has NAME
+    nowhere in it - a CI runner has Podman in /usr/bin (ubuntu-24.04's image), which the bare path finds first."""
+    folder.mkdir()
+    for part in BARE.split(":"):
+        try:
+            entries = sorted(os.scandir(part), key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name != name and not (folder / entry.name).exists() and not (folder / entry.name).is_symlink():
+                (folder / entry.name).symlink_to(entry.path)
+    return str(folder)
+
+
 def test_the_real_entry_point_finds_podman_of_a_folder_the_bare_path_lacks(tmp_path):
     """e2e: `sandbox-ai doctor --json` with the PATH of a non-interactive SSH command and a podman only in
     ~/.local/bin: it is found (the fixture answers --version)."""
@@ -87,8 +102,8 @@ def test_the_real_entry_point_finds_podman_of_a_folder_the_bare_path_lacks(tmp_p
     tool.parent.mkdir(parents=True)
     tool.write_text("#!/bin/sh\necho 'podman version 5.4.0'\n")
     tool.chmod(0o755)
-    env = {"HOME": str(home), "PATH": BARE, "XDG_STATE_HOME": str(tmp_path / "state"),
-           "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
+    env = {"HOME": str(home), "PATH": bare_without("podman", tmp_path / "bare"),
+           "XDG_STATE_HOME": str(tmp_path / "state"), "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
            "SANDBOX_AI_SECRETS": "file"}
     done = subprocess.run([str(ROOT / "sandbox-ai"), "doctor"], env=env, capture_output=True, text=True, timeout=120)
     lines = [line for line in (done.stdout + done.stderr).splitlines() if "odman" in line]

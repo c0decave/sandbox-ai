@@ -983,7 +983,7 @@ def newest_taken(directory):
         value = json.loads((Path(directory).parent / NEWEST).read_text()[:4096]).get(Path(directory).name)
         stamp_seconds(value)
         return value
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return None
 
 
@@ -1001,7 +1001,7 @@ def keep_newest(directory, generated):
         temporary = path.with_name(f"{path.name}.{os.getpid()}")
         temporary.write_text(json.dumps(kept) + "\n")
         os.replace(temporary, path)
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         module("launchlog").warning("packages", f"the date of the newest copy taken could not be kept ({path})", exc)
 
 

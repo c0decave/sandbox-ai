@@ -405,14 +405,20 @@ class WindowChromeMixin:
         it; any other failure has Try again (AGAIN)."""
         from . import ssh_offer
         title = self.cut_title(mode)
-        name = tr("this machine") if host == LOCAL else printable(host) if host else None
-        error = (tr("Not cut on {host}.", host=name) if mode == "all" else tr("Not lifted on {host}.", host=name)) \
-            if name else (tr("The emergency stop could not be done.") if mode == "all" else
-                          tr("Every cut could not be lifted."))
+        if host == LOCAL:  # (this machine has whole texts of its own: Polish and Finnish inflect a host)
+            error = tr("Not cut on this machine.") if mode == "all" else tr("Not lifted on this machine.")
+            words = tr("Try again on this machine")
+        elif host:
+            error = tr("Not cut on {host}.", host=printable(host)) if mode == "all" else \
+                tr("Not lifted on {host}.", host=printable(host))
+            words = tr("Try again on {host}", host=printable(host))
+        else:
+            error = tr("The emergency stop could not be done.") if mode == "all" else \
+                tr("Every cut could not be lifted.")
+            words = tr("Try again")
         if widgets.refusal_said(said) or host and ssh_offer.problem_of(said, ran_on=host) is not None:
             widgets.warn(self, title, said, error=error, unlock=again, unlock_host=host or LOCAL, modal=False)
             return
-        words = tr("Try again on {host}", host=name) if name else tr("Try again")
         if widgets.AUTO_ANSWER is not None:  # the tests' answer
             widgets.SHOWN.append((title, f"{error}\n{said}", None))
             return

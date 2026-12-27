@@ -549,6 +549,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         # done (after an action there); ended_flight: the same for "Ended" (sandbox-ai list --all there, apart).
         self.remote, self.remote_problems, self.remote_flight, self.remote_again = {}, {}, {}, set()
         self.remote_fixes = {}  # {host: what fixes why it does not answer} (host_problem_fix; none: not in it)
+        self.too_old_noted = {}  # {host: words unanswered() noted as its too old sandbox-ai's} (forget_unanswered)
         self.remote_seen, self.hosts_problem, self.remote_names = {}, None, []
         self.hosts_reading, self.hosts_again, self.ended_flight, self.flights = False, False, {}, 0
         self.hosts_polled = False
@@ -735,6 +736,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
                 self.remote_seen[name] = time.time()
                 self.remote_problems.pop(name, None)
                 self.remote_fixes.pop(name, None)
+                self.forget_unanswered(name)
                 self.remote_failures.pop(name, None)
                 self.remote_next.pop(name, None)
             else:
@@ -743,6 +745,8 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
                 fix = self.host_problem_fix(name, error)
                 if fix is not None:
                     self.remote_fixes[name] = fix
+                if fix is None or fix[0] != "too-old":
+                    self.forget_unanswered(name)
                 applog.changed(("host answers", name), "WARNING", "hosts", f"{printable(name)} does not answer "
                                f"(its sandboxes are not listed): {applog.error_text(error)}", quiet="DEBUG")
                 # Not asked again by the timer before REMOTE_SHOWN_SECONDS * 2^failures (at most REMOTE_BACKOFF): a
@@ -892,9 +896,18 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         fix = getattr(self, "remote_fixes", {}).get(host)
         if fix is not None and fix[0] == "too-old":
             backend.too_old(text, host, fix[1])
+            getattr(self, "too_old_noted", {}).setdefault(host, set()).add(text)
         elif fix is not None:
             backend.ssh_noted(text, host, fix[1])
         return text
+
+    def forget_unanswered(self, host):
+        """HOST answers now, or fails for another reason: the words unanswered() noted as its too old sandbox-ai's
+        ("{host}: no answer") no longer offer the update - another page's "h1: no answer (the secrets are locked)"
+        offers Unlock."""
+        noted = getattr(self, "too_old_noted", {}).pop(host, None)
+        if noted:
+            backend.forget_too_old(host, noted)
 
     def host_fix_entry(self, host):
         """The menu entry (context_menu's tuple) that fixes why HOST does not answer, then reads it again; None

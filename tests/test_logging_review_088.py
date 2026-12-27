@@ -196,6 +196,29 @@ def test_each_fix_done_or_failed_is_in_the_launcher_log(tmp_path, monkeypatch):
     assert TOKEN not in text
 
 
+def test_a_fix_line_in_the_launchers_process_keeps_its_words(tmp_path, monkeypatch):
+    """In the launcher's process launcher.log's lines also pass the proxy's redaction (agent_sandbox: set_redactor):
+    it took the [secret] of `--token [secret]:` for the token and the colon with it ("--token [redacted] exit status
+    1"; CI #249, after a test that loaded agent_sandbox in the same process). Its own [secret] is not a value there."""
+    fixes = load("fixes", tmp_path, monkeypatch)
+    spec = importlib.util.spec_from_file_location("agent_sandbox_for_logging_088", ROOT / "sandbox" / "agent_sandbox.py")
+    launcher = importlib.util.module_from_spec(spec)
+    shared = sys.modules["sandbox_ai_launchlog"]
+    monkeypatch.setattr(shared, "_redactor", shared._redactor)  # (put back after this test: the module is shared)
+    spec.loader.exec_module(launcher)
+    assert shared._redactor == launcher.RUNTIME.redact_text
+    items = [fixes.fix("login", "codex", "codex is not logged in", "log in", [["sandbox-ai", "login", "codex",
+                                                                              "--token", TOKEN]], needed=False)]
+    fixes.run(items, out=lambda text: None, run_command=lambda command, terminal: (1, ["refused"]))
+    text = log_text(tmp_path)
+    assert "WARNING fix: login:codex: failed after 0 s: sandbox-ai login codex --token [secret]: exit status 1: " \
+           "refused (not needed: the start goes on without it)" in text, text
+    assert TOKEN not in text
+    shared.info("test", f"sandbox-ai login codex --token {TOKEN}: --password hunter22 and Bearer {TOKEN}")
+    text = log_text(tmp_path)
+    assert TOKEN not in text and "hunter22" not in text, text
+
+
 # --- the security mode ------------------------------------------------------------------------------------------------
 
 def test_what_a_stricter_mode_could_not_take_back_is_said(tmp_path, monkeypatch):

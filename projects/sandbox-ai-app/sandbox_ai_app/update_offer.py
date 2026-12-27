@@ -75,6 +75,7 @@ def said(parent, title_text, text, warning=False):
 def finished(parent, host, then):
     """The update of HOST is done: THEN (what failed, once), else said."""
     applog.log("INFO", "update_offer", f"sandbox-ai on {printable(host)} is updated")
+    backend.forget_too_old(host)  # (what said it is too old no longer offers its update)
     if then is not None and (parent is None or alive(parent)):
         then()
     else:

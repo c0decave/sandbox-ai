@@ -54,8 +54,12 @@ INSTALLATIONS_SH = (
     'if [ -x "$own" ]; then commands=$own; else commands=$plain; fi; '
     'login=${SHELL:-}; case $login in */bash|*/zsh|*/ksh|*/mksh|*/dash|*/sh) ;; '
     '*) login=$(command -v bash 2>/dev/null) ;; esac; terminal=; '
-    'if [ -n "$login" ]; then t=; command -v timeout >/dev/null 2>&1 && t="timeout 20"; '
-    "terminal=$($t \"$login\" -lic 'printf \"\\nSANDBOX_AI_FOUND=%s\\n\" \"$(command -v sandbox-ai)\"' "
+    # (the login shell gets the PATH the SSH command came with: hosts.PATH_HEAD put ~/.local/bin at its end, and
+    # install.sh's block in ~/.bashrc then left it there - behind a system installation, which this said a terminal
+    # runs; a host whose /etc/profile sets PATH anew, as Debian's, hid it)
+    'lpath=$PATH; case $lpath in *":$HOME/.local/bin") lpath=${lpath%":$HOME/.local/bin"} ;; esac; '
+    'if [ -n "$login" ]; then t=; command -v timeout >/dev/null 2>&1 && t="$(command -v timeout) 20"; '
+    "terminal=$(PATH=$lpath $t \"$login\" -lic 'printf \"\\nSANDBOX_AI_FOUND=%s\\n\" \"$(command -v sandbox-ai)\"' "
     "</dev/null 2>/dev/null | sed -n 's/^SANDBOX_AI_FOUND=//p' | tail -n 1); fi; "
     'case $terminal in /*) ;; *) terminal= ;; esac; '
     'exec python3 -I -c "$py" "$terminal" "$commands" "$plain" "$(id -u)"')

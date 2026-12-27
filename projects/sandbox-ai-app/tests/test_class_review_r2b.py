@@ -45,12 +45,12 @@ def host_runs(sai, monkeypatch, version):
 def test_a_stale_older_status_is_asked_again_in_the_worker(isolated, monkeypatch):
     sai = backend.SandboxAI()
     kept(sai, "0.2.86", 3 * 86400)
-    asked = host_runs(sai, monkeypatch, "0.2.87")
+    asked = host_runs(sai, monkeypatch, "0.2.89")
     assert sai.restart_answers("h1", "mode") == ({"again"}, "0.2.86")  # (the window's thread: no SSH)
     assert not asked
-    assert sai.restart_answers_checked("h1", "mode") == ({"again", "kept"}, "0.2.87")
+    assert sai.restart_answers_checked("h1", "mode") == ({"again", "kept"}, "0.2.89")
     assert asked == [("h1", ("version", "--verbose"))]
-    assert sai.restart_answers("h1", "mode") == ({"again", "kept"}, "0.2.87"), "kept for the next restart"
+    assert sai.restart_answers("h1", "mode") == ({"again", "kept"}, "0.2.89"), "kept for the next restart"
 
 
 @needs_sai
@@ -70,10 +70,11 @@ def sync_runner(function, *args, done, **kw):
 
 
 @needs_sai
-@pytest.mark.parametrize("now", ["0.2.87", "0.2.86"])
+@pytest.mark.parametrize("now", ["0.2.89", "0.2.86"])
 def test_a_restart_asks_the_answers_an_updated_host_takes(isolated, monkeypatch, now):
-    """again_before (mode --restart): the stale 0.2.86 asked again in the background; a host that now runs 0.2.87 is
-    asked about what you kept (--take-kept) and not called older; one still on 0.2.86 is, as before."""
+    """again_before (mode --restart): the stale 0.2.86 asked again in the background; a host that now runs 0.2.89
+    (RESTART_ANSWERS_SINCE, moved there in 4f940cf29) is asked about what you kept (--take-kept) and not called
+    older; one still on 0.2.86 is, as before."""
     sai = backend.SandboxAI()
     kept(sai, "0.2.86", 3 * 86400)
     asked = host_runs(sai, monkeypatch, now)
@@ -85,7 +86,7 @@ def test_a_restart_asks_the_answers_an_updated_host_takes(isolated, monkeypatch,
     stop_keep.again_before(None, sai, "h1", "web", words.append, kept=True, command="mode", runner=sync_runner)
     assert asked == [("h1", ("version", "--verbose"))]
     assert words == [[]]
-    if now == "0.2.87":
+    if now == "0.2.89":
         assert not older and after == ["web"]
     else:
         assert older == ["0.2.86"] and not after

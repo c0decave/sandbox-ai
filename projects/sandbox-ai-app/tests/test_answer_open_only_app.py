@@ -32,7 +32,9 @@ def test_an_open_row_of_this_machine_is_answered_open_only(env, qapp, page, wait
     assert calls[0].get("open_only") is True
 
 
-@pytest.mark.parametrize("version, sent", [("0.2.87", True), ("0.2.80", False)])
+# (--open-only comes with every restart answer: RESTART_ANSWERS_SINCE, 0.2.89 since 4f940cf29; the 0.2.88
+# hotfix lacks it)
+@pytest.mark.parametrize("version, sent", [("0.2.89", True), ("0.2.88", False), ("0.2.80", False)])
 def test_another_hosts_open_row_gets_open_only_by_its_version(env, qapp, page, wait, monkeypatch, version, sent):
     remote = backend.RemoteQuestion("ct1", {"id": "1763600000-8-3", "run": "claude-r", "kind": "connect",
                                             "question": "connect to 192.0.2.7:8443", "max_scope": "run",

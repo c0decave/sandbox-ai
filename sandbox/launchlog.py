@@ -73,6 +73,9 @@ SECRET_OPTIONS = LazyRegex(r"^--?[a-z0-9-]*(?:token|secret|password|passwd|api-?
                             r"|private-key|passphrase)[a-z0-9-]*$", re.I)
 SECRET_NAME = LazyRegex(r"(?:token|secret|passw|api_?key|apikey|credential|auth|cookie|private|signature|session"
                          r"|passphrase)", re.I)
+# A [secret] of this module's own that stands as a whole value (after a space or "=", before a space, the end or one
+# of ":,;" and a space): not a value for the redaction functions that run after it (redact).
+OWN_PLACEHOLDER = LazyRegex(r"((?<![^\s=])\[secret\](?=[:,;]?(?:\s|$)))")
 # An HTTP credential (Authorization: Bearer X, Basic X, token X): before progress.scrub, which masks the scheme only.
 BEARER = LazyRegex(r"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}", re.I)
 
@@ -161,8 +164,10 @@ def redact(text):
     text = BEARER.sub(r"\1 [secret]", text)
     for function in (_redactor, scrubber()):
         if function is not None:
-            try:
-                text = function(text)
+            try:  # (around a [secret] that is a whole value: the proxy's took "--token [secret]:" for the token, the
+                # colon with it; one inside a longer word stays in its word, all of which is redacted as before)
+                text = "".join(part if index % 2 else function(part)
+                               for index, part in enumerate(OWN_PLACEHOLDER.split(text)))
             except Exception:  # noqa: BLE001 - never fail what is logged
                 pass
     return text

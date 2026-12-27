@@ -542,7 +542,7 @@ def test_logs_telemetry_counts_models_pushes_credentials_and_processes(tmp_path,
     (tmp_path / "processes.jsonl").write_text(json.dumps({"pid": 3, "command": "/usr/bin/git push"}) + "\n")
     seen = logs.telemetry(tmp_path)
     assert seen["requests"] == 3 and seen["model_calls"] == {"claude-opus-5-5": 2}
-    assert seen["tokens"] == {"input_tokens": 150, "output_tokens": 25} and seen["pushes"] == {"ok": 0, "refused": 1}
+    assert seen["tokens"] == {"in": 150, "out": 25} and seen["pushes"] == {"ok": 0, "refused": 1}
     assert seen["credentials"] == [("x-api-key -> api.anthropic.com", 2)] and seen["programs"] == [("git", 1)]
     state = tmp_path / "state"
     (state / "sandbox-ai/mcp/ddg").mkdir(parents=True)
@@ -555,7 +555,7 @@ def test_logs_telemetry_counts_models_pushes_credentials_and_processes(tmp_path,
     assert logs.report({**logs.summarize(tmp_path), "telemetry": seen, "tool_calls": logs.tool_calls(state)},
                        out=print) == 0
     out = capsys.readouterr().out
-    assert "Model calls: 2x claude-opus-5-5; tokens: input_tokens 150, output_tokens 25" in out
+    assert "Model calls: 2x claude-opus-5-5; tokens: input 150, output 25" in out
     assert "MCP ddg: 2 tool call(s), 1 not allowed outright: fetch, web_search" in out
 
 

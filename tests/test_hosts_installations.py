@@ -102,7 +102,7 @@ class Host:
         (self.rbin / "sudo").chmod(0o755)
         # (a login shell there reads ~/.profile, which reads ~/.bashrc - Debian's own does: install.sh's PATH block)
         (self.remote / ".profile").write_text('[ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n')
-        self.prefixes = []
+        self.prefixes, self.shell = [], "/bin/bash"
         self.config = tmp_path / "ssh.json"
         self.log = tmp_path / "ssh.log"
         self.write_config()
@@ -122,7 +122,7 @@ class Host:
 
     def write_config(self):
         path = ":".join([str(self.rbin), *(f"{prefix}/bin" for prefix in self.prefixes), "/usr/bin", "/bin"])
-        env = {"HOME": str(self.remote), "PATH": path, "TMPDIR": str(self.tmp), "SHELL": "/bin/bash", "NO_COLOR": "1",
+        env = {"HOME": str(self.remote), "PATH": path, "TMPDIR": str(self.tmp), "SHELL": self.shell, "NO_COLOR": "1",
                "LANG": "C.UTF-8"}
         self.config.write_text(json.dumps({"env": env, "log": str(self.log)}))
 
@@ -240,6 +240,24 @@ def test_every_installation_is_listed_and_the_users_own_is_the_one_that_runs(hos
     assert host.there(own(host), "--version").stdout.strip() == f"sandbox-ai {INSTALLED}"
     assert host.there(Path(prefix) / "bin/sandbox-ai", "--version").stdout.strip() == f"sandbox-ai {INSTALLED}"
     assert host.status("--cached")["version"] == INSTALLED
+
+
+def test_a_terminal_of_a_host_whose_profile_keeps_the_path_runs_the_users_own(host, older):
+    """Ubuntu's /etc/profile keeps the PATH a login shell gets (Debian's sets it anew, as the machine of this test may):
+    the probe's own login shell got hosts.PATH_HEAD's PATH, ~/.local/bin at its end, and install.sh's block in
+    ~/.bashrc left it there - behind the system installation, which the probe said a terminal runs (CI #249 on
+    ubuntu-24.04: "the app's commands and a terminal: the same"). A terminal gets the SSH command's PATH."""
+    shell = host.tmp / "ubuntu-shell" / "bash"
+    shell.parent.mkdir()
+    shell.write_text('#!/bin/sh\n# a login shell with /etc/profile keeping PATH: ~/.profile only ($1: -lic)\n'
+                     'exec /bin/bash --noprofile -ic ". \\$HOME/.profile; $2"\n')
+    shell.chmod(0o755)
+    host.shell = str(shell)
+    host.install_system()
+    host.install_user(older)
+    found = {item["kind"]: item for item in host.status("--refresh")["installations"]}
+    assert found["user"]["commands"] and found["user"]["terminal"], found
+    assert not found["system"]["terminal"], found
 
 
 def test_a_terminal_that_runs_another_installation_than_the_apps_commands_is_said(host):

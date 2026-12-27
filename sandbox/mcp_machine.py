@@ -276,7 +276,7 @@ def tether_main(argv):
         return 2
     try:
         names = json.loads(os.environ.get(FORWARD_ENV) or "[]")
-    except ValueError:
+    except (ValueError, RecursionError):
         names = []
     given = forwarded([name for name in names if isinstance(name, str)] if isinstance(names, list) else [])
     stopping = threading.Event()

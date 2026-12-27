@@ -808,7 +808,9 @@ def test_rollback_without_another_version_says_so(home, installed):
 def test_the_hint_is_one_line_on_stderr_at_most_once_a_day(home, installed, monkeypatch):
     import io
     monkeypatch.setattr(U, "installation", lambda here=None: installed)
-    U.save_settings({"packages_sync": "off"})  # (the daily refresh of the malicious packages is started from here too)
+    # (the daily refresh of the malicious packages and of the images in use is started from here too - the images' for
+    # a user, never for root: off, so only the day's check is counted)
+    U.save_settings({"packages_sync": "off", "images_refresh": "off"})
     at = local(2026, 11, 18, 10, 0)
     U.save_state({"last_check": at, "result": {"available": "9.9.9", "signature": "good", "installed": "1.0.0"}})
     stream, started = io.StringIO(), []
@@ -844,7 +846,7 @@ def test_download_and_auto_never_start_a_check_from_a_command(home, installed, m
     command that may be a start itself."""
     import io
     monkeypatch.setattr(U, "installation", lambda here=None: installed)
-    U.save_settings({"update_mode": "auto", "packages_sync": "off"})
+    U.save_settings({"update_mode": "auto", "packages_sync": "off", "images_refresh": "off"})
     started = []
     U.cli_hint("ps", [], io.StringIO(), lambda: local(2026, 11, 18, 3, 30), True, lambda: started.append(1))
     assert started == []

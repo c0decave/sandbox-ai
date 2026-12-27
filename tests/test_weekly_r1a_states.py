@@ -105,6 +105,20 @@ def test_a_supervisor_that_never_comes_up_is_refused_after_a_bounded_wait_with_w
     assert 15 < time.monotonic() - began < 60  # (STARTING_SECONDS: 20)
 
 
+def test_a_start_that_failed_does_not_wait_for_its_own_supervisor(tmp_path):
+    """A start whose pod Podman did not create ends at once: its launcher keeps what the run allowed (keep.py:
+    remember_at_end, net show of its own run) - its start is over though START_DONE never came, and nobody's
+    supervisor is coming up. It waited the whole STARTING_SECONDS for itself (20 s each failed start; CI #249: the
+    presets' journeys ran past the part's hour)."""
+    host = Host(tmp_path)
+    host.add_image("localhost/claude-sandbox:latest")
+    began = time.monotonic()
+    done = host.run("claude", "--name", "s1", "--keep", timeout=120)
+    assert done.returncode != 0 and "the start stops here: pod create" in done.stderr, done.stderr
+    assert "still starting" not in done.stderr, done.stderr
+    assert time.monotonic() - began < 15, done.stderr
+
+
 # --- paused: by the human (sandbox-ai pause), by a canary ----------------------------------------------------------
 
 WHAT = "the canary aws-key was read by cat (pid 41)"
@@ -240,3 +254,14 @@ def test_a_relay_gone_after_the_start_is_never_waited_for_as_a_start(relay_gone,
     assert "still starting" not in done.stderr, done.stderr
     assert "terminal is gone" in done.stderr or "has no terminal" in done.stderr, done.stderr
     assert time.monotonic() - began < 90, time.monotonic() - began
+
+
+def test_a_start_whose_agent_ends_at_once_does_not_wait_for_its_own_supervisor(tmp_path):
+    """CI #249: the launcher's own end (keep.remember_at_end asks its supervisor what the run released) waited 20 s
+    "for its supervisor" when the agent had ended before its terminal was ready: its own start is over, not going on."""
+    host = Host(tmp_path)
+    host.add_image("localhost/claude-sandbox:latest")
+    begun = time.monotonic()
+    done = host.run("claude", env={"FAKE_PODMAN_RUN": "143:0"})
+    assert "is still starting" not in done.stderr, done.stderr[-2000:]
+    assert time.monotonic() - begun < 15, "no wait for a start that is over"
