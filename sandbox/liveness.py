@@ -397,7 +397,9 @@ def record_supervisor_end(directory, why, by, **fields):
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except FileExistsError:
         there = supervisor_end(directory)
-        if there is not None and there.get("run") == entry.get("run") and \
+        # (a record without its run - or a writer that does not know it - is not "another run's": first word wins)
+        other_run = bool(there and there.get("run") and entry.get("run") and there.get("run") != entry.get("run"))
+        if there is not None and not other_run and \
                 END_RANK.get(str(there.get("by")), 0) >= END_RANK.get(entry["by"], 0):
             return False
         temporary = path.with_name(f".{SUPERVISOR_END}.{os.getpid()}-{os.urandom(4).hex()}")
