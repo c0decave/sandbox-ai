@@ -1342,6 +1342,12 @@ TEXTS = {
     'A shell of yours on {host}, outside every sandbox, in your home folder there: a tab of the Terminals page': {
         'en': 'A shell of yours on {host}, outside every sandbox, in your home folder there: a tab of the Terminals page',
         'de': 'Eine eigene Shell auf {host}, außerhalb jeder Sandbox, in Ihrem Home-Ordner dort: ein Tab der Seite Terminals'},
+    'Shell on this machine': {
+        'en': 'Shell on this machine',
+        'de': 'Shell auf diesem Rechner'},
+    'A shell of yours on this machine, outside every sandbox, in your home folder: a tab of the Terminals page': {
+        'en': 'A shell of yours on this machine, outside every sandbox, in your home folder: a tab of the Terminals page',
+        'de': 'Eine eigene Shell auf diesem Rechner, außerhalb jeder Sandbox, in Ihrem Home-Ordner: ein Tab der Seite Terminals'},
     'Nothing done': {
         'en': 'Nothing done',
         'de': 'Nichts getan'},

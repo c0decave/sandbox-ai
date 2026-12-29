@@ -795,7 +795,11 @@ class SessionActionsMixin:
         """"Shell on HOST" (the right click on a host's row; the user, 2026-12-28): a shell of yours on that host - this
         machine's own, or one over SSH on a host of sandbox-ai hosts - as a tab of the Terminals page."""
         host = host or LOCAL
-        shown = tr("this machine") if host == LOCAL else printable(host)
+        if host == LOCAL:  # (this computer a whole text of its own in every language: test_host_texts)
+            return (tr("Shell on this machine"), True, None, lambda: self.host_shell_wanted.emit(host),
+                    tr("A shell of yours on this machine, outside every sandbox, in your home folder: a tab of the "
+                       "Terminals page"))
+        shown = printable(host)
         return (tr("Shell on {host}", host=shown), True, None, lambda: self.host_shell_wanted.emit(host),
                 tr("A shell of yours on {host}, outside every sandbox, in your home folder there: a tab of the "
                    "Terminals page", host=shown))

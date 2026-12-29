@@ -865,7 +865,8 @@ class TerminalView(QWidget):
         copy_keys, paste_keys = shortcut_names()
         # Nothing marked here, but the program copied what was marked in it (an agent that has the mouse marks and
         # copies itself, OSC 52): Copy takes that, as the bar's Copy to the clipboard does.
-        program = None if selected else self.helper.program_copy()
+        helper = getattr(self, "helper", None)  # (a tab whose page is not made yet has none: nothing copied)
+        program = None if selected or helper is None else helper.program_copy()
         actions = [(tr("Copy") + "\t" + copy_keys, selected or program is not None,
                     (lambda: self.helper.copyProgram()) if program is not None else
                     lambda: self.run_js("window.sandboxTerminal.copy()", lambda _r: None)),

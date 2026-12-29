@@ -2724,6 +2724,8 @@ TEXTS = {
     '[sandbox-ai: error: {text}]': '[sandbox-ai: virhe: {text}]',
     'Shell on {host}': 'Komentotulkki: {host}',
     'A shell of yours on {host}, outside every sandbox, in your home folder there: a tab of the Terminals page': 'Oma komentotulkki isännällä {host}, kaikkien hiekkalaatikoiden ulkopuolella, kotikansiossasi siellä: välilehti Päätteet-sivulla',
+    'Shell on this machine': 'Komentotulkki tällä koneella',
+    'A shell of yours on this machine, outside every sandbox, in your home folder: a tab of the Terminals page': 'Oma komentotulkki tällä koneella, kaikkien hiekkalaatikoiden ulkopuolella, kotikansiossasi: välilehti Päätteet-sivulla',
     'Nothing done': 'Mitään ei tehty',
     'It is no longer listed: nothing was done.': 'Sitä ei enää ole luettelossa: mitään ei tehty.',
     'Show log': 'Näytä loki',

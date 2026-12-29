@@ -2724,6 +2724,8 @@ TEXTS = {
     '[sandbox-ai: error: {text}]': '[sandbox-ai: błąd: {text}]',
     'Shell on {host}': 'Powłoka na {host}',
     'A shell of yours on {host}, outside every sandbox, in your home folder there: a tab of the Terminals page': 'Twoja powłoka na {host}, poza każdą piaskownicą, w twoim folderze domowym tam: karta strony Terminale',
+    'Shell on this machine': 'Powłoka na tym komputerze',
+    'A shell of yours on this machine, outside every sandbox, in your home folder: a tab of the Terminals page': 'Twoja powłoka na tym komputerze, poza każdą piaskownicą, w twoim folderze domowym: karta strony Terminale',
     'Nothing done': 'Nic nie zrobiono',
     'It is no longer listed: nothing was done.': 'Nie ma go już na liście: nic nie zrobiono.',
     'Show log': 'Pokaż dziennik',

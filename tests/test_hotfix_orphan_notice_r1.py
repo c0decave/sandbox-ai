@@ -44,6 +44,17 @@ def journal_fake(host, tmp_path):
     return calls
 
 
+
+def boot_time():
+    """This machine's boot (/proc/stat btime), or 0."""
+    try:
+        return next(float(line.split()[1]) for line in open("/proc/stat") if line.startswith("btime "))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return 0.0
+
+
+BOOTED = boot_time()
+
 def many_orphans(host, tmp_path, count):
     """COUNT sessions s0.. of HOST orphaned: their supervisor gone without a word (their run's facts only), their
     pods running."""
@@ -56,8 +67,10 @@ def many_orphans(host, tmp_path, count):
             "agent": "claude", "options": [], "agent_args": [], "backend": "podman", "workspace": str(host.workspace),
             "cwd": str(host.workspace), "created": "2026-12-01T00:00:00Z", "keep": True, "ready": True, "name": name,
             "run": run, "pod": f"agent-{run}"}))
-        (directory / "run-facts.json").write_text(json.dumps({"run": run, "started": time.time() - 600,
-                                                              "pid": 40000 + index, "cgroup": "/user.slice/x.scope"}))
+        # (started after this machine's boot: a CI runner booted minutes ago would make it "the machine restarted")
+        started = min(max(time.time() - 600, BOOTED + 120), time.time() - 1)
+        (directory / "run-facts.json").write_text(json.dumps({"run": run, "started": started,
+                                                              "pid": 40000 + index}))  # (no unit: its being gone would be a guess)
         pods[f"agent-{run}"] = {"labels": {"sandbox-ai.session": str((directory / "tmux").resolve()),
                                            "sandbox-ai.run": run},
                                 "containers": [{"Id": f"i{index}", "State": "running", "infra": True},
