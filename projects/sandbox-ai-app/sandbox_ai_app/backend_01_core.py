@@ -2168,7 +2168,7 @@ class SandboxAICore:
                 with contextlib.suppress(Exception):
                     record = {**record, **paused_by(self.module("sessions").session_dir(ident))}
                 if state == "orphaned":  # (whether a resume continues it: its HOME kept - list --json "keep")
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(Exception):  # (a record that cannot be read: no keep, Resume stays off - never the whole list lost)
                         sessions = self.module("sessions")
                         record = {**record, "keep": bool(sessions.keeps_home(sessions.load(ident)))}
             if isinstance(sizes.get(ident), dict):

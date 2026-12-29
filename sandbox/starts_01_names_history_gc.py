@@ -606,7 +606,7 @@ def start_entries(prune=True):
                                     boot=boot["time"])
         orphan = None
         if state == "orphaned":  # what ended its supervisor, when, and what keeps it from happening again
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(Exception):  # (an orphan whose cause cannot be found is listed orphaned without one: never the whole list lost)
                 orphan = seen["orphaned_cause"] if "orphaned_cause" in seen else sessions.orphan_cause(key, data)
                 orphan = {**orphan, "help": module("endcause").orphan_help(orphan, sessions.display(key, data))} \
                     if orphan else None

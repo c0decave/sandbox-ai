@@ -84,6 +84,12 @@ def test_a_setting_the_human_made_in_tmux_stays_at_the_next_attach(monkeypatch):
         assert "bell-action none" in shown(tmux, "show-options", "-g")
         assert "set-clipboard off" in shown(tmux, "show-options", "-s")
         subprocess.run([*tmux, "kill-server"], capture_output=True, timeout=20)
+        # (the killed server goes away after its client's answer: a client at once can still reach it as it ends)
+        deadline = time.time() + 10
+        while subprocess.run([*tmux, "list-sessions"], capture_output=True, timeout=20).returncode == 0 \
+                and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.2)
         subprocess.run([*tmux, *RT.TMUX_OPTIONS, "new-session", "-d", "-s", "sandbox", "sh"], check=True, timeout=20)
         subprocess.run([*tmux, "set-option", "-g", "bell-action", "none"], check=True, timeout=20)
         subprocess.run([*tmux, *RT.TMUX_ATTACH_OPTIONS], timeout=20, capture_output=True)

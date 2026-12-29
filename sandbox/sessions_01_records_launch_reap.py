@@ -460,7 +460,7 @@ def orphan_end(name, data):
 def run_end(name, data):
     """The record of the run directory of the session NAME's current run (liveness.supervisor_end), or None."""
     run = data.get("run") if isinstance(data, dict) else None
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception):  # (a run directory that cannot be read: no record, the cause is looked for elsewhere)
         for base in starts().module("net").run_dirs():
             found = liveness().supervisor_end(base / run, run=run)
             if found:
