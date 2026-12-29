@@ -435,8 +435,9 @@ def attach(name):
         raise ValueError(f"{shown} runs without tmux (a task, no terminal, or --no-tmux): there is no terminal to "
                          f"attach to; it ends with its task, or with: sandbox-ai stop {shown}")
     if state == "orphaned":
-        print(f"agent-sandbox: {shown} runs without its supervisor: its terminal is reached, but approvals, net allow "
-              f"and workspace add are not; {liveness().orphan_text(shown, orphan_end(name, data))}", file=sys.stderr)
+        print(f"agent-sandbox: error: {shown} runs without its supervisor: its terminal is reached, but approvals, "
+              f"net allow and workspace add are not; "
+              f"{liveness().orphan_text(shown, orphan_end(name, data), orphan_cause(name, data))}", file=sys.stderr)
     elif state != "running":
         ended = tmux_ended(name) if state == "stopped" else None  # why its last run ended, when its guard said so
         said = f"Session {shown} is {state}" + (f" ({ended_why(ended)})" if ended else "")
@@ -455,6 +456,7 @@ def attach(name):
         raise ValueError(no_agent(name, data, ended))
     # Only terminal bytes cross: the tmux client runs inside the sandbox, so
     # nothing the agent's tmux server requests can execute on the host.
+    tmux_options_now(name, data)
     activity_event(name, "attach")
     said = bytearray()  # the end of what came (tmux's last words: "no sessions" when its session is gone)
     try:
@@ -479,6 +481,47 @@ def attach(name):
     finally:
         activity_event(name, "detach")
     return after_attach(name, bytes(said))
+
+
+TMUX_OPTIONS_WAIT = 5  # seconds an attach waits for its session's tmux to take the options (tmux_options_now)
+
+
+def tmux_options_now(name, data, runner=None):
+    """Before an attach to the running session NAME (DATA): its tmux server takes the runtime's options again
+    (runtime.TMUX_ATTACH_OPTIONS: the same each time) - a session started before an option was known gets it
+    without a restart (0.2.88's: no Copy to the clipboard bar, the user 2026-12-28). Through the session's shell relay
+    (`sandbox-ai shell NAME -- tmux ...`, nothing logged as a shell of the human's): inside the sandbox, nothing of it
+    runs on the host. A relay that is not there (a start before 0.1.97), refuses or hangs: the attach goes on as
+    before, said in launcher.log only. RUNNER: a Mac's podman exec (tests)."""
+    l = launcher()
+    command = ["tmux", *l.RUNTIME.TMUX_ATTACH_OPTIONS]
+    try:
+        if l.machine_record(data):
+            (runner or subprocess.run)(
+                l.machine_exec(data, ["--internal-shell-client", relay_inside(data, "shell"), "pipe", *command],
+                               interactive=False),
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=TMUX_OPTIONS_WAIT, check=False)
+            return
+        socket_path = relay_socket(session_dir(name), data, "shell")
+        if not os.path.lexists(socket_path):
+            return
+        failed = []
+
+        def give():
+            with open(os.devnull, "r+b") as null:
+                try:
+                    l.shell_client(str(socket_path), command, stdin=null.fileno(), stdout=null.fileno(),
+                                   stderr=null.fileno())
+                except (OSError, RuntimeError, ValueError) as exc:
+                    failed.append(exc)
+        giving = threading.Thread(target=give, daemon=True)  # (a relay that hangs keeps no attach waiting)
+        giving.start()
+        giving.join(TMUX_OPTIONS_WAIT)
+        if failed or giving.is_alive():
+            LOG.debug("session", f"{display(name, data)}: its tmux did not take the options again: "
+                                 f"{failed[0] if failed else 'no answer'}")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        LOG.debug("session", f"{display(name, data)}: its tmux did not take the options again: {exc}")
 
 
 RELAY_GONE_WAIT = ENDING_WAIT  # seconds an attach waits for the end of a session whose relay refused it
@@ -715,8 +758,8 @@ def shell(name, command=(), tty=None):
         raise ValueError(f"{shown} runs without tmux (a task, no terminal, or --no-tmux): it has no shell relay to "
                          f"open a shell through; it ends with its task, or with: sandbox-ai stop {shown}")
     if state == "orphaned":
-        print(f"agent-sandbox: {shown} runs without its supervisor: a shell is opened, but approvals, net allow and "
-              f"workspace add are not reached; {liveness().orphan_text(shown, orphan_end(name, data))}",
+        print(f"agent-sandbox: error: {shown} runs without its supervisor: a shell is opened, but approvals, net "
+              f"allow and workspace add are not reached; {liveness().orphan_text(shown, orphan_end(name, data), orphan_cause(name, data))}",
               file=sys.stderr)
     elif state != "running":
         if state in ("stopped", "paused") and resume_asked(f"Session {shown} is {state}", "open the shell",
@@ -1528,7 +1571,7 @@ def add_mcp(name, servers):
 def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
                   checked=False, take_kept=None, canary=False):
     data = load(name)
-    state = status(name, data)
+    state = podman_settled(name, data, status(name, data))  # (Podman silent a moment: not taken for "stopped")
     shown = launcher().printable(display(name, data))
     if (workspaces or mounts or mcp or options or dropped) and state in ("paused", "running"):
         raise ValueError(f"{shown} is {state}: a workspace, mount, MCP server or other option is added at a start; "
@@ -1555,9 +1598,14 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
     if state == "running":
         print(f"agent-sandbox: session {shown} is already running", file=sys.stderr)
         return 0, False
+    if state == "orphaned" and not keeps_home(data):
+        # (asked before anything ends: its pod is all that is left of it - a resume would end it and discard it)
+        raise ValueError(f"{shown} runs on without its supervisor and keeps no HOME (it was started with --no-keep): "
+                         f"a resume cannot continue it. Save your work in it, then end it: sandbox-ai stop {shown}")
     if state == "orphaned":
-        print(f"agent-sandbox: {shown} still runs without its supervisor; ending its pod first, then it starts again",
-              file=sys.stderr)
+        print(f"agent-sandbox: error: {shown} still runs without its supervisor: "
+              f"{liveness().orphan_text(shown, orphan_end(name, data), orphan_cause(name, data))}", file=sys.stderr)
+        print(f"agent-sandbox: {shown}: ending its pod first, then it starts again", file=sys.stderr)
         stop_orphaned(name, data)
         data = load(name)
     if not keeps_home(data):

@@ -67,17 +67,29 @@ def answer(entry, tail_lines=8):
     if facts and isinstance(record, dict) and record.get("run") not in (None, facts.get("run")):
         result["ended"] = None  # (exit.json is the run before's: when this one ended was not recorded)
     failed = sessions.start_error(directory) if directory else None  # (what ended its last start: its cause)
-    found = cause.explain(record, start_error=failed,
-                          stop=sessions.stop_reason(entry["id"], data) if directory else None,
-                          tmux=sessions.tmux_ended(entry["id"]) if directory else None, facts=facts,
-                          words=cause.read_record(directory, cause.LAST_WORDS, run=run) if directory and run else None,
-                          boot=cause.boot_time(), look=look)
+
+    def explained(look=look):
+        return cause.explain(record, start_error=failed,
+                             stop=sessions.stop_reason(entry["id"], data) if directory else None,
+                             tmux=sessions.tmux_ended(entry["id"]) if directory else None, facts=facts,
+                             words=cause.read_record(directory, cause.LAST_WORDS, run=run) if directory and run
+                             else None, boot=cause.boot_time(), look=look)
     tail = sessions.log_tail(directory, tail_lines) if directory else ""
     shown, warnings = last_lines(tail.splitlines())
     if entry.get("state") == "orphaned":  # its supervisor ended, its sandbox runs on: why the supervisor ended
+        # (what was seen the moment it was first found so, kept: sessions.orphan_cause; one that is no record's
+        # word yet is looked at again here with the kernel's journal, which no listing reads)
+        orphan = sessions.orphan_cause(entry["id"], data, deep=True) if directory and isinstance(data, dict) else None
+        if orphan:
+            return {**result, "ended_by": None, "orphaned_cause": orphan,
+                    "evidence": f"its sandbox runs on without its supervisor, which ended {cause.orphan_when(orphan)}: "
+                                f"{orphan['words']} - {orphan['evidence']}",
+                    "help": cause.orphan_help(orphan, name), "supervisor_tail": orphan.get("log") or shown,
+                    "warnings": warnings}
         return {**result, "ended_by": None, "evidence": "its sandbox runs on without its supervisor: "
-                + found["evidence"] + f"; save your work in it, then: sandbox-ai stop {name}",
+                + explained()["evidence"] + f"; save your work in it, then: sandbox-ai stop {name}",
                 "supervisor_tail": shown, "warnings": warnings}
+    found = explained()
     provider = cause.provider_of(facts, run) if facts else None  # its model API's last answers (its connection log)
     commands = last_commands(found, record, facts, run, entry, data) if directory else []
     help_text = ((cause.provider_help(provider, entry.get("agent") or "AGENT", name)
@@ -133,15 +145,8 @@ def last_commands(found, record, facts, run, entry, data):
 
 
 def look(facts):
-    """What this host still shows of a supervisor that ended without a word (endcause.explain's LOOK): its cgroup's
-    OOM kills, the kernel's journal of its PID (where it is readable without root); nothing asked with
-    SANDBOX_AI_WHY_NO_HOST_CHECKS=1 (the tests)."""
-    if os.environ.get("SANDBOX_AI_WHY_NO_HOST_CHECKS") == "1" or not sys.platform.startswith("linux"):
-        return {}
-    cause = module("endcause")
-    kills = cause.cgroup_oom_kills(facts.get("cgroup"))
-    return {**({"cgroup_oom": (facts["cgroup"], kills)} if kills else {}),
-            "journal": cause.journal_kills(facts.get("pid"), facts.get("started") or time.time() - 86400)}
+    """What this host still shows of a supervisor that ended without a word (endcause.look_host)."""
+    return module("endcause").look_host(facts)
 
 
 def recent(found, now=None, window=WINDOW):
@@ -238,6 +243,10 @@ def main(argv, out=print):
             return 0
         if result["ended_by"] is None:
             out(f"{printable(result['name'])}: {printable(result['evidence'])}")
+            if result.get("orphaned_cause"):
+                for line in result.get("supervisor_tail") or []:
+                    out(f"  {printable(str(line))}")
+                out(f"What to do: {printable(result['help'])}")
             if entry.get("state") == "orphaned" and module("fixes").choice_asked(
                     f"stop {printable(result['name'])} now (save your work in it first)"):
                 # (the stop it names, asked with No first and done here - dead-end r9)

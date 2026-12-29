@@ -130,17 +130,23 @@ def terminal_command(query, runner=None):
     hosts = module("hosts")
     host = host_name(query.get("host", ""))
     kind = query.get("kind")
+    # The page's terminal asks before a program's copy goes onto the clipboard (app.js: terminalCopy): a sandbox's
+    # attach and shell on a host pass it on (here, bridge's own environment says it).
+    asking = hosts.asking_terminal_env(host=host) if callable(getattr(hosts, "asking_terminal_env", None)) else None
+
+    def in_terminal(args):
+        return hosts.argv(host, args, tty=True, env=asking)
     if kind == "attach":
-        return host, hosts.argv(host, ["attach", start_name(query.get("name"))], tty=True)
+        return host, in_terminal(["attach", start_name(query.get("name"))])
     if kind == "shell":  # a shell of the human in a running start, under the agent's rules (sandbox-ai shell)
         args = ["shell", start_name(query.get("name"))]
         older = newer_needed(host, args)
         if older:
             raise older
-        return host, hosts.argv(host, args, tty=True)
+        return host, in_terminal(args)
     if kind == "start":
         args = start_args(host, query, runner)
-        return host, hosts.argv(host, args, tty=True)
+        return host, in_terminal(args)
     if kind == "update":
         # The host's update where sudo may ask for its password (hosts update said it wants one).
         version = query.get("version") or None
@@ -205,7 +211,7 @@ def terminal_command(query, runner=None):
     older = newer_needed(host, args)  # an option that host's sandbox-ai does not know: said, not run
     if older:
         raise older
-    return host, hosts.argv(host, args, tty=True)
+    return host, in_terminal(args)
 
 
 def terminal_confirmed(query, action, detail):
@@ -746,6 +752,9 @@ def bridge(ws, argv, cols=100, rows=30, alive=None, every=2.0, clock=time.monoto
     pid, master = pty.fork()
     if pid == 0:  # the child: the command, in the new terminal
         try:
+            # (the page asks before a program's copy goes onto the clipboard: this machine's attach passes it on;
+            # a choice of the service's environment stays - terminal_command)
+            os.environ.setdefault("SANDBOX_AI_TERMINAL_FILTER", "clipboard")
             os.execvp(argv[0], argv)
         finally:
             os._exit(127)

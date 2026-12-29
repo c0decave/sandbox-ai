@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -73,6 +74,7 @@ LIVE_STATES = ("running", "paused", "stopping")
 ENDED_POD_STATES = ("Exited", "Stopped", "Error", "Dead")
 RUNNER = subprocess.run
 _cache = {}
+_hung = {}  # Podman URL ("": the local one): its last listing got no answer in time (timed_out)
 
 
 def podman(url, *args):
@@ -122,19 +124,20 @@ def pod_of(record):
     return f"agent-{run}" if isinstance(run, str) and RUN_ID.fullmatch(run) else None
 
 
-def pods(url=None, fresh=False, clock=time.monotonic):
+def pods(url=None, fresh=False, clock=time.monotonic, limit=PODMAN_TIMEOUT):
     """{pod name: {"status", "live": containers of it (not the infra one) that run or are paused, "labels"}} as
     Podman (URL: a Podman service, else the local one) lists them ({} without a podman program), or None when
-    Podman does not answer (no service, an error, a timeout). Kept for CACHE_SECONDS unless FRESH: a listing looks
-    once."""
+    Podman does not answer (no service, an error, no answer within LIMIT seconds: timed_out says so). Kept for
+    CACHE_SECONDS unless FRESH: a listing looks once."""
     key = url or ""
     hit = _cache.get(key)
     if hit is not None and not fresh and clock() - hit[0] < CACHE_SECONDS:
         return hit[1]
     why = ""
     try:
+        _hung.pop(key, None)
         done = RUNNER(podman(url, "pod", "ps", "--format", "json"), capture_output=True, text=True,
-                      stdin=subprocess.DEVNULL, timeout=PODMAN_TIMEOUT, check=False)
+                      stdin=subprocess.DEVNULL, timeout=max(1.0, float(limit)), check=False)
         listed = json.loads(done.stdout or "null") if done.returncode == 0 else None
         if done.returncode != 0:
             why = f"exit status {done.returncode}: {LOG.tail(done.stderr)}"
@@ -146,6 +149,8 @@ def pods(url=None, fresh=False, clock=time.monotonic):
     except (OSError, ValueError, subprocess.TimeoutExpired, RecursionError) as exc:
         why = LOG.exception_text(exc)
         listed = None
+        if isinstance(exc, subprocess.TimeoutExpired):
+            _hung[key] = True
     # Polled (the app's listing): said once when Podman stops answering, once when it answers again.
     where = f"Podman at {url}" if url else "Podman"
     answered_before = LOG.state(("podman pod ps", key)) is not False
@@ -170,10 +175,16 @@ def pods(url=None, fresh=False, clock=time.monotonic):
     return found
 
 
-def pod_live(pod, url=None, fresh=False):
+def timed_out(url=None):
+    """Whether Podman (URL) gave no answer at all to the last listing (pods): it hangs, rather than refusing a moment
+    (a locked store answers at once) - asking again only waits once more."""
+    return bool(_hung.get(url or ""))
+
+
+def pod_live(pod, url=None, fresh=False, limit=PODMAN_TIMEOUT):
     """True when a container of POD (not the infra one) runs or is paused, False when none does or there is no
-    such pod, None when Podman does not answer."""
-    found = pods(url, fresh)
+    such pod, None when Podman does not answer (within LIMIT seconds)."""
+    found = pods(url, fresh, limit=limit)
     if found is None:
         return None
     return bool(found.get(pod, {}).get("live"))
@@ -367,15 +378,41 @@ SUPERVISOR_END_LIMIT = 16 << 10
 END_TEXT_LIMIT = 400
 
 
+# Whose record of a gone supervisor wins over another's of the same run in one directory (record_supervisor_end): a
+# stop's (it killed the supervisor: the terminal's reaper may see that end first) over the launcher's and the
+# terminal's, which win over the sandbox's own watch's (it only saw it gone).
+END_RANK = {"stop": 3, "launcher": 2, "terminal": 1, "sandbox": 0}
+
+
 def record_supervisor_end(directory, why, by, **fields):
     """Keep in DIRECTORY (SUPERVISOR_END) that the run's supervisor ended while its sandbox runs on: WHY, BY whom it
-    was seen (launcher, sandbox, terminal), FIELDS (cut, cut_error, run, pod, status). Never over a record that is
-    there, never through a link; True if written. Never raises (a full disk loses it: the terminal still says it)."""
+    was seen (launcher, sandbox, terminal, stop), FIELDS (cut, cut_error, run, pod, status). A record that is there
+    stays - but one of another run (an earlier run's, written after the launch cleared it), a damaged one, or one of
+    the same run by whom END_RANK puts below BY is replaced (read, compared, os.replace). Never through a link; True
+    if written. Never raises (a full disk loses it: the terminal still says it)."""
     entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "why": str(why)[:END_TEXT_LIMIT],
              "by": str(by), **{key: value for key, value in fields.items() if value is not None}}
+    path = Path(directory) / SUPERVISOR_END
     try:
-        fd = os.open(Path(directory) / SUPERVISOR_END, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-                     | os.O_CLOEXEC, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except FileExistsError:
+        there = supervisor_end(directory)
+        if there is not None and there.get("run") == entry.get("run") and \
+                END_RANK.get(str(there.get("by")), 0) >= END_RANK.get(entry["by"], 0):
+            return False
+        temporary = path.with_name(f".{SUPERVISOR_END}.{os.getpid()}-{os.urandom(4).hex()}")
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                stream.write(json.dumps(entry))
+            os.replace(temporary, path)
+            return True
+        except (OSError, ValueError, TypeError):
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            return False
     except OSError:
         return False
     try:
@@ -433,11 +470,22 @@ def end_text(end):
                    for c in text)
 
 
-def orphan_text(name, end=None):
-    """Why the start NAME is orphaned and what to do: its record END (supervisor_end) in words, else the general
-    reason; then stop and resume."""
+def orphan_text(name, end=None, cause=None):
+    """Why the start NAME is orphaned and what to do: CAUSE (endcause.orphan_cause: what ended its supervisor, when,
+    and what keeps it from happening again), else its record END (supervisor_end) in words, else the general reason;
+    then stop and resume."""
     shown = "".join(c if c.isprintable() else f"\\x{ord(c):02x}" if ord(c) < 256 else f"\\u{ord(c):04x}"
                     for c in str(name))
+    if isinstance(cause, dict) and cause.get("cause"):
+        spec = importlib.util.spec_from_file_location("sandbox_ai_endcause_for_liveness", HERE / "endcause.py")
+        endcause = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(endcause)
+        said = end_text({**(end or {}), **{key: cause[key] for key in ("cut", "cut_error") if cause.get(key)},
+                         "time": None if cause.get("when_is_first_seen") else cause.get("when"),
+                         "why": f"{cause.get('words')} - {cause.get('evidence')}"})
+        if cause.get("when_is_first_seen"):  # (no record has a time: when it was first seen so, the same every look)
+            said = said.replace("at an unknown time", endcause.orphan_when(cause), 1)
+        return f"{said}. What to do: {endcause.orphan_help(cause, name)}"
     why = end_text(end) if end else ("its supervisor (the launcher on the host) is gone while its pod still runs; "
                                      "approvals, net allow, workspace add and the kill switch do not reach it")
     return f"{why}. Save your work in it, then: sandbox-ai stop {shown}, then: sandbox-ai resume {shown}"
@@ -463,50 +511,255 @@ def stop_refused(shown, pod, said):
         return (f"{shown}: the disk is full - Podman cannot write its state, so its pod {pod} cannot be stopped "
                 f"({words}). Free space on the host (sandbox-ai gc --check lists what sandbox-ai can free: logs, "
                 "leftovers, images, caches)\nWhat fixes it (copy these lines), then run it again:\n  sandbox-ai gc")
+    if no_answer(said):  # (never "it still runs": Podman did not say - a busy store, a hung service)
+        return (f"{shown}: Podman did not answer in time, so its pod {pod} could not be stopped and whether it "
+                f"is running is not known ({words}). Podman is busy or hangs: try it again in a moment")
     return f"{shown}: its pod {pod} could not be stopped ({words or 'it still runs'})"
 
 
-def stop_pod(pod, url=None, wait=30):
-    """End the pod POD of an orphaned run: `podman pod stop --time WAIT` (its supervisor gets SIGTERM and ends the
-    agent as at any stop), then `podman pod rm --force`. A container outside the pod that depends on one of it (its
-    network shared: "dependency exists") makes every `pod rm` fail - the user's orphaned session (2026-12-27) could
-    then never be stopped: that container goes first with what depends on it (`podman rm --force --depend`), then the
-    pod again. (True, "") once no container of it runs, else (False, what Podman said)."""
-    said = []
+# One stop (stop_pod) or removal (remove_pod) of a pod has STOP_DEADLINE seconds in all, every step and its retries
+# (more when its wait for the agent's own end is longer): below the app's 150 s and the web page's 180 s for a stop.
+# Each step had a timeout of its own, and a step Podman did not answer counted as refused, so the next, harder one
+# followed: 410 s for one pod of three containers with Podman busy, twice that at a resume (0.2.90 review).
+STOP_DEADLINE = 90
+KILL_START_SLACK = 5  # seconds a process may have started apart from its container's StartedAt (kill_process)
+PROC = Path("/proc")
 
-    def run(args, limit):
+
+class NoAnswer(str):
+    """What podman_step returns when Podman did not answer in time: nothing harder than the step it did not answer
+    follows (a busy Podman is not taken apart; asked once it answers again)."""
+
+
+NO_ANSWER = NoAnswer("")
+
+
+class Deadline:
+    """The time one stop or removal of a pod has in all: SECONDS from now."""
+
+    def __init__(self, seconds=STOP_DEADLINE, clock=time.monotonic):
+        self.clock, self.seconds = clock, float(seconds)
+        self.end = clock() + self.seconds
+
+    def left(self):
+        return max(0.0, self.end - self.clock())
+
+
+def deadline_of(given=None, wait=0):
+    """GIVEN (a Deadline, or seconds) as a Deadline; None: STOP_DEADLINE, longer by what WAIT (the agent's own end)
+    is over sandbox-ai's own 30 s."""
+    if isinstance(given, Deadline):
+        return given
+    return Deadline(STOP_DEADLINE + max(0.0, float(wait) - 30) if given is None else given)
+
+
+def no_answer(said):
+    """Whether SAID (stop_pod's words) says that Podman did not answer in time."""
+    return "Podman did not answer" in str(said or "")
+
+
+def podman_step(url, args, limit, said, why, deadline=None):
+    """`podman ARGS` (WHY: for the log) within LIMIT seconds and what DEADLINE leaves: None when it worked, NO_ANSWER
+    when Podman did not answer in time (a command that timed out is asked again, after a pause that grows, while
+    DEADLINE leaves time - never a harder step instead), else what Podman said on standard error ("" when it did
+    not run); its last line is added to SAID."""
+    shown = " ".join(args[:2])  # (its step's name in what is said: never a podman line to copy)
+    pause = 1.0
+    while True:
+        left = limit if deadline is None else min(limit, deadline.left())
+        if left < 1:
+            said.append(f"Podman did not answer in time ({shown})")
+            return NO_ANSWER
         try:
-            done = LOG.run("liveness", f"end the orphaned pod {pod}", podman(url, *args), runner=RUNNER,
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=limit, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            done = LOG.run("liveness", why, podman(url, *args), runner=RUNNER, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=left, check=False)
+        except subprocess.TimeoutExpired:
+            if deadline is None or deadline.left() < pause + 2:
+                said.append(f"Podman did not answer in time ({shown}"
+                            + (f", {deadline.seconds:.0f} s in all)" if deadline is not None else ")"))
+                return NO_ANSWER
+            LOG.warning("liveness", f"podman {shown} did not answer within {left:.0f} s (Podman busy): asked again in "
+                                    f"{pause:g} s")
+            time.sleep(pause)
+            pause = min(pause * 2, 8.0)
+            continue
+        except OSError as exc:
             said.append(str(exc))
             return ""
         if done.returncode != 0:
             lines = (done.stderr or "").strip().splitlines()
-            said.append(lines[-1] if lines else f"podman {' '.join(args[:2])} failed ({done.returncode})")
+            said.append(lines[-1] if lines else f"exit status {done.returncode} of {shown}")
             return done.stderr or ""
         return None
 
-    run(("pod", "stop", "--time", str(int(wait)), pod), wait + PODMAN_TIMEOUT)
-    removed = run(("pod", "rm", "--force", pod), PODMAN_TIMEOUT * 3)
+
+def containers_of(pod, url=None, limit=PODMAN_TIMEOUT, label=None):
+    """[(id, state, pid, started)] of the containers of POD as Podman lists them (`podman ps -a --filter pod=POD`),
+    the infra container among them - with LABEL ("NAME=VALUE") those that carry it instead, in POD or not; STARTED:
+    its State.StartedAt (Unix seconds) or None. [] when there is none or Podman does not say within LIMIT seconds."""
+    wanted = f"label={label}" if label else f"pod={pod}"
+    try:
+        done = RUNNER(podman(url, "ps", "-a", "--filter", wanted, "--format", "json"), capture_output=True,
+                      text=True, stdin=subprocess.DEVNULL, timeout=max(1.0, limit), check=False)
+        listed = json.loads(done.stdout or "null") if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired, RecursionError):
+        return []
+    found = []
+    for row in listed if isinstance(listed, list) else []:
+        ident = row.get("Id") if isinstance(row, dict) else None
+        if isinstance(ident, str) and re.fullmatch(r"[0-9A-Za-z]{1,64}", ident):
+            if label and row.get("PodName") == pod:
+                continue
+            pid, started = row.get("Pid"), row.get("StartedAt")
+            found.append((ident, str(row.get("State") or ""), pid if isinstance(pid, int) and pid > 1 else None,
+                          started if isinstance(started, (int, float)) and started > 0 else None))
+    return found
+
+
+def process_started(pid, proc=PROC):
+    """When the process PID started (Unix seconds: /proc/PID/stat field 22, clock ticks after boot, and the boot time,
+    /proc/stat btime), or None."""
+    try:
+        ticks = int((proc / str(int(pid)) / "stat").read_text().rpartition(")")[2].split()[19])
+        boot = next(int(line.split()[1]) for line in (proc / "stat").read_text().splitlines()
+                    if line.startswith("btime "))
+        return boot + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def in_container_cgroup(pid, ident, proc=PROC):
+    """Whether the process PID sits in the cgroup of the container IDENT (its full id: libpod-IDENT, the scope Podman
+    makes for it - never libpod-conmon-IDENT, its conmon's); False without cgroup information."""
+    if not re.fullmatch(r"[0-9a-f]{64}", str(ident or "")):
+        return False
+    try:
+        text = (proc / str(int(pid)) / "cgroup").read_text()
+    except (OSError, ValueError):
+        return False
+    own = re.compile(rf"(?:^|/)libpod-{ident}(?:\.scope)?(?:/|$)")
+    return any(own.search(line.split(":", 2)[-1]) for line in text.splitlines() if line.count(":") >= 2)
+
+
+def kill_process(pid, ident, started, proc=PROC, environ=None):
+    """SIGKILL to the process PID of the container IDENT (started at STARTED, its State.StartedAt) that nothing of
+    Podman ended (its conmon gone: a process that ignores Podman's kill, a container stuck "stopping") - only when
+    all of it holds: this host's Podman (no CONTAINER_HOST or CONTAINER_CONNECTION in ENVIRON; never on a Mac, whose
+    containers run in podman machine's VM), a process this user owns, Podman's container= in its environment, in
+    the cgroup of that very container (in_container_cgroup), started within KILL_START_SLACK seconds of it (a PID
+    Podman's state names may be another process by now). Through a pidfd where there is one: opened first, then
+    the process looked at, then signalled - a PID taken by another process meanwhile is never hit. True when it was
+    signalled."""
+    environ = os.environ if environ is None else environ
+    if sys.platform == "darwin" or environ.get("CONTAINER_HOST") or environ.get("CONTAINER_CONNECTION") or \
+            not isinstance(started, (int, float)):
+        return False
+    handle = None
+    try:
+        pid = int(pid)
+        if hasattr(os, "pidfd_open"):
+            handle = os.pidfd_open(pid)
+        process = proc / str(pid)
+        moment = process_started(pid, proc)
+        if process.stat().st_uid != os.getuid() or not any(
+                entry.startswith(b"container=") for entry in (process / "environ").read_bytes().split(b"\0")) or \
+                not in_container_cgroup(pid, ident, proc) or moment is None or \
+                abs(moment - started) > KILL_START_SLACK:
+            LOG.warning("liveness", f"the process {pid} Podman names for the container {ident} is not that "
+                                    "container's (another cgroup, another start time, another user): not killed")
+            return False
+        if handle is not None and hasattr(signal, "pidfd_send_signal"):
+            signal.pidfd_send_signal(handle, signal.SIGKILL)
+        else:
+            os.kill(pid, signal.SIGKILL)
+    except (OSError, ValueError, OverflowError):
+        return False
+    finally:
+        if handle is not None:
+            os.close(handle)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and Path(f"/proc/{pid}").exists():
+        try:  # (a child of this process - a test's - is a zombie until it is reaped: ended all the same)
+            if Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z":
+                break
+        except (OSError, IndexError):
+            break
+        time.sleep(0.05)
+    return True
+
+
+def remove_pod(pod, url=None, said=None, deadline=None):
+    """Remove the pod POD with everything of it, whatever stands in the way: `podman pod rm --force`; a container
+    outside it that depends on one of it ("dependency exists": that one with what depends on it, then the pod again);
+    then - Podman refused for any other reason: a container stuck "stopping", its conmon gone, a lock it cannot free
+    (hotfix 0.2.90, the user's orphaned session that could neither be stopped nor started again) - `pod kill`, the
+    containers of its run outside it (its run's label: a service's, never another start's), each of its containers
+    alone (`rm --force --time 0`; one whose process still runs: that process ended by its PID, kill_process, then
+    removed), and the pod once more. All of it within DEADLINE (deadline_of); a step Podman did not answer in time
+    ends it there (nothing harder against a busy Podman). True when the pod is gone (or there was none); what Podman
+    said goes into SAID."""
+    said = [] if said is None else said
+    deadline = deadline_of(deadline)
+    why = f"remove the pod {pod}"
+
+    def step(*args):
+        return podman_step(url, args, PODMAN_TIMEOUT * 3, said, why, deadline)
+    removed = step("pod", "rm", "--force", pod)
     gone = set()
     for _ in range(HELD_MOST):  # (Podman names one held container per `pod rm`: each goes, then the pod again)
         held = HELD.search(removed or "")
-        if not held or held.group(1) in gone:
+        if removed is NO_ANSWER or not held or held.group(1) in gone:
             break
         gone.add(held.group(1))
         LOG.warning("liveness", f"the pod {pod} is held by a container that depends on its container {held.group(1)}"
                                 f": removing that container with what depends on it, then the pod")
-        if run(("rm", "--force", "--depend", held.group(1)), PODMAN_TIMEOUT * 3) is not None:
+        if step("rm", "--force", "--depend", held.group(1)) is not None:
             break
-        removed = run(("pod", "rm", "--force", pod), PODMAN_TIMEOUT * 3)
-        if removed is None:
-            said.clear()
-            break
+        removed = step("pod", "rm", "--force", pod)
+    if removed is None or "no such pod" in str(removed).lower():
+        return True
+    if removed is NO_ANSWER or disk_full(removed):  # (Podman busy, or it cannot write its state: nothing below would go
+        return False                                 # either - stop_refused says it)
+    LOG.warning("liveness", f"podman pod rm --force {pod} failed ({LOG.tail(removed)}): its containers are ended and "
+                            "removed one by one, then the pod")
+    if step("pod", "kill", "--signal", "KILL", pod) is NO_ANSWER:
+        return False
+    run = pod[len("agent-"):] if pod.startswith("agent-") else pod  # (its RUN_LABEL: launcher.pod create)
+    for ident, _state, _pid, _started in containers_of(pod, url, deadline.left(), label=f"{RUN_LABEL}={run}"):
+        if step("rm", "--force", "--time", "0", ident) is NO_ANSWER:  # (its run's own, outside the pod: a service's)
+            return False
+    for ident, _state, pid, started in containers_of(pod, url, min(PODMAN_TIMEOUT, deadline.left())):
+        tried = step("rm", "--force", "--time", "0", ident)
+        if tried is NO_ANSWER:
+            return False
+        if tried is not None and pid and url is None and kill_process(pid, ident, started):
+            LOG.warning("liveness", f"the container {ident} of the pod {pod} did not end: its process {pid} was killed")
+            if step("rm", "--force", "--time", "0", ident) is NO_ANSWER:
+                return False
+    removed = step("pod", "rm", "--force", pod)
+    return removed is None or "no such pod" in str(removed).lower()
+
+
+def stop_pod(pod, url=None, wait=30, deadline=None):
+    """End the pod POD of an orphaned run: `podman pod stop --time WAIT` (its supervisor gets SIGTERM and ends the
+    agent as at any stop), then the pod removed with all of it (remove_pod: what Podman refuses on the way is taken
+    apart) - all of it within DEADLINE (deadline_of: STOP_DEADLINE). (whether no container of it runs now, what
+    Podman said on the way: "Podman did not answer ... in time" when it did not, no_answer)."""
+    said = []
+    deadline = deadline_of(deadline, wait)
+    stopped = podman_step(url, ("pod", "stop", "--time", str(int(wait)), pod), wait + PODMAN_TIMEOUT, said,
+                          f"end the orphaned pod {pod}", deadline)
+    removed = stopped is not NO_ANSWER and remove_pod(pod, url, said, deadline)
     _cache.pop(url or "", None)
-    live = pod_live(pod, url, fresh=True)
-    LOG.info("liveness", f"the orphaned pod {pod} is ended" if live is False else
-             f"the orphaned pod {pod} is not ended ({'it runs' if live else 'Podman does not answer'})"
+    live = None if no_answer(said) and not removed else pod_live(pod, url, fresh=True, limit=deadline.left())
+    if live is None and deadline.left() >= 2 and not no_answer(said):  # (Podman's store busy a moment: asked once
+        time.sleep(1)                                                     # more before anything is said)
+        live = pod_live(pod, url, fresh=True, limit=deadline.left())
+    if live is None and not no_answer(said):
+        said.append("Podman did not answer whether it still runs in time")
+    LOG.info("liveness", f"the orphaned pod {pod} is ended" + ("" if removed else " (the pod itself is left: gc "
+                                                                                     "removes it)") if live is False
+             else f"the orphaned pod {pod} is not ended ({'it runs' if live else 'Podman does not answer'})"
              + (f": {'; '.join(said)}" if said else ""))
     return live is False, "; ".join(said)
 

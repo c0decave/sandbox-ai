@@ -139,6 +139,125 @@ def option(name):
     return next((args[i + 1] for i, a in enumerate(args) if a == name and i + 1 < len(args)), None)
 
 
+if os.environ.get("FAKE_PODMAN_ORPHAN") and (args[:2] in (["pod", "ps"], ["pod", "stop"], ["pod", "kill"],
+                                                           ["pod", "rm"], ["pod", "inspect"], ["pod", "exists"])
+                                             or args[:1] in (["ps"], ["rm"], ["kill"])):
+    # The pods of orphaned starts and how Podman fails them (FAKE_PODMAN_ORPHAN=FILE, a JSON object kept up to date):
+    # {"pods": {POD: {"labels": {}, "containers": [{"Id", "State", "Pid", "resists": [STEP ...]}]}},
+    #  "fail": {"pod rm": "STATUS:MESSAGE", "pod stop", "pod inspect", "rm": ...}, "noanswer": N,
+    #  "hang": {STEP: SECONDS}}. "hang":
+    # that step ("pod stop", "pod rm", "pod kill", "pod ps", "ps", "rm", "kill") sleeps first (a busy Podman, its store
+    # held by another command), each call; a container's "Labels" are what `ps --filter label=NAME=VALUE` matches,
+    # its "StartedAt" (Unix seconds) what `ps` says of it. A container whose
+    # "resists" names a step ("pod stop", "pod kill", "pod rm", "rm", "rm --time 0") stays "stopping" through it (a
+    # process that does not end, a conmon gone); its Pid (a real process of the test) ended, it is gone at the next
+    # step. "noanswer": the next N `pod ps` fail as a locked store does. Every call is logged as ever.
+    scenario_file = Path(os.environ["FAKE_PODMAN_ORPHAN"])
+    scenario = json.loads(scenario_file.read_text())
+    pods_ = scenario.setdefault("pods", {})
+    fails = scenario.get("fail") or {}
+
+    def save_scenario():
+        scenario_file.write_text(json.dumps(scenario))
+
+    def pid_alive(pid):  # (a killed child of the test is a zombie until the test reaps it: ended all the same)
+        try:
+            os.kill(int(pid), 0)
+            return open(f"/proc/{int(pid)}/stat").read().rpartition(")")[2].split()[0] != "Z"
+        except (OSError, ValueError, TypeError, IndexError):
+            return False
+
+    def resisting(container, step):
+        return step in (container.get("resists") or []) and (not container.get("Pid") or pid_alive(container["Pid"]))
+
+    def fail_of(step):
+        given = fails.get(step)
+        if given:
+            status, _, message = given.partition(":")
+            print(message, file=sys.stderr)
+            save_scenario()
+            sys.exit(int(status))
+
+    def live_state(container):
+        return container.get("State") in ("running", "paused", "stopping")
+    hang = (scenario.get("hang") or {}).get(" ".join(args[:2]) if args[0] == "pod" else args[0])
+    if hang:
+        time.sleep(float(hang))
+    if args[:2] == ["pod", "ps"]:
+        if scenario.get("noanswer"):
+            scenario["noanswer"] -= 1
+            save_scenario()
+            print("Error: acquiring lock 3 for pod: database is locked", file=sys.stderr)
+            sys.exit(125)
+        print(json.dumps([{"Name": name, "Status": "Running" if any(live_state(c) for c in pod["containers"]) else
+                           "Exited", "InfraId": next((c["Id"] for c in pod["containers"] if c.get("infra")), ""),
+                           "Labels": pod.get("labels") or {},
+                           "Containers": [{"Id": c["Id"], "Status": c["State"]} for c in pod["containers"]]}
+                          for name, pod in pods_.items()]))
+        sys.exit(0)
+    if args[:2] in (["pod", "inspect"], ["pod", "exists"]):
+        fail_of(" ".join(args[:2]))
+        if args[-1] not in pods_:
+            print(f"Error: no such pod {args[-1]}", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(pods_[args[-1]].get("labels") or {}) if "{{json .Labels}}" in args else "{}")
+        sys.exit(0)
+    if args[:1] == ["ps"]:  # ps -a --filter pod=POD --format json
+        wanted = next((a.split("=", 1)[1] for a in args if a.startswith("pod=")), None)
+        label = next((a.split("=", 1)[1].partition("=") for a in args if a.startswith("label=")), None)
+        print(json.dumps([{"Id": c["Id"], "Names": [c.get("Name", c["Id"])], "State": c["State"],
+                           "Pid": c.get("Pid") or 0, "PodName": name, "StartedAt": c.get("StartedAt") or 0,
+                           "Labels": c.get("Labels") or {}}
+                          for name, pod in pods_.items() if wanted in (None, name) for c in pod["containers"]
+                          if label is None or (c.get("Labels") or {}).get(label[0]) == label[2]]))
+        sys.exit(0)
+    if args[:2] in (["pod", "stop"], ["pod", "kill"], ["pod", "rm"]):
+        step = " ".join(args[:2])
+        fail_of(step)
+        pod = pods_.get(args[-1])
+        if pod is None:
+            print(f"Error: no pod with name or ID {args[-1]} found: no such pod", file=sys.stderr)
+            sys.exit(1)
+        stuck = [c for c in pod["containers"] if live_state(c) and resisting(c, step)]
+        for c in pod["containers"]:
+            if c not in stuck:
+                c["State"] = "exited"
+            else:
+                c["State"] = "stopping"
+        if step == "pod rm":
+            if stuck:
+                save_scenario()
+                print(f"Error: removing container {stuck[0]['Id']} from pod {args[-1]}: cannot remove container "
+                      f"{stuck[0]['Id']} as it is stopping - running or paused containers cannot be removed without "
+                      "force: container state improper", file=sys.stderr)
+                sys.exit(125)
+            del pods_[args[-1]]
+        save_scenario()
+        sys.exit(0)
+    if args[:1] in (["rm"], ["kill"]):
+        fail_of(args[0])
+        ident = args[-1]
+        for name, pod in pods_.items():
+            for c in list(pod["containers"]):
+                if c["Id"] == ident:
+                    step = "rm --time 0" if "--time" in args else args[0]
+                    if live_state(c) and resisting(c, step):
+                        c["State"] = "stopping"
+                        save_scenario()
+                        print(f"Error: cannot remove container {ident} as it is stopping: container state improper",
+                              file=sys.stderr)
+                        sys.exit(125)
+                    if args[0] == "rm":
+                        pod["containers"].remove(c)
+                    else:
+                        c["State"] = "exited"
+                    save_scenario()
+                    print(ident)
+                    sys.exit(0)
+        print(f"Error: no container with name or ID {ident} found: no such container", file=sys.stderr)
+        sys.exit(1)
+
+
 if os.environ.get("FAKE_PODMAN_IMAGES") and (args[:1] == ["images"] or args[:2] in (
         ["image", "rm"], ["system", "df"], ["image", "ls"])):
     table = Path(os.environ["FAKE_PODMAN_IMAGES"])

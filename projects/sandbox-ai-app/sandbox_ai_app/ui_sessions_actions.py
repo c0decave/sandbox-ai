@@ -37,6 +37,18 @@ def ask_artex_data(parent, names):
     return ["--artex-data", "delete"] if ask_first(parent, "artex-data-delete", tr("ARTEX's data"), text,
                                                    tr("Delete ARTEX's data too"), reject=tr("Keep ARTEX's data")) else []
 
+# An orphaned session (its supervisor gone, its pod on) is resumed only when it keeps its HOME: the resume ends its pod
+# first, and one that keeps none would be ended and discarded by it (the web page's rule too: s.keep; 0.2.90 review).
+NO_KEEP_ORPHAN = N_("It runs on without its supervisor and keeps no HOME (started with --no-keep): a resume cannot "
+                    "continue it. Save your work in it, then Stop ends it.")
+
+
+def orphan_resumable(instance):
+    """Whether INSTANCE is an orphaned session whose resume continues it: its HOME kept (list's "keep")."""
+    return bool(instance is not None and instance.state == "orphaned" and instance.kind == "session"
+                and (getattr(instance, "record", None) or {}).get("keep"))
+
+
 class SessionActionsMixin:
     """The Sessions page's search, bulk actions, network cut, groups, buttons and menus."""
 
@@ -174,7 +186,7 @@ class SessionActionsMixin:
         if action == "stop":
             if kind == "run" and not remote and not (self.stoppable and instance.run):
                 return tr("This sandbox-ai cannot stop it from outside: end it in its terminal.")
-            ok = state in ("running", "paused") if remote or kind == "session" else state in ACTIVE_STATES
+            ok = state in ("running", "paused", "orphaned") if remote or kind == "session" else state in ACTIVE_STATES
         elif kind == "mcp":
             return tr("An MCP server only stops.")
         elif action == "delete":
@@ -186,7 +198,7 @@ class SessionActionsMixin:
         elif action == "pause":
             ok = state == "running"
         else:
-            if state == "stopped" and kind == "session":
+            if state in ("stopped", "orphaned") and kind == "session":
                 return tr("Stopped: resume it alone (its HOME is reviewed first).")
             if canary_pause.by_canary(instance):
                 return tr("A canary paused it: resume it alone (it asks about the canary first).")
@@ -620,21 +632,27 @@ class SessionActionsMixin:
         self.update_mcp_buttons(instance, gone)
         # As sandbox-ai there takes them (starts.act): an MCP server only stops; a run without a kept start pauses
         # and resumes but keeps nothing to attach to or delete.
-        rules = {"attach": state == "running" and attachable, "attach-app": state == "running" and attachable,
-                 "shell": state == "running" and attachable, "pause": state == "running" and not mcp, "resume": state in ("paused", "stopped") and not mcp,
+        # (an orphaned session - its supervisor gone, its pod on - is attached, stopped and resumed there as here:
+        # sandbox-ai there takes it; hotfix 0.2.90)
+        live = state in ("running", "orphaned")
+        rules = {"attach": live and attachable, "attach-app": live and attachable,
+                 "shell": live and attachable, "pause": state == "running" and not mcp,
+                 "resume": (state in ("paused", "stopped") or orphan_resumable(instance)) and not mcp,
                  "delete": state == "stopped" and instance.kind == "session"}
         for action, button in self.session_buttons.items():
             why = gone or (tr("An MCP server's sandbox: it only stops (sandbox-ai stop there).") if mcp else
                            None if rules.get(action) else
+                           tr(NO_KEEP_ORPHAN) if action == "resume" and state == "orphaned" else
                            self.terminal_why(instance, action, tr("Not while its state on {host} is {state}.",
                                                                   state=shown_state, host=host)))
             set_enabled(button, why is None, why)
-        stoppable = state in ("running", "paused")
+        stoppable = state in ("running", "paused", "orphaned")
         why = gone or (None if stoppable else tr("It does not run."))
         set_enabled(self.stop_button, why is None, why,
                     tooltip=tr("End the selected start on {host} (sandbox-ai stop there)", host=host))
-        why = gone or (None if instance.kind == "session" and state in ("running", "paused", "stopped") else
-                       tr("Only for kept starts (sessions)."))
+        why = gone or (tr(NO_KEEP_ORPHAN) if state == "orphaned" and not orphan_resumable(instance) else
+                       None if instance.kind == "session" and state in ("running", "paused", "stopped", "orphaned")
+                       else tr("Only for kept starts (sessions)."))
         set_enabled(self.resume_with_button, why is None, why)
         set_enabled(self.restart_button, *self.restart_why(instance, instance.kind, state, gone))
         self.restart_titled(instance)
@@ -665,8 +683,9 @@ class SessionActionsMixin:
         there (a stop with --wait WAIT when it is not sandbox-ai's own 30 s); the hosts' starts are read again after
         it. KEEP (a stop): (answer, found, key) of the Stop question - what to save there first (stop_keep). AGAIN (a
         resume): the answer about what its last run released for the run (stop_keep.again_words)."""
-        if action == "resume" and instance.state == "stopped" and instance.kind == "session" and self.secrets_first(
-                instance.host, instance.name, lambda: self.remote_action(instance, action, wait, keep, again)):
+        if action == "resume" and instance.state in ("stopped", "orphaned") and instance.kind == "session" and \
+                self.secrets_first(instance.host, instance.name,
+                                   lambda: self.remote_action(instance, action, wait, keep, again)):
             return
         args = [action, *(again if action == "resume" else ()), instance.name] + (
             ["--yes", *(ask_artex_data(self, [instance.name]) if has_artex(instance) else [])]
@@ -741,6 +760,9 @@ class SessionActionsMixin:
             return part
         fix = self.host_fix_entry(self.menu_host())  # (a host that does not answer: what fixes that, first)
         fix = [fix, None] if fix is not None else []
+        item = self.table.selected_item() if not self.several() else None
+        if item is not None and item.data(0, KIND_ROLE) == "host":  # the host's own row: a shell there, first
+            fix = [*fix, self.host_shell_entry(self.menu_host()), None]
         session, transfer, manage, run = (self.session_buttons, self.transfer_buttons, self.manage_buttons,
                                           self.run_named)
 
@@ -768,6 +790,15 @@ class SessionActionsMixin:
             group(tr("Manage"), [*pick(manage, "rename"), *pick(session, "delete"), self.stop_all_button, None,
                                  *pick(manage, "usage", "clean", "optimize")]),
             None, self.refresh_button]
+
+    def host_shell_entry(self, host):
+        """"Shell on HOST" (the right click on a host's row; the user, 2026-12-28): a shell of yours on that host - this
+        machine's own, or one over SSH on a host of sandbox-ai hosts - as a tab of the Terminals page."""
+        host = host or LOCAL
+        shown = tr("this machine") if host == LOCAL else printable(host)
+        return (tr("Shell on {host}", host=shown), True, None, lambda: self.host_shell_wanted.emit(host),
+                tr("A shell of yours on {host}, outside every sandbox, in your home folder there: a tab of the "
+                   "Terminals page", host=shown))
 
     def menu_host(self):
         """The host of the row the menu is for: the selected row's (a host's own row, a start, a part of it)."""
@@ -1105,8 +1136,10 @@ class SessionActionsMixin:
             set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why) if paused else None)
         self.update_browser_button(instance)
         self.update_mcp_buttons(instance, run_why)
-        rules = {"attach": state == "running", "attach-app": state == "running", "shell": state == "running",
-                 "pause": state == "running", "resume": state in ("paused", "stopped"), "delete": state == "stopped"}
+        # (orphaned: its supervisor gone, its pod on - sandbox-ai attach, shell, stop and resume take it; hotfix 0.2.90)
+        live = state in ("running", "orphaned")
+        rules = {"attach": live, "attach-app": live, "shell": live, "pause": state == "running",
+                 "resume": state in ("paused", "stopped") or orphan_resumable(instance), "delete": state == "stopped"}
         no_terminal = instance is not None and terminal_of(instance) in ("missing", "ended")
         no_agent = no_terminal and terminal_of(instance) == "ended"
         foreground = bool(instance is not None and getattr(instance, "foreground", False))
@@ -1126,13 +1159,15 @@ class SessionActionsMixin:
                     tr("It runs without its terminal (its start did not make one): stop it and start it again. The "
                        "end of its log:")) + "\n" + printable_text((instance.record or {}).get("terminal_log") or "")
                    if no_terminal and action in TERMINAL_ACTIONS else
-                   None if rules[action] else self.terminal_why(instance, action, tr(
+                   None if rules[action] else tr(NO_KEEP_ORPHAN) if action == "resume" and state == "orphaned" else
+                   self.terminal_why(instance, action, tr(
                        "Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state)))))
             # (no terminal, or its agent ended: a click restarts the session after the one restart question)
             set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why, restart=True)
                         if why and kind == "session" and no_terminal and action in TERMINAL_ACTIONS else None)
         why = (none if instance is None else tr("Only for kept starts (sessions).") if kind != "session" else
-               None if state in ("running", "paused", "stopped") else
+               tr(NO_KEEP_ORPHAN) if state == "orphaned" and not orphan_resumable(instance) else
+               None if state in ("running", "paused", "stopped", "orphaned") else
                tr("Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state))))
         set_enabled(self.resume_with_button, why is None, why)
         set_enabled(self.restart_button, *self.restart_why(instance, kind, state, none))
@@ -1144,7 +1179,7 @@ class SessionActionsMixin:
             # (no name `net stop` could take: Stop ends its launcher process - its own stop, as in its terminal)
             why = None if instance.pid else run_why
         elif kind == "session":
-            why = None if state in ("running", "paused") else tr("The session does not run.")
+            why = None if state in ("running", "paused", "orphaned") else tr("The session does not run.")
         elif kind == "mcp":
             why = None
         elif not self.stoppable:

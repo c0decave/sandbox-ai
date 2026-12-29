@@ -27,13 +27,24 @@ from .backend import setting
 from .i18n import tr
 
 PREVIEW = 160  # characters of a paste or an OSC 52 text shown in a question
+PROGRAM_COPY_SECONDS = 300  # a program's last copy (OSC 52) is what Copy takes while nothing is marked, this long
 LINKS_LIMIT = 64 << 10  # characters of rows one links() request may hand over
 
 
+# What hides text or turns it around in a preview: bidi controls, zero-width characters (named: ⟨U+202E⟩) - as the web
+# page's copy bar has them (app.js copyPreview).
+HIDDEN_CHARS = frozenset([0x00ad, 0x061c, 0x180e, *range(0x200b, 0x2010), *range(0x202a, 0x202f),
+                          *range(0x2060, 0x2065), *range(0x2066, 0x2070), 0xfeff, 0xfff9, 0xfffa, 0xfffb])
+
+
 def preview(text, limit=PREVIEW):
-    """TEXT for a question: control characters visible (ESC as ␛ ...), line breaks as ⏎, cut at LIMIT."""
+    """TEXT for a question: control characters visible (ESC as ␛ ...), line breaks as ⏎, bidi and zero-width
+    characters named, cut at LIMIT."""
     shown = []
     for char in str(text)[:limit]:
+        if ord(char) in HIDDEN_CHARS:
+            shown.append(f"⟨U+{ord(char):04X}⟩")
+            continue
         if char in "\r\n":
             shown.append("⏎")
         elif char == "\t":
@@ -256,6 +267,7 @@ class TerminalHelper(QObject):
         self.view = view
         self.osc52_allowed = False  # "Always for this tab" was chosen
         self.osc52_pending = None
+        self.program_copied = None  # (text, when): the program's last copy (OSC 52), for Copy with nothing marked
 
     # -- copying --
 
@@ -298,6 +310,38 @@ class TerminalHelper(QObject):
     def copy_text(self, text):
         self.say_copied(text, put(text))
         put(text, selection=True)
+
+    def program_copy(self):
+        """The text the program copied last (OSC 52), while it is recent (PROGRAM_COPY_SECONDS) and the human sees what
+        it is - its question in view, with its preview (or this tab's program may copy: Always, Settings' allow) -;
+        else None: never one the human chose Ignore for, nor one whose question is gone (0.2.90 review)."""
+        policy = setting("terminal_osc52")
+        if self.program_copied is None or policy == "off":
+            return None
+        text, when = self.program_copied
+        if time.monotonic() - when >= PROGRAM_COPY_SECONDS:
+            return None
+        return text if policy == "allow" or self.osc52_allowed or self.asking_copy(text) else None
+
+    def asking_copy(self, text):
+        """Whether the bar asks about the program's copy TEXT now (its preview in view)."""
+        return bool(self.view.bar.choices()) and self.view.bar.text().endswith(f"“{preview(text)}”")
+
+    @Slot(result=bool)
+    def copyProgram(self):  # noqa: N802 - the page's name
+        """Copy (the menu, Ctrl+Shift+C) with nothing marked here: what the program copied last, its question answered
+        with it. False when there is none."""
+        text = self.program_copy()
+        if text is None:
+            return False
+        if self.asking_copy(text):
+            self.view.bar.dismiss()  # (its own question: answered by this)
+        self.copy_text(text)
+        return True
+
+    def ignore_copy(self):
+        """Ignore of a program's copy: Copy with nothing marked never takes it afterwards."""
+        self.program_copied = None
 
     # -- pasting --
 
@@ -388,6 +432,7 @@ class TerminalHelper(QObject):
         if request.kind != "set" or not request.text or policy == "off":
             return
         text = request.text
+        self.program_copied = (text, time.monotonic())
         if policy == "allow" or self.osc52_allowed:
             self.copy_text(text)
             self.view.status(tr("The program in {tab} copied {count} characters to the clipboard",
@@ -400,7 +445,7 @@ class TerminalHelper(QObject):
         self.view.bar.ask(tr("The program in this tab wants to put {count} characters on the clipboard: “{text}”",
                              count=len(text), text=preview(text)),
                           [(tr("Copy to the clipboard"), lambda: self.copy_text(text)),
-                           (tr("Always for this tab"), always), (tr("Ignore"), lambda: None)], level="info",
+                           (tr("Always for this tab"), always), (tr("Ignore"), self.ignore_copy)], level="info",
                           compact=True)
 
 

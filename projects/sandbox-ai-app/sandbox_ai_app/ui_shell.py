@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 
 from .i18n import N_, tr
-from . import backend, start_link, theme, widgets
+from . import backend, start_link, theme, why_view, widgets
 from .start_tree import owners
 from .files import printable
 from .widgets import safe_tooltip, tame_combos
@@ -220,7 +220,7 @@ MENU_LOGO_PX = 18  # the logo at the menu bar's left
 USAGE_START_MS = 3000  # the header's usage limits are read first this long after the window is shown
 SECTION_ROLE = Qt.ItemDataRole.UserRole + 1  # the navigation's section headers
 STATE_COLORS = {"running": "ok", "paused": "warn", "starting": "warn", "stopped": "muted", "damaged": "bad",
-                "failed": "bad"}
+                "failed": "bad", "orphaned": "bad"}
 # A session's or sandbox's tab in the window's tab row whose start ended normally closes by itself after this moment
 # (the human sees it end); one whose run failed (an exit status other than 0) stays, marked as failed.
 AUTO_CLOSE_MS = 3000
@@ -258,8 +258,12 @@ def instance_entry(instance):
     # Keyed by its id (a session's directory, a run's registry name): a rename keeps the tab; NAME is what attach takes.
     ident = getattr(instance, "ident", None) if kind == "session" else instance.run
     ident = ident if backend.valid_run(ident) else name
-    return {"key": f"{kind}:{ident}", "kind": kind, "name": name, "id": ident, "path": instance.project or "",
-            "agent": instance.agent, "backend": instance.backend, "state": instance.state}
+    entry = {"key": f"{kind}:{ident}", "kind": kind, "name": name, "id": ident, "path": instance.project or "",
+             "agent": instance.agent, "backend": instance.backend, "state": instance.state}
+    if instance.state == "orphaned":  # (its tooltip: why it runs without its supervisor - why_view.orphan_notice)
+        notice = why_view.orphan_notice(getattr(instance, "host", LOCAL), instance.name, instance.record)
+        entry["problem"] = f"{notice['title']}\n{notice['text']}"
+    return entry
 
 
 def tab_entry(value):
@@ -353,7 +357,8 @@ class ProjectTabs(widgets.ArrowTabBar):
         self.setTabIcon(index, theme.dot(STATE_COLORS.get(state, "muted")))
         kind = tr("Session") if entry["kind"] == "session" else tr("Run")
         tip = safe_tooltip(" · ".join(filter(None, [
-            f"{kind} {entry.get('name', '')}", details, tr(STATE_TITLES.get(state, state)), path])))
+            f"{kind} {entry.get('name', '')}", details, tr(STATE_TITLES.get(state, state)), path]))
+            + (f"\n{entry['problem']}" if entry.get("problem") else ""))
         if self.tabToolTip(index) != tip:
             self.setTabToolTip(index, tip)
 

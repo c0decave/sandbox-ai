@@ -104,7 +104,7 @@ def test_attach_to_a_companion_whose_program_ended_starts_it_again_and_attaches(
     monkeypatch.setattr(ag.sessions(), "shell", lambda ident, argv, tty=False: attached.append(argv) or 0)
     assert ag.attach("web", "codex") == 0
     assert asked[0][1] == ["sandbox-ai", "agents", "add", "web", "codex"] and added == [("web", "codex")]
-    assert attached and attached[0][:3] == ["tmux", "-u", "attach-session"]
+    assert attached and attached[0][:2] == ["tmux", "-u"] and attached[0][-3:-1] == ["attach-session", "-t"]
 
 
 def test_a_run_without_a_shell_relay_names_its_restart_for_the_offer():

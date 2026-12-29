@@ -22,6 +22,15 @@ ENDED_BY = {"start-failed": N_("the start failed"), "signal": N_("ended by a sig
             "user-session-ended": N_("your user session ended"), "host-shutdown": N_("the machine shut down"),
             "unknown": N_("ended, cause unknown")}
 AGENT_EXIT = N_("the agent ended by itself")
+# Why a start runs on without its supervisor (sandbox-ai list --json "orphaned_cause": endcause.ORPHAN_WORDS).
+ORPHANED_BY = {"disk-full": N_("the disk is full"), "cleanup-failed": N_("its clean-up could not remove its pod"),
+               "stop-killed": N_("a stop had to kill its supervisor"),
+               "host-shutdown": N_("the machine was shutting down"), "user-session-ended": N_("your user session ended"),
+               "signal": N_("its supervisor got a signal"), "oom": N_("out of memory"),
+               "crash": N_("its supervisor crashed"), "failed": N_("its supervisor failed"),
+               "killed": N_("its supervisor was killed"),
+               "unit-ended": N_("it was ended with the app or terminal that started it"), "host-reboot": N_("the machine restarted"),
+               "unknown": N_("cause unknown")}
 TOGETHER = 5  # seconds: ends on one host this close are one notification (endcause.TOGETHER)
 ACROSS = 60  # seconds: ends on different hosts this close (endcause.ACROSS)
 WHY_SECONDS = 60
@@ -48,6 +57,63 @@ def news(record):
     if cause == "agent-exit":
         return (record or {}).get("status") not in (0, None)
     return cause in ENDED_BY
+
+
+def orphan_cause(record):
+    """RECORD's "orphaned_cause" (a dict with a known "cause"), or None (an older sandbox-ai's: only its words)."""
+    found = (record or {}).get("orphaned_cause") if isinstance(record, dict) else None
+    return found if isinstance(found, dict) and found.get("cause") in ORPHANED_BY else None
+
+
+def orphan_words(record):
+    """Why the orphaned start RECORD lost its supervisor, in a few words (translated), or None when not known; a
+    guess (from what its host shows now, not a record of its run: "guess") said as one."""
+    found = orphan_cause(record)
+    if not found:
+        return None
+    words = tr(ORPHANED_BY[found["cause"]])
+    return tr("probably {why}", why=words) if found.get("guess") is True else words
+
+
+def when_text(stamp):
+    """An ISO time of sandbox-ai (UTC) as this machine's local date and time; the text itself when it is none."""
+    at = seconds_of(stamp)
+    return l10n.date_time(at) if at is not None else printable(str(stamp or ""))
+
+
+def orphan_notice(host, name, record):
+    """The error notice of a start that runs on without its supervisor (sandbox-ai list --json of it: RECORD): what
+    ended its supervisor, from what evidence, when, and what keeps it from happening again - the error first, short.
+    {"title", "text", "target": (host, name)}."""
+    found = orphan_cause(record)
+    shown = printable(name)
+    if found is None:  # (an older sandbox-ai there: its one text)
+        return {"title": tr("{name} runs without its supervisor", name=shown),
+                "text": printable_text(str((record or {}).get("orphaned_why") or ""))[:600], "target": (host, name)}
+    # (no record of its run has a time: when it was first seen so - the same at every look - not "since")
+    when = tr("First seen orphaned at {when}", when=when_text(found.get("when"))) \
+        if found.get("when_is_first_seen") is True else tr("Since {when}", when=when_text(found.get("when")))
+    lines = [printable_text(str(found.get("evidence") or ""))[:400], when,
+             tr("What to do: {help}", help=printable_text(str(found.get("help") or ""))[:400])]
+    return {"title": tr("{name} runs without its supervisor: {why}", name=shown, why=orphan_words(record)),
+            "text": "\n".join(line for line in lines if line.strip()), "target": (host, name)}
+
+
+ORPHANS_SHOWN = 6  # starts named in the one notice of several orphaned on a host
+
+
+def orphans_notice(host, shown_host, rows):
+    """The one error notice of several starts of HOST (SHOWN_HOST: its name in words) seen orphaned together - ROWS
+    [(name, record)] -, as EndNotices tells several ends: each with why, in a line; what to do on the Sessions page.
+    {"title", "text", "target": (host, None)}."""
+    lines = [tr("{name}: {why}", name=printable(name), why=orphan_words(record) or tr(ORPHANED_BY["unknown"]))
+             for name, record in rows[:ORPHANS_SHOWN]]
+    if len(rows) > ORPHANS_SHOWN:
+        lines.append(tr("and {count} more", count=len(rows) - ORPHANS_SHOWN))
+    lines.append(tr("What to do: on the Sessions page, each one's Why… says more; save your work in it, then Stop "
+                    "and Resume it"))
+    return {"title": tr("{count} starts on {host} run without their supervisor", count=len(rows),
+                        host=printable(shown_host)), "text": "\n".join(lines), "target": (host, None)}
 
 
 class EndNotices:
@@ -78,8 +144,10 @@ class EndNotices:
         for group in groups:
             if len(group) == 1:
                 host, name, record = group[0]
+                helped = printable_text(str(record.get("ended_help") or ""))[:300]
                 found.append({"title": tr("{name} ended: {why}", name=printable(name), why=cause_words(record)),
-                              "text": printable_text(str(record.get("ended_evidence") or ""))[:300],
+                              "text": printable_text(str(record.get("ended_evidence") or ""))[:300]
+                              + ("\n" + tr("What to do: {help}", help=helped) if helped else ""),
                               "target": (host, name)})
                 continue
             at = seconds_of(group[0][2].get("ended"))

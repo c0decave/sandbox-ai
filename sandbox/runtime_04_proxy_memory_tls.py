@@ -250,7 +250,7 @@ TMUX_COPY_BUFFER = "sandbox-ai-copy"
 TMUX_COPY_HOOK = ("run-shell -b 'newest=$(tmux list-buffers -F \"##{buffer_name}\" | head -n 1); "
                   f"[ \"$newest\" = {TMUX_COPY_BUFFER} ] || tmux save-buffer - | "
                   f"tmux load-buffer -w -b {TMUX_COPY_BUFFER} -'")
-TMUX_OPTIONS = ("set-option", "-s", "escape-time", "10", ";",
+TMUX_OWN_OPTIONS = ("set-option", "-s", "escape-time", "10", ";",
                 "set-option", "-sa", "terminal-overrides", ",*:Sync=\\E[?2026%?%p1%{1}%-%tl%eh%\\;", ";",
                 "set-option", "-g", "bell-action", "any", ";",
                 "set-option", "-g", "visual-bell", "off", ";",
@@ -259,6 +259,35 @@ TMUX_OPTIONS = ("set-option", "-s", "escape-time", "10", ";",
                 "set-option", "-sa", "terminal-features", ",*:clipboard", ";",
                 "set-hook", "-g", "after-load-buffer", TMUX_COPY_HOOK, ";",
                 "set-hook", "-g", "after-set-buffer", TMUX_COPY_HOOK, ";")
+# Marked as given (a user option of the server named by what they are: another set of them has another name), at the
+# start and at the attach that gave them again: an attach gives them only to a server without this mark - one of a
+# start before they were known, or before they changed -, so a setting the human made in tmux afterwards (bell-action
+# none, set-clipboard off) stays theirs (0.2.90 review: every attach overwrote them). `set-option -o` refuses an option
+# that is set already, and a command that fails ends the rest of its list.
+TMUX_OPTIONS_MARK = "@sandbox_ai_options_" + hashlib.sha256("\0".join(TMUX_OWN_OPTIONS).encode()).hexdigest()[:12]
+TMUX_OPTIONS = (*TMUX_OWN_OPTIONS, "set-option", "-s", TMUX_OPTIONS_MARK, "1", ";")
+# The same options for a server that runs already, given again at every attach (sessions.tmux_options_now, through
+# the shell relay; agents_live: a companion's attach): a session started before they were known (0.2.88: no Copy to
+# the clipboard bar - the user, 2026-12-28) has them from its next attach on, without a restart. Taken any number of
+# times they stay the same: an entry -sa would append once more is set at an index of its own (TMUX_OPTION_INDEX ...).
+# Before the client attaches: tmux reads a terminal's features (clipboard) as its client attaches.
+TMUX_OPTION_INDEX = 90
+
+
+def tmux_options_again(options=TMUX_OWN_OPTIONS, first=TMUX_OPTION_INDEX):
+    """OPTIONS with each "set-option -sa NAME ,VALUE" as "set-option -s NAME[N] VALUE", N from FIRST on."""
+    words, again, index = list(options), [], first
+    while words:
+        if words[:2] == ["set-option", "-sa"] and len(words) >= 4:
+            again += ["set-option", "-s", f"{words[2]}[{index}]", words[3].lstrip(",")]
+            index += 1
+            del words[:4]
+        else:
+            again.append(words.pop(0))
+    return tuple(again)
+
+
+TMUX_ATTACH_OPTIONS = ("set-option", "-so", TMUX_OPTIONS_MARK, "1", ";", *tmux_options_again())
 
 
 # A session's end, for the host (in TMUX_DIR, the session's tmux/ folder there): AGENT_EXIT, written by the agent's

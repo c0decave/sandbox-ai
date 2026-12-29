@@ -50,6 +50,15 @@ FRAME_QUIET = 0.003  # s without output: the frame is complete (its pieces follo
 FRAME_HOLD = 0.02  # s at most from a frame's first byte (steady output still reaches the page 50 times a second)
 SYNC_HOLD = 0.1  # s at most while a synchronized update is open (xterm.js itself waits up to 1 s for its end)
 FRAME_LIMIT = 64 << 10  # bytes: sent at once
+# The command has ended, but its terminal is still open: a job it left in the background (an interactive shell's: a
+# process group of its own, which the shell's end does not hang up; a server started with &) holds it. Its tab ended
+# only with that job - never, for a server: no "(ended)", Ctrl+W stayed the terminal's, the tab did not close by itself
+# (the user, 2026-12-28). Looked at every EXIT_WATCH_MS; the command's end counts once nothing came for EXIT_QUIET s
+# after it (any output starts that again: a child that still writes - the end of a build, a server's last lines - is
+# shown), EXIT_HOLD s after it at most (one that writes on and on keeps no ended tab open).
+EXIT_WATCH_MS = 250
+EXIT_QUIET = 0.5
+EXIT_HOLD = 3.0
 SYNC_BEGIN, SYNC_END = b"\x1b[?2026h", b"\x1b[?2026l"
 
 
@@ -304,6 +313,12 @@ if QObject is not None:
             self.reaper = QTimer(self)
             self.reaper.setInterval(100)
             self.reaper.timeout.connect(self._reap)
+            self.exit_watch = QTimer(self)
+            self.exit_watch.setInterval(EXIT_WATCH_MS)
+            self.exit_watch.timeout.connect(self._watch_exit)
+            self.exit_watch.start()
+            self.exit_seen = None  # (when the command was first seen ended while its terminal stayed open)
+            self.output_at = time.monotonic()  # (when output came last: _watch_exit waits for EXIT_QUIET without it)
             self.killer = QTimer(self)
             self.killer.setSingleShot(True)
             self.killer.timeout.connect(self._kill)
@@ -399,6 +414,7 @@ if QObject is not None:
                     return
                 if not data:
                     break
+                self.output_at = time.monotonic()
                 if self.scan.feed(data):
                     self.attention.emit()
                 if self.ready_seen:
@@ -428,7 +444,32 @@ if QObject is not None:
             if not self.pty.flush():
                 self.writer.setEnabled(False)
 
+        def _watch_exit(self):
+            """The command ended while something else holds its terminal (EXIT_WATCH_MS above): what came is shown,
+            and the tab ends as if the terminal had closed."""
+            if self.status is not None or self.closed or self.pty.eof:
+                self.exit_watch.stop()
+                return
+            if self.pty.poll() is None:
+                return
+            now = time.monotonic()
+            if self.exit_seen is None:
+                self.exit_seen = now
+            self._readable()  # (what is there now; the end of the terminal itself, if it came meanwhile)
+            now = time.monotonic()
+            held = now - self.exit_seen
+            if self.status is not None or self.paused or held < EXIT_QUIET or (
+                    now - self.output_at < EXIT_QUIET and held < EXIT_HOLD):
+                return
+            if self.status is None and not self.reaper.isActive():
+                from . import applog
+                applog.log("INFO", "terminal", f"the terminal's command ended (pid {self.pty.pid}) while a process "
+                                               f"it left still holds its terminal: the tab ends: {self.shown}")
+                self._flush()
+                self._ended()
+
         def _ended(self):
+            self.exit_watch.stop()
             self.reader.setEnabled(False)
             self.writer.setEnabled(False)
             if not self.reaper.isActive():

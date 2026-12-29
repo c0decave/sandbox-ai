@@ -30,6 +30,7 @@ import os
 import posixpath
 import re
 import shlex
+import types
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QSize, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
@@ -123,6 +124,8 @@ class Where:
                       "workspace's folder instead.", path=inside)
         if self.why == "unread":
             return tr("The sandbox's folder could not be read: this is the workspace's folder instead.")
+        if self.why == "host":
+            return tr("Your home folder on the host, outside every sandbox.")
         return tr("No workspace folder is known: this is your home folder.")
 
 
@@ -681,6 +684,14 @@ class HostShells:
         except (AttributeError, ImportError, ValueError, OSError, KeyError):
             return []
         return mounts_of_options(data.get("options", []) if isinstance(data, dict) else [])
+
+    def open_host(self, host):
+        """A shell of the user's own on HOST - this machine, or a host of sandbox-ai hosts over SSH (its own key, port
+        and known hosts) - in the home folder there, as a tab of the Terminals page: the Sessions page's right click
+        on the host's row ("Shell on HOST"; the user, 2026-12-28). Not sandboxed: its header says so."""
+        host = host or LOCAL
+        home = os.path.expanduser("~") if host == LOCAL else None
+        self.make(types.SimpleNamespace(host=host, name=host_name(host)), Where(home, why="host"))
 
     def make(self, instance, where, into=None):
         """The shell for WHERE, in the tab INTO or a tab of its own (a window of the desktop where the app cannot show

@@ -11,7 +11,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtCore import Qt, QTimer, Signal
 
 from . import agents_live_view, applog, ask_choice as AC, backend, bridges as BR, button_icons, canary_pause, widgets
-from . import restart_question, said_fix
+from . import restart_question, said_fix, why_view
 from .start_tree import ID_ROLE, KEY_ROLE, KIND_ROLE, orphans, ORPHANS, owners, related, row_id, SearchEdit, StartTree
 from .session_components import SessionComponents
 from .widgets import ago, find_row, fit_columns, flow, key_text, local_time, plain_label, safe_tooltip
@@ -46,6 +46,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
     # title, text, (host, name): the notification of starts that ended (why_view.EndNotices), its Why… for that start
     # (name None: the host's last hour; "--hosts": every host's)
     ended_notice = Signal(str, str, object)
+    # title, text, (host, name, key): a start seen orphaned (why_view.orphan_notice), its Stop, Resume and log at hand
+    orphan_notice = Signal(str, str, object)
+    host_shell_wanted = Signal(str)  # a host's row: "Shell on HOST" - a tab of the Terminals page (host_shell.open_host)
     open_credentials = Signal(str)  # the secrets and logins of that host (the Credentials page with it chosen)
     open_given = Signal(str, str)  # (host, run): what that running start was given during its run, each with Revoke…
     # (host, run): everything it may reach and why - Approvals › Inspection › Allowed now for it (Revoke…, Untaint…,
@@ -1061,6 +1064,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         ended_by = (i.record or {}).get("ended_by") if i.state == "stopped" else None
         if ended_by in ENDED_BY:  # why it ended, in a few words (its tooltip: the evidence and sandbox-ai why)
             state = tr("{state}: {why}", state=state or "?", why=tr(ENDED_BY[ended_by]))
+        orphaned = why_view.orphan_words(i.record) if i.state == "orphaned" else None
+        if orphaned:  # why it runs without its supervisor (its tooltip: the evidence, when, what to do)
+            state = tr("{state}: {why}", state=state or "?", why=orphaned)
         ended = self.ended_time(i)
         stale, asking = self.stale(i), self.is_asking(i)
         if stale is not None:  # its host did not answer: what was seen then, not what is now
@@ -1105,7 +1111,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
                  "" if i.proxy is None else tr("on") if i.proxy else tr("off"),
                  tr("this machine") if getattr(i, "host", "local") == "local" else printable(i.host),
                  "" if memory is None else f"{memory[0]:.0f} %", storage_cell(i), local_time(ended or "")]
-        color = {"running": "ok", "paused": "warn", "damaged": "bad", "starting": "warn"}.get(i.state)
+        color = {"running": "ok", "paused": "warn", "damaged": "bad", "starting": "warn", "orphaned": "bad"}.get(i.state)
         if terminal in ("starting", "missing", "ended"):
             color = "warn" if terminal == "starting" else "bad"
         if memory is not None and memory[0] >= 95:
@@ -1154,6 +1160,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
             tip.append(tr(NO_AGENT) + "\n" + printable_text((i.record or {}).get("terminal_log") or tr("(empty)")))
         if asking:
             tip.append(tr("It waits for an answer on the Approvals page."))
+        if i.state == "orphaned":  # the error notice's text: what ended its supervisor, when, what to do
+            notice = why_view.orphan_notice(i.host, i.name, i.record)
+            tip.append(f"{notice['title']}\n{notice['text']}".strip())
         if ended_by and (i.record or {}).get("ended_evidence"):
             tip.append(tr("Why it ended: {evidence}. More: Why…",
                           evidence=printable(str(i.record["ended_evidence"]))[:300], name=printable(i.name)))

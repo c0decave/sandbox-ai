@@ -544,16 +544,33 @@ def cgroup_oom_kills(cgroup, root=Path("/sys/fs/cgroup")):
     return None
 
 
-def journal_kills(pid, since, runner=subprocess.run):
+def unit_gone(cgroup, root=Path("/sys/fs/cgroup")):
+    """The name of the systemd unit (a .scope or .service) of CGROUP when that cgroup is gone - every process in it
+    has ended, so it was stopped as a whole (or emptied) - else None (it is still there, not a unit, no cgroup v2)."""
+    if not isinstance(cgroup, str) or ".." in cgroup.split("/") or not cgroup.strip("/"):
+        return None
+    unit = cgroup.rstrip("/").rsplit("/", 1)[-1]
+    if not unit.endswith((".scope", ".service")) or not (Path(root) / "cgroup.controllers").exists():
+        return None
+    return None if (Path(root) / cgroup.lstrip("/")).exists() else unit
+
+
+JOURNAL_UNREADABLE = re.compile(r"No journal files were opened|insufficient permissions|not seeing messages from "
+                                r"other users|permission denied", re.I)
+JOURNAL_TIMEOUT = 10  # seconds `sandbox-ai why` waits for journalctl (never asked by a listing: look_host JOURNAL)
+
+
+def journal_kills(pid, since, runner=subprocess.run, timeout=JOURNAL_TIMEOUT):
     """The kernel's journal lines since SINCE (seconds) that name the OOM kill of PID; None when the journal cannot be
-    read without root (or there is no journalctl)."""
+    read (without root and the journal's groups: journalctl then says so - its hint, kept by asking without -q - and
+    ends with 0 and no line, which is no "read, no OOM kill"), or there is no journalctl."""
     try:
-        done = runner(["journalctl", "-k", "-q", "--no-pager", "-o", "short-iso", "-S", f"@{int(since)}", "-n", "5000"],
-                      capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        done = runner(["journalctl", "-k", "--no-pager", "-o", "short-iso", "-S", f"@{int(since)}", "-n", "5000"],
+                      capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         return None
     out = done.stdout or ""
-    if done.returncode != 0 or not out.strip() and "permission" in (done.stderr or "").lower():
+    if done.returncode != 0 or JOURNAL_UNREADABLE.search(f"{done.stderr or ''}\n{out}"):
         return None
     return [line.strip()[:300] for line in out.splitlines() if f"Killed process {pid} " in line
             or f"Killed process {pid}(" in line][-3:]
@@ -924,3 +941,194 @@ def provider_help(line, agent, name):
     if " failed (" in line:
         return f"its provider could not be reached: check the network (sandbox-ai doctor), then: sandbox-ai resume {name}"
     return None
+
+
+# --- why a sandbox runs on without its supervisor (orphaned) --------------------------------------------------------
+#
+# Hotfix 0.2.90 (the user, 2026-12-28: "I only ever notice by chance ... and then it must be clear why and what the
+# problem was, so that it does not happen again"): what ended the supervisor of a sandbox that runs on, from what the
+# host has at the moment it is first seen orphaned - kept in the start's directory (ORPHAN_CAUSE, once per run), so
+# that the app, the web page and every command say the same after a restart.
+
+ORPHAN_CAUSE = "orphan-cause.json"
+ORPHAN_WORDS = {"disk-full": "the disk is full", "cleanup-failed": "its clean-up could not remove its pod",
+                "stop-killed": "a stop had to kill its supervisor", "host-shutdown": "the machine was shutting down",
+                "user-session-ended": "your user session ended", "signal": "its supervisor got a signal",
+                "oom": "out of memory (the kernel's OOM killer)", "crash": "its supervisor crashed",
+                "failed": "its supervisor failed", "killed": "its supervisor was killed",
+                "unit-ended": "it was ended with the app or terminal that started it", "host-reboot":
+                "the machine restarted", "unknown": "not known"}
+ORPHAN_HELP = {
+    "disk-full": "free space on the host (sandbox-ai gc --check lists what can go) - a full disk ends what writes",
+    "cleanup-failed": "Podman refused to remove its pod (its words above); sandbox-ai stop {name} removes it whatever "
+                      "Podman refuses",
+    "stop-killed": "its clean-up hung longer than the stop waited; sandbox-ai stop {name} again ends its pod",
+    "host-shutdown": "end sessions before a shutdown (sandbox-ai stop --all), or keep them: sandbox-ai resume {name} "
+                     "after it",
+    "user-session-ended": "without linger systemd ends what you started at logout: loginctl enable-linger",
+    "signal": "a session ends with sandbox-ai stop {name}: never kill its supervisor (kill, pkill, a task manager)",
+    "oom": "the host ran out of memory: run fewer sandboxes at once or give them less (--memory), or add memory or "
+           "swap",
+    "crash": "a fault of sandbox-ai: its last lines are below; send them with sandbox-ai report {name}",
+    "failed": "its last lines say why (sandbox-ai logs {name} --supervisor)",
+    "killed": "a kill -9 or the kernel's OOM killer: journalctl -k (as root) says which",
+    "unit-ended": "systemd ended the unit it was started in with every process in it (closing that app or terminal, "
+                  "a logout, systemd-oomd): start sessions from one that stays, or let them outlive a logout: "
+                  "loginctl enable-linger",
+    "host-reboot": "it ended with the machine's restart: sandbox-ai resume {name} after the stop",
+    "unknown": "its supervisor.log and launcher.log may say more (sandbox-ai logs {name} --supervisor)"}
+# Off Linux (macOS) there is neither the kernel's journal nor systemd: what is said there instead.
+ORPHAN_HELP_MACOS = {
+    "killed": "a kill -9 or a crash: the Console app (or: log show --last 1h --predicate 'eventMessage CONTAINS "
+              "\"kill\"') says which",
+    "user-session-ended": "a logout ends what you started in it: stay logged in while sessions run",
+    "unit-ended": "it ended with the app or terminal that started it: start sessions from one that stays"}
+CRASH_LINE = re.compile(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit)\b.*|Fatal Python error: .*|"
+                        r"Segmentation fault.*|MemoryError.*)$")
+LOW_DISK = 64 << 20  # bytes free below which the disk is said to be full
+# A cause told only from what the host shows NOW, not by a record of the run (little free space now, a boot time
+# that moved, the unit it ran in gone now): said as GUESS_WORD, ranked below every record of the run (its exit status
+# or signal), and never kept as final - it is looked at again (ORPHAN_RECHECK). "killed" and "unknown" are looked at
+# again too: a record that comes later (the terminal's, `sandbox-ai why`'s journal) says more.
+GUESS_WORD = "probably"
+ORPHAN_RECHECK = 300  # seconds: a kept cause that is not final is looked at again at most this often (cheap pieces)
+REBOOT_SLACK = 60  # seconds: a boot time this much later than the run's says a restart (btime moves with the clock)
+
+
+def orphan_final(found):
+    """FOUND (orphan_cause, kept) is final: told by a record of its run, not a guess, and more than killed/unknown."""
+    return isinstance(found, dict) and found.get("cause") in ORPHAN_WORDS and not found.get("guess") and \
+        found.get("cause") not in ("killed", "unknown")
+
+
+def orphan_cause(end=None, terminal=None, words=None, facts=None, boot=None, look=None, tail=(), launcher_lines=(),
+                 free=None, run=None, now=None, first_seen=None):
+    """Why the supervisor of a run that runs on without it (RUN) ended, from what the host has now: END (the record
+    of its run directory: liveness.supervisor_end - its launcher's word, or the sandbox's own watch's), TERMINAL (the
+    terminal's that started it: its exit status), WORDS (its last words at SIGTERM or SIGHUP: LAST_WORDS), FACTS (the
+    run's facts at its start: END_FACTS), BOOT (this host's boot now), LOOK(FACTS) (its cgroup's OOM kills, the
+    kernel's journal: look_host), TAIL (the last lines of its supervisor.log of this run), LAUNCHER_LINES (its ERROR
+    and WARNING lines in launcher.log of this run), FREE (bytes free where its state lies), FIRST_SEEN (when it was
+    first seen orphaned: the time said when no record has one). {"run", "cause", "words", "evidence", "when",
+    "when_is_first_seen", "guess", "log": [lines], "cut", "cut_error"} (its help: orphan_help): the evidence
+    first-hand; a guess (GUESS_WORD) ranks below every record of the run and is said as one."""
+    end, terminal = end if isinstance(end, dict) else {}, terminal if isinstance(terminal, dict) else {}
+    words = words if isinstance(words, dict) and words.get("signal") else None
+    facts = facts if isinstance(facts, dict) else {}
+    lines = [str(line) for line in [*launcher_lines, *tail] if str(line).strip()]
+    said = " ".join([str(end.get("why") or ""), str(terminal.get("why") or ""), *lines])
+    crash = [line for line in tail if CRASH_LINE.match(str(line).strip())]
+    status = terminal.get("status")
+    if not isinstance(status, int) or isinstance(status, bool):  # (an older terminal's record: in its words only)
+        seen = re.search(r"\((exit status (\d+)|killed by (SIG[A-Z0-9]+))\)", str(terminal.get("why") or ""))
+        status = int(seen.group(2)) if seen and seen.group(2) else -getattr(signal, seen.group(3), 0) or None \
+            if seen and seen.group(3) else None
+    when = end.get("time") if end.get("by") in ("launcher", "stop") else (words or {}).get("time") or \
+        terminal.get("time") or end.get("time")
+    cause, evidence, guess = "unknown", "", False
+    full = bool(re.search(r"database or disk is full|no space left on device|disk quota exceeded", said, re.I))
+    low = f"only {free >> 20} MiB are free where its state lies now" if isinstance(free, int) and free < LOW_DISK \
+        else ""
+    if end.get("by") in ("launcher", "stop"):
+        cause = "disk-full" if full else "cleanup-failed" if end.get("by") == "launcher" else "stop-killed"
+        evidence = "; ".join(part for part in (str(end.get("why") or ""), low) if part)
+    elif words:
+        cause, evidence = words_cause(words)
+        cause = cause if cause in ("host-shutdown", "user-session-ended") else "signal"
+        evidence += "; its clean-up was cut short before it removed its pod (a SIGKILL after it, or a second signal)"
+    elif full:
+        cause, evidence = "disk-full", "its supervisor.log or launcher.log says the disk is full"
+    elif crash:
+        cause, evidence = "crash", f"its supervisor.log ends with: {crash[-1].strip()[:300]}"
+    elif isinstance(status, int) and status > 0:
+        cause, evidence = "failed", str(terminal.get("why") or f"its supervisor ended with exit status {status}")
+    else:
+        started, booted = facts.get("started"), facts.get("boot")
+        seen = look(facts) if callable(look) and facts else None
+        seen = seen if isinstance(seen, dict) else {}
+        kills = seen.get("cgroup_oom")
+        journal = [line for line in seen.get("journal") or [] if line]
+        signalled = isinstance(status, int) and status < 0
+        how = str(terminal.get("why") or f"its supervisor was {ended_text(status)}") if signalled \
+            else f"its supervisor (PID {facts.get('pid') or '?'}) ended without a word"
+        rebooted = isinstance(boot, (int, float)) and (
+            isinstance(booted, (int, float)) and boot > booted + REBOOT_SLACK or
+            isinstance(started, (int, float)) and boot > started + REBOOT_SLACK)
+        unread = "; the kernel's journal is not readable without root" if "journal" in seen and \
+            seen["journal"] is None else ""
+        if kills and kills[1] or journal:
+            cause = "oom"
+            evidence = "; ".join([how] + ([f"its cgroup {kills[0]} counts {kills[1]} OOM kills (memory.events)"]
+                                          if kills and kills[1] else []) + [f"the kernel's journal: {line}"
+                                                                           for line in journal])
+        elif signalled:  # (the terminal that started it saw it end by a signal: that is said, not a guess)
+            cause = "killed"
+            evidence = how + (": a SIGKILL (kill -9, the kernel's OOM killer) or a crash" if "SIGKILL" in how
+                              else "") + unread
+        elif low:
+            cause, guess = "disk-full", True
+            evidence = f"{low}; nothing of its run said why it ended"
+        elif rebooted:
+            cause, guess = "host-reboot", True
+            evidence = f"the machine booted at {time.strftime('%Y-%m-%d %H:%M', time.localtime(boot))} after the " \
+                       "run started"
+        elif seen.get("unit_gone"):
+            cause, guess = "unit-ended", True
+            evidence = f"{how}; the systemd unit it ran in ({seen['unit_gone']}) is gone now: every process in it " \
+                       "has ended"
+        elif facts or isinstance(status, int):
+            cause, guess = "killed", True
+            evidence = how + ": a SIGKILL (kill -9, the kernel's OOM killer) or a crash" + unread
+        else:
+            cause = "unknown"
+            evidence = "its supervisor (the launcher on the host) is gone while its pod still runs; nothing on the " \
+                       "host recorded why" + (f" ({end['why']})" if end.get("why") else "")
+    if end.get("by") == "sandbox" and cause != "unknown":
+        evidence += "; the sandbox saw its supervisor gone" + (f" at {end['time']}" if end.get("time") else "")
+    return {"run": run, "cause": cause, "words": f"{GUESS_WORD} {ORPHAN_WORDS[cause]}" if guess else
+            ORPHAN_WORDS[cause], "guess": guess, "evidence": evidence.strip("; ")[:600],
+            "when": str(when or first_seen or now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
+            "when_is_first_seen": not when,
+            "log": [line.strip()[:300] for line in (crash[-3:] if cause == "crash" else lines[-4:])],
+            **{key: str(end[key])[:300] for key in ("cut", "cut_error") if end.get(key)}}
+
+
+def orphan_when(found):
+    """When the orphan cause FOUND says it happened, in words: "at TIME UTC", or "at an unknown time (first seen
+    orphaned at TIME UTC)" when no record of the run has a time (when_is_first_seen) - the same at every look."""
+    when = str(found.get("when") or "")
+    shown = when[:16].replace("T", " ") + " UTC" if len(when) >= 16 else when or "?"
+    return f"at an unknown time (first seen orphaned at {shown})" if found.get("when_is_first_seen") else f"at {shown}"
+
+
+def ended_text(status):
+    """A process's exit STATUS (subprocess: negative for a signal) in words."""
+    if isinstance(status, int) and status < 0:
+        return f"killed by {signal_name(-status)}"
+    return f"ended with exit status {status}"
+
+
+def orphan_help(found, name, platform=None):
+    """The help of the orphan cause FOUND (orphan_cause) for the start NAME: its own (this host's PLATFORM's words:
+    sys.platform), then how it goes on."""
+    import sys
+    shown = "".join(c if c.isprintable() else f"\\x{ord(c):02x}" if ord(c) < 256 else f"\\u{ord(c):04x}"
+                    for c in str(name))
+    helps = {**ORPHAN_HELP, **(ORPHAN_HELP_MACOS if (platform or sys.platform) == "darwin" else {})}
+    own = helps.get(found.get("cause"), ORPHAN_HELP["unknown"]).format(name=shown)
+    return f"{own}. Save your work in it, then: sandbox-ai stop {shown}, then: sandbox-ai resume {shown}"
+
+
+def look_host(facts, journal=True):
+    """What this host still shows of a supervisor that ended without a word (explain's and orphan_cause's LOOK): its
+    cgroup's OOM kills, whether the systemd unit it ran in is gone, and with JOURNAL the kernel's journal of its PID
+    (where it is readable: journal_kills - asked by `sandbox-ai why` only, never by a listing, which polls); nothing
+    asked with SANDBOX_AI_WHY_NO_HOST_CHECKS=1 (the tests) or off Linux."""
+    import sys
+    if os.environ.get("SANDBOX_AI_WHY_NO_HOST_CHECKS") == "1" or not sys.platform.startswith("linux") or \
+            not isinstance(facts, dict):
+        return {}
+    kills, gone = cgroup_oom_kills(facts.get("cgroup")), unit_gone(facts.get("cgroup"))
+    return {**({"cgroup_oom": (facts["cgroup"], kills)} if kills else {}), **({"unit_gone": gone} if gone else {}),
+            **({"journal": journal_kills(facts.get("pid"), facts.get("started") or time.time() - 86400)}
+               if journal else {})}

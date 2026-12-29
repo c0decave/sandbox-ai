@@ -1060,6 +1060,11 @@ def attach(start, agent):
                           f"(its tmux session is gone): start it again: sandbox-ai agents add "
                           f"{printable(entry['name'])} {agent}", "ended")
         add_companion(entry["name"], agent, out=print)
+    # (the runtime's options first, as every attach gives them: a server of a start before they were known gets them,
+    # runtime.TMUX_ATTACH_OPTIONS - in a call of their own, as the session's attach gives them: an option an older tmux
+    # refuses ended the command list before its attach-session; one that cannot be given at all keeps no attach away)
+    with contextlib.suppress(OSError, ValueError, RuntimeError):
+        sessions().tmux_options_now(entry["id"], sessions().load(entry["id"]))
     return sessions().shell(entry["id"], ["tmux", "-u", "attach-session", "-t", "=" + TMUX_SESSION.format(agent=agent)],
                             tty=True)
 

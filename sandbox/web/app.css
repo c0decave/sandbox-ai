@@ -159,6 +159,10 @@ div.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; mar
 .terminal-tabs button.selected { background: var(--accent); color: var(--accent_text); }
 .terminal { height: calc(100vh - 190px); min-height: 300px; background: #000; border-radius: var(--radius); padding: 6px; }
 .terminal.hidden { display: none; }
+.terminal { position: relative; }
+.terminal-copy { position: absolute; top: 6px; left: 6px; right: 6px; z-index: 5; display: flex; gap: 6px; align-items: center; padding: 3px 6px; background: var(--base); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); }
+.terminal-copy-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
 .canary-links.hidden { display: none; }
 .canary-event td:first-child { border-left: 3px solid var(--bad); }
 .safeguard.warning td:first-child { border-left: 3px solid var(--warn); }

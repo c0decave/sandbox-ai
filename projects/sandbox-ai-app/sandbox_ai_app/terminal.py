@@ -863,8 +863,12 @@ class TerminalView(QWidget):
         link = state.get("link") if isinstance(state.get("link"), str) else None
         selected = bool(state.get("selection"))
         copy_keys, paste_keys = shortcut_names()
-        actions = [(tr("Copy") + "\t" + copy_keys, selected, lambda: self.run_js("window.sandboxTerminal.copy()",
-                                                                                  lambda _r: None)),
+        # Nothing marked here, but the program copied what was marked in it (an agent that has the mouse marks and
+        # copies itself, OSC 52): Copy takes that, as the bar's Copy to the clipboard does.
+        program = None if selected else self.helper.program_copy()
+        actions = [(tr("Copy") + "\t" + copy_keys, selected or program is not None,
+                    (lambda: self.helper.copyProgram()) if program is not None else
+                    lambda: self.run_js("window.sandboxTerminal.copy()", lambda _r: None)),
                    (tr("Paste") + "\t" + paste_keys, True, lambda: self.run_js("window.sandboxTerminal.paste()",
                                                                                 lambda _r: None))]
         if link and terminal_text.plausible(link):
@@ -1066,6 +1070,18 @@ def attach_key(argv):
             re.search(r"(?:^|\s)attach\s", neutral_script(argv[-1])):
         return ("ssh", tuple(argv))
     return None
+
+
+def shell_tab(argv):
+    """Whether a terminal's command line is the human's shell in a start: `sandbox-ai shell NAME` here, or the same
+    over SSH (the Sessions page's Shell, the tab menu's Open shell). Its tab closes by itself after a good end, as an
+    attach's does and the shells of the wand do (host_shell.ended) - it stayed (the user, 2026-12-28)."""
+    argv = [str(arg) for arg in argv]
+    if argv and os.path.basename(argv[0]) == "ssh":
+        words = remote_words(argv[-1])
+        return bool(words) and len(words) == 3 and words[1] == "shell"
+    return len(argv) >= 3 and argv[-2] == "shell" and (argv[-3].endswith("main.py") or
+                                                         os.path.basename(argv[-3]) == "sandbox-ai")
 
 
 AGENT_NAMES = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
@@ -1619,6 +1635,7 @@ class TerminalsPage(TabEntries, QWidget):
         index = self.tabs.addTab(view, title) if at is None else self.tabs.insertTab(at, view, title)
         self.tabs.setTabToolTip(index, (shlex.join(argv) if plain else tab_icons.head(view.tab_kind) + shlex.join(argv)))
         self.mark_where(view)
+        self.mark_if_orphaned(view)  # (attached after its orphan notice: marked as its other tabs are)
         view.exited.connect(lambda status, v=view: self._ended(v, status))
         view.watch_screen = bool(start_name or view.started_agent)  # (a start's tab: an agent may ask)
         view.attention.connect(lambda why, v=view: self.attention(v, why))
@@ -1652,7 +1669,7 @@ class TerminalsPage(TabEntries, QWidget):
         # A session's tab that ended normally goes by itself (a tab of an ended session makes no sense); one that
         # failed stays with its message; a build's or another command's stays (its output is read there).
         # A one-shot helper the app ran (a login: closes_when_done) that ended well goes after a countdown in it.
-        closes = status == 0 and detaches(view.argv, self.launcher())
+        closes = status == 0 and (detaches(view.argv, self.launcher()) or shell_tab(view.argv))
         helper = status == 0 and not closes and closes_when_done(view.argv) and hasattr(view, "count_down")
         applog.log("INFO" if status == 0 else "WARNING", "terminal", f"tab {printable(title)}: its command ended, exit "
                    f"status {status} - " + (f"the tab closes by itself in {AUTO_CLOSE_MS / 1000:g} s (its session's "
@@ -1698,6 +1715,70 @@ class TerminalsPage(TabEntries, QWidget):
                                         + why_view.tip_line(record, name))
         except RuntimeError:  # the tab is gone
             pass
+
+    def mark_orphaned(self, host, name, text):
+        """The tabs of the start NAME on HOST, which runs on without its supervisor: their title in the error colour,
+        TEXT (the orphan notice: why, when, what to do) in their tooltip and once as a line in the terminal itself
+        (hotfix 0.2.90: "I only ever notice by chance"); a tab of it opened later (an attach) is marked too, until
+        unmark_orphaned. The tab of a shell on the host is none of them."""
+        self.__dict__.setdefault("orphan_marks", {})[(host or LOCAL, name)] = text
+        for index in range(self.tabs.count()):
+            view = self.tabs.widget(index)
+            if self.shows_start(view, host, name):
+                self.mark_orphaned_tab(view, text)
+
+    def unmark_orphaned(self, host, name):
+        """The start NAME on HOST runs with its supervisor again, or has ended: its tabs lose the orphan's mark."""
+        self.__dict__.setdefault("orphan_marks", {}).pop((host or LOCAL, name), None)
+        for index in range(self.tabs.count()):
+            view = self.tabs.widget(index)
+            if not self.shows_start(view, host, name) or getattr(view, "orphan_tip_base", None) is None:
+                continue
+            bar = self.tabs.tabBar()
+            bar.setTabTextColor(index, bar.palette().color(bar.foregroundRole()))
+            self.tabs.setTabToolTip(index, view.orphan_tip_base)
+            view.orphan_tip_base, view.orphan_said = None, None
+
+    def has_start_tab(self, host, name):
+        """A tab shows the start NAME on HOST."""
+        return any(self.shows_start(self.tabs.widget(index), host, name) for index in range(self.tabs.count()))
+
+    def mark_if_orphaned(self, view):
+        """A tab opened for a start told orphaned before (mark_orphaned): marked as its other tabs are."""
+        for (host, name), text in self.__dict__.get("orphan_marks", {}).items():
+            if self.shows_start(view, host, name):
+                self.mark_orphaned_tab(view, text)
+                return
+
+    def shows_start(self, view, host, name):
+        """The tab VIEW shows the start NAME on HOST (not a shell on the host)."""
+        if not isinstance(view, TerminalView) or host_shell.of(view) is not None or \
+                (getattr(view, "start_host", None) or LOCAL) != (host or LOCAL):
+            return False
+        instance = self.instance_of(view)
+        names = {getattr(view, "start_name", None)} | ({instance.name, instance.session, instance.ident}
+                                                       if instance is not None else set())
+        return name in names - {None, ""}
+
+    def mark_orphaned_tab(self, view, text):
+        """The tab VIEW marked orphaned with TEXT: its tooltip built from its own (kept the first time: a second mark
+        never splits or escapes the one before) and TEXT. Plain text, as the tab's other words are (mark_where,
+        the asks mark): Qt reads a tooltip as rich text only for a tag before its first line break, and TEXT - from
+        the host's logs - comes after it."""
+        index = self.tabs.indexOf(view)
+        if index < 0:
+            return
+        self.tabs.tabBar().setTabTextColor(index, QColor(theme.color("bad")))
+        if getattr(view, "orphan_tip_base", None) is None:
+            view.orphan_tip_base = self.tabs.tabToolTip(index)
+        tip = f"{view.orphan_tip_base}\n{text}" if view.orphan_tip_base else f"\n{text}"
+        if self.tabs.tabToolTip(index) != tip:
+            self.tabs.setTabToolTip(index, tip)
+        if getattr(view, "orphan_said", None) != text:
+            view.orphan_said = text
+            line = tr("[sandbox-ai: error: {text}]", text=" - ".join(part for part in text.splitlines() if part))
+            with contextlib.suppress(RuntimeError, AttributeError, OSError):
+                view.bridge._send(("\r\n" + line + "\r\n").encode())
 
     def ended_title(self, view, title):
         """TITLE of the tab VIEW whose command ended: failed (an exit status other than 0), detached (its session

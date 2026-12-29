@@ -71,8 +71,9 @@ def leftover_pod_fixes(a, pod, why, running_ok=False):
                       [podman_command(a, "pod", "rm", "--force", pod)])]
 
 
-def remove_stale_pod(a, pod, owner):
-    """Remove POD left behind by a supervisor that died without cleanup; True if one was removed.
+def remove_stale_pod(a, pod, owner, reused=True):
+    """Remove POD left behind by a supervisor that died without cleanup; True if one was removed. REUSED false: the
+    next run's pod has another name (a session's), so a pod that cannot be removed but runs nothing is left to gc.
 
     Only a pod labelled with OWNER is removed: one of the same name under another state root
     (or from an older version without the label) may still be in use."""
@@ -98,19 +99,37 @@ def remove_stale_pod(a, pod, owner):
         # one that runs may be another start's: never offered)
         error.fixes = leftover_pod_fixes(a, pod, "it exists and was not created by this start")
         raise error
-    try:
-        logged_run("pod", f"remove the pod {pod} a supervisor left behind",
-                   podman_command(a, "pod", "rm", "--force", pod), check=True, stdout=subprocess.DEVNULL,
-                   stdin=subprocess.DEVNULL)
-    except subprocess.CalledProcessError as exc:
-        # In words, not "Command '['podman', 'pod', 'rm', ...]' returned non-zero exit status 125"
-        error = ValueError(f"Podman did not remove the pod {pod} an earlier run of this start left behind (exit "
-                           f"status {exc.returncode}; what Podman said is above): remove it yourself with: podman pod "
-                           f"rm --force {pod}, then start again")
+    # Removed with all of it, whatever Podman refuses on the way (liveness.remove_pod; hotfix 0.2.90: "remove it
+    # yourself with: podman pod rm --force POD" kept an orphaned session from ever starting again). A session's next run
+    # has a pod of its own name: a pod left that runs nothing is no reason to refuse its start (gc removes it later).
+    # One deadline for all of it (liveness.STOP_DEADLINE), and no second stop after remove_pod tried: its `pod rm
+    # --force` ends what runs in it as far as Podman lets it (0.2.90 review: a busy Podman held a resume ~13 min).
+    liveness = load_starts_module().module("liveness")
+    said, deadline = [], liveness.deadline_of()
+    if liveness.remove_pod(pod, a.podman_url, said, deadline):
+        LOG.info("pod", f"removed the pod {pod} that an earlier supervisor of this session left behind")
+        return True
+    words = "; ".join(said)
+    if liveness.disk_full(words):  # (its own fix block: sandbox-ai gc - stop_refused)
+        raise ValueError(liveness.stop_refused(f"The pod {pod} an earlier run left behind", pod, words))
+    live = None if liveness.no_answer(words) else liveness.pod_live(
+        pod, a.podman_url, fresh=True, limit=min(liveness.PODMAN_TIMEOUT, max(1.0, deadline.left())))
+    if live is None or live or reused:
+        if live is None:  # (never "it still runs": Podman did not say)
+            text = (f"Podman did not remove the pod {pod} an earlier run of this start left behind ({words[-400:]}), "
+                    "and it does not answer whether anything of it is still running, so nothing was started: Podman is "
+                    "busy or hangs - try it again in a moment (the fix removes the pod again)")
+        elif live:
+            text = liveness.stop_refused(f"The last run of this start ({pod})", pod, words) + \
+                " - it still runs, so nothing was started"
+        else:  # (this start's pod takes the same name: Podman would refuse it)
+            text = f"Podman did not remove the pod {pod} an earlier run of this start left behind ({words[-400:]})"
+        error = ValueError(text)
         error.fixes = leftover_pod_fixes(a, pod, "an earlier run of this start left it behind", running_ok=True)
-        raise error from None
-    LOG.info("pod", f"removed the pod {pod} that an earlier supervisor of this session left behind")
-    return True
+        raise error
+    LOG.warning("pod", f"the pod {pod} of an earlier run is left (Podman: {words[-300:]}); nothing of it "
+                       "runs - this run has a pod of its own, gc removes that one later")
+    return False
 
 
 # --- resource watch (memory, CPU, processes) ------------------------------------------------------------------

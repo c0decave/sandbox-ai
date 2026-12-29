@@ -21,7 +21,7 @@ KIND_TITLES = {"run": N_("Run"), "session": N_("Session"), "mcp": N_("MCP server
 ASKS_SUPERVISOR = ("allow", "revoke", "allowed", "allowances", "add-workspace", "remove-workspace", "test-actions",
                    "certificates")
 STATE_TITLES = {"running": N_("running"), "paused": N_("paused"), "stopped": N_("stopped"), "damaged": N_("damaged"),
-                "starting": N_("starting"), "failed": N_("failed")}
+                "starting": N_("starting"), "failed": N_("failed"), "orphaned": N_("orphaned")}
 # Why a stopped start ended, in a few words (sandbox-ai list --json "ended_by": endcause.CAUSES; its "ended_evidence"
 # and `sandbox-ai why NAME` say more). A stop and the agent's own end are no news: not said in the State column.
 ENDED_BY = why_view.ENDED_BY
@@ -479,6 +479,10 @@ def log_instance_changes(page, host, instances):
     now = {i.key: (i.kind, i.name, i.state) for i in instances if i.host == host}
     ended = [i for i in instances if i.host == host and i.state == "stopped" and i.key in seen
              and seen[i.key][2] in ("running", "paused", "starting")]
+    # Orphaned since the last look - or seen so at the first (the app started after it happened): told at once, as
+    # an error with what ended its supervisor (hotfix 0.2.90: "I only ever notice by chance")
+    orphaned = [i for i in instances if i.host == host and i.state == "orphaned" and i.kind != "mcp"
+                and (seen.get(i.key) or (None, None, None))[2] != "orphaned"]
     for key, (kind, name, state) in now.items():
         before = seen.get(key)
         if before is None or before[2] != state:
@@ -492,6 +496,10 @@ def log_instance_changes(page, host, instances):
     seen.update({key: (*value, host) for key, value in now.items()})
     if ended and hasattr(page, "note_ends"):  # (why_view.EndNotices: one notification for ends close in time)
         page.note_ends(host, ended)
+    if orphaned and hasattr(page, "note_orphans"):
+        page.note_orphans(host, orphaned)
+    if hasattr(page, "orphans_now"):  # (a notice of starts no longer orphaned - stopped, resumed - goes)
+        page.orphans_now(host, {key: state for key, (_, _, state) in now.items()})
 
 
 # A running session whose tmux session has ended (sessions.terminal_state "ended"): what its row and Attach say.

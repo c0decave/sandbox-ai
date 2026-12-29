@@ -544,14 +544,21 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
             page.updated.connect(lambda local: self.built("board") is not None and self.board.set_running(local))
             page.browser_opener = self.open_start_browser  # a start's browser: a tab of Terminals
             page.browser_closer = self.close_start_browser  # (its tab closes when it was stopped)
+            page.start_tab = lambda host, name: self.built("terminals") is not None and \
+                self.terminals.has_start_tab(host, name)  # (a start that failed in a tab said why there)
             # The fleet: the Hosts page lists what the Sandboxes and Approvals pages last saw of every host; the
             # Approvals page asks only the hosts where something runs for questions.
             page.fleet_changed.connect(self.fleet_changed)
             page.started_on.connect(lambda host: self.approvals.wake_hosts([host]))
             page.notice.connect(lambda level, title, text: self.notify(title, text, level=level))
+            # A sandbox that died or lost its supervisor: an error, shown whatever the notification setting says (the
+            # user, 2026-12-28: "I only ever notice by chance"), with what acts on it there
             page.ended_notice.connect(lambda title, text, target, page=page: self.notify(
-                title, text, level="warning", action=(tr("Why…"), lambda: why_view.show_why(
+                title, text, level="error", always=True, action=(tr("Why…"), lambda: why_view.show_why(
                     self, self.sai, target[0], target[1], owner=page))))
+            page.orphan_notice.connect(lambda title, text, target, page=page: self.orphan_told(page, title, text,
+                                                                                               target))
+            page.host_shell_wanted.connect(self.open_host_shell)
         elif key == "approvals":
             page.pending_changed.connect(self.questions_changed)
             # Add a release… of a question: the Sessions page's Allow… dialog for its run, filled in.

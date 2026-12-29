@@ -2342,9 +2342,12 @@ class SandboxAIProjects:
         """argv of `sandbox-ai ARGS` on host NAME in a terminal (ssh -tt for another host); ENV: variables the command
         there gets (hosts.REMOTE_ENV: the start's app tab)."""
         no_empty_command(args)
+        hosts = self.module("hosts")
+        if callable(getattr(hosts, "asking_terminal_env", None)):  # (the tab asks before a copy: the host passes it on)
+            env = {**hosts.asking_terminal_env(host=name), **(env or {})}
         if env:
-            return list(self.module("hosts").argv(name, list(args), tty=True, env=env))
-        return list(self.module("hosts").argv(name, list(args), tty=True))
+            return list(hosts.argv(name, list(args), tty=True, env=env))
+        return list(hosts.argv(name, list(args), tty=True))
 
     def host_commands_terminal(self, name, commands):
         """argv of COMMANDS ([[word, ...]], run one after the other while each succeeds) on host NAME in a terminal:

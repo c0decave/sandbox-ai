@@ -1330,8 +1330,43 @@ function statusCell(value) {
 const ENDED_BY = { signal: N_("ended by a signal"), oom: N_("out of memory"), "memory-guard": N_("ended by the memory guard"),
   "network-helper-gone": N_("its network helper ended"), "pod-gone": N_("its pod was removed"),
   "user-session-ended": N_("your user session ended"), "host-shutdown": N_("the machine shut down"), unknown: N_("ended, cause unknown") };
+// Why a start runs on without its supervisor (list --json "orphaned_cause": endcause.ORPHAN_WORDS; the app's words)
+const ORPHANED_BY = { "disk-full": N_("the disk is full"), "cleanup-failed": N_("its clean-up could not remove its pod"),
+  "stop-killed": N_("a stop had to kill its supervisor"), "host-shutdown": N_("the machine was shutting down"),
+  "user-session-ended": N_("your user session ended"), signal: N_("its supervisor got a signal"), oom: N_("out of memory"),
+  crash: N_("its supervisor crashed"), failed: N_("its supervisor failed"), killed: N_("its supervisor was killed"),
+  "unit-ended": N_("it was ended with the app or terminal that started it"), "host-reboot": N_("the machine restarted"), unknown: N_("cause unknown") };
+function orphanCause(s) {
+  const found = s && s.state === "orphaned" && s.orphaned_cause && typeof s.orphaned_cause === "object" ? s.orphaned_cause : null;
+  return found && ORPHANED_BY[found.cause] ? found : null;
+}
+// The error notice of an orphaned start (hotfix 0.2.90, the user: "I only ever notice by chance ... and then it must
+// be clear why"): {title, lines}: what ended its supervisor, from what evidence, when, and what to do - error first.
+// Its cause in a few words; a guess (from what its host shows now, not a record of its run) said as one.
+function orphanWords(found) {
+  const words = t(ORPHANED_BY[found.cause]);
+  return found.guess === true ? t("probably {why}", { why: words }) : words;
+}
+function orphanNotice(s) {
+  const found = orphanCause(s);
+  if (!found) return { title: t("{name} runs without its supervisor", { name: s.name }), lines: s.orphaned_why ? [String(s.orphaned_why).slice(0, 600)] : [] };
+  const when = String(found.when || "").replace("T", " ").replace("Z", " UTC");
+  // (no record of its run has a time: when it was first seen so - the same at every look - not "since")
+  return { title: t("{name} runs without its supervisor: {why}", { name: s.name, why: orphanWords(found) }),
+    lines: [String(found.evidence || "").slice(0, 400), found.when_is_first_seen === true ? t("First seen orphaned at {when}", { when }) : t("Since {when}", { when }),
+      t("What to do: {help}", { help: String(found.help || "").slice(0, 400) })].filter(line => line.trim()) };
+}
 function endedCell(s) {
   const cell = statusCell(s.state);
+  if (s.state === "orphaned" && s.kind !== "mcp") {  // the error, in the row itself: why, when, what to do
+    const notice = orphanNotice(s), found = orphanCause(s);
+    clear(cell).append(found ? t("{state}: {why}", { state: stateText(s.state), why: orphanWords(found) }) : stateText(s.state),
+      ...notice.lines.map(line => el("div", { class: "error-detail" }, line)));
+    cell.setAttribute("class", "status-fail");
+    cell.classList.add("orphan-notice");
+    cell.setAttribute("role", "alert");
+    return cell;
+  }
   if (s.state !== "stopped" || !ENDED_BY[s.ended_by]) return cell;
   clear(cell).append(t("{state}: {why}", { state: stateText(s.state), why: t(ENDED_BY[s.ended_by]) }));
   if (s.ended_evidence) cell.setAttribute("title", t("Why it ended: {evidence}", { evidence: String(s.ended_evidence).slice(0, 300) }));
@@ -2450,7 +2485,7 @@ function startAsks(s) { return Boolean(s.run) && state.questions.some(q => q.hos
 
 function startSignature(s, starts) {
   const targets = s.kind === "mcp" ? starts.filter(other => other.kind !== "mcp" && other.host === s.host).map(other => [other.name, other.state, Boolean(other.directory)]) : null;
-  return JSON.stringify([s.host, s.name, s.agent, s.kind, s.state, s.workspace, s.home, s.keep, s.started, s.attachable, s.directory ? 1 : 0, s.mcp, s.llm, s.serves, targets, startAsks(s), s.ask, LANGUAGE]);
+  return JSON.stringify([s.host, s.name, s.agent, s.kind, s.state, s.workspace, s.home, s.keep, s.started, s.attachable, s.directory ? 1 : 0, s.mcp, s.llm, s.serves, targets, startAsks(s), s.ask, s.orphaned_cause || null, s.orphaned_why || null, LANGUAGE]);
 }
 
 // --ask in words (the desktop app's ask_choice.py has the same): on asks, off refuses without asking, allow asks
@@ -2502,7 +2537,7 @@ function startRow(s, starts, main, all) {
     : confirmStop(actions, s.name, host, stopText, (body) => run(stop, "stop", body), { trigger: stop }) });
   if (s.attachable) actions.append(iconRowButton("attach", t("Attach"), s.name, host, { class: "primary", title: t("its terminal, in a tab of this page (detach: Ctrl-b d)"), onclick: () => openTerminal({ kind: "attach", name: s.name, host }, `${s.name}`) }));
   // A shell of yours in it, under the agent's rules (sandbox-ai shell): a tab of its own each time.
-  if (s.attachable && s.state === "running") actions.append(iconRowButton("shell", t("Shell"), s.name, host, { title: t("a shell of yours in this sandbox, under the agent's rules (sandbox-ai shell)"), onclick: () => openTerminal({ kind: "shell", name: s.name, host }, t("shell: {name}", { name: s.name })) }));
+  if (s.attachable && (s.state === "running" || s.state === "orphaned")) actions.append(iconRowButton("shell", t("Shell"), s.name, host, { title: t("a shell of yours in this sandbox, under the agent's rules (sandbox-ai shell)"), onclick: () => openTerminal({ kind: "shell", name: s.name, host }, t("shell: {name}", { name: s.name })) }));
   if (s.state === "running" && !mcp) actions.append(act(t("Pause"), "pause", { title: t("freeze it as it is (sandbox-ai pause)") }), stop,
     iconRowButton("allow", t("Network…"), s.name, host, { title: t("what it may reach now: allow, revoke, what was allowed and refused during the run"), onclick: () => networkCard(main, s) }),
     iconRowButton("limits", t("Resources…"), s.name, host, { title: t("workspaces, devices and resource limits while it runs"), onclick: () => resourcesCard(main, s) }),
@@ -2512,6 +2547,17 @@ function startRow(s, starts, main, all) {
   if (s.state === "paused" && !mcp && s.paused_by === "canary") actions.append(iconRowButton("resume", t("Resume…"), s.name, host, { class: "danger", title: t("a canary paused it: asked first (sandbox-ai canaries resume)"),
     onclick: (event) => canaryAsk(actions, host, s.name, String(s.canary || ""), () => { if (state.page === "starts") refreshStarts(main, true); }, event.currentTarget || event.target) }), stop);
   else if (s.state === "paused" && !mcp) actions.append(act(t("Resume"), "resume", { title: t("thaw it (sandbox-ai resume)") }), stop);
+  // An orphaned start (its supervisor gone, its pod on): stopped from here - its pod ends -, a kept one resumed - ended
+  // first, then started again -, as sandbox-ai stop|resume take it (hotfix 0.2.90: only Why… and Logs… were here)
+  if (s.state === "orphaned" && !mcp) {
+    if (s.keep) {
+      // (its resume ends what runs in it first: asked as its Stop is)
+      const resumeIt = () => s.paused_by === "canary" ? canaryAsk(actions, host, s.name, String(s.canary || ""), () => reviewThenResume(main, s, again), again) : reviewThenResume(main, s, again);
+      const again = iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => confirmIn(actions, t("Resume {name} on {host}? It runs on without its supervisor: what runs in it now ends first (save your work in it), then it starts again with its kept HOME.", { name: s.name, host }), t("Yes, resume it"), resumeIt, { trigger: again }) });
+      actions.append(again);
+    }
+    actions.append(stop);
+  }
   if (s.state === "stopped" && s.keep) {
     const resume = iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => s.paused_by === "canary" ? canaryAsk(actions, host, s.name, String(s.canary || ""), () => reviewThenResume(main, s, resume), resume) : reviewThenResume(main, s, resume) });
     const remove = iconRowButton("delete", t("Delete"), s.name, host, { class: "danger", title: t("remove it with its kept HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, t("Delete {name} on {host} with its kept HOME? What is in that HOME is gone for good.", { name: s.name, host })
@@ -4086,6 +4132,67 @@ function markRowStale(view, entry) {
 
 // The rows of STARTS into the kept table: unchanged ones stay, changed ones are drawn anew, gone ones go; those of a
 // host STALE says could not be asked stay, greyed.
+// A start seen orphaned now - or at this page's first look (it happened while nobody looked): an error toast that
+// stays until closed, with its row's Stop and Resume and its Why… and Logs…, and a desktop notification where they
+// are on; several of a host seen together: one toast. Once per start and run - kept in this browser
+// (ORPHANS_TOLD_STORE), so a reload does not tell it again; a toast whose starts are no longer orphaned (stopped,
+// resumed) goes (hotfix 0.2.90).
+const ORPHANS_TOLD_STORE = "sandbox-ai-orphans-told", ORPHANS_TOLD_KEEP = 300, ORPHANS_SHOWN = 6;
+const orphansTold = (() => {
+  try { const kept = JSON.parse(localStorage.getItem(ORPHANS_TOLD_STORE) || "[]"); return Array.isArray(kept) ? kept.filter(m => typeof m === "string") : []; }
+  catch (e) { return []; }
+})();
+const orphanToasts = [];  // {host, keys, item}: taken away once none of KEYS is orphaned
+function keepOrphansTold() {
+  orphansTold.splice(0, Math.max(0, orphansTold.length - ORPHANS_TOLD_KEEP));
+  try { localStorage.setItem(ORPHANS_TOLD_STORE, JSON.stringify(orphansTold)); } catch (e) { /* this page only */ }
+}
+function orphanMark(s) { const cause = orphanCause(s); return `${startKey(s)} ${(cause && cause.run) || s.run || ""}`; }
+function tellOrphans(view, starts, main) {
+  const states = new Map(starts.map(s => [startKey(s), s.state]));
+  for (const told of [...orphanToasts]) {  // (stopped or resumed: its toast goes)
+    if (told.keys.some(key => (states.has(key) ? states.get(key) : "orphaned") === "orphaned")) continue;
+    told.item.dismiss();
+    orphanToasts.splice(orphanToasts.indexOf(told), 1);
+  }
+  const byHost = new Map();
+  for (const s of starts) {
+    if (s.state !== "orphaned" || s.kind === "mcp" || orphansTold.includes(orphanMark(s))) continue;
+    orphansTold.push(orphanMark(s));
+    if (!byHost.has(s.host)) byHost.set(s.host, []);
+    byHost.get(s.host).push(s);
+  }
+  if (!byHost.size) return;
+  keepOrphansTold();
+  for (const [host, found] of byHost) {
+    let title, lines, buttons = null;
+    if (found.length === 1) {
+      const s = found[0], notice = orphanNotice(s);
+      const press = (label) => () => {  // its row's own button: asked there as there
+        const entry = view.rows.get(startKey(s));
+        const named = t("{action} {name} on {host}", { action: label, name: s.name, host });
+        const button = entry && [...entry.row.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === named);
+        if (button) { if (entry.row.scrollIntoView) entry.row.scrollIntoView({ block: "center" }); button.click(); }
+        else toast("warning", t("It is no longer listed: nothing was done."), "");
+      };
+      buttons = el("div", { class: "actions" }, el("button", { onclick: press(t("Stop")) }, t("Stop")),
+        s.keep ? el("button", { onclick: press(t("Resume")) }, t("Resume")) : null,
+        el("button", { onclick: () => whyCard(main, s) }, t("Why…")), el("button", { onclick: () => logsCard(main, s) }, t("Logs…")));
+      ({ title, lines } = notice);
+    } else {
+      title = t("{count} starts on {host} run without their supervisor", { count: found.length, host });
+      lines = found.slice(0, ORPHANS_SHOWN).map(s => { const cause = orphanCause(s); return t("{name}: {why}", { name: s.name, why: cause ? orphanWords(cause) : t("cause unknown") }); });
+      if (found.length > ORPHANS_SHOWN) lines.push(t("and {count} more", { count: found.length - ORPHANS_SHOWN }));
+      lines.push(t("What to do: each row's Why… says more; save your work in it, then Stop and Resume it"));
+    }
+    const item = toast("error", title, lines.join("\n"), buttons ? { extra: buttons } : {});
+    orphanToasts.push({ host, keys: found.map(startKey), item });
+    if (notificationsOn()) {
+      try { new window.Notification(`sandbox-ai: ${title}`, { body: lines.join("\n"), tag: `sandbox-ai-orphan ${found.map(orphanMark).join(",")}` }); } catch (e) { /* the toast says it */ }
+    }
+  }
+}
+
 function updateStartRows(view, starts, main, stale) {
   const keys = new Set(starts.map(startKey));
   for (const [key, entry] of view.rows) {
@@ -4440,6 +4547,7 @@ function applyStarts(view, found, main) {
   said();
   const stale = (host) => notAsked(errors, host);
   updateStartRows(view, starts, main, stale);
+  tellOrphans(view, starts, main);
   retireCards(starts, stale);
 }
 
@@ -12730,6 +12838,85 @@ function terminalRefusalOffer(refusal, again, refresh) {
 
 // ONCLOSE: once it ended (after it ran). ONREFUSED: the service refused it because the list its fix comes from is
 // out of date (doctor-again): what reads that list again.
+// A program's copy in a terminal (OSC 52 "c;BASE64": Claude Code's selection, tmux's copy): put on the clipboard after
+// a yes, in one row over the terminal - Copy to the clipboard (focused: Return copies), Always for this tab, Ignore - as
+// the desktop app asks (terminal_tools.py). A read ("?") is never answered; a text over 1 MiB, bad base64 or no UTF-8
+// is dropped. Return or Space within COPY_ARMED ms of the question do not copy: they were typed for the terminal.
+const OSC52_TEXT_LIMIT = 1 << 20;
+const COPY_ARMED = 600;
+function osc52Text(payload) {
+  const found = /^[cpqs0-7]*;([A-Za-z0-9+/=]+)$/.exec(String(payload || ""));
+  if (!found || found[1].length > Math.ceil(OSC52_TEXT_LIMIT * 4 / 3) + 4) return "";
+  try {
+    const bytes = Uint8Array.from(atob(found[1]), (c) => c.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (e) { return ""; }
+}
+// A program's text as the question shows it (the app's terminal_tools.preview): line breaks ⏎, a tab ⇥, ESC ␛, other C0
+// controls as their pictures, C1 and DEL as �, and what hides or turns text around - bidi controls, zero-width
+// characters - named (⟨U+202E⟩): what is copied is what is read. Cut at LIMIT characters.
+const COPY_PREVIEW = 160;
+const HIDDEN_CHARS = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]/u;
+function copyPreview(text, limit) {
+  const most = limit || COPY_PREVIEW;
+  const chars = Array.from(String(text || ""));
+  const shown = chars.slice(0, most).map((c) => {
+    const code = c.codePointAt(0);
+    if (c === "\r" || c === "\n") return "⏎";
+    if (c === "\t") return "⇥";
+    if (code === 0x1b) return "␛";
+    if (code < 0x20) return String.fromCharCode(0x2400 + code);
+    if (code >= 0x7f && code <= 0x9f) return "�";
+    if (HIDDEN_CHARS.test(c)) return `⟨U+${code.toString(16).toUpperCase().padStart(4, "0")}⟩`;
+    return c;
+  });
+  return shown.join("") + (chars.length > most ? "…" : "");
+}
+async function putOnClipboard(text) {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") { await navigator.clipboard.writeText(text); return true; }
+  } catch (e) { /* (refused: the old way below) */ }
+  try {
+    const area = el("textarea", { class: "offscreen", "aria-hidden": "true" });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    const done = document.execCommand("copy");
+    area.remove();
+    return !!done;
+  } catch (e) { return false; }
+}
+function terminalCopy(entry, payload) {
+  const text = osc52Text(payload);
+  if (!text) return;
+  const copy = async () => {
+    const done = await putOnClipboard(text);
+    say(done ? t("Copied {count} characters", { count: text.length }) : t("Not copied: the browser did not let the page write the clipboard"));
+    if (!done) toast("error", t("Not copied"), t("Not copied: the browser did not let the page write the clipboard"));
+  };
+  if (entry.copyAlways) { copy(); return; }
+  if (entry.copyBar) entry.copyBar.remove();
+  let armed = Date.now() + COPY_ARMED;
+  const done = () => { if (entry.copyBar === bar) entry.copyBar = null; bar.remove(); if (entry.term && typeof entry.term.focus === "function") entry.term.focus(); };
+  const shown = copyPreview(text);
+  const choose = (then) => (event) => { if (event && event.detail === 0 && Date.now() < armed) return; done(); if (then) then(); };
+  const first = el("button", { class: "small primary", onclick: choose(copy) }, t("Copy to the clipboard"));
+  // (a key typed at the bar - meant for the terminal - moves the moment Return or Space may choose on, as the app's
+  // TerminalBar.key_chooses does)
+  const bar = el("div", { class: "terminal-copy", role: "alertdialog", title: copyPreview(text, 2000),
+    onkeydown: (event) => {
+      if (event.key === "Escape") done();
+      else if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") armed = Math.max(armed, Date.now() + COPY_ARMED);
+    } },
+    el("span", { class: "terminal-copy-text" }, t("The program in this tab wants to put {count} characters on the clipboard: “{text}”", { count: text.length, text: shown })),
+    first,
+    el("button", { class: "small", onclick: choose(() => { entry.copyAlways = true; copy(); }) }, t("Always for this tab")),
+    el("button", { class: "small", onclick: choose(null) }, t("Ignore")));
+  entry.copyBar = bar;
+  entry.box.append(bar);
+  if (typeof first.focus === "function") first.focus();
+}
+
 function openTerminal(params, title, onClose, onRefused, retried) {
   if (!window.Terminal) {
     toast("warning", t("No terminals here"), t("Terminals need xterm.js on the server."), { extra: vendorButton({ params, title }) });
@@ -12801,6 +12988,7 @@ function openTerminal(params, title, onClose, onRefused, retried) {
     if (onClose && entry.opened) { try { onClose(); } catch (e) { /* the page it would refresh is gone */ } }
   };
   term.onData((data) => { if (ws.readyState === 1) ws.send(encoder.encode(data)); });
+  if (term.parser && typeof term.parser.registerOscHandler === "function") term.parser.registerOscHandler(52, (data) => { terminalCopy(entry, data); return true; });
   term.onResize(({ cols, rows }) => { if (ws.readyState === 1) ws.send(JSON.stringify({ resize: [cols, rows] })); });
   window.addEventListener("resize", entry.fit);
   state.terminals.push(entry);

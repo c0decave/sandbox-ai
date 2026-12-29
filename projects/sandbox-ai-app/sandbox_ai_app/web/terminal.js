@@ -194,9 +194,11 @@
     }
 
     function copy() {
-      const chosenText = selection();
+      const chosenText = typeof term.hasSelection !== "function" || term.hasSelection() ? selection() : null;
       if (helper && chosenText) {
         helper.copy(JSON.stringify(chosenText));
+      } else if (helper && typeof helper.copyProgram === "function") {
+        helper.copyProgram();  // nothing marked here: what the program copied last (an agent marks and copies itself)
       }
     }
 
@@ -205,7 +207,7 @@
       term.onSelectionChange(function () {
         clearTimeout(selectTimer);
         selectTimer = setTimeout(function () {
-          const chosenText = term.hasSelection() ? selection() : null;
+          const chosenText = typeof term.hasSelection !== "function" || term.hasSelection() ? selection() : null;
           if (helper && chosenText) {
             helper.selected(JSON.stringify(chosenText));
           }

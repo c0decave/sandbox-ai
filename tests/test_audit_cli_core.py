@@ -632,7 +632,11 @@ def test_a_left_pod_podman_does_not_remove_is_said_in_words(monkeypatch):
     assert "Command '[" not in text
     assert text.startswith("Podman did not remove the pod agent-claude-1234 an earlier run of this start left behind "
                            "(exit status 125")
-    assert "podman pod rm --force agent-claude-1234" in text
+    # (0.2.90: no podman line to copy in the words - the removal is the fix offered, run by the app, asked on a terminal;
+    # Podman not saying whether the pod runs is said as that, never "it still runs")
+    assert "podman pod rm" not in text and "it still runs" not in text and "does not answer whether" in text
+    assert ["podman", "pod", "rm", "--force", "agent-claude-1234"] in [
+        command for item in refused.value.fixes for command in item["commands"]]
 
 
 # --- `pause` where Podman cannot pause (rootless without cgroups v2 / a user session): a Python exception text ------

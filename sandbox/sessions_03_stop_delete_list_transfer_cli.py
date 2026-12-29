@@ -266,10 +266,46 @@ def stop_reason(name, data):
     return printable(found["by"])[:600]
 
 
+SETTLE_LOOK = 5  # seconds each look of podman_settled waits for Podman's answer
+
+
+def podman_url_of(data):
+    return data.get("podman_url") if isinstance(data, dict) and isinstance(data.get("podman_url"), str) else None
+
+
+def podman_settled(name, data, state, tries=4, sleep=time.sleep):
+    """STATE of the session NAME, asked again (up to TRIES times, a second apart, each look SETTLE_LOOK seconds at
+    most) while it says "stopped" only because Podman did not answer whether its pod runs (its store locked a moment
+    by another podman command): a stop said "is not running" while its orphaned pod ran on (hotfix 0.2.90). Podman
+    that gave no answer at all (it hangs, liveness.timed_out) is not asked again: each look waited its whole timeout,
+    ~84 s more before anything was said (0.2.90 review)."""
+    url = podman_url_of(data)
+    while state == "stopped" and tries and lost(name, data) is None and not liveness().timed_out(url):
+        tries -= 1
+        sleep(1)
+        liveness().pods(url, fresh=True, limit=SETTLE_LOOK)  # (status reads this look: kept CACHE_SECONDS)
+        state = status(name, data)
+    return state
+
+
+def podman_silent(name, data):
+    """The session NAME is "stopped" only because Podman did not answer whether its pod runs: it hung at the last
+    look (not asked again: liveness.timed_out), or it still refuses to answer (lost: None)."""
+    if data.get("backend") != "podman" or not isinstance(data.get("pod"), str) or ended_run(name, data):
+        return False
+    return liveness().timed_out(podman_url_of(data)) or lost(name, data) is None
+
+
 def stop_locked(name, timeout, by=None):
     data = load(name)
-    state = status(name, data)
+    state = podman_settled(name, data, status(name, data))
     shown = launcher().printable(display(name, data))
+    if state == "stopped" and podman_silent(name, data):
+        # "stopped" only because Podman said nothing of its pod (it hangs, its store stays locked): no "is not
+        # running" - its pod may run on (the lead, 2026-12-29)
+        pod = launcher().printable(str(data.get("pod")))
+        raise ValueError(f"Podman did not answer whether {shown} runs (its pod {pod}): it was not stopped, and whether it still runs cannot be told; stop it again once Podman "
+                         "answers")
     if state == "stopped":
         print(f"agent-sandbox: session {shown} is not running", file=sys.stderr)
         return 0
@@ -299,11 +335,37 @@ def stop_locked(name, timeout, by=None):
         print(f"agent-sandbox: session {shown}: its supervisor did not end within {timeout} s: killed; its end "
               "(login write-back, memory, summaries) did not run", file=sys.stderr)
         time.sleep(0.5)
+        refused = None
         try:
             clear_stale_pod(name, data, earlier=False)  # only this session's own, labelled pod
         except (ValueError, subprocess.CalledProcessError) as exc:
             LOG.warning("session", f"{shown}: its pod could not be removed", exc)
-            print(f"agent-sandbox: {exc}", file=sys.stderr)
+            refused = exc
+        liveness()._cache.clear()
+        if lost(name, data) is True:
+            # Its pod runs on without the supervisor just killed: it said "stopped" and left it orphaned, with no
+            # word of why (hotfix 0.2.90). Why is kept, and the pod is ended as an orphaned one's is - only one this
+            # session's directory labelled (a pod of its name that is another's - another state directory's - is
+            # never stopped here: said, and left).
+            pod = data.get("pod")
+            url = data.get("podman_url") if isinstance(data.get("podman_url"), str) else None
+            labels = ((liveness().pods(url, fresh=True) or {}).get(pod) or {}).get("labels") or {}
+            owner = str((session_dir(name) / "tmux").resolve())
+            own = foreground(data) or labels.get(launcher().SESSION_LABEL) == owner
+            liveness().record_supervisor_end(
+                session_dir(name), f"sandbox-ai stop killed its supervisor (PID {data.get('pid')}) after it did not "
+                f"end within {timeout} s of SIGTERM, and its pod was not removed"
+                + (f" ({launcher().printable(str(refused))[:300]})" if refused else "")
+                + ("" if own else " - the Podman pod of its name is not labelled this session's: left running"),
+                "stop", run=current_run(name, data), pod=pod)
+            if own:
+                return stop_orphaned(name, data, timeout, recorded=True)
+            print(f"agent-sandbox: error: session {shown}: its supervisor was killed, but the Podman pod {pod} of its "
+                  "name is not labelled this session's (another state directory's): it was not stopped"
+                  + (f" ({launcher().printable(str(refused))[:300]})" if refused else ""), file=sys.stderr)
+            return 1
+        if refused is not None:
+            print(f"agent-sandbox: {refused}", file=sys.stderr)
         else:  # (a pod that stays: its agent may run on, and uses its servers)
             starts().end_unused_servers(current_run(name, data))  # (killed: its cleanup did not end its servers)
     LOG.info("session", f"{shown}: stopped after {time.monotonic() - begun:.1f} s")
@@ -311,15 +373,21 @@ def stop_locked(name, timeout, by=None):
     return 0
 
 
-def stop_orphaned(name, data, timeout=30):
+def stop_orphaned(name, data, timeout=30, recorded=False):
     """End the session NAME whose supervisor is gone while its Podman pod runs on: stop the pod (its supervisor in
     the sandbox gets SIGTERM and ends the agent, as at any stop; after TIMEOUT seconds Podman kills it), remove it,
     record the end (exit.json, history) so that resume works, and remove the run directory left behind. Only the
-    pod this session's directory labelled (a session's) or recorded (a task's) is touched."""
+    pod this session's directory labelled (a session's) or recorded (a task's) is touched. RECORDED: the stop is in
+    its history and timeline already (stop_locked's, whose SIGKILL left the pod)."""
     shown = launcher().printable(display(name, data))
     pod, run = data["pod"], current_run(name, data)
     url = parsed(data).podman_url
     found = liveness().pods(url, fresh=True)
+    for _ in range(4):  # (its store locked a moment by another podman command: asked again, a second apart -
+        if found is not None or liveness().timed_out(url):  # never one that hangs: podman_settled)
+            break
+        time.sleep(1)
+        found = liveness().pods(url, fresh=True, limit=SETTLE_LOOK)
     LOG.info("session", f"{shown}: stop of an orphaned session (its pod {pod})")
     if found is None:
         raise ValueError(f"Podman does not answer: {shown} cannot be stopped now (its pod is {pod})")
@@ -328,8 +396,9 @@ def stop_orphaned(name, data, timeout=30):
     if pod in found and not foreground(data) and labels.get(launcher().SESSION_LABEL) != owner:
         print(f"agent-sandbox: warning: the Podman pod {pod} does not carry {shown}'s label (another state directory's, "
               "or an older version's); stopping it as you asked", file=sys.stderr)
-    activity_event(name, "stop")
-    starts().record(display(name, data), "stop", name, run)
+    if not recorded:
+        activity_event(name, "stop")
+        starts().record(display(name, data), "stop", name, run)
     print(f"agent-sandbox: {shown} runs without its supervisor; stopping its pod {pod} (up to {timeout:g} s)",
           file=sys.stderr)
     stopped, said = liveness().stop_pod(pod, url, timeout)
@@ -371,7 +440,13 @@ def delete(name, yes=False, artex_data=None, ask=None):
 def delete_locked(name, yes, artex_data=None, ask=None):
     data = load(name)
     shown = launcher().printable(display(name, data))
-    if status(name, data) != "stopped":
+    state = podman_settled(name, data, status(name, data))
+    if state == "orphaned" and (yes or launcher().FIXES.step_asked(
+            f"{shown} runs on without its supervisor: stop it", ["sandbox-ai", "stop", shown])):
+        stop_orphaned(name, data)  # (--yes: deleting it was confirmed; its pod ended here, under this lock - 0.2.90)
+        data = load(name)
+        state = status(name, data)
+    if state != "stopped":
         raise ValueError(f"Stop session {shown} before deleting it")
     if lost(name, data) is None:  # "stopped" only because Podman did not say: its pod may still use this HOME
         raise ValueError(f"Podman does not answer: whether {shown} still runs in its pod cannot be told, so it is "

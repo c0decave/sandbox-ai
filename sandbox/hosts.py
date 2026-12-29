@@ -649,10 +649,37 @@ EXECUTABLE = re.compile(r"/[^\0\n\r]{1,400}/current/sandbox-ai")
 # tag of the terminal tab a start runs in, by which it finds the start's session (run.json app_tab).
 # ... and the name `hosts run` knows this host by (via_host.py: the host's sandbox-ai then names its hint commands as
 # this machine types them, `sandbox-ai hosts run NAME -- ...`).
+# ... and what the terminal the command runs in lets the sandbox's output do (runtime.TerminalFilter): the app's tab and
+# the web page's terminal ask before a program puts text on the clipboard, so their attach and shell pass a clipboard
+# text on - on a host too (without it the host's attach held every copy back: no Copy to the clipboard bar, the user
+# 2026-12-28).
 VIA_HOST_ENV = "SANDBOX_AI_VIA_HOST"
-REMOTE_ENV = frozenset({"SANDBOX_AI_APP_TAB", VIA_HOST_ENV})
+TERMINAL_FILTER_ENV = "SANDBOX_AI_TERMINAL_FILTER"
+REMOTE_ENV = frozenset({"SANDBOX_AI_APP_TAB", VIA_HOST_ENV, TERMINAL_FILTER_ENV})
 REMOTE_ENV_VALUE = re.compile(r"[A-Za-z0-9]{1,64}")
-REMOTE_ENV_VALUES = {VIA_HOST_ENV: re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")}  # (a host's name: no shell word)
+REMOTE_ENV_VALUES = {VIA_HOST_ENV: re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"),  # (a host's name: no shell word)
+                     TERMINAL_FILTER_ENV: re.compile(r"on|clipboard|strict|off")}
+
+
+# The terminal filter's "clipboard" came with 0.2.80 (runtime.TERMINAL_FILTERS): an older sandbox-ai reads a value it
+# does not know as "strict", which also holds back the terminal's answers to a program's queries - a crossterm agent
+# then waits for them for ever (0.2.90 review M3). "on", "strict" and "off" every version with the filter knows.
+TERMINAL_CLIPBOARD_SINCE = (0, 2, 80)
+
+
+def asking_terminal_env(environ=None, host=LOCAL, path=None):
+    """{TERMINAL_FILTER_ENV: ...} for a terminal that asks before it writes the clipboard: "clipboard", or the choice
+    made in ENVIRON (default this process's); a choice that is none of the filter's counts as "strict", as there.
+    HOST: where the command runs - "clipboard" only to one whose sandbox-ai is known to take it
+    (TERMINAL_CLIPBOARD_SINCE, its last status: known_version); to another, nothing ({}), as before."""
+    choice = ((os.environ if environ is None else environ).get(TERMINAL_FILTER_ENV) or "").strip().lower()
+    value = "clipboard" if not choice else choice if REMOTE_ENV_VALUES[TERMINAL_FILTER_ENV].fullmatch(choice) \
+        else "strict"
+    if value == "clipboard" and host != LOCAL:
+        key = known_version(host, path)[1]
+        if key is None or key < TERMINAL_CLIPBOARD_SINCE:
+            return {}
+    return {TERMINAL_FILTER_ENV: value}
 
 
 def remote_exports(env):

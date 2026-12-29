@@ -138,8 +138,8 @@ def test_ends_seen_by_the_sessions_page_become_one_notification(window, monkeypa
     window.build_pages()
     page = window.sandboxes
     told = []
-    monkeypatch.setattr(window, "notify", lambda title, text, level="warning", action=None:
-                        told.append((title, text, level, action and action[0])))
+    monkeypatch.setattr(window, "notify", lambda title, text, level="warning", action=None, always=False:
+                        told.append((title, text, level, action and action[0], always)))
 
     def start(name, state, **record):
         return backend.Instance("session", f"session:{name}", name, run=None, session=name, agent="claude",
@@ -151,7 +151,8 @@ def test_ends_seen_by_the_sessions_page_become_one_notification(window, monkeypa
     ui.log_instance_changes(page, "local", later)
     page.tell_ends()
     assert len(told) == 1 and told[0][0].startswith("2 sandboxes ended at ") and told[0][3] == "Why…"
-    assert told[0][2] == "warning"
+    # (an error, shown whatever the notification setting says - hotfix 0.2.90: "I only ever notice by chance")
+    assert told[0][2] == "error" and told[0][4] is True
 
 
 def test_class_review_r2c5_why_of_a_name_that_is_gone_or_a_host_not_reached_never_says_update(env, monkeypatch):

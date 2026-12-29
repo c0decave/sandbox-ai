@@ -487,10 +487,12 @@ def test_a_companion_of_the_start_has_a_terminal_of_its_own(running, sandbox, mo
     with pytest.raises(al.Refused, match="its terminal is sandbox-ai attach web --agent codex") as caught:
         al.add_companion("web", "codex", out=lambda line: None)
     assert caught.value.code == "exists"
-    shells = []
+    shells, given = [], []
     monkeypatch.setattr(al.sessions(), "shell", lambda key, argv, tty=None: shells.append((argv, tty)) or 0)
+    monkeypatch.setattr(al.sessions(), "tmux_options_now", lambda key, data: given.append(key))
     assert al.attach("web", "codex") == 0
-    assert shells == [(["tmux", "-u", "attach-session", "-t", "=agent-codex"], True)]
+    # (the options in a call of their own: one an older tmux refuses keeps the attach - 0.2.90 review L2)
+    assert shells == [(["tmux", "-u", "attach-session", "-t", "=agent-codex"], True)] and len(given) == 1
 
 
 def test_a_companion_without_a_terminal_is_said_how_to_get_one(running, sandbox):

@@ -2167,6 +2167,10 @@ class SandboxAICore:
                 # which leaves the canary's mark on the start (listed "stopped; a canary had paused it")
                 with contextlib.suppress(Exception):
                     record = {**record, **paused_by(self.module("sessions").session_dir(ident))}
+                if state == "orphaned":  # (whether a resume continues it: its HOME kept - list --json "keep")
+                    with contextlib.suppress(Exception):
+                        sessions = self.module("sessions")
+                        record = {**record, "keep": bool(sessions.keeps_home(sessions.load(ident)))}
             if isinstance(sizes.get(ident), dict):
                 record = {**record, "storage": sizes[ident]}
             found.append(Instance("session", f"session:{ident}", name, run=run, session=name, project=workspace,

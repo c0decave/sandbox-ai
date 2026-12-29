@@ -1296,6 +1296,9 @@ class SessionLiveMixin:
             # (`canaries resume NAME` there starts nothing) - then this resume itself
             self.canary_marked(instance, lambda: self.session("resume", instance))
             return
+        if action == "resume" and instance is not None and instance.state == "orphaned" and not ask_first(
+                self, "start-stop", tr("Resume"), self.orphan_resume_question(instance), tr("Resume")):
+            return  # (its resume ends what runs in it first: asked as a Stop is - 0.2.90 review)
         if instance is not None and getattr(instance, "host", "local") != "local":
             host = printable(instance.host)
             if action in ("attach", "attach-app"):
@@ -1312,7 +1315,7 @@ class SessionLiveMixin:
                     self, "start-delete", tr("Delete"), tr("On {host}: delete session {name} and its HOME?", host=host,
                                                            name=printable(instance.name)), tr("Delete")):
                 return
-            if action == "resume" and instance.state == "stopped":
+            if action == "resume" and instance.state in ("stopped", "orphaned"):
                 # (a resume in the background has no terminal to ask on: what the last run released for the run is
                 # asked about here, after the HOME's review)
                 self.resume_checked(instance, lambda: stop_keep.again_before(
@@ -1357,7 +1360,7 @@ class SessionLiveMixin:
         title = tr(ACTION_TITLES.get(action, action))
 
         def go(again=()):
-            if action == "resume" and instance.state == "stopped" and self.secrets_first(
+            if action == "resume" and instance.state in ("stopped", "orphaned") and self.secrets_first(
                     LOCAL, name, lambda: go(again)):
                 return  # (the secrets its saved options name that are not kept here: asked about first)
             background(self.sai.call, "session", action, *again, name,
@@ -1365,7 +1368,7 @@ class SessionLiveMixin:
                        owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()], timeout=150,
                        done=lambda result, error: self.canary_refused(instance, action, result, error)
                        or self.command_done(title, result, error))
-        if action == "resume" and instance.state == "stopped":
+        if action == "resume" and instance.state in ("stopped", "orphaned"):
             # (no terminal to ask on: what the last run released for the run is asked about here - as Resume of
             # several does - and the answer goes to the command)
             self.resume_checked(instance, lambda: stop_keep.again_before(
@@ -1373,6 +1376,14 @@ class SessionLiveMixin:
                 source=[self.stop_button, *self.session_buttons.values()], runner=background, kept=True))
             return
         go()
+
+    def orphan_resume_question(self, instance):
+        """The question before the resume of the orphaned INSTANCE: its resume ends what runs in it first, as a Stop
+        does (start-stop)."""
+        text = tr("Resume {name}? It runs on without its supervisor: what runs in it now ends first (save your work in "
+                  "it), then it starts again with its kept HOME.", name=printable(instance.name))
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        return text if host == LOCAL else tr("On {host}: {text}", host=printable(host), text=text)
 
     def canary_resume(self, instance, run=None):
         """Resume of INSTANCE, which a canary paused (canary_pause.resume: asked with the canary named, then
@@ -1504,6 +1515,9 @@ class SessionLiveMixin:
                 "Restart {name} now? What runs in it ends; the agent continues its conversation.", name=printable(name)),
                 tr("Restart")):
             return
+        if not restart and instance.state == "orphaned" and not ask_first(
+                self, "start-stop", title, self.orphan_resume_question(instance), tr("Resume")):
+            return  # (its resume ends what runs in it first, as a Stop does)
         widening = [*workspaces, *(f"{source} -> {destination}" for source, destination, mode in mounts if mode == "rw")]
         if widening and not ask_first(self, "workspace-writable", title, where + tr(
                 "Let {name} change these on its host, from now on at every start: {list}?", name=printable(name),

@@ -253,6 +253,7 @@ class Node {
   removeChild(n) { n.remove(); return n; }
   replaceWith(n) { const i = this.parent.children.indexOf(this); if (n.parent) n.remove(); n.parent = this.parent; this.parent.children[i] = n; this.parent = null; }
   focus() { globalThis.focused = this; }
+  click() { this.fire("click"); }
   get parentNode() { return this.parent; }
   get firstChild() { return this.children[0] || null; }
   get lastElementChild() { return this.children[this.children.length - 1]; }

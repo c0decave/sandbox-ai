@@ -9,7 +9,7 @@ import re
 from PySide6.QtWidgets import QInputDialog
 from PySide6.QtCore import QTimer
 
-from . import agents_live_view, applog, backend, stop_keep, why_view, widgets
+from . import agents_live_view, applog, backend, state, stop_keep, why_view, widgets
 from .host_choice import on_host
 from .widgets import outcome, safe_tooltip, set_enabled, show_text
 from .files import printable, printable_text
@@ -21,6 +21,16 @@ from .ui_sessions_data import (
     remove_damaged, START_NAME, STATE_TITLES, STOP_ALL_STATES, STOP_WAIT, usage_lines,
 )
 from .ui_hooks import ask_first, background, inform, short_notice, warn
+
+ORPHANS_TOLD = "orphans_told"  # the app's state: the orphaned runs told ("HOST KEY RUN"), so a restart tells none again
+ORPHANS_TOLD_KEEP = 300
+
+
+def orphan_mark(host, instance):
+    """The orphaned run of INSTANCE on HOST, as ORPHANS_TOLD keeps it: told once per run."""
+    record = instance.record if isinstance(instance.record, dict) else {}
+    run = (why_view.orphan_cause(record) or {}).get("run") or record.get("run") or instance.run or ""
+    return f"{host} {instance.key} {run}"
 
 
 class SessionToolsMixin:
@@ -543,10 +553,92 @@ class SessionToolsMixin:
         with the next looks join them), one notification for several."""
         notes = self.__dict__.setdefault("end_notices", why_view.EndNotices())
         for instance in instances:
-            notes.seen(host, self.start_host(instance)[1], instance.record if isinstance(instance.record, dict) else {})
+            record = instance.record if isinstance(instance.record, dict) else {}
+            if record.get("ended_by") == "start-failed" and self.started_in_a_tab(instance):
+                continue  # (its tab of the Terminals page said why, as the start's own error: not a second time)
+            notes.seen(host, self.start_host(instance)[1], record)
         if notes.pending and not getattr(self, "ends_due", False):
             self.ends_due = True
             QTimer.singleShot(why_view.TOGETHER * 1000 + 1000, self.tell_ends)
+
+    def note_orphans(self, host, instances):
+        """Starts of HOST seen orphaned now (their supervisor gone, their pod on): told once per run - kept in the
+        app's state, so a restart of the app does not tell them again (ORPHANS_TOLD) - as one error notice: a
+        start's own (why_view.orphan_notice: what ended its supervisor, when, what to do; Stop, Resume and its log at
+        hand), or one for several seen together (why_view.orphans_notice); their terminal tabs are marked too."""
+        told = self.orphans_told()
+        new = []
+        for instance in instances:
+            mark = orphan_mark(host, instance)
+            if mark not in told:
+                told.append(mark)
+                new.append(instance)
+        if not new:
+            return
+        self.keep_orphans_told(told)
+        if len(new) == 1:
+            instance = new[0]
+            notice = why_view.orphan_notice(host, self.start_host(instance)[1], instance.record)
+            target = {"host": host, "name": notice["target"][1], "keys": [instance.key]}
+        else:
+            notice = why_view.orphans_notice(host, tr("this machine") if host == LOCAL else host, [
+                (self.start_host(instance)[1], instance.record) for instance in new])
+            own = [why_view.orphan_notice(host, self.start_host(instance)[1], instance.record) for instance in new]
+            target = {"host": host, "name": None, "keys": [instance.key for instance in new],
+                      "names": [one["target"][1] for one in own],  # (each tab marked with its own start's words)
+                      "texts": {one["target"][1]: f"{one['title']}\n{one['text']}" for one in own}}
+        applog.log("ERROR", "sandboxes", f"{notice['title']}: {notice['text']}")
+        self.__dict__.setdefault("orphan_notices", []).append(target)
+        self.orphan_notice.emit(notice["title"], notice["text"], target)
+
+    def started_in_a_tab(self, instance):
+        """INSTANCE has a tab of the Terminals page (the window's start_tab): a start that failed there said why."""
+        has = getattr(self, "start_tab", None)
+        host, name = self.start_host(instance)
+        with contextlib.suppress(Exception):  # noqa: BLE001 - not known: told
+            return bool(callable(has) and has(host, name))
+        return False
+
+    def orphans_told(self):
+        """The orphaned runs told so far ("HOST KEY RUN", newest last), from the app's state."""
+        told = self.__dict__.get("orphans_told_list")
+        if told is None:
+            kept = state.current().get(ORPHANS_TOLD, [], list) if state.current() is not None else []
+            told = self.orphans_told_list = [mark for mark in kept if isinstance(mark, str)][-ORPHANS_TOLD_KEEP:]
+        return told
+
+    def keep_orphans_told(self, told):
+        del told[:-ORPHANS_TOLD_KEEP]
+        if state.current() is not None:
+            state.current().set(ORPHANS_TOLD, list(told))
+
+    def orphans_now(self, host, states):
+        """What HOST's starts are now (STATES: key -> state, as listed): an orphan notice of starts none of which is
+        orphaned any more (stopped, resumed) is taken away, and their tabs lose the mark."""
+        notices = self.__dict__.setdefault("orphan_notices", [])
+        for target in list(notices):
+            if target["host"] != host or any(states.get(key, "orphaned") == "orphaned" for key in target["keys"]):
+                continue
+            notices.remove(target)
+            toast = target.get("toast")
+            with contextlib.suppress(RuntimeError, AttributeError):  # (closed by the human, or gone)
+                if toast is not None:
+                    toast.close()
+            for name in target.get("names") or [target.get("name")]:
+                if name and callable(target.get("unmark")):
+                    target["unmark"](host, name)
+
+    def orphan_action(self, action, key):
+        """Stop, Resume or the supervisor log of the start KEY from its orphan notice: as its row's own (asked as
+        there), the start as it is listed now; gone meanwhile: said."""
+        instance = self.instances.get(key)
+        if instance is None:
+            short_notice(self, tr("Nothing done"), tr("It is no longer listed: nothing was done."), warning=True)
+            return
+        if action == "log":
+            self.open_run_log(instance, "supervisor")
+            return
+        self.session(action, instance)
 
     def tell_ends(self):
         self.ends_due = False

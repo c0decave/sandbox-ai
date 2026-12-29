@@ -1327,4 +1327,91 @@ TEXTS = {
     '{name} is {size}: a remote file is copied to a private folder of this machine first, which may take a while. Copy it and open it?': {
         'en': '{name} is {size}: a remote file is copied to a private folder of this machine first, which may take a while. Copy it and open it?',
         'de': '{name} ist {size} groß: Eine entfernte Datei wird zuerst in einen privaten Ordner dieses Rechners kopiert, was eine Weile dauern kann. Kopieren und öffnen?'},
+    'orphaned': {
+        'en': 'orphaned',
+        'de': 'verwaist'},
+    'Your home folder on the host, outside every sandbox.': {
+        'en': 'Your home folder on the host, outside every sandbox.',
+        'de': 'Ihr Home-Ordner auf dem Host, außerhalb jeder Sandbox.'},
+    '[sandbox-ai: error: {text}]': {
+        'en': '[sandbox-ai: error: {text}]',
+        'de': '[sandbox-ai: Fehler: {text}]'},
+    'Shell on {host}': {
+        'en': 'Shell on {host}',
+        'de': 'Shell auf {host}'},
+    'A shell of yours on {host}, outside every sandbox, in your home folder there: a tab of the Terminals page': {
+        'en': 'A shell of yours on {host}, outside every sandbox, in your home folder there: a tab of the Terminals page',
+        'de': 'Eine eigene Shell auf {host}, außerhalb jeder Sandbox, in Ihrem Home-Ordner dort: ein Tab der Seite Terminals'},
+    'Nothing done': {
+        'en': 'Nothing done',
+        'de': 'Nichts getan'},
+    'It is no longer listed: nothing was done.': {
+        'en': 'It is no longer listed: nothing was done.',
+        'de': 'Es ist nicht mehr aufgeführt: Es wurde nichts getan.'},
+    'Show log': {
+        'en': 'Show log',
+        'de': 'Protokoll zeigen'},
+    'the disk is full': {
+        'en': 'the disk is full',
+        'de': 'die Festplatte ist voll'},
+    'its clean-up could not remove its pod': {
+        'en': 'its clean-up could not remove its pod',
+        'de': 'sein Aufräumen konnte seinen Pod nicht entfernen'},
+    'a stop had to kill its supervisor': {
+        'en': 'a stop had to kill its supervisor',
+        'de': 'ein Stopp musste seinen Supervisor beenden (kill)'},
+    'the machine was shutting down': {
+        'en': 'the machine was shutting down',
+        'de': 'der Rechner fuhr herunter'},
+    'its supervisor got a signal': {
+        'en': 'its supervisor got a signal',
+        'de': 'sein Supervisor bekam ein Signal'},
+    'its supervisor crashed': {
+        'en': 'its supervisor crashed',
+        'de': 'sein Supervisor ist abgestürzt'},
+    'its supervisor failed': {
+        'en': 'its supervisor failed',
+        'de': 'sein Supervisor ist gescheitert'},
+    'its supervisor was killed': {
+        'en': 'its supervisor was killed',
+        'de': 'sein Supervisor wurde beendet (kill)'},
+    'it was ended with the app or terminal that started it': {
+        'en': 'it was ended with the app or terminal that started it',
+        'de': 'er wurde mit der App oder dem Terminal beendet, die ihn gestartet hat'},
+    'the machine restarted': {
+        'en': 'the machine restarted',
+        'de': 'der Rechner wurde neu gestartet'},
+    'cause unknown': {
+        'en': 'cause unknown',
+        'de': 'Ursache unbekannt'},
+    'Since {when}': {
+        'en': 'Since {when}',
+        'de': 'Seit {when}'},
+    '{name} runs without its supervisor: {why}': {
+        'en': '{name} runs without its supervisor: {why}',
+        'de': '{name} läuft ohne seinen Supervisor: {why}'},
+    '{name} runs without its supervisor': {
+        'en': '{name} runs without its supervisor',
+        'de': '{name} läuft ohne seinen Supervisor'},
+    'probably {why}': {
+        'en': 'probably {why}',
+        'de': 'vermutlich {why}'},
+    'First seen orphaned at {when}': {
+        'en': 'First seen orphaned at {when}',
+        'de': 'Zuerst verwaist gesehen am {when}'},
+    '{count} starts on {host} run without their supervisor': {
+        'en': '{count} starts on {host} run without their supervisor',
+        'de': '{count} Starts auf {host} laufen ohne ihren Supervisor'},
+    '{name}: {why}': {
+        'en': '{name}: {why}',
+        'de': '{name}: {why}'},
+    "What to do: on the Sessions page, each one's Why… says more; save your work in it, then Stop and Resume it": {
+        'en': "What to do: on the Sessions page, each one's Why… says more; save your work in it, then Stop and Resume it",
+        'de': 'Was tun: Auf der Seite Sitzungen sagt Warum… bei jedem mehr; Arbeit darin sichern, dann Stoppen und Fortsetzen'},
+    'It runs on without its supervisor and keeps no HOME (started with --no-keep): a resume cannot continue it. Save your work in it, then Stop ends it.': {
+        'en': 'It runs on without its supervisor and keeps no HOME (started with --no-keep): a resume cannot continue it. Save your work in it, then Stop ends it.',
+        'de': 'Es läuft ohne seinen Supervisor weiter und behält kein HOME (mit --no-keep gestartet): Fortsetzen kann es nicht weiterführen. Sichern Sie Ihre Arbeit darin, dann beendet Stopp es.'},
+    'Resume {name}? It runs on without its supervisor: what runs in it now ends first (save your work in it), then it starts again with its kept HOME.': {
+        'en': 'Resume {name}? It runs on without its supervisor: what runs in it now ends first (save your work in it), then it starts again with its kept HOME.',
+        'de': '{name} fortsetzen? Es läuft ohne seinen Supervisor weiter: Was jetzt darin läuft, endet zuerst (sichern Sie Ihre Arbeit darin), dann startet es mit seinem behaltenen HOME neu.'},
 }

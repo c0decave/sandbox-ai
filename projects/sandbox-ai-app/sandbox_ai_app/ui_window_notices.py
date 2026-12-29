@@ -284,7 +284,33 @@ class WindowNoticesMixin:
         self.show_page("activity")
         self.activity.show_safeguards()
 
-    def notify(self, title, text, level="warning", action=None):
+    def orphan_told(self, page, title, text, target):
+        """Starts seen orphaned (their supervisor gone, their pod on): the error notice - shown whatever the
+        notification setting says - with Stop, Resume and its supervisor log for one start, the Sessions page for
+        several; their terminal tabs marked. TARGET (the page's: "host", "name" - None for several -, "keys",
+        "names") keeps the notice shown and how its tabs lose the mark: the page takes both away once none of them
+        is orphaned any more (orphans_now)."""
+        host, name = target["host"], target.get("name")
+        if name is not None:
+            key = target["keys"][0]
+            action = [(tr("Stop"), lambda: page.orphan_action("stop", key)),
+                      (tr("Resume"), lambda: page.orphan_action("resume", key)),
+                      (tr("Show log"), lambda: page.orphan_action("log", key))]
+        else:
+            action = (tr("Show"), lambda: (self.show_page("sandboxes"), page.show_host(host)))
+        target["toast"] = self.notify(title, text, level="error", always=True, action=action)
+        terminals = self.built("terminals")
+        if terminals is not None and hasattr(terminals, "mark_orphaned"):
+            for one in target.get("names") or [name]:
+                terminals.mark_orphaned(host, one, (target.get("texts") or {}).get(one) or f"{title}\n{text}")
+            target["unmark"] = terminals.unmark_orphaned
+
+    def open_host_shell(self, host):
+        """A shell of yours on HOST (the Sessions page's host row): a tab of the Terminals page, shown."""
+        self.show_page("terminals")
+        self.terminals.host_shells.open_host(host)
+
+    def notify(self, title, text, level="warning", action=None, always=False):
         """A notification of LEVEL (info, success, warning, error): a popup in the app's theme at the corner of
         the screen, or the desktop's own (setting notify_style; also where a window cannot place itself, e.g.
         on Wayland). Title and text are plain text: control characters are shown escaped, and for the desktop's
@@ -293,8 +319,10 @@ class WindowNoticesMixin:
         task bar.
         With the setting notifications off (the default) nothing pops up: the notification goes into the log only
         (the log window, its level kept), and None is returned. Questions wait on the Approvals page all the same,
-        and the app still tells the launchers that it shows them (watcher_heartbeat), so no launcher pops up its own."""
-        shown = backend.setting("notifications")
+        and the app still tells the launchers that it shows them (watcher_heartbeat), so no launcher pops up its own.
+        ALWAYS: shown with the setting off too - a sandbox that died or lost its supervisor (an error the human must
+        see at once)."""
+        shown = backend.setting("notifications") or always
         applog.log({"error": "ERROR", "warning": "WARNING"}.get(level, "INFO"), "notifications",
                    f"{title}: {text}" if text else title)
         from . import operator_window

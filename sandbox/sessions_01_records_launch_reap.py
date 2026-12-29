@@ -411,14 +411,22 @@ def foreground(data):
     return data.get("mode") == "foreground"
 
 
-def status(name, data):
+def status(name, data, seen=None):
     """running, paused, stopped, or orphaned: its supervisor is gone (killed without its cleanup) but its Podman pod
     still runs the sandbox (lost). An orphaned session is attached to as a running one; `stop` ends its pod and
-    records the end, after which it is resumed as any stopped one."""
+    records the end, after which it is resumed as any stopped one. SEEN (a dict): given "orphaned_cause", what was
+    found of an orphaned one's (orphan_cause) - a listing says it without looking again."""
     if not alive(name, data):
         found = lost(name, data)
         state = "orphaned" if found else "stopped"
         end = orphan_end(name, data) if found else None
+        if found:  # why its supervisor ended, kept the moment it is first seen (orphan_cause)
+            cause = orphan_cause(name, data)
+            if isinstance(seen, dict):
+                seen["orphaned_cause"] = cause
+            if cause and (end or cause.get("cause") != "unknown"):  # nothing known: the short line below
+                end = {**(end or {}), "time": None if cause.get("when_is_first_seen") else cause["when"],
+                       "why": f"{cause['words']} - {cause['evidence']}"}
         why = (liveness().end_text(end) + ", its pod still runs" if end else
                "its supervisor is gone, its pod still runs" if found else
                "its supervisor is gone; Podman did not answer whether its pod runs" if found is None else
@@ -432,16 +440,158 @@ def status(name, data):
 
 def orphan_end(name, data):
     """The record of the end of the session NAME's supervisor in its current run (liveness.supervisor_end): its
-    launcher's or its sandbox's word in the run's directory, else its terminal's in the session's directory; None."""
+    launcher's word in the run's directory, else the terminal's that saw it end (its exit status) or a stop's in the
+    session's directory, else the sandbox's own watch's (which only saw it gone: written first, it hid the
+    terminal's exit status - hotfix 0.2.90); None."""
     run = data.get("run") if isinstance(data, dict) else None
     if not isinstance(run, str) or not liveness().RUN_ID.fullmatch(run):
         return None
+    found = None
     with contextlib.suppress(Exception):  # (a damaged record: the general reason is said)
         for base in starts().module("net").run_dirs():
-            end = liveness().supervisor_end(base / run, run=run)
-            if end:
-                return end
-    return liveness().supervisor_end(session_dir(name), run=run)
+            found = liveness().supervisor_end(base / run, run=run)
+            if found:
+                break
+    if found and found.get("by") == "launcher":
+        return found
+    return liveness().supervisor_end(session_dir(name), run=run) or found
+
+
+def run_end(name, data):
+    """The record of the run directory of the session NAME's current run (liveness.supervisor_end), or None."""
+    run = data.get("run") if isinstance(data, dict) else None
+    with contextlib.suppress(Exception):
+        for base in starts().module("net").run_dirs():
+            found = liveness().supervisor_end(base / run, run=run)
+            if found:
+                return found
+    return None
+
+
+LAUNCHER_LOG_TAIL = 256 << 10  # bytes of launcher.log read from its end for a gone supervisor's lines
+LAUNCHER_LOG_READ = {}  # (path, size, mtime) -> its lines of the tail read: one read for every orphan of a listing
+
+
+def launcher_log_lines(log):
+    """[(seconds, pid, level, text)] of the ERROR and WARNING lines in the last LAUNCHER_LOG_TAIL bytes of LOG (a
+    launcher.log), read once while it stays as it is (LAUNCHER_LOG_READ); [] without one."""
+    try:
+        with open(log, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            key = (str(log), info.st_size, info.st_mtime_ns)
+            if key in LAUNCHER_LOG_READ:
+                return LAUNCHER_LOG_READ[key]
+            stream.seek(max(0, info.st_size - LAUNCHER_LOG_TAIL))
+            raw = stream.read()
+    except OSError:
+        return []
+    found = []
+    for line in raw.decode(errors="replace").splitlines():
+        parts = line.split(None, 4)
+        if len(parts) != 5 or parts[3] not in ("ERROR", "WARNING") or not parts[2].isdigit():
+            continue
+        try:  # (launchlog: "%Y-%m-%d %H:%M:%S.mmm" local time)
+            at = time.mktime(time.strptime(f"{parts[0]} {parts[1][:8]}", "%Y-%m-%d %H:%M:%S"))
+        except (ValueError, OverflowError):
+            at = None
+        found.append((at, int(parts[2]), parts[3], parts[4]))
+    LAUNCHER_LOG_READ.clear()  # (only the newest read is kept: a listing reads the same file for every orphan)
+    LAUNCHER_LOG_READ[key] = found
+    return found
+
+
+def launcher_lines(pid, most=4, since=None):
+    """The last MOST ERROR and WARNING lines of the process PID in launcher.log (and its rotated copy): what a
+    supervisor said of itself before it ended. SINCE (seconds): only lines of that moment on (its run's start - a
+    PID is used again, and an earlier run's lines are none of this one's)."""
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return []
+    path, found = LOG.path(), []
+    for log in (path.with_name(path.name + ".1"), path):
+        for at, own, level, text in launcher_log_lines(log):
+            if own == pid and (not isinstance(since, (int, float)) or at is None or at >= int(since) - 1):
+                found.append(launcher().printable(f"{level} {text}")[:300])
+    return found[-most:]
+
+
+TRIM_HEAD = re.compile(rb"^\[sandbox-ai: (\d+) bytes of older output removed at [^\]\n]*\]\n")
+
+
+def run_log_tail(directory, data, lines=12, limit=2000):
+    """The last LINES lines of DIRECTORY's supervisor.log written by the current run of the start DATA: from where
+    it ended at the run's launch on (DATA's "supervisor_log_from" of its run, launch) - it is appended to at every start and
+    resume, and an earlier run's crash is none of this one's. A log trimmed since (trimmed_text: its first line says
+    how much went) is read from where that offset went. Without an offset (a start before it was kept): its tail."""
+    given = data.get("supervisor_log_from") if isinstance(data, dict) else None
+    offset = given.get("offset") if isinstance(given, dict) and given.get("run") == data.get("run") else None
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        return log_tail(directory, lines, limit)
+    try:
+        with open(Path(directory) / "supervisor.log", "rb") as log:
+            size = os.fstat(log.fileno()).st_size
+            begin = offset
+            if size < offset:  # trimmed while it ran: what was before OFFSET moved towards its start, or went
+                head = TRIM_HEAD.match(log.read(200))
+                begin = len(head.group(0)) + max(0, offset - int(head.group(1))) if head else size
+                begin = begin if begin <= size else len(head.group(0)) if head else size
+            log.seek(max(begin, size - 16384))
+            text = log.read().decode(errors="replace")
+    except OSError:
+        return ""
+    kept = [launcher().printable(line.rstrip()) for line in text.splitlines() if line.strip()][-lines:]
+    return "\n".join(kept)[-limit:]
+
+
+def orphan_cause(name, data, deep=False):
+    """Why the supervisor of the session NAME's current run ended while its pod runs on (endcause.orphan_cause), kept
+    in the session's directory (endcause.ORPHAN_CAUSE) the first time it is seen orphaned, so that every look after
+    it - the app's and the web page's after a restart too - says the same. Found once per run: a cause told by a
+    record of the run (endcause.orphan_final) is never looked at again; a guess, "killed" or "unknown" at most every
+    endcause.ORPHAN_RECHECK seconds (a record that came later says more), from the cheap pieces only - a listing and
+    status() poll (the web page every 5 s), so the kernel's journal is read with DEEP alone (`sandbox-ai why`), which
+    looks again at once at one that is not final. None for a run that cannot be named."""
+    run = data.get("run") if isinstance(data, dict) else None
+    if not isinstance(run, str) or not liveness().RUN_ID.fullmatch(run):
+        return None
+    cause, directory = starts().module("endcause"), session_dir(name)
+    kept = cause.read_record(directory, cause.ORPHAN_CAUSE, run=run)
+    kept = kept if isinstance(kept, dict) and kept.get("cause") in cause.ORPHAN_WORDS else None
+    checked = kept.get("checked") if kept else None
+    if kept and (cause.orphan_final(kept) or not deep and isinstance(checked, (int, float)) and
+                 0 <= time.time() - checked < cause.ORPHAN_RECHECK):
+        return shown_cause(kept)
+    first_seen = (kept or {}).get("first_seen") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        here = liveness().supervisor_end(directory, run=run)  # (the terminal's that started it, or a stop's)
+        end = run_end(name, data)
+        if here and here.get("by") == "stop":
+            end, here = here, None
+        facts = cause.read_record(directory, cause.END_FACTS, run=run)
+        free = None
+        with contextlib.suppress(OSError):
+            free = shutil.disk_usage(directory).free
+        found = cause.orphan_cause(
+            end=end, terminal=here, words=cause.read_record(directory, cause.LAST_WORDS, run=run), facts=facts,
+            boot=cause.boot_time(), look=lambda seen: cause.look_host(seen, journal=deep),
+            tail=run_log_tail(directory, data, 12).splitlines(),
+            launcher_lines=launcher_lines((facts or {}).get("pid") or data.get("pid"),
+                                          since=(facts or {}).get("started")),
+            free=free, run=run, first_seen=first_seen)
+    except Exception as exc:  # noqa: BLE001 - a listing never fails for it: the general reason is said
+        LOG.warning("session", f"{display(name, data)}: why its supervisor ended could not be told", exc)
+        return shown_cause(kept) if kept else None
+    found["first_seen"] = first_seen
+    changed = not kept or found["cause"] != kept.get("cause") or found["evidence"] != kept.get("evidence")
+    cause.write_record(directory, cause.ORPHAN_CAUSE, {**found, "checked": time.time()})
+    if changed:
+        LOG.error("session", f"{display(name, data)} runs on without its supervisor: {found['words']} - "
+                             f"{found['evidence']} ({cause.orphan_when(found)})")
+    return shown_cause(found)
+
+
+def shown_cause(found):
+    """The kept orphan cause FOUND as it is said (list --json, why): without when it was looked at last."""
+    return {key: value for key, value in found.items() if key != "checked"}
 
 
 def lost(name, data):
@@ -1481,7 +1631,7 @@ def clear_stale_pod(name, data, earlier=True):
     a = parsed(data)
     if a.backend != "podman":
         return
-    if launcher().remove_stale_pod(a, data["pod"], (session_dir(name) / "tmux").resolve()):
+    if launcher().remove_stale_pod(a, data["pod"], (session_dir(name) / "tmux").resolve(), False):  # (not reused)
         print(f"agent-sandbox: removed pod {data['pod']} " + (f"left behind by an earlier run of session {name}"
                                                              if earlier else "of the killed run"), file=sys.stderr)
 
@@ -1549,6 +1699,10 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
     launcher().FIXES.canary_keep(directory)  # (a canary's pause nobody answered: its mark outlives this file)
     (directory / "paused").unlink(missing_ok=True)
     (directory / "exit.json").unlink(missing_ok=True)
+    # A gone supervisor's records of the run before: written once (O_EXCL), the first of a session's directory
+    # kept every later run's from being written at all (hotfix 0.2.90)
+    (directory / liveness().SUPERVISOR_END).unlink(missing_ok=True)
+    (directory / starts().module("endcause").ORPHAN_CAUSE).unlink(missing_ok=True)
     (directory / START_ERROR).unlink(missing_ok=True)  # what ended its last start (failed_start)
     (directory / START_DONE).unlink(missing_ok=True)  # (this start is not over yet)
     # The sandbox can write tmux/ and HOME: start from a fresh socket directory (a stale socket would
@@ -1574,7 +1728,9 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
                         f"{data['pod']}); its output: {directory / 'supervisor.log'}")
     LOG.debug("session", f"the supervisor's command: {LOG.command_line(cmd)}")
     data.update(pid=process.pid, pid_start=launcher().process_start(process.pid, PROC), started=now(),
-                pid_ns=liveness().pid_namespace())  # only a process in this PID namespace judges it by its PID
+                pid_ns=liveness().pid_namespace(),  # only a process in this PID namespace judges it by its PID
+                # where this run's output begins in supervisor.log (run_log_tail: an earlier run's lines are not its)
+                supervisor_log_from={"run": run, "offset": follow})
     save(name, data)
     shown = display(name, data)
     starts().record(shown, event, name, run, agent=data["agent"], workspace=data.get("workspace"),
@@ -1686,6 +1842,12 @@ def reap_supervisor(name, process, run, out=None, notify=None):
             starts().record(display(name, data), "exit", name, run, status=None)
     why = f"its supervisor (PID {process.pid}) ended ({how}) while its sandbox ran on" + \
         (f": {end['why']}" if end else "")
+    # Looked at again right before it is written: a resume launched the next run meanwhile (and cleared the records
+    # of this one) - this run's record would be taken for the next one's; a stop's record of this run wins over it
+    # (liveness.record_supervisor_end; not under the session's lock: the start that watches it may hold it).
+    with contextlib.suppress(OSError, ValueError):
+        if load(name).get("run") != run:
+            return None
     live.record_supervisor_end(session_dir(name), why, "terminal", run=run, status=status, pod=pod, cut=cut,
                                cut_error=None if cut else error)
     state = (f"its network is cut (kill switch {cut}): nothing leaves it" if cut else

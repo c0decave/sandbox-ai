@@ -573,8 +573,9 @@ def start_entries(prune=True):
             found[key] = {"name": key, "id": key, "kind": "session", "agent": None, "state": "damaged",
                           "home": None, "attachable": False, "directory": str(directory)}
             continue
+        seen = {}  # (status' look at why an orphaned one lost its supervisor: said below, not looked at twice)
         try:
-            state = sessions.status(key, data)
+            state = sessions.status(key, data, seen=seen)
         except (OSError, ValueError, TypeError):
             state = "damaged"
         terminal = ("ready", "")
@@ -603,7 +604,14 @@ def start_entries(prune=True):
                                     facts=cause.read_record(directory, cause.END_FACTS, run=run) if run else None,
                                     words=cause.read_record(directory, cause.LAST_WORDS, run=run) if run else None,
                                     boot=boot["time"])
+        orphan = None
+        if state == "orphaned":  # what ended its supervisor, when, and what keeps it from happening again
+            with contextlib.suppress(Exception):
+                orphan = seen["orphaned_cause"] if "orphaned_cause" in seen else sessions.orphan_cause(key, data)
+                orphan = {**orphan, "help": module("endcause").orphan_help(orphan, sessions.display(key, data))} \
+                    if orphan else None
         found[key] = {"name": sessions.display(key, data), "id": key,
+                      **({"orphaned_cause": orphan} if orphan else {}),
                       "kind": "run" if sessions.foreground(data) else "session", "agent": data["agent"],
                       "backend": text(data.get("backend")), "state": state,
                       # (a canary's pause: said in every list - and on a stopped start until it is answered)
@@ -621,7 +629,8 @@ def start_entries(prune=True):
                       "started": text(data.get("started")) or text(data.get("created")),
                       "created": text(data.get("created")), "ended": text(ended.get("ended")),
                       "status": status if isinstance(status, int) and not isinstance(status, bool) else None,
-                      **({"ended_by": why["ended_by"], "ended_evidence": why["evidence"]} if why else {}),
+                      **({"ended_by": why["ended_by"], "ended_evidence": why["evidence"],
+                          "ended_help": module("endcause").help_for(why, sessions.display(key, data))} if why else {}),
                       "last_used": used or None, "expires": expires,
                       "expired": bool(expires and state == "stopped" and expires < now()),
                       "workspace": text(data.get("workspace")), "project": text(data.get("project")),
@@ -1193,9 +1202,10 @@ def orphaned_why(entry):
     live = module("liveness")
     run = entry.get("run") if isinstance(entry.get("run"), str) else None
     end = live.supervisor_end(entry.get("run_dir"), run=run) if entry.get("run_dir") else None
-    if end is None and entry.get("directory") and run:
-        end = live.supervisor_end(entry["directory"], run=run)
-    return live.orphan_text(entry.get("name") or "NAME", end)
+    here = live.supervisor_end(entry["directory"], run=run) if entry.get("directory") and run else None
+    if here and not (end and end.get("by") == "launcher"):  # (the terminal's exit status over the sandbox's word)
+        end = here
+    return live.orphan_text(entry.get("name") or "NAME", end, entry.get("orphaned_cause"))
 
 
 def parents(found):
