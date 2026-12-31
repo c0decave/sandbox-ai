@@ -140,7 +140,8 @@ def test_allowing_the_name_for_the_run_pins_it_and_every_address_that_proves_it_
         answered.append(found)
         ap.answer(found["id"], "allow", "run", runs=host["runs"], out=answered.append, name=True,
                   resolver=lambda name: [PUBLIC, "93.184.216.80"])
-    threading.Thread(target=human, daemon=True).start()
+    answering = threading.Thread(target=human, daemon=True)
+    answering.start()
     run = tb.Run(tmp_path, pki, upstream, asker=broker.ask, names=broker.names)
     assert tb.https(run.port, pki["ca"], tb.get()).startswith(b"HTTP/1.1 200")
     record = run.record("http")
@@ -155,6 +156,8 @@ def test_allowing_the_name_for_the_run_pins_it_and_every_address_that_proves_it_
     assert f"{PUBLIC} {NAME}" in host["hosts"].read_text()
     broker.names.refresh()  # (the supervisor's watch, every 0.5 s, hands the pinned name to the proxy's allow file)
     assert PUBLIC in rt.HostsPins(host["hosts"])()[NAME], "the sandbox's DNS stub answers the name it pinned too"
+    # (the answer's own lines come after the connection went on: its thread ends first - CI #257, Python 3.10)
+    answering.join(timeout=10)
     assert any("every other address of it passes" in str(line) for line in answered)
     # Another address of the name: passes by name, nobody is asked.
     run.server.destination = lambda sock: (SECOND, 443)

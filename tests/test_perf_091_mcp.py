@@ -148,15 +148,17 @@ def test_an_sse_answer_is_read_in_linear_time():
     replaced and searched again made the big one 3-4 times the four small ones (444 ms of 8 MiB)."""
     big = sse(answer_body(8 << 20))
     small = sse(answer_body(2 << 20))
-    one = cpu(lambda: read(big, "text/event-stream"))
-    four = cpu(lambda: [read(small, "text/event-stream") for _ in range(4)])
-    assert one < 2.2 * four, f"8 MiB in one event: {one * 1000:.0f} ms, 4 x 2 MiB: {four * 1000:.0f} ms"
+    # (the least of 7 rounds and 5 ms of room: a shared CI runner measured 29 against 12 ms once - CI #257; the old
+    # code is 3-4 times, far above the bound)
+    one = cpu(lambda: read(big, "text/event-stream"), rounds=7)
+    four = cpu(lambda: [read(small, "text/event-stream") for _ in range(4)], rounds=7)
+    assert one < 2.2 * four + 0.005, f"8 MiB in one event: {one * 1000:.0f} ms, 4 x 2 MiB: {four * 1000:.0f} ms"
 
 
 def test_a_json_answer_is_read_in_linear_time():
     big, small = answer_body(8 << 20), answer_body(2 << 20)
-    one = cpu(lambda: read(big, "application/json"))
-    four = cpu(lambda: [read(small, "application/json") for _ in range(4)])
+    one = cpu(lambda: read(big, "application/json"), rounds=7)
+    four = cpu(lambda: [read(small, "application/json") for _ in range(4)], rounds=7)
     assert one < 2.2 * four + 0.005, f"8 MiB: {one * 1000:.0f} ms, 4 x 2 MiB: {four * 1000:.0f} ms"
 
 
