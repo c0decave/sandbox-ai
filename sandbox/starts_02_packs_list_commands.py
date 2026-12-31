@@ -71,10 +71,31 @@ def with_storage(found):
             else entry for entry in found]
 
 
+def with_load(found):
+    """FOUND with "load" on each start that runs: what it keeps working at the limit of - memory, swap, CPU at 80 % or
+    more for most of the last 10 minutes ({"resource", "level": warning or critical (95 %), "percent", "limit",
+    "since", "argv": the limits command that raises it, "text", "advice"}; load_watch.py through the system monitor's
+    live record), [] for none. One small file read per running start, nothing measured here."""
+    if not any(entry.get("state") in ("running", "paused") and isinstance(entry.get("run"), str) for entry in found):
+        return found
+    try:
+        monitor = module("monitor")
+    except Exception:  # noqa: BLE001 - a listing never fails for its marks
+        return found
+    for entry in found:
+        if entry.get("state") in ("running", "paused") and isinstance(entry.get("run"), str):
+            try:
+                entry["load"] = monitor.load_of(entry["run"])
+            except Exception:  # noqa: BLE001 - a run without its monitor's record lists without warnings
+                entry["load"] = []
+    return found
+
+
 def with_marks(found):
-    """FOUND with the storage sizes (with_storage) and "older_image": True on each start that runs on an older image
-    than its name has now (image_refresh.marked: a restart takes the newer one; Podman asked only when one runs)."""
-    found = with_storage(found)
+    """FOUND with the storage sizes (with_storage), the load (with_load) and "older_image": True on each start that
+    runs on an older image than its name has now (image_refresh.marked: a restart takes the newer one; Podman asked
+    only when one runs)."""
+    found = with_load(with_storage(found))
     try:
         return module("image_refresh").marked(found)
     except Exception:  # noqa: BLE001 - a listing never fails for its marks
@@ -464,13 +485,37 @@ def show_check(result, out=print, as_json=False, colour=None):
     verb = "would" if rules.get("dry_run") else "did"
     for action in rules.get("actions") or []:
         out(f"storage rule ({verb}): {printable(module('storage').action_text(action))}")
-    if not any((rules.get("settings") or {}).values()):
-        out(t.style("  no storage rules are set (storage_caches_days, storage_compact_days, storage_pack_days, "
-                    "storage_logs_days in your defaults)", "muted", colour))
+    if not any((rules.get("settings") or {}).values()):  # (a note: debug mode only - quiet on success, R10)
+        module("launchlog").load().noter(out)(
+            "no storage rules are set (storage_caches_days, storage_compact_days, storage_pack_days, storage_logs_days "
+            "in your defaults)")
     for entry in rules.get("skipped") or []:
         out(f"left alone: {printable(entry['name'])}: {printable(entry['reason'])}")
     if result.get("notice"):
         out(t.style(printable(result["notice"]), "warn" if result["above"] else "muted", colour))
+
+
+def check_offered(result, read=None, terminal=None, run_command=None):
+    """gc --check on a terminal: what of the plan of RESULT to do now, asked once - its numbers, a for all, Enter for
+    none - and each one chosen run right here, in its order (each shows what it removes and asks itself where it
+    does). Its status: the first that failed, 0 when all went; None when nobody was asked or nothing was chosen
+    (dead-end round R10: "the command of each (run it to apply it ...)" were lines to copy)."""
+    plan = [entry for entry in result.get("plan") or [] if isinstance(entry.get("argv"), list) and entry["argv"]]
+    fixes = launcher().FIXES
+    if not plan or not (fixes.on_terminal() if terminal is None else terminal):
+        return None
+    said = fixes.answer(f"free which now ({', '.join(str(n) for n in range(1, len(plan) + 1))}, a: all; Enter: "
+                        "none)?", read) or ""
+    if said.strip() in ("a", "all", "alle"):
+        chosen = plan
+    else:
+        numbers = [int(word) for word in said.replace(",", " ").split() if word.isdigit()]
+        chosen = [plan[number - 1] for number in dict.fromkeys(numbers) if 1 <= number <= len(plan)]
+    status = None
+    for entry in chosen:
+        done = (run_command or fixes.run_one)(["sandbox-ai", *[str(word) for word in entry["argv"]]], True)[0]
+        status = done if status in (None, 0) else status
+    return status
 
 
 def confirm(question, yes=False, ask=None):
@@ -640,10 +685,17 @@ def leftover_remote_mounts(result, dry_run):
                                for run, source, point, why in found]
 
 
-def show_gc(result, out=print, as_json=False):
+def show_gc(result, out=print, as_json=False, colour=None):
+    """What gc did (or would do: --dry-run), one line per action; what it left alone in the warning colour."""
     if as_json:
         out(json.dumps(result, indent=2))
         return
+    t = module("textout")
+    colour = t.colour_enabled() if colour is None else colour
+    said = out
+
+    def out(line):  # (a line of what was left alone: yellow on a terminal - cli-tables review 2026-12-30)
+        said(t.style(line, "warn", colour) if line.startswith(("left alone", "left as it was")) else line)
     printable = launcher_printable
     verb = "would remove" if result["dry_run"] else "removed"
     for name in result["leftovers"]:
@@ -804,8 +856,9 @@ def show_gc(result, out=print, as_json=False):
             or mcp_logs.get("rotated") or mcp_logs.get("compressed") or mcp_logs.get("approvals")
             or compacted.get("compressed") or compacted.get("split") or compacted.get("dropped")):
         never = (result.get("expiry") or {}).get("origin") in ("off", "invalid") and result["days"] is None
-        out("nothing to remove" + (f"; kept starts never expire (keep_days 0 in your defaults): --older-than DAYS "
-                                   "removes those unused for that long" if never else ""))
+        out(module("textout").style("nothing to remove" + (  # (muted, as every empty list: review R4)
+            "; kept starts never expire (keep_days 0 in your defaults): --older-than DAYS removes those unused for that "
+            "long" if never else ""), "muted", colour))
 
 
 def usage(days=None, logs_days=None):
@@ -814,6 +867,7 @@ def usage(days=None, logs_days=None):
     compresses, the log folders not written for LOGS_DAYS and 30, 90 and 180 days (gc --logs-older-than), the caches
     gc --caches empties and the images of sandbox-ai's that a rebuild left without a name."""
     statedirs = module("statedirs")
+    podman = statedirs.podman_asked(images_wanted())  # (Podman's answers come while the folders are measured)
     found = start_entries(prune=False)
     live, orphans = {}, {}
     with contextlib.suppress(OSError, ValueError, RuntimeError):
@@ -821,7 +875,9 @@ def usage(days=None, logs_days=None):
     busy = None
     with contextlib.suppress(OSError, ValueError, RuntimeError):
         busy = [record["log_dir"] for record in registered_runs().values() if isinstance(record.get("log_dir"), str)]
-    result = statedirs.usage(found, set(live) | set(orphans), busy_dirs=busy, aged_before=log_days_cutoff())
+    result = statedirs.usage(found, set(live) | set(orphans), podman=False, busy_dirs=busy,
+                             aged_before=log_days_cutoff())
+    result["podman"], groups = podman()
     items = result["parts"]["starts"]["items"]
     packs = module("sessions").homepack()
     for item in items:  # a HOME gc --pack packed: its archive (in the start's size), what it held
@@ -850,7 +906,6 @@ def usage(days=None, logs_days=None):
         old_logs.append({"days": limit, "count": len(old), "bytes": sum(item["bytes"] for item in old),
                          "chosen": limit == logs_days, "folders": [item["name"] for item in old][:statedirs.TOP]})
     dangling = (result.get("podman") or {}).get("dangling") or {}
-    groups = module("statedirs").image_groups(images_wanted()) if result.get("podman") else None
     if groups:
         result["podman"]["groups"] = groups
     # the kept starts' expiry as it is set: keep_days, the default (announced here the first time it has any), or off
@@ -1306,6 +1361,16 @@ def rootfs_usage():
     return {"count": len(found), "bytes": sum(item["bytes"] for item in found)}
 
 
+def narrow_grid(t, headers, rows, right, footer, optional, **kw):
+    """textout.grid of HEADERS and ROWS (RIGHT: its right-aligned columns, FOOTER: its last row) with the columns of
+    OPTIONAL left out, the first first, while the terminal is too narrow for all (textout.fit_columns): gc --usage's
+    tables of starts and logs ran past 80 columns (cli review R5)."""
+    kept, cells = t.fit_columns(headers, rows + ([footer] if footer else []), optional, indent=2)
+    keep = [headers.index(name) for name in kept]
+    t.grid(kept, cells[:len(rows)], right={keep.index(i) for i in right if i in keep},
+           footer=cells[-1] if footer else None, **kw)
+
+
 def show_usage(result, out=print, as_json=False, colour=None):
     """sandbox-ai gc --usage as text: the summary (one row per part: size, share, what gc frees of it and how), then
     a table per part (the starts with their HOME, the log folders, MCP servers, the other folders, Podman) and what
@@ -1346,13 +1411,15 @@ def show_usage(result, out=print, as_json=False, colour=None):
 
     starts = parts["starts"]
     out("")
-    t.section(f"Starts: {size(starts['bytes'])} in {starts['count']} start(s)", out, colour, printable(starts["path"]))
+    t.section(f"Starts: {size(starts['bytes'])} in {starts['count']} start(s)", out, colour,
+              printable(t.home_short(starts["path"])))
     rows = []
     for item in starts["items"][:statedirs.TOP]:
         state = item.get("state") or "?"
         state_text = state + (", kept" if item.get("keep") else ", not kept" if item.get("keep") is False else "") \
             + (", packed" if item.get("packed") else "")
-        state_text = paint(state_text, STATE_STYLES.get(state, "muted")) if state != "stopped" else state_text
+        # (the one colour per state word of every command: textout.STATES - list's own mapping is gone)
+        state_text = paint(state_text, t.STATE_KIND.get(state, "muted")) if state != "stopped" else state_text
         caches = sum((item["home"].get("caches") or {}).values())
         why, goes = item.get("expires_why"), item.get("expires")
         if why == "leftover":
@@ -1367,16 +1434,16 @@ def show_usage(result, out=print, as_json=False, colour=None):
         rows.append([printable(item["name"]), state_text, big(item["bytes"]), size(caches) if caches else "-",
                      t.ago(item.get("last_used")), expires, biggest or "-"])
     rest = starts["items"][statedirs.TOP:]
-    t.grid(["NAME", "STATE", "SIZE", "CACHES", "LAST USED", "EXPIRES", "BIGGEST IN HOME"], rows, right={2, 3},
-           out=out, colour=colour, empty="no start kept",
-           footer=[f"and {len(rest)} more", size(sum(i["bytes"] for i in rest)), "", "", "",
-                   "all of them: --json"] if rest else None)
+    narrow_grid(t, ["NAME", "STATE", "SIZE", "CACHES", "LAST USED", "EXPIRES", "BIGGEST IN HOME"], rows, {2, 3},
+                [f"and {len(rest)} more", "", size(sum(i["bytes"] for i in rest)), "", "", "", "all of them: --json"]
+                if rest else None, [3, 5, 4], out=out, colour=colour, empty="no start kept")  # (its size under SIZE)
     if rows:
         out(paint("  what in the HOMEs is big, by kind: sandbox-ai gc --usage --detail [NAME]", "muted"))
 
     logs = parts["logs"]
     out("")
-    t.section(f"Logs: {size(logs['bytes'])} in {logs['count']} log folder(s)", out, colour, printable(logs["path"]))
+    t.section(f"Logs: {size(logs['bytes'])} in {logs['count']} log folder(s)", out, colour,
+              printable(t.home_short(logs["path"])))
     if logs["kinds"]:
         out("  by kind: " + ", ".join(f"{printable(kind)} {size(value)}"
                                       for kind, value in list(logs["kinds"].items())[:8]))
@@ -1385,15 +1452,15 @@ def show_usage(result, out=print, as_json=False, colour=None):
              ", ".join(f"{printable(kind)} {size(value['bytes'])}" for kind, value in list(item["kinds"].items())[:3])]
             for item in logs["items"][:statedirs.TOP]]
     rest = logs["items"][statedirs.TOP:]
-    t.grid(["FOLDER", "SIZE", "RUNS", "LAST WRITTEN", "COMPRESSIBLE", "BIGGEST KINDS"], rows, right={1, 2, 4}, out=out,
-           colour=colour, empty="no logs",
-           footer=[f"and {len(rest)} more", size(sum(i["bytes"] for i in rest)), "", "", "", ""] if rest else None)
+    narrow_grid(t, ["FOLDER", "SIZE", "RUNS", "LAST WRITTEN", "COMPRESSIBLE", "BIGGEST KINDS"], rows, {1, 2, 4},
+                [f"and {len(rest)} more", size(sum(i["bytes"] for i in rest)), "", "", "", ""] if rest else None,
+                [4, 2, 3], out=out, colour=colour, empty="no logs")
 
     mcp_part = parts.get("mcp") or {}
     if mcp_part.get("count"):
         out("")
         t.section(f"MCP servers: {size(mcp_part['bytes'])} in {mcp_part['count']} server(s)", out, colour,
-                  printable(mcp_part["path"]))
+                  printable(t.home_short(mcp_part["path"])))
         t.grid(["SERVER", "SIZE"], [[printable(i["name"]), big(i["bytes"])] for i in mcp_part["items"]], right={1},
                out=out, colour=colour)
 
@@ -1523,12 +1590,20 @@ def shown_time(value):
     return value[:16].replace("T", " ")
 
 
-HEADERS = ["NAME", "KIND", "AGENT", "STATE", "STARTED", "HOME", "WORKSPACE"]
-EMPTY = "Nothing runs and no start is kept. Start one with: sandbox-ai claude (or another agent: sandbox-ai --help)"
-EMPTY_FILTERED = "Nothing runs. Start one with: sandbox-ai claude (or another agent: sandbox-ai --help)"
-# A start with --ask allow: after its state (never a question, every one allowed; the app and the web warn alike).
-ASK_ALLOW_STATE = "asks nothing, allows every question"  # (the app's badge says the same)
-STATE_STYLES = {"running": "ok", "paused": "warn", "orphaned": "bad", "damaged": "bad"}  # any other state (stopped, ended): muted
+HEADERS = ["NAME", "KIND", "AGENT", "STATE", "MODE", "VERSION", "STARTED", "HOME", "WORKSPACE"]
+EMPTY = "Nothing runs, no start is kept. Start one: sandbox-ai claude (or another agent)"
+EMPTY_FILTERED = "Nothing runs. Start one: sandbox-ai claude (or another agent)"
+# Left out where the terminal is too narrow for every column (textout.fit_columns), the first first: HOME, KIND (the
+# name's colour says it), STARTED, VERSION (the line below the table names an older one), MODE. --json has them all.
+NARROW_DROPS = (7, 1, 6, 5, 4)
+# The MODE column: the security mode, "pentest" for a start in Pentest Mode (sandbox-ai pentest), ", ask allow" after
+# it for a start with --ask allow (never a question, every one allowed; the app and the web warn alike) - the detail
+# is in list --json ("mode", "pentest", "ask"). A state word's colour is textout.STATES' (one colour per word for
+# every command); a state not there: muted.
+ASK_ALLOW_STATE = "ask allow"
+PENTEST_STATE = "pentest"
+# What a state's terminal adds, short (the line below the table says which log, and what to do).
+TERMINAL_STATES = {"starting": " (starting)", "missing": " (no terminal)", "ended": " (no agent)"}
 KIND_STYLES = {"session": "accent", "run": "blue", "mcp": "magenta"}
 HELPER_PREFIX = "mcp-helper-"  # an MCP server that is another agent, a lead's helper (agent_sandbox.HELPER_PREFIX)
 TREE = ("├─ ", "└─ ")
@@ -1578,14 +1653,45 @@ def row(entry, colour, mark="", under=None):
             t.style(entry["state"] + ("" if entry.get("paused_by") != "canary" else " by a canary" if entry["state"] == "paused"
                                     else "; a canary had paused it")
                     + (", expired" if entry.get("expired") else "")
-                    + {"starting": " (starting)", "missing": " (no terminal: see its log)",
-                       "ended": " (no agent: its tmux session ended; see its log)"}.get(entry.get("terminal"), ""),
-                    STATE_STYLES.get(entry["state"], "muted") if entry.get("terminal") not in ("missing", "ended")
+                    + TERMINAL_STATES.get(entry.get("terminal"), ""),
+                    t.STATE_KIND.get(str(entry["state"]), "muted") if entry.get("terminal") not in ("missing", "ended")
                     and not entry.get("paused_by") else "bad", colour)
-            + (t.style(f", {ASK_ALLOW_STATE}", "bad", colour) if entry.get("ask") == "allow" else ""),
+            + (t.style(", at limit", "bad" if any(item.get("level") == "critical" for item in entry["load"])
+                       else "warn", colour) if entry.get("load") else ""),
+            mode_cell(entry, colour),
+            version_cell(entry, colour),
             module("textout").ago(entry.get("started")),
             entry.get("home") or "-",
             printable(module("textout").home_short(where))]
+
+
+def older_version(entry, installed=None):
+    """Whether ENTRY runs (or is paused) on an older sandbox-ai than the installed one: it keeps that one's proxy and
+    runtime until it is restarted."""
+    installed = installed_version() if installed is None else installed
+    started_by = entry.get("version")
+    return entry.get("state") in ("running", "paused") and bool(version_tuple(started_by)) and \
+        bool(version_tuple(installed)) and version_tuple(started_by) < version_tuple(installed)
+
+
+def mode_cell(entry, colour):
+    """The MODE cell of ENTRY: its security mode ("pentest" in Pentest Mode, in red), ", ask allow" after it when every
+    question is allowed unasked (red); "-" when none is recorded."""
+    t, printable = module("textout"), module("sessions").printable
+    pentest = entry.get("pentest") is True
+    shown = t.style(PENTEST_STATE, "bad", colour) if pentest else \
+        printable(str(entry["mode"]))[:20] if entry.get("mode") else ""
+    if entry.get("ask") == "allow":
+        shown += (", " if shown else "") + t.style(ASK_ALLOW_STATE, "bad", colour)
+    return shown or "-"
+
+
+def version_cell(entry, colour):
+    """The VERSION cell of ENTRY: the sandbox-ai that started it, an older one than the installed in the warning
+    colour; "-" when it is not recorded."""
+    printable = module("sessions").printable
+    shown = printable(str(entry.get("version")))[:20] if entry.get("version") else "-"
+    return module("textout").style(shown, "warn", colour) if older_version(entry) else shown
 
 
 def grouped(found, colour, marks=TREE):
@@ -1657,46 +1763,110 @@ def show(found, out=print, as_json=False, colour=None, flat=False, marks=None, t
     rows = [row(entry, colour) for entry in sorted(found, key=newest_first)] if flat else \
         grouped(found, colour, marks or tree_marks())
     # The workspace last: it is the longest (cut to the terminal's width, or wrapped there with --no-trunc).
-    module("textout").table(HEADERS, rows, out, indent=0, colour=colour,
-                            empty=EMPTY_FILTERED if hidden else EMPTY, truncate="left" if trunc else None)
+    t = module("textout")
+    if rows:
+        headers, rows = t.fit_columns(HEADERS, rows, NARROW_DROPS)
+        t.table(headers, rows, out, indent=0, colour=colour, truncate="middle" if trunc else None)
+    elif len(EMPTY_FILTERED if hidden else EMPTY) <= t.width():
+        out(t.style(EMPTY_FILTERED if hidden else EMPTY, "muted", colour))
+    else:
+        t.prose(EMPTY_FILTERED if hidden else EMPTY, out, "muted", colour=colour)
     # An orphaned start: why (its supervisor's end, as recorded) and what to do, below the table.
     t, printable = module("textout"), module("sessions").printable
     for entry in found:
         if entry.get("state") == "orphaned" and entry.get("orphaned_why"):
-            out(t.style(f"{printable(entry['name'])} is orphaned: ", "bad", colour) + printable(entry["orphaned_why"]))
+            warned((f"{printable(entry['name'])} is orphaned: ", printable(entry["orphaned_why"])), out, colour, "bad")
         elif entry.get("kind") == "mcp" and entry.get("leftover"):
             shown = printable(str(entry["name"])[len("mcp-"):])
-            out(t.style(f"{printable(entry['name'])} is a leftover: ", "bad", colour) + printable(entry["leftover"])
-                + f"; end it with: sandbox-ai mcp stop {shown} (sandbox-ai gc --dry-run lists them all)")
+            warned((f"{printable(entry['name'])} is a leftover: ", printable(entry["leftover"])
+                    + f"; end it with: sandbox-ai mcp stop {shown} (sandbox-ai gc --dry-run lists them all)"), out,
+                   colour, "bad")
         elif entry.get("state") == "running" and entry.get("terminal") in ("missing", "ended"):
             # "(no terminal: see its log)" in its row: which log, and what to do
             shown = printable(entry["name"])
             log = f"{printable(str(entry['directory']))}/supervisor.log" if entry.get("directory") else "its log"
             what = "without a terminal to attach to" if entry["terminal"] == "missing" else \
                 "without an agent (its tmux session ended)"
-            out(t.style(f"{shown} runs {what}", "bad", colour) + f"; its log: {log}; end it with: sandbox-ai stop "
-                f"{shown}, then start it again: sandbox-ai resume {shown}")
+            warned((f"{shown} runs {what}", f"; its log: {log}; end it with: sandbox-ai stop {shown}, then start it "
+                    f"again: sandbox-ai resume {shown}"), out, colour, "bad")
+    for line in load_lines(found):  # (working at a limit for most of the last minutes: the command that raises it)
+        warned(line[:2], out, colour, "bad" if line[2] else "warn")
     installed = installed_version()
-    for entry in found:
-        started_by = entry.get("version")
-        if entry.get("state") == "running" and version_tuple(started_by) and version_tuple(installed) and \
-                version_tuple(started_by) < version_tuple(installed):
-            shown = printable(entry["name"])
-            # (a run that is no kept start has nothing to resume: resume --restart refuses it - it is ended and begun)
-            way = f"sandbox-ai resume {shown} --restart" if entry.get("directory") else \
-                f"end it (sandbox-ai stop {shown}) and start it anew"
-            out(t.style(f"{shown} runs on an older sandbox-ai ({printable(started_by)}; installed: "
-                        f"{printable(installed)})", "warn", colour) + ": it keeps that one's proxy and runtime until "
-                f"it is restarted - {way}")
-    for entry in found:  # (image_refresh.marked: the image its name has now was built since it started)
-        if entry.get("older_image") is True and entry.get("state") in ("running", "paused"):
-            shown = printable(entry["name"])
-            way = f"sandbox-ai resume {shown} --restart" if entry.get("directory") else \
-                f"end it (sandbox-ai stop {shown}) and start it anew"
-            out(t.style(f"{shown} runs on an older image", "warn", colour) + f": a newer one is there - {way}")
+    older = [entry for entry in found if older_version(entry, installed)]
+    for line in restart_lines(older, "an older sandbox-ai", installed):
+        warned(line, out, colour)
+    # (image_refresh.marked: the image its name has now was built since it started)
+    newer_image = [entry for entry in found
+                   if entry.get("older_image") is True and entry.get("state") in ("running", "paused")]
+    for line in restart_lines(newer_image, "an older image", named=True):
+        warned(line, out, colour)
     said = hidden_text(hidden or [])
     if said:
-        out(t.style(said, "muted", colour))
+        t.prose(said, out, "muted", colour=colour)
+
+
+def load_lines(found, most=3):
+    """(warning, the rest, critical) per start of FOUND that works at a limit (its "load"): the one that is highest
+    of it, with the command that raises that limit - MOST starts named, the others counted."""
+    printable = module("sessions").printable
+    loaded = [entry for entry in found if entry.get("load") and entry.get("state") in ("running", "paused")]
+    lines = []
+    for entry in loaded[:most]:
+        load = sorted(entry["load"], key=lambda item: (item.get("level") != "critical", -(item.get("percent") or 0)))
+        top, name = load[0], printable(entry["name"])
+        words = {"memory": "memory", "swap": "swap", "cpu": "CPU"}
+        more = [f"{words.get(item.get('resource'), '?')} {item.get('percent') or 0:.0f} %" for item in load[1:]]
+        argv = top.get("argv") if isinstance(top.get("argv"), list) and len(top["argv"]) == 4 else None
+        rest = (f"; raise it: sandbox-ai limits {name} {printable(argv[2])} {printable(argv[3])}" if argv else
+                "; run fewer things at once in it") + (f" (also {', '.join(more)})" if more else "")
+        lines.append((f"{name} works at {top.get('percent') or 0:.0f} % of its "
+                      f"{words.get(top.get('resource'), '?')} limit", rest, top.get("level") == "critical"))
+    if len(loaded) > most:
+        lines.append((f"{len(loaded) - most} more work at a limit", ": sandbox-ai list --json (\"load\")",
+                      any(item.get("level") == "critical" for entry in loaded[most:] for item in entry["load"])))
+    return lines
+
+
+def warned(line, out, colour, kind="warn"):
+    """A (warning, the rest) pair (restart_lines') wrapped at the terminal's width (its rest indented by 2), the
+    warning in the colour KIND."""
+    t = module("textout")
+    warning, rest = line
+    at = 0
+    for index, part in enumerate(t.wrap(warning + rest, max(20, t.width() - 2))):
+        start = (warning + rest).index(part, at)
+        at = start + len(part)
+        cut = max(0, min(len(part), len(warning) - start))
+        out(("  " if index else "") + t.style(part[:cut], kind, colour) + part[cut:])
+
+
+def restart_lines(entries, what, installed=None, named=False):
+    """At most two lines (each a (warning, the rest) pair) for the ENTRIES that run on WHAT ("an older sandbox-ai",
+    "an older image") - how to give them the installed one: the kept starts by a restart (resume NAME --restart), a
+    run that is no kept start by ending it and starting it anew (resume --restart refuses it: it keeps nothing to
+    start again with). One start is named; several are counted (the VERSION column says which) - with NAMED (no
+    column says it) the first five named too."""
+    printable = module("sessions").printable
+    kept = [entry for entry in entries if entry.get("directory")]
+    plain = [entry for entry in entries if not entry.get("directory")]
+    lines = []
+    for group, way in ((kept, "sandbox-ai resume {} --restart"),
+                       (plain, "end it (sandbox-ai stop {}) and start it anew")):
+        if not group:
+            continue
+        if len(group) == 1:
+            shown = printable(group[0]["name"])
+            which = f" ({printable(str(group[0].get('version')))}; installed: {printable(installed)})" \
+                if installed and group[0].get("version") else ""
+            lines.append((f"{shown} runs on {what}{which}", ": " + way.format(shown)))
+        else:
+            each = way.format("NAME").replace("end it", "end each")
+            names = ", ".join(printable(entry["name"]) for entry in group[:5]) + \
+                (f" and {len(group) - 5} more" if len(group) > 5 else "")
+            lines.append(((f"{len(group)} starts run on {what}" if group is kept else
+                           f"{len(group)} runs without a kept start are on {what}") + (f" ({names})" if named else ""),
+                          f": {'restart each with ' if group is kept else ''}{each}"))
+    return lines
 
 
 def version_tuple(value):
@@ -2128,7 +2298,7 @@ def fix_plan_of(name, out=print, **resume):
             return 1
     else:
         fixes = launcher().FIXES
-        plan = {"fixes": [], "questions": fixes.QUESTIONS[0], "mode": launcher().MODES.NAMES[2]}
+        plan = {"fixes": [], "questions": fixes.QUESTIONS[0], "mode": launcher().MODES.DEFAULT}
     out(json.dumps(plan, indent=1))
     return 0
 
@@ -2227,7 +2397,12 @@ def main(argv, out=print, ask=None, err=None):
               file=sys.stderr)
         return 2
     if extra and args.command != "resume":
-        parser().parse_args(argv)  # the usual error for what it does not know
+        # the usual error for what it does not know - with the usage line of the command it was given to ("usage:
+        # sandbox-ai list [-h] ..."), not that of every command of this file (cli review R3)
+        made = parser()
+        own = next((action.choices.get(args.command) for action in made._actions
+                    if isinstance(action, argparse._SubParsersAction)), None)
+        (own or made).error(f"unrecognized arguments: {' '.join(extra)}")
     try:
         if args.command == "rename":
             if args.codename and args.new is not None:  # the name given wins; said, not refused
@@ -2299,9 +2474,10 @@ def main(argv, out=print, ask=None, err=None):
                     raise ValueError("--check lists, it removes nothing itself: it goes with --home NAME (one), "
                                      "--dry-run, --json and --color only" + (f", not {', '.join(others)}"
                                                                               if others else ""))
-                show_check(storage_check(args.home[0] if args.home else None, args.dry_run), out, args.json,
-                           colour_choice(args.color))
-                return 0
+                checked = storage_check(args.home[0] if args.home else None, args.dry_run)
+                show_check(checked, out, args.json, colour_choice(args.color))
+                done = None if args.json or args.dry_run else check_offered(checked)
+                return done or 0
             if args.pack or args.unpack:
                 if args.only or args.compact_transcripts is not None:
                     raise ValueError(f"{'--unpack' if args.unpack else '--pack'} does only that: it goes without "
@@ -2464,7 +2640,7 @@ def main(argv, out=print, ask=None, err=None):
             out(json.dumps({"stamp": stamp, "entries": found}, indent=2))
             return 0
         found = entries(args.all)
-        found = with_marks(found) if args.json else module("image_refresh").marked(found)
+        found = with_marks(found) if args.json else with_load(module("image_refresh").marked(found))
         if args.json or args.all:  # --json: everything, as before (scripts, the app, the web interface)
             show(found, out, args.json, colour, args.flat, trunc=not args.no_trunc)
         else:

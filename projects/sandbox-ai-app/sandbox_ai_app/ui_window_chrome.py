@@ -31,6 +31,8 @@ from .ui_shell import (
 from .ui_system import guide_module, Spotlight
 from .ui_hooks import background, inform
 
+README_URL = "https://github.com/c0decave/sandbox-ai#readme"
+
 
 class WindowChromeMixin:
     """The main window's menus, controls, help, videos, tours, navigation, panels and settings."""
@@ -496,8 +498,12 @@ class WindowChromeMixin:
             finally:
                 if hasattr(self, "docks"):
                     self.put_away_docks(before)
-                if old is not None:
-                    self.pages.setCurrentWidget(old)
+                if old is not None:  # (back as it was: no page takes this for being switched to - PICTURE_RESTORE)
+                    self.picture_restore = True
+                    try:
+                        self.pages.setCurrentWidget(old)
+                    finally:
+                        self.picture_restore = False
                 if hasattr(self, "docks"):
                     self.update_docks()
                 QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
@@ -869,12 +875,15 @@ class WindowChromeMixin:
         if getattr(self, "page_video", None) is not None:
             self.page_video.setIcon(theme.glyph("video", theme.colors()["accent"], 18))
         tray_why = None if self.tray is not None else tr("There is no system tray here")
+        # (none at the app's start: a click looks again - a panel that came later, a tray extension switched on -
+        # and hides the window there, else says so; dead-end round R26: greyed until the app's next start)
         set_enabled(buttons["tray"], tray_why is None, tray_why,
-                    tooltip=tr("Hide to the system tray: sandbox-ai keeps answering there"))
+                    tooltip=tr("Hide to the system tray: sandbox-ai keeps answering there"),
+                    fix=None if tray_why is None else self.look_for_tray)
         if hasattr(self, "actions"):
             self.actions["maximize"].setText(tr("Restore") if maximized else tr("Maximize"))
             self.actions["fullscreen"].setChecked(full)
-            self.actions["tray"].setEnabled(tray_why is None)
+            self.actions["tray"].setEnabled(True)
             self.actions["tray"].setToolTip(safe_tooltip(tray_why or tr("Hide to the system tray: sandbox-ai keeps answering there")))
 
     def toggle_maximized(self):
@@ -895,9 +904,23 @@ class WindowChromeMixin:
         self.update_window_controls()
 
     def to_tray(self):
-        """Into the system tray (the app keeps answering there); without a tray nothing happens."""
+        """Into the system tray (the app keeps answering there); without one since the start, looked for again."""
         if self.tray is not None:
             self.hide_to_tray()
+        else:
+            self.look_for_tray()
+
+    def look_for_tray(self, available=None):
+        """No system tray when the app started: is there one now? Then it is made and the window hides into it;
+        else the status line says so (the window stays). True when it hid."""
+        from PySide6.QtWidgets import QSystemTrayIcon
+        if not (available or QSystemTrayIcon.isSystemTrayAvailable)():
+            self.statusBar().showMessage(tr("There is no system tray here: the window stays open."), 8000)
+            return False
+        self.make_tray()  # (the notifier follows the window's tray by itself)
+        self.update_window_controls()
+        self.hide_to_tray()
+        return True
 
     def choose_theme(self, key):
         """A theme from the View menu: as on the System page (applied at once and saved)."""
@@ -959,8 +982,13 @@ class WindowChromeMixin:
         try:
             text = path.read_text(errors="replace")[:400_000]
         except OSError:
-            inform(self, tr("Read the README"), tr("The README is not installed with this copy of the app: see "
-                                                   "https://github.com/c0decave/sandbox-ai"))
+            # (its page, a click away - dead-end round R07: the address was the only way on, to copy)
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            from .widgets import choose
+            if choose(self, tr("Read the README"), tr("The README is not installed with this copy of the app."),
+                      [("open", tr("Open it on GitHub"))]) == "open":
+                QDesktopServices.openUrl(QUrl(README_URL))
             return
         show_text(self, tr("Read the README"), text)
 
@@ -1040,6 +1068,7 @@ class WindowChromeMixin:
             # a tab's File manager ▸: the same folders as Sessions › Look inside › Open in the file manager
             page.folders_menu_request = lambda instance: self.sandboxes.folders_group(instance, tr("File manager"))
             page.mode_menu_request = self.mode_menu_for
+            page.pentest_entry_request = self.pentest_entry_for
             page.board_request = self.show_on_board  # a tab's "Show on the Board"
             page.new_from_menu_request = lambda instance: self.sandboxes.new_from_group(instance)  # New from this sandbox ▸
             page.operator_request = self.open_operator  # a tab's "Operator mode"

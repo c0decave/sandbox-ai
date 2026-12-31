@@ -12,6 +12,10 @@
 INSTALL_TIMEOUT = 900
 SKIPPED = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".venv", "node_modules", "build", "dist"}
 SKIPPED_FILES = {"uv.lock", "pytest.txt", "tests.txt"}
+# A ready-made package's own files at the top of its tree (the .pyz's, the AppImage's, the macOS app's): PACKAGING
+# says "this copy is the package" - sent along, the host's install.sh installation took itself for an AppImage (its
+# update and uninstall refused it, hosts update --from-here too) - and the .pyz's extract record (dead-end round R13).
+PACKAGE_FILES = {"PACKAGING", ".sandbox-ai-extract.json"}
 
 
 def tree_root():
@@ -69,6 +73,8 @@ def bundle_files(root, runner=subprocess.run):
             continue
         if any(part in SKIPPED for part in parts) or parts[-1] in SKIPPED_FILES or parts[-1].endswith(".pyc"):
             continue
+        if len(parts) == 1 and name in PACKAGE_FILES:
+            continue
         if CREDENTIAL_FILES.search(name):
             continue
         path = root / name
@@ -76,6 +82,35 @@ def bundle_files(root, runner=subprocess.run):
             continue  # deleted, a link (cmd_copy skips those too) or no regular file
         kept.add(name)
     return sorted(kept)
+
+
+def sendable(root):
+    """Whether ROOT is a sandbox-ai tree install.sh installs from (a checkout, an installation, a package's tree):
+    a pip installation has neither install.sh nor sandbox/ beside its package."""
+    root = Path(root)
+    return (root / "install.sh").is_file() and (root / "sandbox" / "agent_sandbox.py").is_file()
+
+
+def release_copy(source, version=None):
+    """(the private folder, the tree, the note) of the signed release this machine sends a host when its own copy
+    is no tree to send (a pip installation: sendable): SOURCE "here" this machine's version, "download" VERSION or
+    the newest (only its install.sh and release keys go there). Downloaded and checked here in full
+    (package_update.verified_tree: SHA256SUMS signed by a trusted key); the caller removes the folder. Before, both
+    refused with "no sandbox-ai tree with install.sh" - the pip copy had no way to install a host (dead-end R13)."""
+    updates = sibling("updates")
+    wanted = module_version() if source == "here" else version
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    base.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="sandbox-ai-release-", dir=base))
+    try:
+        found = sibling("package_update").verified_tree(updates.release_source(updates.settings()["source"]),
+                                                        wanted, folder)
+    except Exception as exc:  # noqa: BLE001 - its own words (UpdateError, OSError): the install says them
+        shutil.rmtree(folder, ignore_errors=True)
+        raise ValueError(f"this machine's copy is a pip installation, which install.sh cannot install from; the "
+                         f"signed release {wanted or '(the newest)'} it would send instead: {printable(exc)}") from None
+    return folder, found["tree"], (f"this machine's copy is a pip installation: its signed release {found['version']} "
+                                   f"was sent instead (checked here: {found['signature']})")
 
 
 def install_bundle(source="here", root=None, runner=subprocess.run):
@@ -161,10 +196,25 @@ def probe_script(mode=None, prefix=None):
     return f"{owners}; {first + '; ' if mode == 'system' else ''}{PROBE}"
 
 
-def remote_shell(entry, script, input=None, timeout=60, runner=subprocess.run, tty=False):
+def remote_shell(entry, script, input=None, timeout=60, runner=subprocess.run, tty=False, control=None):
     """(status, stdout bytes, stderr text) of SCRIPT run by /bin/sh on host ENTRY (neutral_command: whatever the
-    user's login shell is, fish or csh too; no sandbox-ai needed); INPUT: bytes on its standard input."""
-    command = [*ssh_base(entry, tty), neutral_command(script)]
+    user's login shell is, fish or csh too; no sandbox-ai needed); INPUT: bytes on its standard input. CONTROL: the
+    socket of the host's shared connection, ensured by the caller (ensure_master; never with TTY): the script goes
+    through it - as run() does, a master that failed as ssh or gave no answer is asked to stop taking sessions, and a
+    session it refused (nothing reached the host) runs once more on a connection of its own."""
+    if control is None or tty:
+        return one_remote_shell(entry, script, input, timeout, runner, tty)
+    status, out, err = one_remote_shell(entry, script, input, timeout, runner, control=control)
+    if status == 255 or status == 124 and not out:
+        stop_master(entry, control, how="stop")
+        if status == 255 and mux_refused(out, err):
+            status, out, err = one_remote_shell(entry, script, input, timeout, runner)
+    return status, out, err
+
+
+def one_remote_shell(entry, script, input=None, timeout=60, runner=subprocess.run, tty=False, control=None):
+    """remote_shell's one try: through the shared connection at CONTROL, else on a connection of its own."""
+    command = [*ssh_base(entry, tty, control=control), neutral_command(script)]
     name, begun = entry.get("ssh") if isinstance(entry, dict) else "?", time.monotonic()
     what = f"a shell script ({len(script)} characters)"
     if tty:
@@ -283,7 +333,15 @@ def install(name, mode=None, prefix=None, sudo=None, source="here", version=None
         result["notes"].append(f"would install {how}; nothing was copied")
         return result
     try:
-        bundle = install_bundle(source)
+        sent, root = None, None
+        if not sendable(tree_root()):  # (a pip installation: the signed release of its version instead)
+            sent, root, note = release_copy(source, version)
+            result["notes"].append(note)
+        try:
+            bundle = install_bundle(source, root)
+        finally:
+            if sent is not None:
+                shutil.rmtree(sent, ignore_errors=True)
     except (OSError, ValueError) as exc:
         result["error"] = printable(str(exc))
         return result
@@ -476,9 +534,10 @@ def uninstall_target(name, installation_=None, path=None, runner=subprocess.run)
     if not items:
         there = "; ".join(f"{printable(item.get('kind'))} {printable(item.get('version') or '?')} in "
                           f"{printable(item.get('path') or '?')}" for item in others)
-        raise ValueError(f"{name} has no install.sh installation of sandbox-ai" + (
-            f" (there: {there}: remove that one there as it was installed, e.g. pip uninstall sandbox-ai-app)"
-            if there else ""))
+        refusal = ValueError(f"{name} has no install.sh installation of sandbox-ai" + (
+            f" (there: {there}: its own sandbox-ai uninstall removes it, after its question)" if there else ""))
+        refusal.elsewhere = others  # (uninstall_cli: that one's own uninstall offered there - dead-end round R13)
+        raise refusal
     raise ValueError(f"{name} has {len(items)} installations of sandbox-ai; choose one: " + ", or ".join(
         f"--installation {item['kind']} ({printable(item.get('version') or '?')} in "
         f"{printable(item.get('path') or '?')})" for item in items))
@@ -565,7 +624,14 @@ def uninstall_terminal(name, installation_=None, purge=False, secrets=False, mcp
                        path=None, runner=subprocess.run):
     """argv of the uninstall of host NAME in a terminal, where sudo may ask for the password (ssh -tt ... sudo)."""
     args = uninstall_args(purge, secrets, mcp_data, stop_running)
-    item, found = uninstall_target(name, installation_, path, runner)
+    try:
+        item, found = uninstall_target(name, installation_, path, runner)
+    except ValueError as exc:
+        if not getattr(exc, "elsewhere", None) or installation_ is not None:
+            raise
+        # (a pip installation or a package only: its own uninstall, which asks there before it removes the
+        # program - without --yes; the web's and the app's terminal of it, dead-end round R13)
+        return argv(name, [word for word in args if word != "--yes"], tty=True, path=path)
     root = found.get("uid") == 0 or str(load(path)[name].get("ssh", "")).startswith("root@")
     use_sudo = item["kind"] == "system" and not root
     if purge and use_sudo:
@@ -592,6 +658,32 @@ def uninstall_lines(result):
             lines.append(f"  there now: {left}" if left else f"  no sandbox-ai is left there (install it again: "
                                                              f"sandbox-ai hosts install {name})")
     return lines + [f"  note: {printable(note)}" for note in result.get("notes") or []]
+
+
+def change_host(name, changes):
+    """Host NAME's settings CHANGES ({key: value}; None or "" takes identity, command, description out, False
+    update_sudo) written to the list under its lock, checked as hosts add checks them: the entry now. A change of
+    where or how it is reached ends its shared connection and forgets what was kept of it (its host key is learnt
+    anew at the next contact, as at hosts add). As the web's Edit (edit_host) - the app's Edit runs this."""
+    with hosts_file_lock():
+        hosts = load()
+        if name not in hosts:
+            raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
+        before = hosts[name]
+        changed = dict(before)
+        for key, value in changes.items():
+            if value in (None, "", False) and key in ("identity", "command", "description", "update_sudo"):
+                changed.pop(key, None)
+            else:
+                changed[key] = value
+        entry = check(name, changed)
+        hosts[name] = entry
+        save(hosts)
+    if any(before.get(key) != entry.get(key) for key in (*CONNECTION, "update_sudo")):
+        if any(before.get(key) != entry.get(key) for key in CONNECTION):
+            stop_master(before)  # its shared connection was made for what the entry said before
+        forget_status(name)
+    return entry
 
 
 def remove_host(name, out=print):
@@ -691,7 +783,13 @@ def cli(argv_, out=print):
                         help="its sandbox-ai is a system installation: update it with sudo")
     setting = commands.add_parser("set", help="change a host's settings")
     setting.add_argument("name")
-    setting.add_argument("--update-sudo", choices=["on", "off"], required=True,
+    setting.add_argument("--ssh", metavar="USER@HOST", help="where it is reached now (its host key is learnt anew)")
+    setting.add_argument("--port", type=int, help="the SSH port")
+    setting.add_argument("--identity", metavar="FILE", help="the SSH key to use (\"\": your SSH agent's)")
+    setting.add_argument("--description", help="a note about this host, shown in the list (\"\": none)")
+    setting.add_argument("--command", dest="remote_command", metavar="PATH",
+                         help="sandbox-ai's path there (\"\": the usual)")
+    setting.add_argument("--update-sudo", choices=["on", "off"],
                          help="whether hosts update runs its update with sudo (a system installation)")
     removing = commands.add_parser("remove", help="forget a host")
     removing.add_argument("name")
@@ -776,6 +874,12 @@ def cli(argv_, out=print):
     installing.add_argument("--dry-run", action="store_true",
                             help="only say what would be done (user or system, as root or with sudo)")
     installing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    lister = commands.add_parser("ls", help="the folders (and files) of a folder on a host, its HOME by default")
+    lister.add_argument("name")
+    lister.add_argument("path", nargs="?", default="", metavar="PATH", help="an absolute path there (or ~/...)")
+    lister.add_argument("--files", action="store_true", help="list files too")
+    lister.add_argument("--hidden", action="store_true", help="list names with a leading dot too")
+    lister.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     running = commands.add_parser("run", help="run sandbox-ai ARGS on a host")
     running.add_argument("--llm-tunnel", choices=("yes", "no", "ask"), default=None,
                          help="a start whose --llm server the host cannot reach but this machine can: a tunnel from "
@@ -819,19 +923,63 @@ def cli(argv_, out=print):
         if a.json:
             out(json.dumps(found, indent=2))
             return 0
+        t, rows, notes = textout(), [], []
         for entry in found:
             where = "this machine" if entry["kind"] == "local" else f"ssh {entry['ssh']}:{entry['port']}"
             version = (entry["sandbox_ai"] or {}).get("version") if entry["kind"] == "local" else \
                 status_text(entry["sandbox_ai"])
-            out(f"{entry['name']:<16} {where:<36} {version:<28} {printable(entry.get('description', ''))}".rstrip())
+            rows.append([printable(entry["name"]), printable(where), t.state("unknown" if version in (None, "", "?") else version),
+                         printable(entry.get("description", ""))])
             for change in (entry.get("sandbox_ai") or {}).get("fixed") or []:
-                out(f"  key: {fixed_text(change)}")
+                notes.append((f"{printable(entry['name'])}: key: {fixed_text(change)}", None))
             why = unreachable_line(entry)
             if why:
-                out(f"  {why}")
+                notes.append((f"{printable(entry['name'])}: {why}", "warn"))
+        headers, rows = (["NAME", "REACHED", "SANDBOX-AI", "DESCRIPTION"], rows) if any(row[3] for row in rows) else \
+            (["NAME", "REACHED", "SANDBOX-AI"], [row[:3] for row in rows])
+        if len(headers) == 4:  # (a narrow terminal: REACHED left out - hosts show NAME and --json say it)
+            headers, rows = t.fit_columns(headers, rows, (1,))
+        t.grid(headers, rows, out=out, indent=0)
+        for note, kind in notes:  # (each within the terminal's width, its rest indented: cli review R3)
+            t.prose(note, out=out, kind=kind)
         listed_fixed(found, out)
         return 0
+    if a.command == "ls":
+        try:
+            found = browse_host(a.name, a.path, files=a.files, hidden=a.hidden)
+        except ValueError as exc:
+            print(f"sandbox-ai hosts: {exc}", file=sys.stderr)
+            return 1
+        if a.json:
+            out(json.dumps(found))
+            return 0
+        t = textout()
+        t.section(f"{a.name}:{printable(found['path'])}", out,
+                  note=f"({printable(found['missing'])} is not there)" if found.get("missing") else "")
+        if found.get("problem"):
+            out(t.style(f"  cannot be read: {printable(found['problem'])}", "bad"))
+        if found["entries"] or not found.get("problem"):
+            t.grid(["KIND", "NAME"],
+                    [[printable(str(entry.get("kind"))),
+                      printable(str(entry.get("name"))) + ("/" if entry.get("kind") == "dir" else "")
+                      + (f" -> {printable(str(entry.get('target') or '?'))}" if entry.get("kind") == "link" else "")]
+                     for entry in found["entries"]], out=out, empty="(empty)")
+        if found.get("more"):
+            out(t.style("  (more entries than listed: type the path)", "muted"))
+        if found.get("older"):
+            out(t.style(f"  (folders only: sandbox-ai on {a.name} is older than 0.2.91)", "muted"))
+        return 0
     if a.command == "install":
+        if a.name == LOCAL and not a.json and not a.dry_run:
+            # (this machine: a checkout installed from itself for your user, as the doctor's fix; an installation
+            # updated - asked once on a terminal and done right here; dead-end round R04: "see sandbox-ai update")
+            root = HERE.parent
+            command = ["bash", str(root / "install.sh"), "--from", str(root)] if (root / ".git").exists() and \
+                (root / "install.sh").is_file() else ["sandbox-ai", "update"]
+            done = FIXES().next_offered("install this checkout for your user" if command[0] == "bash" else
+                                        "this machine has sandbox-ai: update it", command)
+            if done is not None:
+                return done
         if a.prefix and a.mode != "system":
             raise ValueError("--prefix is for --system")
         if a.release and a.source != "download":
@@ -841,6 +989,16 @@ def cli(argv_, out=print):
         if result.get("missing") and not a.json and not a.dry_run and tools_there(a.name, result["missing"]):
             result = install(a.name, a.mode, a.prefix, a.sudo, a.source or "here", a.release,
                              terminal=sys.stdin.isatty())
+        if a.source == "download" and a.release is None and not a.json and not a.dry_run and \
+                RELEASE_UNREACHED.search(str(result.get("error") or "")):
+            # (the host cannot reach the release server: this machine's copy needs none - asked once on a terminal,
+            # dead-end round R23: "not installed" with nothing offered)
+            out("\n".join(install_lines(result)))
+            if FIXES().on_terminal() and FIXES().answer(f"{printable(a.name)}: install this machine's copy there "
+                                                         "instead (--from-here)? [Y/n]") in FIXES().YES[:5]:
+                result = install(a.name, a.mode, a.prefix, a.sudo, "here", None, terminal=sys.stdin.isatty())
+            else:
+                return 1
         out(json.dumps(result, indent=2) if a.json else "\n".join(install_lines(result)))
         return 0 if not result.get("error") else 1
     if a.command == "uninstall":
@@ -964,11 +1122,22 @@ def cli(argv_, out=print):
                                **({"update_sudo": True} if a.update_sudo else {})})
         with hosts_file_lock():
             hosts = load()
-            if a.name in hosts:
-                raise ValueError(f"host {a.name} exists; remove it first")
-            hosts[a.name] = entry
-            save(hosts)
-        out(f"host {a.name} added")
+            there = hosts.get(a.name)
+            if there is None:
+                hosts[a.name] = entry
+                save(hosts)
+        if there is not None:
+            # (a name in the list: what was typed replaces its settings after a yes on a terminal - before, "remove
+            # it first", while hosts set changes them in place; dead-end round R04)
+            refusal = f"host {a.name} exists ({printable(there.get('ssh'))}"
+            refusal += f":{there['port']})" if there.get("port", 22) != 22 else ")"
+            if there == entry or not FIXES().choice_asked(f"{refusal}: change it to {printable(a.ssh)}"
+                                                          f"{':' + str(a.port) if a.port != 22 else ''}"):
+                raise ValueError(f"{refusal}; sandbox-ai hosts set {a.name} changes it")
+            change_host(a.name, {key: entry.get(key) for key in KEYS})
+            out(f"host {a.name} changed")
+        else:
+            out(f"host {a.name} added")
         fixed, warnings = protect_keys(entry)
         for change in fixed:
             out(f"  key: {fixed_text(change)}")
@@ -994,16 +1163,27 @@ def cli(argv_, out=print):
             f"  connection: failed: {failure(status, said, err)}")
         return 0
     if a.command == "set":
-        with hosts_file_lock():
-            hosts = load()
-            if a.name not in hosts:
-                raise ValueError(f"no host {printable(a.name)}")
-            before = hosts[a.name]
-            hosts[a.name] = check(a.name, {**hosts[a.name], "update_sudo": a.update_sudo == "on"})
-            save(hosts)
-        if any(before.get(key) != hosts[a.name].get(key) for key in CONNECTION):
-            stop_master(before)  # its shared connection was made for what the entry said before
-        out(f"host {a.name}: its update " + ("runs with sudo" if a.update_sudo == "on" else "runs without sudo"))
+        changes = {key: value for key, value in (
+            ("ssh", a.ssh), ("port", a.port), ("identity", a.identity), ("description", a.description),
+            ("command", a.remote_command),
+            ("update_sudo", None if a.update_sudo is None else a.update_sudo == "on")) if value is not None}
+        if not changes:
+            raise ValueError("name what to change: --ssh, --port, --identity, --description, --command or "
+                             "--update-sudo")
+        entry = change_host(a.name, changes)
+        said = []
+        if {"ssh", "port"} & set(changes):
+            said.append(f"ssh {entry['ssh']}" + (f":{entry['port']}" if entry.get("port", 22) != 22 else ""))
+        if "identity" in changes:
+            said.append(f"key {printable(entry['identity'])}" if entry.get("identity") else "key of your SSH agent")
+        if "command" in changes:
+            said.append(f"command {printable(entry['command'])}" if entry.get("command") else "the usual command")
+        if "description" in changes:
+            said.append("description " + (repr(printable(entry["description"])) if entry.get("description")
+                                          else "none"))
+        if "update_sudo" in changes:
+            said.append("its update " + ("runs with sudo" if entry.get("update_sudo") else "runs without sudo"))
+        out(f"host {a.name}: " + ", ".join(said))
         return 0
     if a.command == "remove":
         remove_host(a.name, out)
@@ -1052,6 +1232,8 @@ def cli(argv_, out=print):
         print(artex_start_hint(a.name, args), file=sys.stderr)
     if a.name != LOCAL and not console:
         services_older(a.name, args)  # (a --service with cap= ... or pcap on an older host: its update offered first)
+        mode_open_older(a.name, args)  # (the security mode open on an older host: its update offered first)
+        skill_older(a.name, args)  # (a start there gets that sandbox-ai's skill: an older one said, its update offered)
     # (the host's sandbox-ai names its hint commands as this machine types them: via_host.py - audit r3, R12, C3)
     via = {VIA_HOST_ENV: a.name} if a.name != LOCAL and via_host().wanted(args) and \
         REMOTE_ENV_VALUES[VIA_HOST_ENV].fullmatch(a.name) else None
@@ -1130,6 +1312,67 @@ def services_older(name, args):
         raise ValueError(f"{message}: update it (sandbox-ai hosts update {name})")
 
 
+MODE_OPEN_SINCE = (0, 2, 91)  # the security mode open (everything allowed): --mode open, mode RUN open, its default
+
+
+def names_mode_open(args):
+    """ARGS (a start's, `mode RUN open`, `defaults set mode open`, a team's --member-mode) choose the security mode
+    open."""
+    words = [str(word) for word in args]
+    if words[:1] == ["mode"] and "open" in words[1:]:
+        return True
+    if words[:3] == ["defaults", "set", "mode"] and words[3:4] == ["open"]:
+        return True
+    for index, word in enumerate(words):
+        if word in ("--mode", "--mode-at-least", "-mo") and words[index + 1:index + 2] == ["open"]:
+            return True
+        if word in ("--mode=open", "--mode-at-least=open") or \
+                (word.startswith("--member-mode=") and word.endswith("=open")):
+            return True
+    return False
+
+
+def mode_open_older(name, args):
+    """ARGS choose the security mode open on host NAME, whose sandbox-ai is known to be older than 0.2.91: its update
+    offered right here (update_offered), else ValueError naming it - before the command, not as its parser's refusal
+    there (remote parity: the same offer as the other new features)."""
+    version = older_than(name, MODE_OPEN_SINCE) if names_mode_open(args) else None
+    if not version:
+        return
+    message = (f"{printable(name)}: sandbox-ai {printable(version)} there does not know the security mode open "
+               "(0.2.91)")
+    if not update_offered(name, message, again="the command goes on"):
+        raise ValueError(f"{message}: update it (sandbox-ai hosts update {name})")
+
+
+def agent_commands():
+    """The agents' start commands (kits.AGENTS, read from kits.py without importing it)."""
+    found = re.search(r"^AGENTS = \(([^)]*)\)", (HERE / "kits.py").read_text(encoding="utf-8"), re.M)
+    return tuple(re.findall(r'"([a-z0-9]+)"', found[1])) if found else ()
+
+
+def skill_older(name, args, out=None):
+    """ARGS start an agent on host NAME (`hosts run NAME -- AGENT ...` or `-- resume NAME ...`, as the app and the web
+    run a start there) and NAME's sandbox-ai is older than this one: its sandbox gets the sandbox-ai skill (and the
+    features) of that version, not of this machine's - said in one line, and its update offered right here
+    (update_offered: asked once on a terminal, --fix: done); declined or nobody to ask, the start goes on (skill
+    audit 2026-12-29: an older host's agents were told of commands as that version had them, unsaid). True: updated."""
+    words = [str(word) for word in args]
+    if name == LOCAL or not words or (words[0] not in agent_commands() and words[0] != "resume"):
+        return False
+    here = module_version()
+    version = older_than(name, version_key(here) or (0, 0, 0), verify=True)
+    if not version:
+        return False
+    message = (f"{printable(name)}: sandbox-ai {printable(version)} there is older than this machine's {printable(here)}: "
+               f"the sandbox gets the sandbox-ai skill and the features of {printable(version)}")
+    if FIXES().on_terminal() or FIXES().assumed():  # (it says MESSAGE first, then asks; declined: said, goes on)
+        return update_offered(name, message, again="the start goes on")
+    (out or (lambda text: print(text, file=sys.stderr)))(f"sandbox-ai hosts: {message} (its update: sandbox-ai hosts "
+                                                          f"update {name})")
+    return False
+
+
 _via_host = None
 
 
@@ -1173,6 +1416,58 @@ def run_reached(name, args, **kwargs):
     finally:
         REACHING.remove(name)
     return run(name, args, **kwargs) if again else result
+
+
+def browse_host(name, path="", files=False, hidden=False):
+    """The folder PATH ("": the SSH user's HOME) on host NAME for a chooser of a path there (`hosts ls`, the web's
+    chooser): what its own `sandbox-ai folder browse --json` answers (folders.browse), with "host". A sandbox-ai
+    there older than 0.2.91 answers with its folder listing of `session import --place` instead (0.2.86 on: folders
+    only, "older": true). ValueError in words when the host did not answer - what fixes it named
+    (run_reached offers it on a terminal first)."""
+    path = str(path or "").strip()
+    if path and (not (path.startswith("/") or path == "~" or path.startswith("~/"))
+                 or any(c in path for c in "\0\n\r")):
+        raise ValueError(f"{printable(path)}: give an absolute path on {printable(name)} (or ~/...)")
+    if name == LOCAL:
+        found = sibling("folders").browse(path, files=files, hidden=hidden)
+        return {"host": name, **found}
+    if name not in load():
+        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
+    args = ["folder", "browse", "--json", *(["--files"] if files else []), *(["--hidden"] if hidden else []),
+            *(["--", path] if path else [])]
+    status, out, err = run_reached(name, args, timeout=90)
+    if status == 2 and re.search(r"invalid choice|unrecognized arguments", str(err or "")):
+        # (an older sandbox-ai there: its listing of a place, names of folders only)
+        status, out, err = run_reached(name, ["session", "import", "-", "--place", "--json"], timeout=90,
+                                       input=json.dumps({"folders": [], "list": path if path.startswith("/") else ""}))
+        seen = None
+        if status == 0:
+            try:
+                seen = sibling("transfer_folders").listing_of(json.loads(out))
+            except (ValueError, RecursionError):
+                seen = None
+        if seen is not None:
+            return {"host": name, "path": seen["path"], "home": None, "parent": seen["parent"],
+                    "entries": [{"name": folder, "kind": "dir", "size": None} for folder in seen["folders"]],
+                    "more": seen["more"], "hidden": 0, "problem": seen["problem"], "older": True}
+        if status == 0:
+            # (older than 0.2.86: its own signed update offered right here, then the listing - dead-end round R04)
+            message = f"{printable(name)}: its sandbox-ai is too old to list its folders"
+            if update_offered(name, message, again="the listing goes on"):
+                return browse_host(name, path, files=files, hidden=hidden)
+            raise ValueError(f"{message}: update it (sandbox-ai hosts update {name})")
+    if status != 0:
+        _, text = ssh_failure(name, status, out, err)
+        if status in (255, 126, 127, 124):
+            raise ValueError(f"{printable(name)}: {text} - sandbox-ai hosts test {name} --fix fixes what it can")
+        raise ValueError(f"{printable(name)}: {text}")
+    try:
+        found = json.loads(out)
+    except (ValueError, RecursionError):
+        found = None
+    if not isinstance(found, dict) or not isinstance(found.get("entries"), list):
+        raise ValueError(f"{printable(name)}: its answer is no listing: {printable(str(out)[:200])}")
+    return {**found, "host": name}
 
 
 def reached_again(name, status, text="", fix=False):
@@ -1273,6 +1568,15 @@ def mode_again(result, a):
     if result.get("error") and "has no update mode yet" in str(result["error"]) and \
             update_offered(result["name"], result["error"], again="set its update mode"):
         return update_mode(result["name"], a.mode, a.at)
+    if result.get("error") and "What fixes it (copy these lines)" in str(result["error"]):
+        # (the mode is set there, its timer waits for a fix of root's - no systemd session of the user: the linger
+        # fix: the mode set again there in this terminal, where that host asks for it and sudo for the password,
+        # then its state read again - dead-end round R23: the block was said as one line to copy)
+        name = result["name"]
+        words = ["update", "mode", a.mode, *(["--at", a.at] if a.at else [])]
+        command = ["sandbox-ai", *words] if name == LOCAL else ["sandbox-ai", "hosts", "run", name, "--", *words]
+        if FIXES().next_offered(f"make the update timer of {printable(name)}", command) == 0:
+            return update_mode(name, a.mode, a.at)
     return result
 
 
@@ -1304,6 +1608,17 @@ def listed_fixed(found, out):
             test_said(entry["name"], tested(entry["name"], out), out)
         except ValueError as exc:  # (declined, or the fix failed: said with its line)
             out(str(exc))
+
+
+def textout():
+    """textout.py beside this file (aligned tables, state colours only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
 
 
 def sibling(name):
@@ -1926,11 +2241,13 @@ def test_said(name, result, out):
     out(f"{name}: " + (f"{reached}, {printable(result['version'])}" if result["ssh"] else missing)
         + (" (after making the key private, tried again)" if result["fixed"] else ""))
     if result["error"]:
-        out(f"  {printable(result['error'])}")
-    for check_ in result["doctor"] or []:
-        if check_.get("status") in ("warn", "fail"):
-            out(f"  {check_['status'].upper():<4}  {printable(check_.get('check'))}: "
-                f"{printable(check_.get('detail'))}")
+        textout().prose(printable(result["error"]), out=out, indent=2)  # (within the width: cli review R3)
+    found = [check_ for check_ in result["doctor"] or [] if check_.get("status") in ("warn", "fail")]
+    if found:  # (its doctor's warnings and failures in doctor's words, a table: cli tables 2026-12-30)
+        t = textout()
+        t.grid(["DOCTOR", "CHECK", "DETAIL"],
+                [[t.state("WARN" if check_["status"] == "warn" else "FAIL"), printable(check_.get("check")),
+                  printable(check_.get("detail"))] for check_ in found], out=out)
 
 
 def trust_key_cli(a, out):
@@ -1997,6 +2314,31 @@ def key_cli(a, out, ask=None):
     return 0
 
 
+def installation_asked(name, out, read=None):
+    """Host NAME's install.sh installation to remove when it has several and none was named: asked on this terminal
+    (its number), the one chosen as --installation takes it ("user", "system", or its data folder when two are of one
+    kind). None when it has one or none (uninstall_target says which), or nothing was chosen (dead-end round R04:
+    "choose one: --installation user ..., or --installation system ..." to type again)."""
+    try:
+        found = installations(name)
+    except (OSError, ValueError):
+        return None
+    items = [item for item in found.get("installations") or [] if isinstance(item, dict) and item.get("executable")]
+    if len(items) < 2:
+        return None
+    out(f"{name} has {len(items)} installations of sandbox-ai:")
+    for index, item in enumerate(items, 1):
+        out(f"  {index}) {printable(item.get('kind'))} {printable(item.get('version') or '?')} in "
+            f"{printable(item.get('path') or '?')}")
+    typed = FIXES().answer(f"Which one to remove? [1-{len(items)}, Enter: none]", read)
+    if not typed or not typed.isdigit() or not 1 <= int(typed) <= len(items):
+        return None
+    item = items[int(typed) - 1]
+    kinds = [other.get("kind") for other in items]
+    return item["kind"] if kinds.count(item.get("kind")) == 1 and item.get("kind") in ("user", "system") else \
+        item.get("data") or item.get("kind")
+
+
 def uninstall_cli(a, out):
     """hosts uninstall: the host's own table first and a question here (y/N; --yes answers it, and without a
     terminal nothing is removed unless --yes), then its uninstall; sudo that wants a password asks in this terminal."""
@@ -2010,9 +2352,30 @@ def uninstall_cli(a, out):
                                 *(["--purge"] if a.purge else []), *(["--secrets"] if a.secrets else []),
                                 *(["--mcp-data"] if a.mcp_data else []),
                                 *(["--stop-running"] if a.stop_running else [])])
+    try:
+        return uninstall_ran(a, out)
+    except ValueError as exc:
+        # (a host whose only copy is a pip installation or a package: its own `sandbox-ai uninstall`, run there in
+        # this terminal - it asks before it removes the program; before: "remove that one there as it was
+        # installed, e.g. pip uninstall ..." to type on that machine - dead-end round R13)
+        if not getattr(exc, "elsewhere", None) or a.json or a.dry_run:
+            raise
+        done = FIXES().next_offered(f"{printable(str(exc))}. Run that sandbox-ai's own uninstall there", [
+            "sandbox-ai", "hosts", "run", a.name, "--", "uninstall", *(["--purge"] if a.purge else []),
+            *(["--secrets"] if a.secrets else []), *(["--mcp-data"] if a.mcp_data else []),
+            *(["--stop-running"] if a.stop_running else [])])
+        if done is None:
+            raise
+        return done
+
+
+def uninstall_ran(a, out):
+    """uninstall_cli's own part for another host: its plan, the question, the uninstall."""
     asking = not (a.yes or a.dry_run)
     if asking and not sys.stdin.isatty():
         raise ValueError("no terminal to ask on: add --yes to remove it (--dry-run shows what would go)")
+    if a.installation is None and not a.json and FIXES().on_terminal():
+        a.installation = installation_asked(a.name, out)
     common = dict(installation_=a.installation, purge=a.purge, secrets=a.secrets, mcp_data=a.mcp_data,
                   stop_running=a.stop_running, sudo=a.sudo)
     if a.dry_run or asking:

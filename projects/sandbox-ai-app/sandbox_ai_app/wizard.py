@@ -1688,11 +1688,13 @@ class HardwarePage(Page):
             self.gpu.addItem(value or tr("none"), value)
         self.forbid(self.gpu, "--gpu")
         self.form.addRow(tr("GPU"), self.gpu)
-        self.memory, self.cpus, self.pids = QLineEdit(), QLineEdit(), QLineEdit()
+        self.memory, self.swap, self.cpus, self.pids = QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit()
         self.memory.setPlaceholderText(DEFAULT_MEMORY)
+        self.swap.setPlaceholderText(tr("as much as the memory"))
         self.cpus.setPlaceholderText(tr("half of the CPUs"))
         self.pids.setPlaceholderText("4096")
         self.form.addRow(tr("Memory"), self.memory)
+        self.form.addRow(tr("Swap"), self.swap)
         self.form.addRow(tr("CPUs"), self.cpus)
         self.form.addRow(tr("Processes"), self.pids)
 
@@ -1702,6 +1704,7 @@ class HardwarePage(Page):
         self.devices.setPlainText("\n".join(devices.get("--device", [])))
         self.gpu.setCurrentIndex(max(0, self.gpu.findData(devices.get("--gpu", ""))))
         self.memory.setText(str(limits.get("--memory", "") or ""))
+        self.swap.setText(str(limits.get("--swap", "") or ""))
         self.cpus.setText(str(limits.get("--cpus", "") or ""))
         self.pids.setText(str(limits.get("--pids", "") or ""))
 
@@ -1712,7 +1715,8 @@ class HardwarePage(Page):
         devices, limits = self.node("devices").props, self.node("limits").props
         set_or_drop(devices, "--device", self.devices.values())
         set_or_drop(devices, "--gpu", self.gpu.currentData())
-        for option, edit in (("--memory", self.memory), ("--cpus", self.cpus), ("--pids", self.pids)):
+        for option, edit in (("--memory", self.memory), ("--swap", self.swap), ("--cpus", self.cpus),
+                             ("--pids", self.pids)):
             set_or_drop(limits, option, edit.text().strip())
         for kind in ("devices", "limits"):  # an empty node says nothing
             node = self.board.first(kind)
@@ -1927,8 +1931,17 @@ class SandboxWizard(QWizard):
         """Write and trust the project file (after one more explicit yes), keep the layout next to it."""
         document, main = self.document()
         if not main:
-            warn(self, tr("Not written"), tr("Add a workspace first: the file is written there."))
-            return False
+            # (the folder the file is written into: chosen right here, then on - dead-end round R02; it was a box "Add a
+            # workspace first")
+            from . import remote_chooser as RC
+            folder = str(RC.choose_folder(self, LOCAL, tr("{title}: which folder does the agent work on (/work)?",
+                                                          title=tr("Write and trust")), "project") or "").strip()
+            if not folder:
+                return False
+            self.board.add("workspace", path=folder, readonly=B.workspaces_read_only(self.board))
+            document, main = self.document()
+            if not main:
+                return False
         question, details = self.trust_question()
         # Trusted, the file's options apply at every later start of the project: asked first (Cancel the default).
         if not ask_first(self, "project-trust", tr("Write and trust"), question, tr("Write and trust"), details=details):

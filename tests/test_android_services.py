@@ -136,8 +136,9 @@ def test_the_templates_say_what_their_service_starts_with(capsys):
     assert rows["showcase-web"]["spec"] == "" and rows["showcase-web"]["terms"] is None
     assert sv.main(["templates"]) == 0
     text = capsys.readouterr().out
-    assert "as a service: --service android-emulator" in text and "device=/dev/kvm" in text
-    assert "Android Software Development Kit License Agreement" in text and FLAG in text
+    flat = " ".join(text.split())  # (a table row that wraps: cli tables 2026-12-30)
+    assert "as --service android-emulator it brings:" in flat and "device=/dev/kvm" in flat
+    assert "Android Software Development Kit License Agreement" in flat and FLAG in flat
 
 
 def test_what_you_give_replaces_the_templates_keys_one_by_one():

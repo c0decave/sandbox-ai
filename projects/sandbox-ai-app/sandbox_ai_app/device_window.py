@@ -41,6 +41,7 @@ class DeviceCodeWindow(QDialog):
         super().__init__(parent)
         self.url, self.code, self.agent = str(url), code, agent
         self.target = weakref.ref(target) if target is not None else (lambda: None)
+        self.argv = list(getattr(target, "argv", None) or ())  # (its sign-in, to run again where its tab is gone)
         self.opener = opener or system_browser
         self.setObjectName("deviceCodeWindow")
         self.setWindowTitle(tr("Sign in to {agent}", agent=agent_title(agent)))
@@ -99,7 +100,14 @@ class DeviceCodeWindow(QDialog):
         self.close_button = QPushButton(tr("Close"))
         self.close_button.setToolTip(safe_tooltip(tr("Closes this window; the sign-in in the terminal goes on")))
         self.close_button.clicked.connect(lambda _=False: self.close())
-        for button in (self.open_button, self.link_button):
+        # (a sign-in that failed or whose code expired: its tab's command again, a new code with it - never "start
+        # the sign-in again" with nothing to press; dead-end round R08)
+        self.again_button = QPushButton(tr("Sign in again"))
+        self.again_button.setProperty("role", "primary")
+        self.again_button.setToolTip(safe_tooltip(tr("Runs the sign-in in its terminal tab again: a new code comes")))
+        self.again_button.clicked.connect(lambda _=False: self.sign_in_again())
+        self.again_button.hide()
+        for button in (self.open_button, self.link_button, self.again_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         buttons.addWidget(self.close_button)
@@ -157,8 +165,39 @@ class DeviceCodeWindow(QDialog):
         self.state.show()
 
     def expired(self):
-        self.say(tr("The code has expired (15 minutes): start the sign-in again."))
+        self.say(tr("The code has expired (15 minutes)."))
         self.copy_button.setEnabled(False)
+        self.offer_again()
+
+    def offer_again(self):
+        """Sign in again, once the terminal's sign-in has ended (while it runs, a second one beside it would race it:
+        Codex ends an expired one itself, and login_ended brings the button then)."""
+        tab = self.target()
+        if tab is not None and getattr(tab, "running", False):
+            return
+        if tab is None and not self.argv:
+            return
+        self.again_button.show()
+        self.again_button.setFocus()
+
+    def sign_in_again(self):
+        """The sign-in once more: its tab's command again in its place (TerminalsPage.restart), or - the tab closed
+        meanwhile - in a new terminal tab of the app's window; this window goes, the new sign-in shows its own code."""
+        tab = self.target()
+        page = tab.terminals_page() if tab is not None and callable(getattr(tab, "terminals_page", None)) else None
+        done = False
+        if page is not None and callable(getattr(page, "restart", None)):
+            done = bool(page.restart(tab))
+        elif self.argv:
+            from . import update_offer
+            window = update_offer.window_of(self.parentWidget())
+            if window is not None:
+                done = bool(window.in_terminal(self.argv, tr("Sign in to {agent}", agent=agent_title(self.agent))))
+        if done:
+            applog.log("INFO", "sign-in", f"the device sign-in of {self.agent or '?'} runs again")
+            self.close()
+        else:
+            self.say(tr("The sign-in could not be run again here: its terminal tab is gone."))
 
     def login_ended(self, status):
         """The terminal's sign-in ended: well (0) - the window has done its part and closes; else it says so."""
@@ -168,6 +207,7 @@ class DeviceCodeWindow(QDialog):
         else:
             self.say(tr("The login in the terminal ended (exit status {status}).", status=status))
             self.copy_button.setEnabled(False)
+            self.offer_again()
 
 
 def windows():

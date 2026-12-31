@@ -1,0 +1,23 @@
+{
+  "spec": "port=5432,user=999:999,env=POSTGRES_USER=dev,env=POSTGRES_DB=dev,env=POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256,env=PGDATA=/var/lib/postgresql/data/pgdata,data=/var/lib/postgresql/data,data=/var/run/postgresql,cmd=postgres -c max_wal_size=64MB -c min_wal_size=32MB",
+  "about": "relational SQL database",
+  "version": "17.11",
+  "connect": {
+    "passwords": [
+      "POSTGRES_PASSWORD"
+    ],
+    "listen": {
+      "env": {
+        "PGPORT": "{port}"
+      }
+    },
+    "variables": {
+      "DATABASE_URL": "postgresql://{POSTGRES_USER}:{pw}@localhost:{port}/{POSTGRES_DB}",
+      "PGHOST": "localhost",
+      "PGPORT": "{port}",
+      "PGUSER": "{POSTGRES_USER}",
+      "PGPASSWORD": "{pw}",
+      "PGDATABASE": "{POSTGRES_DB}"
+    }
+  }
+}

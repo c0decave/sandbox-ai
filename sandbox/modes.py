@@ -1,9 +1,11 @@
-"""Security modes: named presets of the launcher's options, from lax to paranoid. Standard library only.
+"""Security modes: named presets of the launcher's options, from open to paranoid. Standard library only.
 
 A mode sets defaults; options (on the command line or in the project file) may only narrow it. In the strict
 modes (high, paranoid) an option that would widen the sandbox beyond the mode is refused, naming the mode and
 the laxer mode that would allow it. lax, low and medium only change defaults: each of them still allows
-everything the launcher allowed before modes existed (medium is exactly that start).
+everything the launcher allowed before modes existed (medium is exactly that start). open (0.2.91, "everything
+allowed") is lax and every restriction the launcher otherwise keeps lifted (see OPEN_DECIDE below); what the
+administrator's policy forbids of it is held back and said (held_back), never a refusal of the mode.
 
 --ask allow (every question answered "allow" by the launcher) is no widening of a strict mode the human chose
 (--mode, the project file, defaults.json): it is their answer to the mode's questions, given beforehand, and the
@@ -38,14 +40,20 @@ keeps it complete for every key of MODES):
   and the agent's web tools as sources
   devices handed over later (rule default)   launcher                             restart
   package guard (new names, minimum age)     proxy                                live
+  open: no request filtering (--pentest-all  supervisor's decisions (pentest-profile, live (the start's own
+  for every host), its decisions per kind    decide-kind ops, sent by mode_cmd)    --decide and --pentest-all stay)
+  open: this host's loopback, names that     the pod's network (pasta, slirp4netns) restart
+  follow into private, link-local and        and config.json's follow
+  metadata addresses
   secret guard (on_send, on_shape)           proxy                                live
   canaries: on_read, on_send                 launcher's watch, proxy              live (a token in a push: restart)
   canaries: the files planted (categories)   the HOME, planted at the start       restart
   ask (lax: no questions)                    supervisor's broker, made at start   restart (until then: questions
                                                                                   stay on, or what would be asked
                                                                                   is refused)
-  privacy check of every push                proxy's push checker                 restart
-  privacy check of every write (every)       proxy's publish check                restart
+  privacy check of every push and write,     proxy's push checker, publish check  both: off at once (its SSH block
+  its SSH block                                                                   too); on again at once where the
+                                                                                  start had it, else restart
   limits (memory, CPUs, processes)           the container's cgroup               restart (`sandbox-ai limits RUN`
                                                                                   changes them by hand)
   workspaces read-only (--workspace-ro,      mounts                               restart
@@ -66,7 +74,7 @@ import contextlib
 import os
 import re
 
-NAMES = ("lax", "low", "medium", "high", "paranoid")  # in rising strictness
+NAMES = ("open", "lax", "low", "medium", "high", "paranoid")  # in rising strictness
 DEFAULT = "medium"
 STRICT = ("high", "paranoid")
 SCOPES = ("once", "run", "always")  # approval scopes, narrowest first
@@ -77,7 +85,7 @@ SCOPES = ("once", "run", "always")  # approval scopes, narrowest first
 NETWORK_SHAPE = ("profile", "offline", "egress_all_allow", "no_provider_defaults", "local_config")
 
 # The modes. "network": options for the network unless one of NETWORK_SHAPE is given; "ask", "privacy_check",
-# "limits": defaults unless the option is given; "flags": options always added (they only narrow);
+# "limits": defaults unless the option is given; "flags": options always added (they only narrow; open's widen);
 # "approval_scope": the widest scope an approval may have (the policy's max_approval_scope can narrow it
 # further); "other_workspaces_ro": every workspace but the first (/work) read-only; "rules": the mode's own
 # ruleset (see ruleset()); "taint": what the mode does once untrusted content entered the run (see
@@ -94,7 +102,27 @@ NETWORK_SHAPE = ("profile", "offline", "egress_all_allow", "no_provider_defaults
 # like a credential, paranoid refuses it. Without the key: both are reported.
 # "telemetry": the least --telemetry level (agent_sandbox.telemetry_level; off when the key is missing). Telemetry is
 # always off (there is no level on since 0.1.95); strict holds back the agents' other calls as well.
+# "decide": the mode's decisions per kind (--decide KIND=VALUE before the start's own, which win); "addresses": "open"
+# - what no other mode opens: this host's loopback (pasta's --map-host-loopback, slirp4netns without
+# --disable-host-loopback, the Mac's 127.0.0.1 through podman machine), names that follow into private, link-local and
+# metadata addresses (said once, as metadata_warnings), a known malicious package version reported, not refused
+# ("malicious": "report" in "packages_base"). open is the human's "everything allowed" (the user 2026-12-28: "wir bauen
+# hier keine nanny software"): only the administrator's policy holds a part of it back (held_back), and the start says
+# which. Telemetry stays off in every mode (the user's own rule).
+OPEN_DECIDE = {"exfil": "allow", "relays": "allow", "proxy-requests": "allow", "address-names": "allow",
+               "embedded-urls": "allow", "canaries": "report", "young-packages": "allow", "new-packages": "allow"}
 MODES = {
+    "open": {
+        "summary": "everything allowed: as lax (every outbound destination, no approval questions, --log-debug), and "
+                   "no request filtering (--pentest-all), exfiltration services, relays and proxy requests allowed, no "
+                   "privacy check of pushes and writes, the package and secret guards and canaries report only (a "
+                   "known malicious package version too), private and link-local addresses by any name, the clouds' "
+                   "metadata services and this host's loopback reachable; telemetry stays off",
+        "network": ["--egress-all-allow"], "ask": "off", "privacy_check": "off",
+        "flags": ["--log-debug", "--pentest-all"], "pentest_all": True, "decide": dict(OPEN_DECIDE),
+        "canaries": {"on_read": "report", "on_send": "report"},
+        "packages_base": {"min_age": "report", "new_names": "report", "malicious": "report"},
+        "secrets": {"on_send": "report", "on_shape": "report"}, "addresses": "open"},
     "lax": {
         "summary": "every outbound destination (--egress-all-allow), logged with --log-debug; no approval questions",
         "network": ["--egress-all-allow"], "ask": "off", "flags": ["--log-debug"],
@@ -143,15 +171,24 @@ SWITCH = {
     # questions before MCP tool calls and the agent's own tools in a tainted run, the canary files planted)
     "taint": ("both", "which hosts taint the run"),
     "packages": ("live", "the package guard's decisions"),
+    # (open: the pentest profile pentest-everything for every host - `sandbox-ai approvals all RUN on` - and the
+    # decisions per kind - `sandbox-ai approvals kinds RUN` -, both at once; this host's loopback and the names that
+    # follow into private, link-local and metadata addresses need the restart)
+    "pentest_all": ("live", "no request filtering (--pentest-all)"),
+    "decide": ("live", "the decisions per kind of question (--decide)"),
+    "addresses": ("restart", "this host's loopback, and names that follow into private, link-local and metadata "
+                             "addresses"),
     "packages_base": ("live", "the package guard's decisions"),
     "secrets": ("live", "the secret guard's decisions"),
     "canaries": ("both", "what a read of a canary file and a canary token leaving do"),
     "ask": ("restart", "whether questions are asked at all"),
-    "privacy_check": ("restart", "the privacy check of pushes"),
+    # (both: off at once - the proxy's SSH block, push and publish checks, ProxyServer.privacy_lifted -; on again at once
+    # where the start had it, else with a restart: the checker is made at the start)
+    "privacy_check": ("both", "the privacy check of pushes and writes"),
     "privacy_writes": ("restart", "which writes the privacy check's warnings are asked about"),
     "limits": ("restart", "memory, CPU and process limits"),
     "other_workspaces_ro": ("restart", "workspaces after the first read-only"),
-    "flags": ("restart", "--workspace-ro, --log-debug"),
+    "flags": ("restart", "--workspace-ro, --log-debug, --pentest-all"),
     "telemetry": ("restart", "the telemetry level"),
     "summary": (None, ""),
 }
@@ -255,7 +292,65 @@ def defaults(name, given):
         value = limit_ceiling(name, key) if key in mode.get("limits", {}) else None
         if value and key not in given:
             tokens += [f"--{key}", value]
+    # (the mode's decisions per kind first: a --decide of the start's own comes after them and wins - decide_given)
+    tokens += [f"--decide={kind}={value}" for kind, value in mode.get("decide", {}).items()]
     return tokens + mode.get("flags", [])
+
+
+def held_back(l, name, tokens, policy):
+    """(tokens, held): the mode NAME's own TOKENS (defaults) without what the administrator's POLICY forbids, and what
+    it held back as [{"option", "why"}]. Only for open: everything allowed is the human's choice, and the policy alone
+    holds a part of it back - said at the start, never a refusal of the whole mode (the user 2026-12-28). The other
+    modes are refused as before when the policy forbids what they set (check_policy names the mode)."""
+    if name != "open" or not isinstance(policy, dict) or not policy:
+        return list(tokens), []
+    forbid = [str(entry) for entry in policy.get("forbid") or [] if isinstance(entry, str)]
+    decide = [str(kind) for kind in policy.get("forbid_decide") or [] if isinstance(kind, str)]
+    where = getattr(l, "POLICY_FILE", "the policy")
+    kept, held = [], []
+    for token in tokens:
+        option, equals, value = token.partition("=")
+        why = None
+        if option in forbid or (equals and token in forbid):
+            why = f"forbid {option if option in forbid else token} in {where}"
+        elif option == "--pentest-all" and getattr(l.RUNTIME, "PENTEST_ALL", "pentest-all") in decide:
+            why = f"forbid_decide {l.RUNTIME.PENTEST_ALL} in {where}"
+        elif option == "--decide":
+            kind, _, setting = value.partition("=")
+            try:
+                found = l.RUNTIME.decide_forbidden(decide, kind, setting) if decide else None
+            except Exception as exc:  # noqa: BLE001 - what cannot be told is held back: the policy stands
+                found = f"{kind} (not to be told: {exc})"
+            if found:
+                why = f"forbid_decide {found} in {where}"
+        elif option == "--egress-all-allow" and "--dns" in forbid:
+            why = f"forbid --dns in {where} (every destination resolves names for real)"
+        if why:
+            held.append({"option": token, "why": why})
+        else:
+            kept.append(token)
+    return kept, held
+
+
+def open_notes(a):
+    """[(level, text)] the start says of the mode open: one note of what it is (telemetry stays off), one warning for
+    the clouds' metadata services it reaches, and what the administrator's policy held back of it."""
+    if getattr(a, "mode", None) != "open":
+        return []
+    notes = [("note", "security mode open: everything allowed - no questions, no request filtering (--pentest-all), "
+                      "no privacy check, the guards and canaries report only, the local network, link-local addresses "
+                      "and this host's loopback reachable" + (f" (at {a.host_loopback_address})"
+                                                              if getattr(a, "host_loopback_address", None) else "")
+                      + "; every connection logged; telemetry stays off (always)")]
+    if getattr(a, "egress_all_allow", False):
+        notes.append(("warning", "security mode open: the clouds' metadata services (169.254.169.254, fd00:ec2::254 ...) "
+                                 "are reachable: on a cloud VM the sandbox can take this host's cloud credentials there "
+                                 "(its instance role, tokens)"))
+    held = getattr(a, "mode_held", None) or []
+    if held:
+        notes.append(("warning", "security mode open: the administrator's policy holds back "
+                                 + "; ".join(f"{item['option']} ({item['why']})" for item in held)))
+    return notes
 
 
 def apply(l, argv, a, document, project_path, user_defaults, policy):
@@ -265,11 +360,12 @@ def apply(l, argv, a, document, project_path, user_defaults, policy):
     name, origin = resolve(a.mode, document, project_path, user_defaults, l.defaults_file(), policy,
                            l.POLICY_FILE, server)
     given = explicit(l, argv)
-    tokens = defaults(name, given)
+    tokens, held = held_back(l, name, defaults(name, given), policy)
     if tokens:
         a = l.parse_args([argv[0], *tokens, *argv[1:]])
     # mode_given: the destinations the options set; the others may hold the mode's values (check_policy says so).
     a.mode, a.mode_origin, a.mode_options, a.mode_given = name, origin, tokens, sorted(given)
+    a.mode_held = held  # (open: what the administrator's policy held back of it - open_notes says it)
     return a
 
 
@@ -293,6 +389,8 @@ def defined_servers(a, l):
 
 def mcp_has_network(definition, l):
     """A server definition (mcp.py) whose sandbox or container reaches the network."""
+    if isinstance(definition.get("remote"), dict):
+        return True  # (hosted on the internet: through its relay the agent acts there)
     if "image" in definition or "rootfs" in definition:
         return definition.get("network", "none") in ("full", "internet")
     options = l.canonical_options(list(definition.get("options", [])))
@@ -464,12 +562,13 @@ RULES = [
 def limit_widening(a, name):
     """[(given, why)] of the limits above the mode's (a limit of none is above every one)."""
     found = []
-    for key in ("memory", "cpus", "pids"):
-        ceiling = limit_ceiling(name, key)
-        value = getattr(a, key)
+    for key in ("memory", "swap", "cpus", "pids"):
+        # (--swap: the swap alone, held to the mode's memory limit - as much as the memory, its default)
+        ceiling = limit_ceiling(name, "memory" if key == "swap" else key)
+        value = getattr(a, key, None)
         if ceiling is None or value is None:
             continue
-        measure = _size if key == "memory" else _number
+        measure = _size if key in ("memory", "swap") else _number
         if str(value).strip().lower() == "none":
             found.append((f"--{key} none", f"the mode limits it to {ceiling}"))
         elif measure(value) is not None and measure(value) > measure(ceiling):
@@ -509,6 +608,36 @@ def ask_allow_refusal(l, a, policy):
     return None
 
 
+def given_options(given):
+    """{long option: how often} of GIVEN, what widening() names ("--device /dev/kvm", "--ask=off", "--allow-pypi
+    --allow-github"); {} for anything else."""
+    found = {}
+    for word in str(given).split():
+        if word.startswith("--"):
+            option = word.split("=", 1)[0]
+            found[option] = found.get(option, 0) + 1
+    return found
+
+
+def widening_ways(l, a, given, why, name, other):
+    """The ways on of a start A whose GIVEN widens the mode NAME (WHY), as fixes of its plan (fixes.py), one question:
+    the start in the laxer mode OTHER - the human's choice, said with what it lets in -, or without GIVEN (where the
+    start's own options give it; else where it is set). Before: "leave it out, or choose a laxer mode: --mode OTHER"
+    to retype, in the app and the web too (dead-end round R02). [] where the launcher has no fixes (a test's)."""
+    fixes, ways = getattr(l, "FIXES", None), getattr(l, "without_options_fix", None)
+    if fixes is None or ways is None or getattr(a, "mcp_socket_dir", None):
+        return []  # (an MCP server's own sandbox: its mode is its run's, no start of the human's to change)
+    lacking = f"{given} widens the security mode {name}"
+    choice = f"mode:{name}:{given}"
+    found = [fixes.fix("option", f"mode-{other}", lacking, f"start in the security mode {other}",
+                       options={"add": ["--mode", other], "remove": ["--mode"]}, choice=choice,
+                       security=f"the mode {other} is laxer than {name}: {why}")]
+    wanted = given_options(given)
+    if wanted:
+        found.append(ways(a, wanted, lacking, choice))
+    return found
+
+
 def check(l, a, policy):
     """Refuse the first option that widens the mode, naming the mode and the laxer one that would allow it; then
     record what the mode enforces beyond options: the approval scope, read-only workspaces and its ruleset."""
@@ -537,7 +666,9 @@ def check(l, a, policy):
         else:
             hint = (f"the administrator's policy ({l.POLICY_FILE}) requires at least the mode {floor}, so it cannot be "
                     "used")
-        raise ValueError(f"{given} widens the security mode {name} ({a.mode_origin}): {why}; {hint}")
+        message = f"{given} widens the security mode {name} ({a.mode_origin}): {why}; {hint}"
+        fixes = widening_ways(l, a, given, why, name, other) if other and way is None else []
+        raise l.FIXES.Missing(message, fixes) if fixes else ValueError(message)
     mode = MODES[name]
     scope = mode.get("approval_scope", "always")
     if SCOPES.index(scope) < SCOPES.index(getattr(a, "max_approval_scope", "always")):
@@ -651,16 +782,24 @@ def runtime_refusal(record, options, run):
     name = mode.get("name", "?")
     laxer = next((n for n in reversed(NAMES[:rank(name)]) if n not in STRICT), DEFAULT) if name in NAMES else DEFAULT
     return (f"{' '.join(refused)} widens the security mode {name} of {run} ({mode.get('origin', '?')}): a running "
-            f"sandbox opens nothing its mode refuses; answer its questions instead (sandbox-ai approvals), or "
-            f"start it again with a laxer mode (--mode {laxer})")
+            f"sandbox opens nothing its mode refuses; answer its questions instead (sandbox-ai approvals), make it "
+            f"laxer while it runs (sandbox-ai mode {run} {laxer}, then this again), or start it again with a laxer "
+            f"mode (--mode {laxer})")
 
 
 def plan(a):
-    """The mode in the dry-run plan: where it came from and what it set."""
+    """The mode in the dry-run plan: where it came from and what it set (open: what the policy held back of it)."""
     return {"name": a.mode, "origin": a.mode_origin, "options": a.mode_options,
             "approval_scope": getattr(a, "max_approval_scope", "always"),
             "other_workspaces_read_only": getattr(a, "mode_other_workspaces_ro", False),
-            "rules": getattr(a, "mode_rules", None) is not None}
+            "rules": getattr(a, "mode_rules", None) is not None,
+            **({"held": list(a.mode_held)} if getattr(a, "mode_held", None) else {})}
+
+
+def open_addresses(a):
+    """Whether the start A opens what only the mode open opens (its "addresses"): this host's loopback, names that
+    follow into private, link-local and metadata addresses."""
+    return MODES.get(getattr(a, "mode", None) or DEFAULT, {}).get("addresses") == "open"
 
 
 # Options that weaken the sandbox or widen what it may do or see, by long name: a trust question (the app's, the
@@ -700,7 +839,8 @@ WEAKENING_OPTIONS = frozenset({
     "--llm-traffic", "--llm-traffic-limit",  # what the LLM traffic log keeps of the conversations
     "--llm-via",  # --llm's server at a port of the host's loopback: a tunnel another machine made
     # what runs the sandbox, and its limits
-    "--runtime", "--binary", "--image", "--image-variant", "--podman-url", "--backend", "--memory", "--cpus", "--pids",
+    "--runtime", "--binary", "--image", "--image-variant", "--podman-url", "--backend", "--memory", "--swap", "--cpus",
+    "--pids",
     "--tmp-size", "--nested-containers", "--service",  # --service: an image nobody reviewed, beside the agent
 })
 # Hermes', Qwen Code's, Goose's, OpenHands', nanobot's and Letta Code's features (hermes.py, qwen.py, goose.py,

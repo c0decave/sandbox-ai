@@ -140,8 +140,23 @@ def test_a_project_of_this_computer_dropped_on_a_board_of_a_host_is_refused(on_h
     (project / ".sandbox-ai.json").write_text("{}")
     board.project_request = lambda directory: pytest.fail("this computer's project opened for a board of a host")
     board.choose_drop = lambda choices, point=None: "project"
+    widgets.AUTO_ANSWER = False  # (declined: nothing opened, the board stays on the host)
     assert board.drop_paths([str(project)], QPointF(10, 10)) is None
-    assert "this computer's, but the board starts on lab" in widgets.SHOWN[-1][1]
+    assert "this computer's, but the board starts on lab" in widgets.SHOWN[-1][1] and board.host() == "lab"
+
+
+def test_a_project_of_this_computer_dropped_on_a_board_of_a_host_opens_here_on_a_yes(on_host, tmp_path):
+    """Dead-end round R26: the drop said "Open project folder… lists lab's folders" - nothing for the folder that
+    was dropped. Now one question: Open it on this computer (the Board then starts here) - the human's choice."""
+    board = on_host
+    project = tmp_path / "here"
+    project.mkdir()
+    opened = []
+    board.project_request = opened.append
+    board.choose_drop = lambda choices, point=None: "project"
+    widgets.AUTO_ANSWER = True
+    assert board.drop_paths([str(project)], QPointF(10, 10)) == "project"
+    assert opened == [str(project)] and board.host() == "local", (opened, board.host())
 
 
 def test_a_preset_of_a_hosts_board_says_whose_paths_it_holds(on_host, host):

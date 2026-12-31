@@ -24,12 +24,23 @@ IN the VM - the VM is the Linux host - and listens in the Podman volume the agen
             (the tether stopped, the Mac's ssh went away) the bridge gets SIGTERM, its group SIGKILL after
             STOP_SECONDS.
 
+A remote server (hosted on the internet, an OAuth login: mcp_remote.py) runs the same way - its relay, mcp_http.py
+--remote, in the VM - while its login stays on the Mac (the Keychain, the Mac's refreshes under its lock): the tether
+is told the server (OAUTH_ENV, OAUTH_URL_ENV, never forwarded) and the VM's side a token broker (BROKER_ENV "1"); the
+VM listens on a Unix socket of its own (in its private folder) that the relay asks, sends each request as one line
+{TOKEN_REQUEST: id, "force"} on its standard output, and the tether answers it on the VM's standard input
+({"id", "access_token", "expires_at"} or {"id", "error", "login"}: mcp_oauth.broker_answer). The bridge's own output
+goes to standard error there. No token is ever on a command line, in a file or in an environment.
+
 What does not run there yet is refused before anything is made or downloaded (unsupported): a server behind a VPN
 or linked to a service of its start, one reached at an endpoint of the Mac (Burp's host mode, x64dbg's plugin), one
 under Bubblewrap (Linux only), and one whose amd64 image crashes under emulation on an arm64 Mac (EMULATION_FAILS).
 
 Standard library only (it runs in the VM's own Python as well).
 """
+import contextlib
+import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -37,6 +48,7 @@ import platform
 import re
 import shlex
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -57,7 +69,13 @@ ENV_LIMIT = 1 << 20
 HOME_ENV = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 LANGUAGE_ENV = ("LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES")
 KEPT_FROM_MAC = (*HOME_ENV, *LANGUAGE_ENV)
-NEVER_FORWARDED = {"PATH", "TMPDIR", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK", FORWARD_ENV, MACHINE_SIDE_ENV}
+OAUTH_ENV = "SANDBOX_AI_MCP_HTTP_OAUTH"  # the tether: the remote server whose login it keeps here (mcp_http.OAUTH_ENV)
+OAUTH_URL_ENV = "SANDBOX_AI_MCP_HTTP_OAUTH_URL"  # its URL (the login's record is of that URL)
+BROKER_ENV = "SANDBOX_AI_MCP_HTTP_BROKER"  # the VM: "1" from the Mac, the broker's socket for the relay (mcp_http)
+TOKEN_REQUEST = "sandbox_ai_token_request"
+BROKER_WAIT = 60  # seconds the VM's broker waits for the Mac's answer
+NEVER_FORWARDED = {"PATH", "TMPDIR", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK", FORWARD_ENV, MACHINE_SIDE_ENV, OAUTH_ENV,
+                   OAUTH_URL_ENV}
 # A catalog image that does not run under emulation (all of them are built for linux/amd64 only; podman machine on an
 # arm64 Mac runs them through qemu-user): its repository -> {"arch": the machine's architecture, "why"}. Lifted where
 # the image is built for that architecture (image_arch).
@@ -117,6 +135,8 @@ def unsupported(name, definition, vpn=None, machine=None, local_arch=None):
     if "image" not in definition and "rootfs" in definition:
         return (f"MCP server {name} runs under Bubblewrap, which is Linux only: on macOS its catalog image runs in "
                 f"podman machine (sandbox-ai mcp add {name} --backend podman)")
+    if isinstance(definition.get("remote"), dict):
+        return None  # (its relay runs in the VM, its login stays on the Mac: the tether's token broker)
     if definition.get("endpoint"):
         burp = isinstance(definition.get("burp"), dict)
         return (f"MCP server {name} is reached at its endpoint {definition['endpoint']}: on macOS its relay would run in "
@@ -125,7 +145,8 @@ def unsupported(name, definition, vpn=None, machine=None, local_arch=None):
                    "--burp-jar JAR)" if burp else ""))
     if vpn or definition.get("vpn"):
         return (f"MCP server {name} runs behind the VPN {vpn or definition.get('vpn')}: a catalog server behind a VPN "
-                f"does not run on macOS yet (without it: sandbox-ai mcp set {name} --vpn none)")
+                f"does not run on macOS yet" + (f" (without it: sandbox-ai mcp set {name} --no-vpn)" if not vpn or
+                                                vpn == definition.get("vpn") else ""))
     if definition.get("service_link"):
         return (f"MCP server {name} is linked to a service of its start: not supported on macOS yet (start it without "
                 "--mcp-service)")
@@ -143,6 +164,21 @@ def host_names():
         return sorted(module.load())
     except Exception:  # noqa: BLE001 - no hosts known: nothing offered
         return []
+
+
+def unsupported_fixes(name, definition, vpn=None, fix=None):
+    """The fixes (FIX: fixes.fix) of what unsupported() says of server NAME on this Mac: a VPN of its own definition
+    taken away (sandbox-ai mcp set NAME --no-vpn; dead-end round R01: the refusal named `--vpn none`, which set a
+    profile named "none") - never the VPN a start itself puts in front (VPN, another one: the start's choice). []
+    for everything else."""
+    own = definition.get("vpn")
+    if fix is None or not own or (vpn and vpn != own) or unsupported(name, {**definition, "vpn": None}) is not None:
+        return []
+    return [fix("mcp", name, f"MCP server {name} runs behind the VPN {own}, which does not run on macOS yet",
+                "take its VPN away (it then reaches the network from this Mac's address)",
+                [["sandbox-ai", "mcp", "set", name, "--no-vpn"]], duration="seconds",
+                security="its connections leave from your own address, not through the VPN", choice=f"mcp-vpn:{name}",
+                ident=f"mcp-novpn:{name}")]
 
 
 def add_refusal(problem, entry_name, fix=None, hosts=None):
@@ -279,21 +315,76 @@ def tether_main(argv):
     except (ValueError, RecursionError):
         names = []
     given = forwarded([name for name in names if isinstance(name, str)] if isinstance(names, list) else [])
+    server, url = os.environ.get(OAUTH_ENV), os.environ.get(OAUTH_URL_ENV)
+    broker = bool(server and url)
+    if broker:
+        given[BROKER_ENV] = "1"
     stopping = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.set())
-    process = subprocess.Popen(argv[2:], stdin=subprocess.PIPE, start_new_session=True)
+    process = subprocess.Popen(argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE if broker else None,
+                               start_new_session=True)
+    writing = threading.Lock()
     try:
-        process.stdin.write((json.dumps(given) + "\n").encode())
-        process.stdin.flush()
+        with writing:
+            process.stdin.write((json.dumps(given) + "\n").encode())
+            process.stdin.flush()
     except OSError:
         pass
+    if broker:
+        threading.Thread(target=serve_tokens, args=(process, server, url, writing), name="machine-tokens",
+                         daemon=True).start()
     while process.poll() is None and not stopping.wait(0.5):
         pass
     if process.poll() is None:
         end(process, TETHER_SECONDS)
         return 0
     return process.returncode if process.returncode >= 0 else 128 - process.returncode
+
+
+def oauth_module():
+    """mcp_oauth.py beside this file (the Mac's side of a remote server's login), loaded once."""
+    loaded = sys.modules.get("sandbox_ai_mcp_oauth_for_machine")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_mcp_oauth_for_machine", HERE / "mcp_oauth.py")
+        loaded = importlib.util.module_from_spec(spec)
+        sys.modules["sandbox_ai_mcp_oauth_for_machine"] = loaded
+        spec.loader.exec_module(loaded)
+    return loaded
+
+
+def serve_tokens(process, server, url, writing, out=None):
+    """The Mac's token broker: each line of PROCESS's output (the VM's side) that is a token request is answered on
+    its input with the login of SERVER at URL (its TokenSource: the Keychain, refreshed under its lock); every other
+    line is the bridge's own and goes to OUT (the supervisor's log)."""
+    out = out or sys.stdout.buffer
+    source = []
+
+    def answer(ident, request):
+        try:
+            if not source:
+                source.append(oauth_module().TokenSource(server, url))
+            reply = oauth_module().broker_answer(source[0], request)
+        except Exception as exc:  # noqa: BLE001 - its module did not load: said to the relay's client
+            reply = {"error": f"the login of {server} could not be read here ({exc})"[:1000]}
+        line = (json.dumps({"id": ident, **reply}) + "\n").encode()
+        try:
+            with writing:
+                process.stdin.write(line)
+                process.stdin.flush()
+        except (OSError, ValueError):
+            pass
+    for raw in iter(process.stdout.readline, b""):
+        try:
+            message = json.loads(raw) if raw.startswith(b"{") else None
+        except (ValueError, RecursionError):
+            message = None
+        if isinstance(message, dict) and isinstance(message.get(TOKEN_REQUEST), int):
+            threading.Thread(target=answer, args=(message[TOKEN_REQUEST], message), daemon=True).start()
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            out.write(raw)
+            out.flush()
 
 
 def end(process, seconds):
@@ -371,7 +462,13 @@ def run_main(argv, stdin=None):
     folder = tempfile.mkdtemp(prefix="sandbox-ai-machine-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
     environment = {key: value for key, value in os.environ.items() if key not in HOME_ENV}
     podman_shim(folder, os.environ)
+    wants_broker = given.pop(BROKER_ENV, None) == "1"
+    environment.pop(BROKER_ENV, None)
     environment.update({key: value for key, value in given.items() if key not in NEVER_FORWARDED})
+    broker = None
+    if wants_broker:  # (a remote server's relay: its tokens asked of the Mac, on a socket of this folder alone)
+        broker = Broker(Path(folder) / "tokens.sock", out=sys.stdout.buffer)
+        environment[BROKER_ENV] = str(broker.path)
     environment["PATH"] = folder + os.pathsep + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
     environment[MACHINE_SIDE_ENV] = "1"
     ready = ready_file(state, token)
@@ -379,7 +476,8 @@ def run_main(argv, stdin=None):
         Path(sock).unlink()
     except OSError:
         pass
-    child = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL, start_new_session=True)
+    child = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL, start_new_session=True,
+                             stdout=2 if broker is not None else None)  # (standard output: the broker's to the Mac)
     ended = threading.Event()
 
     def stop(*_):
@@ -389,8 +487,12 @@ def run_main(argv, stdin=None):
 
     def watch_input():
         try:
-            while stream.read(4096):
-                pass
+            if broker is None:
+                while stream.read(4096):
+                    pass
+            else:  # (the Mac's answers to the broker's requests, one line each)
+                for line in iter(lambda: stream.readline(ENV_LIMIT), b""):
+                    broker.deliver(line)
         except (OSError, ValueError):
             pass
         ended.set()
@@ -410,7 +512,9 @@ def run_main(argv, stdin=None):
         end_group(child.pid)  # (what of its connections is left: they are its own)
         code = child.wait()
     finally:
-        for path in (ready, Path(folder) / "podman"):
+        if broker is not None:
+            broker.close()
+        for path in (ready, Path(folder) / "podman", Path(folder) / "tokens.sock"):
             try:
                 path.unlink()
             except OSError:
@@ -420,6 +524,91 @@ def run_main(argv, stdin=None):
         except OSError:
             pass
     return code if code >= 0 else 128 - code
+
+
+class Broker:
+    """The VM's side of the token broker: a Unix socket at PATH (0600, in the run's private folder) where the relay
+    (mcp_oauth.BrokerSource) asks for the login's token; each request goes to the Mac as one line on OUT (TOKEN_REQUEST)
+    and its answer (deliver: a line of standard input) back to the relay. Nothing of it is kept here."""
+
+    def __init__(self, path, out, wait=BROKER_WAIT):
+        self.path, self.out, self.wait = Path(path), out, wait
+        self.waiting, self.lock, self.writing = {}, threading.Lock(), threading.Lock()
+        self.counter = itertools.count(1)
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o177)
+        try:
+            self.server.bind(str(self.path))
+        finally:
+            os.umask(old)
+        os.chmod(self.path, 0o600)
+        self.server.listen(16)
+        self.thread = threading.Thread(target=self.serve, name="machine-broker", daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    def handle(self, conn):
+        with conn:
+            try:
+                conn.settimeout(self.wait + 30)
+                with conn.makefile("rb") as reading:
+                    request = json.loads(reading.readline(4096) or b"{}")
+            except (OSError, ValueError, RecursionError):
+                return
+            ident = next(self.counter)
+            slot = {"event": threading.Event()}
+            with self.lock:
+                self.waiting[ident] = slot
+            line = (json.dumps({TOKEN_REQUEST: ident, "force": bool(isinstance(request, dict) and
+                                                                    request.get("force"))}) + "\n").encode()
+            try:
+                with self.writing:
+                    self.out.write(line)
+                    self.out.flush()
+            except (OSError, ValueError):
+                slot["reply"] = {"error": "the Mac's side of this server's login is gone"}
+                slot["event"].set()
+            if not slot["event"].wait(self.wait):
+                slot["reply"] = {"error": f"the Mac did not give this server's login within {self.wait} s"}
+            with self.lock:
+                self.waiting.pop(ident, None)
+            reply = {key: value for key, value in (slot.get("reply") or {}).items()
+                     if key in ("access_token", "expires_at", "error", "login")}
+            with contextlib.suppress(OSError):
+                conn.sendall(json.dumps(reply).encode() + b"\n")
+
+    def deliver(self, line):
+        """An answer of the Mac (a line of standard input): handed to the request it names."""
+        try:
+            message = json.loads(line)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(message, dict):
+            return
+        with self.lock:
+            slot = self.waiting.get(message.get("id"))
+        if slot is not None:
+            slot["reply"] = message
+            slot["event"].set()
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.server.shutdown(socket.SHUT_RDWR)  # (accept() ends)
+        self.thread.join(5)
+        with contextlib.suppress(OSError):
+            self.server.close()
+        with self.lock:
+            waiting = list(self.waiting.values())
+        for slot in waiting:
+            slot.setdefault("reply", {"error": "the server's relay ends"})
+            slot["event"].set()
 
 
 def stop_child(child, seconds=None):

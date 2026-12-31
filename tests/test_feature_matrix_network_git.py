@@ -263,7 +263,9 @@ APPROVALS, approvals = scenarios()
 # Threads of every start that ask nothing: the memory watch, the safeguards, the system monitor's sampler
 # (monitor.Recorder.loop), the workspaces' start checkpoint (checkpoints.Pending.checkpoint) and the watch of its
 # network helper (endcause.EndWatch.watch_end: why the run ended).
-ASKS_NOTHING = ("watch_memory", "watch_pins", "safeguards", "loop", "checkpoint", "watch_end", "limits")
+# (watch_claude_login: a Claude run's login sync, also for a login given while it runs - login give, auth R3 0.2.91)
+ASKS_NOTHING = ("watch_memory", "watch_pins", "safeguards", "loop", "checkpoint", "watch_end", "limits",
+                "watch_claude_login")
 
 
 @approvals

@@ -164,7 +164,7 @@ class BridgeDialog(QDialog):
         form.addRow(tr("Session B"), self.b)
         self.hosts_note = plain_label(role="secondary")
         self.hosts_note.setVisible(False)
-        form.addRow(self.hosts_note)
+        form.addRow(widgets.bounded(self.hosts_note, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         caps = QGroupBox(tr("What A may do to B"))
         caps_form = QFormLayout(caps)
         self.message = QCheckBox(tr("Send messages (message)"))
@@ -726,7 +726,8 @@ class BridgesBox(QGroupBox):
                           f"{printable(row.get('a'))} {'⇄' if both else '→'} {printable(row.get('b'))}",
                           printable(row.get("a_to_b") or "-"), printable(row.get("b_to_a") or "-"),
                           tr(BR.STATE_TITLES.get(row.get("state"), "?"))
-                          + (" " + tr("(reconnecting)") if row.get("reconnecting") is True else ""),
+                          + (" " + tr("(reconnecting)") if row.get("reconnecting") is True else "")
+                          + (" · " + tr("Pentest Mode") if row.get("pentest") is True else ""),
                           printable(row.get("until") or "-"),
                           row.get("calls", 0) if isinstance(row.get("calls"), int) else 0])
             colors.append("warn" if row.get("state") == "suspended" or row.get("warnings") or

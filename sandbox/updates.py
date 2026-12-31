@@ -57,6 +57,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import subprocess
 import sys
 import threading
@@ -354,10 +355,34 @@ def installs_by_hand(info, access=None):
     return info["kind"] == "system" and bool(info.get("data")) and bool(access(info["data"], os.W_OK))
 
 
+CHECKOUT_SAID = "this copy does not replace itself: sandbox-ai update (it asks, then does both"  # (manual_way)
+ROOT_SAID = "this is a system installation ("  # how as_root's refusal begins (main() offers the sudo line)
+
+
 def as_root(info, what="update"):
     """Why a system installation is not changed by this user, with the command that does it."""
     command = "sudo sandbox-ai update" + ("" if what == "update" else f" --{what}")
-    return (f"this is a system installation ({info.get('data')}), which only root changes: {command}")
+    return (f"{ROOT_SAID}{info.get('data')}), which only root changes: {command}")
+
+
+def run_here(command):
+    """COMMAND (sudo ..., this copy's own update) run on this terminal: its exit status (tests stand in for it)."""
+    return subprocess.run(command, check=False).returncode
+
+
+def root_offered(words, while_running=False, read=None, terminal=None, info=None):
+    """--install, --apply or --rollback (WORDS) of a system installation by a user who cannot write it: on a terminal
+    asked once - an explicit yes, never a bare Enter - then `sudo PREFIX/bin/sandbox-ai update WORDS` run right here,
+    where sudo asks for the password itself (sandbox-ai never reads or keeps one). Its exit status; None without a
+    terminal or declined: the refusal with its line stands (dead-end round R04: only the line was said)."""
+    info = info or installation()
+    own = Path(info.get("prefix") or "/") / "bin" / "sandbox-ai"
+    executable = str(own) if own.is_file() else str(Path(info["tree"]) / "sandbox-ai")
+    command = ["sudo", executable, "update", *words, *(["--while-running"] if while_running else [])]
+    if not asked(f"run it as root now ({' '.join(command)}; sudo asks for the password itself)? [y/N]", read,
+                 terminal):
+        return None
+    return run_here(command)
 
 
 def manual_way(info):
@@ -756,7 +781,13 @@ def result_text(result):
 
 
 def show(info=None, out=print, run=subprocess.run):
+    """The update mode for a terminal: one field a line, the keys aligned (textout.pairs)."""
     data = status(info, run)
+    said, fields = out, []
+
+    def out(text):  # ("key: value" -> a field of the pairs below)
+        key, _, value = text.partition(": ")
+        fields.append((key, value))
     mode = data["mode"] + ("" if data["chosen"] else " (the default)")
     out(f"mode: {mode}")
     if data["mode"] == "auto":
@@ -785,12 +816,30 @@ def show(info=None, out=print, run=subprocess.run):
     images = data["images"]
     out("images: " + ("rebuilt by the timer when a rebuild is advised, at most once a day each (images_refresh daily)"
                       if images["setting"] == "daily" else "not rebuilt by themselves (images_refresh off)"))
-    for image, failed in sorted(images["failed"].items()):
-        out(f"  error: {image}: its build failed at {shown(failed.get('time'))}: {failed.get('error')} (the image "
-            "there stays; sandbox-ai outdated --update builds it now)")
     if data["notes"] and (data["result"] or {}).get("newer"):
         out(f"release notes: {data['notes']}")
+    t = textout()
+    t.pairs(fields, said, indent=0)
+    for image, failed in sorted(images["failed"].items()):  # (errors red, below the fields, wrapped)
+        text = (f"error: {image}: its build failed at {shown(failed.get('time'))}: {failed.get('error')} (the image "
+                "there stays; sandbox-ai outdated --update builds it now)")
+        for number, part in enumerate(t.wrap(text, t.width() - 4)):
+            said(t.style(("  " if number == 0 else "    ") + part, "bad"))
     return 0
+
+
+_textout = []
+
+
+def textout():
+    """textout.py (aligned fields, colours), loaded once."""
+    if not _textout:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_updates",
+                                                      Path(__file__).resolve().parent / "textout.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _textout.append(loaded)
+    return _textout[0]
 
 
 def set_mode(mode, window=None, source=None, info=None, out=print, run=subprocess.run):
@@ -820,9 +869,21 @@ def set_mode(mode, window=None, source=None, info=None, out=print, run=subproces
     try:
         timer_on(run, out, info)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        if FIX_SAID in str(exc):
+            # What makes the timer is named (no systemd session of the user: the linger fix, declined or no terminal
+            # here): a failure with its block on lines of its own, which the app and the web offer as a button and
+            # then set the mode again - never "Saved." with no timer (dead-end round R23)
+            raise TimerNotMade(f"update mode {mode} is set, but its timer is not: {exc}") from None
         out(f"  note: no timer ({printable(exc)}); the check runs when sandbox-ai is used on a terminal or the app "
             "starts")
     return 0
+
+
+FIX_SAID = "What fixes it (copy these lines)"
+
+
+class TimerNotMade(ValueError):
+    """The mode is set, its timer could not be made, and what makes it is named (fixes.refusal's block)."""
 
 
 def timer_kinds():
@@ -1227,14 +1288,16 @@ def images_along(out=print, image=None):
 
 # -- the command line's hint ------------------------------------------------------------------------------------------
 
-def spawn_check():
+def spawn_check(images=True):
     """The daily check in a process of its own (it outlives the command that starts it). Not on a host that runs its
-    timers some other way (SANDBOX_AI_NO_TIMER=1, as keep_timer): it runs the daily check that way too."""
+    timers some other way (SANDBOX_AI_NO_TIMER=1, as keep_timer): it runs the daily check that way too. IMAGES False:
+    the run rebuilds no image (SANDBOX_AI_NO_AUTO_BUILD=1: begun by a start with --image or --offline)."""
     if os.environ.get("SANDBOX_AI_NO_TIMER") == "1":
         return
     subprocess.Popen([sys.executable, "-I", str(HERE / "main.py"), "update", "--scheduled"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, close_fds=True)
+                     start_new_session=True, close_fds=True,
+                     **({} if images else {"env": {**os.environ, "SANDBOX_AI_NO_AUTO_BUILD": "1"}}))
 
 
 def cli_hint(command, argv, stream=None, clock=now, interactive=None, start=spawn_check):
@@ -1273,7 +1336,13 @@ def cli_hint(command, argv, stream=None, clock=now, interactive=None, start=spaw
     if not check_wanted and packages_sync() == "daily":
         with contextlib.suppress(Exception):
             packages_wanted = load_module("packages").refresh_due(now=at)
-    if not (check_wanted or packages_wanted):  # (the images in use: once a day, as the timer's run would)
+    # The images in use: once a day, as the timer's run would - never for a command that opts out (a start with
+    # --image or --offline, SANDBOX_AI_NO_AUTO_BUILD=1: a test copy's start replaced the user's image, 2026-12-28).
+    images, pinned = True, False
+    with contextlib.suppress(Exception):  # (no refresh module: the timer's own run decides)
+        refresh = load_module("image_refresh")
+        images, pinned = not refresh.opted_out(argv), refresh.pins_its_image(argv)
+    if not (check_wanted or packages_wanted) and images:
         with contextlib.suppress(Exception):  # (no refresh module or state: the timer's own run decides)
             packages_wanted = load_module("image_refresh").wanted_now(at)
     if (check_wanted or packages_wanted) and not (isinstance(claimed, (int, float)) and 0 <= at - claimed < RETRY_EVERY) \
@@ -1283,7 +1352,7 @@ def cli_hint(command, argv, stream=None, clock=now, interactive=None, start=spaw
         state["claimed"] = at  # (one background check at a time; it records its own result)
         save_state(state)
         with contextlib.suppress(OSError):
-            start()
+            start(**({"images": False} if pinned else {}))  # (SANDBOX_AI_NO_AUTO_BUILD=1: the run inherits it)
     return line
 
 
@@ -1352,6 +1421,9 @@ def mode_command(argv, out=print, err=None):
         if a.json:
             out(json.dumps({**status(), "said": said}, indent=2))
         return 0
+    except TimerNotMade as exc:
+        err("sandbox-ai update mode: " + "\n".join(printable(line, 600) for line in str(exc).splitlines()))
+        return 1
     except ValueError as exc:
         err(f"sandbox-ai update mode: {printable(exc, 600)}")
         return 2
@@ -1403,6 +1475,16 @@ def main(argv, out=print, err=None, read=None, terminal=None):
         return BUSY_STATUS
     except (ValueError, OSError) as exc:
         err(f"sandbox-ai update: {printable(exc, 600)}")
+        if str(exc).startswith(ROOT_SAID) and words in (["--install"], ["--apply"], ["--rollback"]):
+            done = root_offered(words, while_running, read, terminal)
+            if done is not None:
+                return done
+        checkout = str(exc).startswith(CHECKOUT_SAID) or (words == ["--apply"] and "this copy is a git checkout" in
+                                                           str(exc))  # (--apply's: download's refusal - round R23)
+        if words in (["--install"], ["--apply"]) and checkout and asked(
+                "update it now (git pull --ff-only, then ./install.sh --from .)? [Y/n]", read, terminal):
+            # (a checkout: its own `sandbox-ai update --yes` does both - dead-end round R04: the line only)
+            return run_here([sys.executable, "-I", str(HERE / "main.py"), "update", "--yes"])
         return 1
     err(f"sandbox-ai update: {' '.join(argv)!r}: --apply, --install, --rollback and --scheduled take no other options "
         "(--while-running only)")
@@ -1567,7 +1649,44 @@ def package_main(argv, out=print, err=None):
         return BUSY_STATUS
     except (ValueError, OSError) as exc:
         err(f"sandbox-ai update: {printable(exc, 900)}")
+        if packages().DISK_IMAGE_SAID in str(exc) and not given.get("--check"):
+            done = into_applications_offered(info, argv, out=out)
+            if done is not None:
+                return done
+        if packages().OWNER_SAID in str(exc) and not given.get("--check"):
+            # (a folder only root may write - /opt, a system pip: asked once, an explicit yes, then sudo -H there, where
+            # sudo asks for the password itself - dead-end round R23: the line to copy)
+            command = ["sudo", "-H", *packages().own_command(info), "update", *argv]
+            if asked(f"run it as root now ({shlex.join(command)}; sudo asks for the password itself)? [y/N]"):
+                return run_here(command)
         return 1
+
+
+def into_applications_offered(info, argv, read=None, terminal=None, run=None, environ=None, out=print):
+    """sandbox-ai.app started from its disk image (or where macOS moved it): on a terminal asked once, then copied
+    where it belongs (package_update.applications_place: /Applications, else ~/Applications; a sandbox-ai.app there
+    already is taken as it is) and that copy's own `sandbox-ai update ARGV` run right here - the app's Install now
+    runs this update in a terminal tab, so the question is there too (dead-end round R23: "drag it into
+    Applications, start it from there and update then"). Its exit status; None when nobody was asked or it was
+    declined, or no place will do."""
+    pu = packages()
+    bundle = pu.app_bundle(info.get("tree") or "") if flavour(info) == "macos-app" else None
+    place = pu.applications_place(bundle, environ) if bundle is not None else None
+    if place is None:
+        return None
+    what = "update the sandbox-ai.app there" if place.exists() else f"copy {pu.APP_NAME} there and update it"
+    if not asked(f"{pu.APP_NAME} belongs in {place.parent}: {what} now? [Y/n]", read, terminal):
+        return None
+    try:
+        pu.copy_app(bundle, place)
+    except (ValueError, OSError) as exc:
+        print(f"sandbox-ai update: {printable(exc, 600)}", file=sys.stderr)
+        return 1
+    status = (run or (lambda words: subprocess.run(words, check=False).returncode))(
+        [str(place / "Contents" / "MacOS" / "sandbox-ai"), "update", *argv])
+    if status == 0:
+        out(f"sandbox-ai update: start the app from {place} from now on (eject the disk image)")
+    return status
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ unless --stop-running stops them first (as sandbox-ai stop does). A copy that in
 pipx, the AppImage, the macOS app, sandbox-ai.pyz - is not this command's to remove: plain, it says how to remove it
 and removes nothing; with --purge it removes the data as above (an install.sh installation beside it stays) and
 then says exactly how to remove the program itself (`pip uninstall sandbox-ai-app`, the AppImage's or .pyz's path
-and the links to it). A git checkout or a loose folder says what to do instead and removes nothing.
+and the links to it). A git checkout or a loose folder: the same, the folder itself is yours to delete.
 
 Standard library only.
 """
@@ -65,8 +65,10 @@ PACKAGE_HOW = {"pyz": "this sandbox-ai runs from sandbox-ai.pyz: delete that fil
                            "uninstall it",
                "macos-app": "this sandbox-ai runs from the macOS app: move sandbox-ai.app to the Trash to uninstall "
                             "it"}
-# Copies install.sh did not install whose data --purge removes all the same (the program itself stays: said how).
-PURGEABLE = ("pip", "pipx", "package")
+# Copies install.sh did not install whose data --purge removes all the same (the program itself stays: said how) - a
+# git checkout and a loose folder too: the folder is yours, the data sandbox-ai's (dead-end round R23: "nothing
+# removed" with no way on but deleting its folders by hand).
+PURGEABLE = ("pip", "pipx", "package", "checkout", "folder")
 PROGRAM_NAMES = ("sandbox-ai", "sandbox-ai-app")  # the links to a package a human may have made (AppRun's example)
 OWN_VOLUMES = ("sandbox-ai-cairn-",)  # volumes sandbox-ai names without a label (cairn.relay_volume)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")
@@ -179,8 +181,10 @@ def copy_kind(here=HERE, euid=None, writable=None, prefix=None, environ=None):
     if packaged in PACKAGE_HOW:
         how, program = package_how(packaged, environ)
         copy.update(kind="package", how=how, program=program)
-        if program and packaged != "macos-app":  # (the file and the links to it: asked first, No first - main)
-            copy["remove"] = ["rm", "--", program, *program_links(program, environ)]
+        if program:  # (the file - the macOS app's folder - and the links to it: asked first, No first - main)
+            # (the app too since dead-end round R13: it was "move it to the Trash" and nothing else)
+            copy["remove"] = ["rm", *(["-rf"] if packaged == "macos-app" else []), "--", program,
+                              *program_links(program, environ)]
     elif here.name == "sandbox_ai" or not (tree / "install.sh").is_file():
         tool = "pipx" if "pipx" in Path(prefix).parts else "pip"
         python = Path(prefix) / "bin" / "python"
@@ -858,8 +862,10 @@ def main(argv, out=print, ask=None, isatty=None):
     terminal = not args.yes and not args.dry_run and (isatty or sys.stdin.isatty)()
     installed = copy["kind"] in ("user", "system")
     if not installed and not (args.purge and copy["kind"] in PURGEABLE):
-        say(f"{copy['how']}; nothing removed (sandbox-ai's data stays: ~/.local/state/sandbox-ai, "
-            "~/.local/share/sandbox-ai, ~/.config/sandbox-ai"
+        # (the folders where they are - XDG_STATE_HOME ... followed; ~/.local/... always before, review R4)
+        kept = ", ".join(textout().home_short(str(folder)) for part, folder in places()
+                         if part in ("state", "data", "config"))
+        say(f"{copy['how']}; nothing removed (sandbox-ai's data stays: {kept}"
             + ("; sandbox-ai uninstall --purge removes it, the program stays)" if copy["kind"] in PURGEABLE else ")"))
         return 0 if terminal and program_removed(copy, ask) else 1
     if copy["refused"] and not args.dry_run:  # (--dry-run only lists: as anyone)

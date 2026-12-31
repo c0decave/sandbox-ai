@@ -473,6 +473,12 @@ TEXTS = {
     'Remove the schedule {name}? It starts nothing any more; its history and reports go too.': {
         'en': 'Remove the schedule {name}? It starts nothing any more; its history and reports go too.',
         'de': 'Den Zeitplan {name} entfernen? Er startet nichts mehr; sein Verlauf und seine Berichte gehen mit.'},
+    'A run of {name} runs now: stop it, then remove the schedule? What the run did so far stays in the workspace; its history and reports go too.': {
+        'en': 'A run of {name} runs now: stop it, then remove the schedule? What the run did so far stays in the workspace; its history and reports go too.',
+        'de': 'Ein Lauf von {name} läuft gerade: ihn stoppen, dann den Zeitplan entfernen? Was der Lauf bis jetzt getan hat, bleibt im Arbeitsordner; sein Verlauf und seine Berichte gehen mit.'},
+    'Stop and remove': {
+        'en': 'Stop and remove',
+        'de': 'Stoppen und entfernen'},
     'Remove the selected schedule with its history': {
         'en': 'Remove the selected schedule with its history',
         'de': 'Den gewählten Zeitplan mit seinem Verlauf entfernen'},
@@ -1055,9 +1061,6 @@ TEXTS = {
     '{path} on {host} has a project file of its own that this board does not show: on {host} the board starts as shown (--no-config).': {
         'en': '{path} on {host} has a project file of its own that this board does not show: on {host} the board starts as shown (--no-config).',
         'de': '{path} auf {host} hat eine eigene Projektdatei, die dieses Board nicht zeigt: Auf {host} startet das Board wie gezeigt (--no-config).'},
-    "{path} is this computer's, but the board starts on {host}: its folders and files are {host}'s. Open project folder… lists {host}'s folders.": {
-        'en': "{path} is this computer's, but the board starts on {host}: its folders and files are {host}'s. Open project folder… lists {host}'s folders.",
-        'de': '{path} gehört zu diesem Rechner, aber das Board startet auf {host}: Seine Ordner und Dateien sind die von {host}. Projektordner öffnen… listet die Ordner von {host} auf.'},
     'This preset holds paths of {host} ({paths}): at its next use each is offered as the default, to change for another project or host.': {
         'en': 'This preset holds paths of {host} ({paths}): at its next use each is offered as the default, to change for another project or host.',
         'de': 'Diese Vorlage enthält Pfade von {host} ({paths}): Bei der nächsten Verwendung wird jeder als Standard angeboten, zu ändern für ein anderes Projekt oder einen anderen Host.'},
@@ -1224,9 +1227,6 @@ TEXTS = {
     'the automatic login': {
         'en': 'the automatic login',
         'de': 'die automatische Anmeldung'},
-    "A central {agent} login is stored: sandboxes get it instead of this computer's own (sandbox-ai login {agent} --logout forgets it)": {
-        'en': "A central {agent} login is stored: sandboxes get it instead of this computer's own (sandbox-ai login {agent} --logout forgets it)",
-        'de': 'Eine zentrale {agent}-Anmeldung ist gespeichert: Sandboxen bekommen sie statt der eigenen dieses Rechners (sandbox-ai login {agent} --logout vergisst sie)'},
     'HOME in {path}': {
         'en': 'HOME in {path}',
         'de': 'HOME in {path}'},
@@ -1377,9 +1377,6 @@ TEXTS = {
     'Name of the new folder in {folder} on {host}:': {
         'en': 'Name of the new folder in {folder} on {host}:',
         'de': 'Name des neuen Ordners in {folder} auf {host}:'},
-    'Folder {name} created in {path} on {host}.': {
-        'en': 'Folder {name} created in {path} on {host}.',
-        'de': 'Ordner {name} in {path} auf {host} angelegt.'},
     'up to date ({installed})': {
         'en': 'up to date ({installed})',
         'de': 'aktuell ({installed})'},
@@ -1827,9 +1824,6 @@ TEXTS = {
     '{time}: {count} differ': {
         'en': '{time}: {count} differ',
         'de': '{time}: {count} abweichend'},
-    "Restore: not possible here - {why}; the start's checkpoint may have it (Sessions › Checkpoints…)": {
-        'en': "Restore: not possible here - {why}; the start's checkpoint may have it (Sessions › Checkpoints…)",
-        'de': 'Wiederherstellen: hier nicht möglich - {why}; der Sicherungspunkt des Starts hat sie vielleicht (Sitzungen › Sicherungspunkte…)'},
     'Only open ones': {
         'en': 'Only open ones',
         'de': 'Nur offene'},

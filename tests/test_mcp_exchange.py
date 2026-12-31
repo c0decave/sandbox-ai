@@ -105,7 +105,8 @@ def test_the_session_s_folders_are_writable_and_for_work_only():
             m.parse_start_mount(value)
 
 
-def test_add_defaults_to_the_exchange_folder_and_says_so(tmp_path, capsys):
+def test_add_defaults_to_the_exchange_folder_and_says_so(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (what the folders mean: a note of an add that works, debug mode)
     status, said = add(tmp_path, capsys, "binwalk")
     assert status == 0, said
     assert mounts_of("binwalk")["/work"] == {"target": "/work", "host": "@exchange", "mode": "rw"}
@@ -765,7 +766,7 @@ def test_mcp_show_and_list_carry_the_risks_of_a_folder_of_yours(tmp_path, capsys
     assert any("MCP server axross: mount /work" in text for text in rows["axross"]["folder_warnings"]), rows["axross"]
     assert rows["fine"]["folder_warnings"] == [] and rows["mine"]["folder_warnings"] == []
     assert m.cli(["show", "axross"]) == 0
-    assert "  warning: MCP server axross: mount /work" in capsys.readouterr().out
+    assert "warning MCP server axross: mount /work" in " ".join(capsys.readouterr().out.split())  # (fields aligned)
 
 
 def test_mcp_check_gives_a_default_server_the_folders_of_a_run_of_its_own_and_removes_them(tmp_path, monkeypatch):

@@ -69,9 +69,10 @@ def test_the_targets_of_a_proxy_key_open_on_their_ports_with_the_keys_name_as_th
 
 def test_bubblewrap_cannot_run_a_proxy_and_the_start_says_so(tmp_path):
     a = start(tmp_path, "--ssh-key", "web", "--backend", "bwrap")
-    S.add_helpers(a)
-    with pytest.raises(ValueError, match="Bubblewrap has no pod"):
-        S.check_ssh_proxy(a)
+    # (refused where the keys are read, with the ways on - Podman, or the start without the key: dead-end R13)
+    with pytest.raises(ValueError, match="Bubblewrap has no pod") as refused:
+        S.add_helpers(a)
+    assert {item["id"] for item in refused.value.fixes} == {"option:backend-podman", "option:without---ssh-key"}
 
 
 def test_services_dispatch_the_proxys_create_line_to_the_proxy_module(tmp_path):

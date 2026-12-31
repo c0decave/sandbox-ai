@@ -368,7 +368,8 @@ def test_list_says_it_in_the_row_and_below_the_table(monkeypatch):
              "ended and no start uses it", "backend": "podman", "directory": "/x"}
     lines = []
     st.show([entry], out=lines.append, colour=False)
-    text = "\n".join(lines)
+    # (the notes below the table wrap at the width since the CLI review R1 of 0.2.91: read with its lines joined)
+    text = " ".join("\n".join(lines).split())
     assert "leftover: no start uses it" in text
     assert "mcp-fetch is a leftover: the run claude-1 it was started for has ended" in text
     assert "end it with: sandbox-ai mcp stop fetch" in text
@@ -391,8 +392,9 @@ def test_mcp_list_says_a_leftover_in_its_json_and_below_the_table(scenario, caps
     if scenario == "happy":
         monkeypatch.setattr(m.sys, "argv", ["mcp", "list"])
         assert m.cli(["list"]) == 0
+        # (notes below the table wrapped at the width since the CLI review R2 of 0.2.91: read with its lines joined)
         assert "demo: the run claude-1 it was started for has ended and no start uses it; sandbox-ai mcp stop demo ends it" \
-            in capsys.readouterr().out
+            in " ".join(capsys.readouterr().out.split())
 
 
 # --- what must never end a server a running agent uses (second review) ---------------------------------------------------

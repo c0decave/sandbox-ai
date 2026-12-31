@@ -298,7 +298,8 @@ def test_the_manifest_is_checked(tmp_path, st):
     with pytest.raises(st.ImportRefused, match="no manifest.json"):
         st.import_archive(m, crafted(tmp_path / "1.tar.gz", file, manifest=False), "x")
     with pytest.raises(st.ImportRefused, match="newer sandbox-ai"):
-        st.import_archive(m, crafted(tmp_path / "2.tar.gz", file, version=4), "x")  # (3: one with a canary's mark, 0.2.87)
+        st.import_archive(m, crafted(tmp_path / "2.tar.gz", file, version=5), "x")  # (3: one with a canary's mark, 0.2.87;
+        # 4: one that carries its project's MCP servers and ruleset, 0.2.90)
     wrong = {"schema": "sandbox-ai-session-archive", "version": 2, "prefix": "evil",
              "members": {"evil/home/a": [5, "0" * 64]}, "parts": {}}
     with pytest.raises(st.ImportRefused, match="does not match its manifest"):

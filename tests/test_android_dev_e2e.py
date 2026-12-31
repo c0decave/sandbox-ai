@@ -43,10 +43,11 @@ def test_the_android_development_preset_from_recipe_to_start(host):
     # The preset is listed and shown with what it needs.
     listed = ok(host.run("presets"))
     assert "android-development" in listed
-    shown = ok(host.run("presets", "show", "android-development"))
+    # (aligned fields, wrapped to the width, since the CLI tables of 0.2.91: read with its blanks joined)
+    shown = " ".join(ok(host.run("presets", "show", "android-development")).split())
     assert "images recipe android-dev --from AGENT && sandbox-ai build android-dev" in shown
-    assert "value kvm: /dev/kvm for the Android emulator" in shown and "(default /dev/kvm) (optional)" in shown
-    assert "value sdk: The toolchain with the Android SDK" in shown and "(default android-sdk) (optional)" in shown
+    assert "value kvm /dev/kvm for the Android emulator" in shown and "(default /dev/kvm) (optional)" in shown
+    assert "value sdk The toolchain with the Android SDK" in shown and "(default android-sdk) (optional)" in shown
     assert "android-development.rules.json" in shown
     # As it comes, the preset brings the toolchain android-sdk: not in the store, check names its add and the
     # license it asks you to accept; the start offers it as a question of its own, never done by --fix.

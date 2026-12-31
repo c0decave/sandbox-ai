@@ -214,10 +214,12 @@ def in_terminals(page, sai, host, items, again, title):
              + tr("No terminal could be opened here."))
 
 
-# sandbox-ai's refusal of a change to a paused sandbox, in words (net_02 ask: "the sandbox is paused: resume it first
-# (sandbox-ai resume NAME), then change it"; the web interface's code start-paused)
-PAUSED_SAID = re.compile(r"the sandbox is paused: resume it first \(sandbox-ai resume ([A-Za-z0-9][A-Za-z0-9_.-]{0,127})\)"
-                         r"(?:, then change it)?")
+# sandbox-ai's refusal of a change to a paused sandbox, in words: fixes.paused_refusal's one text, "NAME is paused:
+# resume it first (sandbox-ai resume NAME), then WHAT" (bridges, devices, attach, kits, Tor, secrets, mode: dead-end
+# round R08 - only net's "the sandbox is paused: ..." was read before), and net_02 ask's "the sandbox is paused: resume
+# it first (sandbox-ai resume NAME), then change it"; the web interface's code start-paused
+PAUSED_SAID = re.compile(r"(?:the sandbox|[A-Za-z0-9][A-Za-z0-9_.-]{0,127}) is paused: resume it first \(sandbox-ai "
+                         r"resume ([A-Za-z0-9][A-Za-z0-9_.-]{0,127})\)(?:, then [^\n().]{1,80})?")
 
 
 def paused_at_once(parent, text, then=None, ran_on=None):

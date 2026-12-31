@@ -382,7 +382,7 @@ def close_pane(page, view, ask=True):
     if tree.count() == 0 and not tree.alone:
         QTimer.singleShot(0, lambda: close_owner(page, owner))
     elif tree.alone and not owner.running \
-            and getattr(owner, "exit_status", None) == 0 and page.host_shells.home_of(owner) is None:
+            and getattr(owner, "ended_well", False) and page.host_shells.home_of(owner) is None:
         QTimer.singleShot(0, lambda: close_owner(page, owner, ended=True))  # (its own command ended well: nothing is left)
     return True
 

@@ -74,28 +74,24 @@ def start(**more):
 
 
 @pytest.mark.parametrize("args", [[], ["web"]])
-def test_dshs_note_on_a_mac_does_not_send_you_to_browser(monkeypatch, args):
-    """On a Mac (Podman in podman machine's VM) `--browser` with a browser you see is refused (its live view is
-    Linux-only for now), yet DSH's note said "start with --browser" for its web UI. There it says so instead, and
-    what works (the chat, a task); on Linux the note is as before."""
+def test_dshs_note_on_a_mac_sends_you_to_the_browser_as_on_linux(monkeypatch, args):
+    """Until the live audit r3, R2 a browser you see was refused on a Mac, and DSH's note said so ("Linux-only for
+    now"). Its view is served there now (browser.serve_view): the note is the same on every host - "start with
+    --browser" (dead-end round R21: a Mac was sent away from the way that works)."""
     dsh = load("dsh")
-    monkeypatch.setattr(sys, "platform", "darwin")
-    said = dsh.note(start(agent_args=args), False)
-    assert "start with --browser" not in said and "Linux-only for now" in said
-    assert "headless" in said if args else "chat in this terminal" in said
-    remote = dsh.note(start(agent_args=args, podman_url="ssh://lab/run/podman.sock"), False)
-    assert "start with --browser" in remote, "another engine (--podman-url) shows the browser as on Linux"
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert "start with --browser" in dsh.note(start(agent_args=args), False)
+    for platform in ("darwin", "linux"):
+        monkeypatch.setattr(sys, "platform", platform)
+        said = dsh.note(start(agent_args=args), False)
+        assert "start with --browser" in said and "Linux-only" not in said, platform
+        assert "start with --browser" in dsh.note(start(agent_args=args, podman_url="ssh://lab/run/podman.sock"), False)
 
 
-def test_openhands_canvas_note_on_a_mac_does_not_send_you_to_browser(monkeypatch):
+def test_openhands_canvas_note_on_a_mac_sends_you_to_the_browser_as_on_linux(monkeypatch):
     openhands = load("openhands")
-    monkeypatch.setattr(sys, "platform", "darwin")
-    said = openhands.canvas_note(start())
-    assert "start with --browser" not in said and "Linux-only for now" in said and "-- task" in said
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert "start with --browser" in openhands.canvas_note(start())
+    for platform in ("darwin", "linux"):
+        monkeypatch.setattr(sys, "platform", platform)
+        said = openhands.canvas_note(start())
+        assert "start with --browser" in said and "Linux-only" not in said and "-- task" in said, platform
 
 
 # --- a killed launcher's Cairn relay (0.1.97) goes with its run -----------------------------------------------------

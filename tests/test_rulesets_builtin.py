@@ -252,7 +252,7 @@ def test_the_cli_lists_prints_and_takes_builtin_rulesets(tmp_path):
     saved = tmp_path / "trial.json"
     saved.write_text(out)
     status, out = sai("rules", "check", str(saved), "builtin:github-persistence")
-    assert status == 0 and "ok     builtin:github-persistence" in out, out
+    assert status == 0 and any(line.split()[:2] == ["ok", "builtin:github-persistence"] for line in out.splitlines()), out
     status, out = sai("rules", "show", "--", "--rules", "builtin:mcp-no-credentials", "--rules", str(saved))
     assert status == 0 and "builtin:mcp-no-credentials" in out and "trial.json" in out, out
     status, out = sai("claude", "--dry-run", "--rules", "builtin:nope")

@@ -52,6 +52,16 @@ def gib(value):
     return f"{(value or 0) / (1 << 30):.1f} GiB"
 
 
+def size(value):
+    """VALUE bytes in the unit that suits it: "512 B", "10.0 MiB", "1.0 GiB" (a process's memory)."""
+    value = value or 0
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if value < 1024 or unit == "GiB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return "-"
+
+
 def caps(record):
     """{"mode", memory, cpus, pids: the security mode's cap (text) or None} of the run RECORD (run.json "mode")."""
     mode = record.get("mode") if isinstance(record.get("mode"), dict) else {}
@@ -236,48 +246,51 @@ def percent(value):
 
 
 def lines(entry):
-    """The text of one usage entry."""
+    """The text of one usage entry: its name, its fields aligned (CPU, memory, processes), its warnings (yellow), its
+    top processes as a table (the numbers right-aligned; their names come from the sandbox: escaped)."""
     l, out = launcher(), []
-    p = l.printable
+    p, t = l.printable, module("textout")
     title = p(entry.get("name") or entry.get("run") or "?")
     if entry.get("name") and entry.get("run") and entry["name"] != entry["run"]:
         title += f" ({p(entry['run'])})"
     if entry.get("orphaned"):
         title += f" (orphaned: {p(entry.get('orphaned_why') or '')})"
-    out.append(title)
+    t.section(title, out.append)
     if entry["source"] is None:
         out.append("  no usage known: this host cannot read the sandbox's cgroup and the launcher has not recorded "
                    "any (it records only where it sees the cgroup: a local engine on Linux, with limits)")
         return out
     if entry["source"] == "watch":
-        out.append(f"  (the launcher's last record, {p(str(entry.get('updated') or '?'))})")
+        out.append(t.style(f"  (the launcher's last record, {p(str(entry.get('updated') or '?'))})", "muted"))
     if entry["source"] == "monitor":
-        out.append(f"  (the system monitor's last look ({p(str(entry.get('monitor_source') or '?'))}), "
-                   f"{p(str(entry.get('updated') or '?'))})")
+        out.append(t.style(f"  (the system monitor's last look ({p(str(entry.get('monitor_source') or '?'))}), "
+                           f"{p(str(entry.get('updated') or '?'))})", "muted"))
     cpu, memory, pids = entry["cpu"] or {}, entry["memory"] or {}, entry["pids"] or {}
+    fields = []
     if cpu:
         of = f"of {cpu['limit_cpus']:g} CPUs" if cpu.get("limit_cpus") else \
             f"no limit, {cpu.get('host_cpus')} on the host"
         held = f", held back in {cpu['throttled_percent']:g} % of the periods" if cpu.get("throttled_percent") else ""
-        out.append(f"  CPU        {cpu.get('used_cpus') or 0:g} ({of}; {percent(cpu.get('percent'))}){held}")
+        fields.append(("CPU", f"{cpu.get('used_cpus') or 0:g} ({of}; {percent(cpu.get('percent'))}){held}"))
     if memory:
         of = f"of {gib(memory['limit_bytes'])} ({percent(memory.get('percent'))})" if memory.get("limit_bytes") \
             else "(no limit)"
-        out.append(f"  memory     {gib(memory.get('used_bytes'))} {of}, files in /tmp and HOME "
-                   f"{gib(memory.get('tmpfs_bytes'))}")
+        fields.append(("memory", f"{gib(memory.get('used_bytes'))} {of}, files in /tmp and HOME "
+                                 f"{gib(memory.get('tmpfs_bytes'))}"))
     if pids:
         of = f"of {pids['limit']}" if pids.get("limit") else "(no limit)"
-        out.append(f"  processes  {pids.get('current')} {of} (processes and threads)")
+        fields.append(("processes", f"{pids.get('current')} {of} (processes and threads)"))
+    t.pairs(fields, out.append)
     for warning in entry["warnings"]:
-        out.append("  warning: " + {"memory": "memory is nearly full",
-                                    "cpu": "the CPU limit holds it back (it runs slower)",
-                                    "pids": "processes and threads are nearly at the limit"}[warning])
+        out.append("  " + t.style("warning: " + {"memory": "memory is nearly full",
+                                                 "cpu": "the CPU limit holds it back (it runs slower)",
+                                                 "pids": "processes and threads are nearly at the limit"}[warning],
+                                  "warn"))
     if entry["top"]:
         out.append("  top processes:")
-        out.append(f"    {'PID':>8}  {'CPU':>7}  {'memory':>9}  {'threads':>7}  name")
-        for row in entry["top"]:
-            out.append(f"    {row['pid']:>8}  {row['cpu_percent']:>5g} %  {gib(row['rss_bytes']):>9}  "
-                       f"{row['threads']:>7}  {row['name']}")
+        t.grid(["PID", "CPU", "MEMORY", "THREADS", "NAME"],
+               [[str(row["pid"]), f"{row['cpu_percent']:g} %", size(row["rss_bytes"]), str(row["threads"]),
+                 p(str(row["name"]))] for row in entry["top"]], right=(0, 1, 2, 3), out=out.append, indent=4)
     limits = entry["caps"]
     capped = [f"{key} {limits[key]}" for key in ("memory", "cpus", "pids") if limits.get(key)]
     note = f" (security mode {p(limits['mode'])}: at most {', '.join(capped)})" if capped else ""

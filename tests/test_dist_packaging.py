@@ -314,7 +314,10 @@ def test_the_package_check_of_a_release_runs_the_packages_own_update_without_the
     assert "SANDBOX_AI_SOURCE=http://127.0.0.1:9/o/r no_proxy=127.0.0.1 NO_PROXY=127.0.0.1 cli update" in script
     assert 'grep -q "sandbox-ai update: cannot reach 127.0.0.1:9"' in script
     wording = "is not writable for you; run the update as someone who may write it: sudo -H "
-    assert wording in script and wording in (ROOT / "sandbox" / "package_update.py").read_text()
+    package = (ROOT / "sandbox" / "package_update.py").read_text()
+    # (R23 F8: the words are package_update.OWNER_SAID, which updates reads to offer the update as root)
+    assert wording in script and f'OWNER_SAID = "{wording.split(": sudo -H ")[0]}"' in package \
+        and "{OWNER_SAID}: sudo -H {" in package
     assert 'raise UpdateError(f"cannot reach {parts.netloc}: ' in (ROOT / "sandbox" / "package_update.py").read_text()
 
 

@@ -6,7 +6,7 @@
   sandbox-ai defaults unset KEY           back to sandbox-ai's own default
 
 The keys are the launcher's: telemetry (off, strict: telemetry is always off; the former on is refused here and
-ignored where an old file still has it), mode (lax ... paranoid), canaries (false or a list of
+ignored where an old file still has it), mode (open ... paranoid), canaries (false or a list of
 categories), keep_days, subnet, subnet6, preset_dirs (extra preset directories; `sandbox-ai presets dirs add DIR`
 checks where each lies), safeguard_mute (kinds of safeguard warnings never announced: `sandbox-ai safeguards kinds`),
 name_style (codename: new starts are named like brisk-otter-lantern, the default; project: AGENT-PROJECT-xxxx),
@@ -79,7 +79,8 @@ resume or restart: ask, the default - one question, release these again for this
 said -, off - nothing; `sandbox-ai resume NAME --again` / `--no-again`),
 monitor_interval (the system monitor's seconds between two samples of a run, 1 to 3600, default 10; 0: no
 recording; `sandbox-ai top`, `sandbox-ai stats usage`), budget (USD a start's model requests may cost, as --budget;
-`sandbox-ai spend`),
+`sandbox-ai spend`), login (the named login every start uses, as --login NAME, or {"claude": "work"} per agent;
+`sandbox-ai login AGENT --name NAME`),
 usage_limits (the limits an account or API key has left, `sandbox-ai llm limits`: an object {"passive": true - the
 proxy reads them out of the answers' headers, "warn": 80 - the percent of a window at which you are told, "interval":
 10 - minutes between two active polls, "show": "left" - what the bars and lines say of a window: what is left,
@@ -159,7 +160,7 @@ HERE = Path(__file__).resolve().parent
 # "(default)"; `show --json` as "builtin"). None: nothing literal - WORDS says what holds. tests/test_defaults_cmd.py
 # checks every key has one and that those with a constant in the code are that constant.
 BUILTIN = {
-    "address_by_name": "follow", "again_at_resume": "ask", "agent_intro": True, "ask_timeout": 60, "budget": None,
+    "address_by_name": "follow", "again_at_resume": "ask", "agent_intro": True, "ask_timeout": 60, "budget": None, "login": None,
     "canaries": ["credentials", "home"], "checkpoint_count": 50, "checkpoint_days": 30, "checkpoint_every": 0,
     "checkpoint_exclude": ["node_modules", ".venv", "target", "__pycache__", ".pytest_cache", ".mypy_cache",
                            ".ruff_cache", ".tox", ".gradle", ".next", ".parcel-cache", ".turbo"],
@@ -178,7 +179,7 @@ BUILTIN = {
     "toolchain_update_mode": "notify", "update_mode": "notify", "update_source": "https://github.com/c0decave/sandbox-ai",
     "update_window": "03:00-05:00", "upstream_ca": {}, "usage_limits": None,
 }
-WORDS = {"budget": "no budget", "dns_lists": "the lists ticked in sandbox-ai dns-lists", "instructions": "none",
+WORDS = {"budget": "no budget", "login": "the unnamed login (default)", "dns_lists": "the lists ticked in sandbox-ai dns-lists", "instructions": "none",
          "loop_guard": "sandbox-ai's layers (sandbox-ai llm)", "pentest_profile": "none", "privacy_rules": "none",
          "storage_caches_days": "off", "storage_compact_days": "off", "storage_logs_days": "off",
          "storage_pack_days": "off", "subnet": "chosen at each start", "subnet6": "chosen at each start",
@@ -188,8 +189,37 @@ WORDS = {"budget": "no budget", "dns_lists": "the lists ticked in sandbox-ai dns
 def builtin_text(key):
     """What holds for KEY while the file does not set it, for the listing."""
     value = BUILTIN.get(key)
-    return WORDS.get(key, "none") if value is None else json.dumps(value)
+    return WORDS.get(key, "none") if value is None else value_text(value)
+
+
+def printable(text):
+    """TEXT with control and other unprintable characters escaped (a hand-edited defaults.json may hold any)."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in str(text))
+
+
+def value_text(value):
+    """A key's VALUE for a reader: a word as it is ("medium"), a list as its items ("node_modules, .venv"), true/false
+    and numbers as defaults set takes them, an empty one as "none"; an object (decide) as compact JSON."""
+    if value in (None, "", [], {}):
+        return "none"
+    if isinstance(value, str):
+        return printable(value)
+    if isinstance(value, list) and all(isinstance(item, (str, int, float)) and not isinstance(item, bool)
+                                       for item in value):
+        return ", ".join(printable(str(item)) for item in value)
+    return printable(json.dumps(value, separators=(", ", ": ")))
 _launcher = None
+
+
+def textout():
+    """textout.py beside this file (aligned tables, colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
 
 
 def launcher():
@@ -299,15 +329,18 @@ def parse_value(text):
 
 
 def check_preset_dirs(value):
-    """Extra preset directories: never inside a folder sandboxes can or could write (presets.py's check)."""
+    """Extra preset directories: never inside a folder sandboxes can or could write (presets.py's check), unless you
+    chose that one (`presets dirs add --writable DIR`: presets.writable_accepted)."""
     spec = importlib.util.spec_from_file_location("sandbox_ai_presets_for_defaults", HERE / "presets.py")
     presets = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(presets)
-    trees = presets.writable_trees()
+    trees, accepted = presets.writable_trees(), presets.writable_accepted()
     for path in presets.check_dirs(value):
-        why = presets.unsafe_dir(path, trees)
+        why = presets.unsafe_dir(path, trees, Path(path) in accepted)
         if why:
-            raise ValueError(f"preset_dirs: {path} cannot hold presets: {why}")
+            raise ValueError(f"preset_dirs: {path} cannot hold presets: {why}" + (
+                "" if presets.unsafe_dir(path, trees, True) else
+                f"; to read presets from it all the same: sandbox-ai presets dirs add --writable {path}"))
 
 
 def check_privacy_rules(value, out=print):
@@ -396,18 +429,25 @@ def cli(argv, out=print):
         if getattr(a, "json", False):
             out(json.dumps({"path": str(path), "values": values, "builtin": BUILTIN, **describe()}, indent=2))
         else:
-            out(f"{path}{'' if path.exists() else ' (none yet)'}")
+            t = textout()
+            out(t.home_short(printable(str(path))) + ("" if path.exists() else " " + t.style("(none yet)", "muted")))
             retired = getattr(launcher(), "TELEMETRY_RETIRED", None)
-            width = max([10, *map(len, keys())])
+            rows = []
             for key in keys():
                 note = "  (ignored: telemetry is always off since 0.1.95; sandbox-ai defaults unset telemetry)" \
                     if key == "telemetry" and retired is not None and values.get(key) == retired else ""
                 # A key the file does not set: sandbox-ai's own value, marked (it was "-": nothing said what holds).
-                shown = json.dumps(values[key]) if key in values else f"{builtin_text(key)}  (default)"
-                out(f"  {key:{width}} {shown}{note}")
+                rows.append([key, "yours" if key in values else t.style("default", "muted"),
+                             (value_text(values[key]) if key in values else builtin_text(key)) + note])
+            t.grid(["KEY", "FROM", "VALUE"], rows, out=out)
         return 0
     if a.key not in keys():
-        raise ValueError(f"no key {a.key!r}; the keys are {', '.join(keys())}")
+        # (one line: the keys like it, and where all of them are - not a line of 65 names)
+        import difflib
+        like = difflib.get_close_matches(a.key, keys(), n=3, cutoff=0.6) or \
+            [key for key in keys() if a.key and a.key.lower() in key][:3]
+        raise ValueError(f"no key {a.key!r}" + (f"; did you mean {', '.join(like)}?" if like else "")
+                         + " (every key: sandbox-ai defaults show)")
     mode = parse_value(a.value) if a.key == "update_mode" and a.command == "set" else None
     if isinstance(mode, str) and launcher().FIXES.step_asked("set it as update mode does (its timer too)",
                                                              ["sandbox-ai", "update", "mode", mode]):

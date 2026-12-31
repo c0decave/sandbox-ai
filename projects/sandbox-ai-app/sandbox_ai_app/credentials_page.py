@@ -41,6 +41,60 @@ GIVE_KEY, GIVE_LOGIN = "secrets give", "git-logins give"  # the commands a host'
 # The overview's kinds, in the order of the tabs.
 KINDS = (("logins", N_("Agent login")), ("secrets", N_("Secret")), ("git", N_("Git login")),
          ("publish", N_("Publish login")), ("identities", N_("Identity")), ("vpn", N_("VPN profile")))
+# A secret's name that is not valid: why, and its nearest valid name - offered, never only refused (0.2.91).
+NAME_RULE = N_("A secret's name becomes an environment variable: letters, digits and _ only, at most 64 characters, "
+               "not starting with a digit.")
+NAME_QUESTION = N_("{name} is not a valid secret name - it becomes an environment variable: letters, digits and _ "
+                   "only, at most 64 characters, not starting with a digit. Use {nearest} instead?")
+
+
+def secret_name_asked(parent, sai, name):
+    """NAME when it is a valid secret name; else its nearest valid one once the human chose Use it (one question: why,
+    and that name); None when there is none or it was declined."""
+    if sai.valid_secret(name):
+        return name
+    nearest = getattr(sai, "nearest_secret", lambda _name: None)(name)
+    if nearest and widgets.confirm(parent, tr("Secret"), tr(NAME_QUESTION, name=printable(name), nearest=nearest),
+                                   tr("Use {name}", name=nearest)):
+        return nearest
+    return None
+
+
+class SecretNameCheck(QWidget):
+    """Below a secret's name field FIELD: what is wrong with the name as it is typed, and its nearest valid name with
+    one click (Use NAME). Hidden while the name is valid or empty."""
+
+    def __init__(self, field, sai):
+        super().__init__()
+        self.field, self.sai = field, sai
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.problem = plain_label(role="notice-error")
+        self.use = QPushButton()
+        self.use.clicked.connect(self.take)
+        row.addWidget(self.problem, 1)
+        row.addWidget(self.use)
+        field.textChanged.connect(lambda _text: self.draw())
+        self.draw()
+
+    def nearest(self):
+        typed = self.field.text().strip()
+        if not typed or self.sai is None or self.sai.valid_secret(typed):
+            return None
+        return getattr(self.sai, "nearest_secret", lambda _name: None)(typed)
+
+    def draw(self):
+        nearest = self.nearest()
+        self.setHidden(not nearest)
+        if nearest:
+            self.problem.setText(tr(NAME_RULE))
+            self.use.setText(tr("Use {name}", name=nearest))
+
+    def take(self):
+        nearest = self.nearest()
+        if nearest:
+            self.field.setText(nearest)
+            self.field.setFocus()
 
 
 LOGIN_GIVE = "login give"
@@ -343,6 +397,17 @@ class GitLoginsBox(LoginsBox):
         args = ["edit"]
         if values["url"].rstrip("/") != str(entry.get("url", "")).rstrip("/"):
             args.append(f"--url={values['url']}")
+            other = next((e for e in seen["entries"] if e is not entry and str(e.get("url", "")).rstrip("/").lower()
+                          == values["url"].rstrip("/").lower()), None)
+            if other is not None:  # (the login there goes in its place after one question - dead-end round R17)
+                if not widgets.confirm(self, tr(self.title), on_host(seen["host"], tr(
+                        "A login for {url} is there already (user {user}, secret {secret}): replace it with this "
+                        "one?", url=printable(values["url"]), user=printable(str(other.get("user") or "")),
+                        secret=printable(str(other.get("secret") or "")))), tr("Replace")):
+                    self.message.setText(tr("Not changed: the login for {name} stays as it is.",
+                                            name=printable(str(entry.get("url", "")))))
+                    return None
+                args.append("--replace")
         if user != entry.get("user"):
             args.append(f"--user={user}")
         if values["secret"] != entry.get("secret"):
@@ -396,10 +461,17 @@ class GitLoginsBox(LoginsBox):
         background(give_targets(self.sai, host), owner=self, source=self.give_button, timeout=90,
                    done=lambda found, error: self.give_to(entry, found, error, host))
 
-    def give_to(self, entry, found, error, host=LOCAL):
+    def give_to(self, entry, found, error, host=LOCAL, started=False):
         runs = running_on(host, found, error)
         if not runs:
-            self.message.setText(nobody_runs(host) if error is None else printable_text(error))
+            if error is not None or started:  # (STARTED: offered once already - never asked in a loop)
+                self.message.setText(printable_text(error) if error is not None else nobody_runs(host))
+                return
+            # (dead-end R27: "No sandbox runs …: right click, Give to a sandbox on another host…" - the start and the
+            # other host offered right here, the Give goes on once a session runs)
+            nobody_runs_offered(self, host, lambda: background(
+                give_targets(self.sai, host), owner=self, source=self.give_button, timeout=90,
+                done=lambda again, failed: self.give_to(entry, again, failed, host, True)), self.give_far)
             return
         dialog = GiveDialog(self, runs, host=host, far=host == LOCAL)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
@@ -667,8 +739,13 @@ class LoginDialog(QDialog):
     def check_and_accept(self):
         values = self.values()
         if not self.parent().sai.valid_secret(values["secret"]):
-            self.problem.setText(tr("A name is letters, digits and _ (up to 64), not starting with a digit."))
-            return
+            # (a name typed for the token: its nearest valid name asked, and the same OK goes on with it)
+            nearest = secret_name_asked(self, self.parent().sai, values["secret"]) if self.typed.isChecked() else None
+            if nearest is None:
+                self.problem.setText(tr(NAME_RULE))
+                return
+            self.secret.setText(nearest)
+            values = self.values()
         if self.typed.isChecked() and not values["value"]:
             self.problem.setText(tr("Enter the token, or use a stored secret."))
             return
@@ -754,10 +831,21 @@ class CredentialsPage(QWidget):
         self.give_login_button.clicked.connect(lambda _=False: self.give_agent_login())
         # (Refresh is not in this row - with Give… it would not fit a small window in German: the Refresh of the
         # sessions' logins below reads this list too, and the list's right click has it.)
+        # Claude Code's setup token (claude setup-token): kept or replaced on the host chosen, the token on standard
+        # input (session_login_switch.keep_token); a session uses it with Login… on its row or its terminal tab
+        self.setup_token_button = QPushButton(tr("Claude setup token…"))
+        self.setup_token_button.setToolTip(safe_tooltip(tr(
+            "Keep the long-lived token claude setup-token prints (sandbox-ai login claude --setup-token; one kept "
+            "already is replaced after a yes): the sandboxes get only a placeholder, their connection proxy puts it "
+            "in. A session uses it with Login… on its row or its terminal tab")))
+        self.setup_token_button.clicked.connect(lambda _=False: self.keep_setup_token())
+        # (not in the row either: five buttons did not fit a small window in German and Polish - 972 and 1030 px; it is
+        # in Sign in to a cloud subscription…'s menu, beside Claude's sign-in, and in the list's right click)
         logins.add_buttons(login, logout, self.give_login_button, self.cloud_button)
-        refresh.setParent(logins)
-        refresh.hide()
-        logins.menu_only = [menu_entry(refresh)]
+        for hidden in (refresh, self.setup_token_button):
+            hidden.setParent(logins)
+            hidden.hide()
+        logins.menu_only = [menu_entry(refresh), menu_entry(self.setup_token_button)]
         self.logins_message = logins.message
         # the second list: which login each running or kept session uses (sandbox-ai login --status --sessions)
         from .session_logins_view import SessionLoginsBox
@@ -766,6 +854,10 @@ class CredentialsPage(QWidget):
         self.session_logins.refresh_button.clicked.connect(lambda _=False: self.refresh())  # (this tab's one Refresh)
         self.session_logins.refresh_button.setToolTip(tr("Read the agents' and the sessions' logins again (on the host "
                                                          "chosen)"))
+        # every login of every agent (sandbox-ai login --status --json; Every host: --all-hosts)
+        from .login_overview_view import EveryLoginBox
+        self.every_logins = EveryLoginBox(sai)
+        logins.body.addWidget(self.every_logins, 1)
         logins.body.addWidget(self.session_logins, 1)
         self.add_tab("logins", logins)
 
@@ -788,6 +880,8 @@ class CredentialsPage(QWidget):
         self.value.setPlaceholderText(tr("the value (passed on standard input; a kept one is never read back)"))
         self.value.setAccessibleName(tr("Value"))  # its form label names the field's row, not the field itself
         form.addRow(tr("Name"), self.name)
+        self.name_check = SecretNameCheck(self.name, sai)
+        form.addRow("", self.name_check)
         form.addRow(tr("Value"), widgets.secret_value(self.value))
         secrets.add_below(form)
         keep = self.add_button = QPushButton(tr("Add"))
@@ -903,8 +997,15 @@ class CredentialsPage(QWidget):
         def found(result, error):
             sessions = [run for run in running_on(host, result, error) if getattr(run, "kind", "") == "session"]
             if not sessions:
-                message.setText(where_given(host, tr("No session runs there now: a running session is restarted with "
-                                                     "it (a sandbox without a kept start keeps nothing to restart).")))
+                if error is not None:
+                    message.setText(printable_text(error))
+                    return
+                # (dead-end R27: "No session runs there now: a running session is restarted with it" - a new start
+                # with it offered instead: the option put onto the Board's start, then started there)
+                from . import start_offer
+                option = RESTART_OPTION[kind]
+                start_offer.offer(self, host, where_given(host, tr("No session runs there now.")),
+                                  tr("Give to a running sandbox"), options=([option, value], [option]))
                 return
             name = sessions[0].name if len(sessions) == 1 else widgets.choose(
                 self, tr("Give to a running sandbox"), where_given(host, tr("Which running session gets {value}?",
@@ -927,6 +1028,8 @@ class CredentialsPage(QWidget):
             launcher = None
         web_browser.quick_menu(self.cloud_menu, self.open_browser, launcher)
         self.cloud_menu.addSeparator()
+        token = self.cloud_menu.addAction(self.setup_token_button.text(), self.keep_setup_token)
+        token.setToolTip(self.setup_token_button.toolTip())
         self.cloud_menu.addAction(tr("Open the browser"), lambda: self.open_browser(None))
 
     def open_browser(self, url):
@@ -944,10 +1047,15 @@ class CredentialsPage(QWidget):
         background(give_targets(self.sai, host), owner=self, source=self.give_key_button, timeout=90,
                    done=lambda found, error: self.give_secret_to(name, found, error, host))
 
-    def give_secret_to(self, secret, found, error, where=LOCAL):
+    def give_secret_to(self, secret, found, error, where=LOCAL, started=False):
         runs = running_on(where, found, error)
         if not runs:
-            self.message.setText(nobody_runs(where) if error is None else printable_text(error))
+            if error is not None or started:  # (STARTED: offered once already - never asked in a loop)
+                self.message.setText(printable_text(error) if error is not None else nobody_runs(where))
+                return
+            nobody_runs_offered(self, where, lambda: background(
+                give_targets(self.sai, where), owner=self, source=self.give_key_button, timeout=90,
+                done=lambda again, failed: self.give_secret_to(secret, again, failed, where, True)), self.give_secret_far)
             return
         dialog = GiveDialog(self, runs, secret=secret, git_hosts=self.git_hosts(), host=where, far=where == LOCAL)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
@@ -1060,6 +1168,18 @@ class CredentialsPage(QWidget):
             return
         give_agent_login(self, self.sai, host, agent, None, self.logins_message, self.give_login_button)
 
+    def keep_setup_token(self):
+        """Claude setup token…: kept (or replaced) on the host chosen; the lists read again after."""
+        from . import session_login_switch
+        session_login_switch.keep_token(self, self.sai, self.host(), message=self.logins_message,
+                                        then=lambda fingerprint: self.setup_token_kept(fingerprint))
+
+    def setup_token_kept(self, fingerprint):
+        self.logins_message.setText(where_given(self.host(), tr(
+            "Claude setup token kept: {fingerprint}. A session uses it with Login… on its row or its terminal tab.",
+            fingerprint=fingerprint)))
+        self.refresh()
+
     def give_session_login(self, host, agent, name, message, source):
         """Give to a running sandbox… of the logins of the sessions: session NAME's login for another sandbox of
         AGENT that runs on HOST."""
@@ -1116,6 +1236,7 @@ class CredentialsPage(QWidget):
         """The overview's Refresh: every tab read again."""
         self.refresh()
         self.session_logins.refresh()
+        self.every_logins.refresh()
         self.vpn.refresh()
         self.given.refresh()
         if self.identities is not None:
@@ -1157,6 +1278,7 @@ class CredentialsPage(QWidget):
         self.vpn.set_host(host)
         self.given.set_host(host)
         self.session_logins.set_host(host)
+        self.every_logins.set_host(host)
         if self.identities is not None:
             self.identities.set_host(host)
         self.show_overview()
@@ -1594,10 +1716,14 @@ class CredentialsPage(QWidget):
 
     def set_secret(self):
         name, value, host = self.name.text().strip(), self.value.text(), self.secret_host_of()
-        if not self.sai.valid_secret(name):
-            widgets.warn(self, tr("Secret"), tr("A name is letters, digits and _ (up to 64), not starting "
-                                                "with a digit."))
+        if not name:
+            widgets.warn(self, tr("Secret"), tr(NAME_RULE))
             return
+        if not self.sai.valid_secret(name):  # (its nearest valid name asked, and the same Add goes on with it)
+            name = secret_name_asked(self, self.sai, name)
+            if name is None:
+                return
+            self.name.setText(name)
         if not value:
             widgets.warn(self, tr("Secret"), tr("Enter the value first."))
             return
@@ -2054,9 +2180,16 @@ def running_on(host, found, error):
 
 
 def nobody_runs(host):
-    return tr("No sandbox runs on this machine now. For one on another host: right click, Give to a sandbox on "
-              "another host….") if host in (None, LOCAL) else \
+    return tr("No sandbox runs on this machine now.") if host in (None, LOCAL) else \
         tr("No sandbox runs on {host} now.", host=printable(host))
+
+
+def nobody_runs_offered(page, host, again, far):
+    """Nothing runs on HOST to give a credential to: the Board's start offered (start_offer), AGAIN() once a session
+    runs there - and, on this machine, FAR (a sandbox on another host) beside it."""
+    from . import start_offer
+    more = [("far", tr("A sandbox on another host…"), far)] if host in (None, LOCAL) else []
+    return start_offer.offer(page, host, nobody_runs(host), tr("Give to a running sandbox"), then=again, more=more)
 
 
 def where_given(host, text):
@@ -2111,9 +2244,19 @@ class OtherLoginDialog(QDialog):
             self.kind.addItem(label, kind)
         self.ref = QLineEdit()
         self.ref.setPlaceholderText(tr("NAME of the variable or secret, or the file"))
+        # (a file: … chooses it from the files of HOST - this machine's file dialog, a host's over SSH)
+        self.host = host or LOCAL
+        self.ref_browse = QPushButton("…")
+        self.ref_browse.setAccessibleName(tr("Choose…"))
+        self.ref_browse.setToolTip(tr("Choose the file of its token"))
+        self.ref_browse.clicked.connect(lambda _=False: self.choose_file())
+        self.ref_browse.setVisible(False)
         row = QHBoxLayout()
         row.addWidget(self.kind)
         row.addWidget(self.ref, 1)
+        row.addWidget(self.ref_browse)
+        # (shown only once it is in its place: a widget shown without a parent is a window of its own - test_no_flash)
+        self.kind.currentIndexChanged.connect(lambda _=0: self.ref_browse.setVisible(self.kind.currentData() == "file"))
         form.addRow(tr("Git server"), self.url)
         form.addRow(tr("User"), self.user)
         form.addRow(tr("Where its token is"), row)
@@ -2124,6 +2267,13 @@ class OtherLoginDialog(QDialog):
         buttons.accepted.connect(self.checked_accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def choose_file(self):
+        from . import remote_chooser as RC
+        path = RC.choose_file(self, self.host, tr("The file of its token"), "git-token", start=self.ref.text().strip())
+        if path:
+            self.ref.setText(path)
+        return path
 
     def entry(self):
         """{url, user, and secret, env or file}, or None while the server or the place of its token is missing."""
@@ -2375,8 +2525,9 @@ class SecretDialog(QDialog):
         self.sai, self.old = getattr(parent, "sai", None), name
         form = self.form = QFormLayout(self)
         self.name = QLineEdit(name)
-        self.name.setMaxLength(64)
         form.addRow(tr("Name"), self.name)
+        self.name_check = SecretNameCheck(self.name, self.sai)
+        form.addRow("", self.name_check)
         self.replace = QCheckBox(tr("Replace value…"))
         self.replace.setToolTip(tr("Type a new value: it replaces the one kept, which is never shown"))
         form.addRow(tr("Value"), self.replace)
@@ -2399,8 +2550,11 @@ class SecretDialog(QDialog):
     def check_and_accept(self):
         name = self.name.text().strip()
         if self.sai is not None and not self.sai.valid_secret(name):
-            self.problem.setText(tr("A name is letters, digits and _ (up to 64), not starting with a digit."))
-            return
+            name = secret_name_asked(self, self.sai, name)  # (its nearest valid name asked)
+            if name is None:
+                self.problem.setText(tr(NAME_RULE))
+                return
+            self.name.setText(name)
         if self.replace.isChecked() and not self.value.text():
             self.problem.setText(tr("Enter the new value, or untick Replace value…."))
             return
@@ -2534,6 +2688,12 @@ def give_agent_login(parent, sai, host, agent, from_session, message, source):
         if not isinstance(answer, dict):
             message.setText(sai.too_old_text(host, result, LOGIN_GIVE) or where_given(host, not_given_text(
                 called, out, err)))
+            return
+        if answer.get("given") is False and answer.get("shadows"):
+            # (its login file has it already, but a variable wins over it: taken out right here, asked - l4mp3)
+            from .session_login_switch import not_given
+            not_given(parent, sai, host, str(answer.get("name") or called), answer, tr("Give the login"),
+                      agent=agent)
             return
         notes = "\n".join(printable(str(note)) for note in answer.get("notes") or [])
         head = tr("{run} has the {agent} login now.", run=called, agent=printable(agent)) if answer.get("given") \

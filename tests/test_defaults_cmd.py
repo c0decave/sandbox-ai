@@ -4,6 +4,7 @@ interface and the app set other hosts' defaults (the agents' telemetry among the
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -91,7 +92,7 @@ def test_the_command_line(config):
     assert done.returncode == 2 and "telemetry is one of" in done.stderr
     done = subprocess.run([sys.executable, "-I", str(main), "defaults"], capture_output=True, text=True, env=env,
                           timeout=120)
-    assert '"strict"' in done.stdout and "telemetry" in done.stdout
+    assert re.search(r"^  telemetry +yours +strict", done.stdout, re.M), done.stdout
 
 
 
@@ -163,20 +164,23 @@ def test_every_key_has_sandbox_ais_own_value():
 def test_without_a_file_each_key_says_what_holds(config):
     status, lines = run()
     assert status == 0 and lines[0].endswith("(none yet)")
-    rows = {line.split()[0]: line for line in lines[1:]}
+    assert lines[1].split() == ["KEY", "FROM", "VALUE"], "a table: one row a key (cli tables 2026-12-30)"
+    rows = {line.split()[0]: line for line in lines[2:] if not line.startswith("    ")}
     assert set(rows) == set(d.keys())
     for key, line in rows.items():
         assert not line.rstrip().endswith(" -"), line
-        assert "(default)" in line, line
-    assert '"all"' in rows["desktop_notifications"] and '"medium"' in rows["mode"]
+        assert line.split()[1] == "default", line
+    assert rows["desktop_notifications"].split()[2:] == ["all"] and rows["mode"].split()[2:] == ["medium"]
     assert "chosen at each start" in rows["subnet"]
+    assert rows["canaries"].split(None, 2)[2] == "credentials, home", "a list as its items, never JSON"
+    assert rows["decide"].split()[2:] == ["none"]
 
 
 def test_a_set_key_shows_its_value_unmarked(config):
     run("set", "desktop_notifications", "alarms")
-    rows = {line.split()[0]: line for line in run()[1][1:]}
-    assert '"alarms"' in rows["desktop_notifications"] and "(default)" not in rows["desktop_notifications"]
-    assert "(default)" in rows["mode"]
+    rows = {line.split()[0]: line for line in run()[1][2:] if not line.startswith("    ")}
+    assert rows["desktop_notifications"].split()[1:] == ["yours", "alarms"]
+    assert rows["mode"].split()[1] == "default"
 
 
 def test_the_json_carries_the_defaults(config):

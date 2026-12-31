@@ -8,6 +8,7 @@ from __future__ import annotations
 import calendar
 import json
 import re
+import shlex
 import time
 
 from . import l10n
@@ -20,7 +21,7 @@ LOCAL = "local"
 ENDED_BY = {"start-failed": N_("the start failed"), "signal": N_("ended by a signal"), "oom": N_("out of memory"), "memory-guard": N_("ended by the memory guard"),
             "network-helper-gone": N_("its network helper ended"), "pod-gone": N_("its pod was removed"),
             "user-session-ended": N_("your user session ended"), "host-shutdown": N_("the machine shut down"),
-            "unknown": N_("ended, cause unknown")}
+            "crash": N_("its supervisor crashed"), "unknown": N_("ended, cause unknown")}
 AGENT_EXIT = N_("the agent ended by itself")
 # Why a start runs on without its supervisor (sandbox-ai list --json "orphaned_cause": endcause.ORPHAN_WORDS).
 ORPHANED_BY = {"disk-full": N_("the disk is full"), "cleanup-failed": N_("its clean-up could not remove its pod"),
@@ -29,7 +30,8 @@ ORPHANED_BY = {"disk-full": N_("the disk is full"), "cleanup-failed": N_("its cl
                "signal": N_("its supervisor got a signal"), "oom": N_("out of memory"),
                "crash": N_("its supervisor crashed"), "failed": N_("its supervisor failed"),
                "killed": N_("its supervisor was killed"),
-               "unit-ended": N_("it was ended with the app or terminal that started it"), "host-reboot": N_("the machine restarted"),
+               "unit-ended": N_("it was ended with the app or terminal that started it"), "unit-stopped": N_("its own systemd unit was stopped"),
+               "host-reboot": N_("the machine restarted"),
                "unknown": N_("cause unknown")}
 TOGETHER = 5  # seconds: ends on one host this close are one notification (endcause.TOGETHER)
 ACROSS = 60  # seconds: ends on different hosts this close (endcause.ACROSS)
@@ -243,9 +245,11 @@ def why_parts(sai, host, name):
                 "text": "\n".join(line for line in (split["body"], f"Log: {split['log']}" if split["log"] else "") if line)}
     ended_by = record.get("ended_by")
     why = cause_words({"ended_by": ended_by}) or printable(str(record.get("words") or ""))
-    cause = f"{why} - {printable_text(str(record.get('evidence') or ''))}" if ended_by else \
-        printable_text(str(record.get("evidence") or ""))
-    lines = []
+    evidence, alive = str(record.get("evidence") or ""), str(record.get("alive_text") or "")
+    if alive:  # (when it was last seen alive: a line of its own below the cause - 0.2.91)
+        evidence = evidence.replace("; " + alive, "")
+    cause = f"{why} - {printable_text(evidence)}" if ended_by else printable_text(evidence)
+    lines = [printable_text(alive[:1].upper() + alive[1:])] if alive else []
     if ended_by:
         lines.append(tr("Ended {when}", when=printable(str(record.get("ended") or tr("(when: not recorded)")))))
     commands = [item for item in record.get("last_commands") or [] if isinstance(item, dict)]
@@ -258,8 +262,16 @@ def why_parts(sai, host, name):
         lines += ["", tr("Its last errors (supervisor.log):")] + [f"  {line}" for line in tail]
     if record.get("help"):
         lines += ["", tr("What to do: {help}", help=printable_text(str(record["help"])))]
+    # (what it names as its fix - the system journal not readable: sudo usermod ... - as the launcher's block: the
+    # text window's button runs it in a terminal of that host, where sudo asks; never lines to copy)
+    commands = [command for item in record.get("fixes") or [] if isinstance(item, dict)
+                for command in item.get("commands") or [] if isinstance(command, list)]
+    if commands and said_fix.runnable(commands):
+        lines += ["", "What fixes it (copy these lines), then ask again:",
+                  *[f"  {shlex.join(command)}" for command in commands]]
     warnings = [printable_text(str(line)) for line in record.get("warnings") or []]
-    if ended_by in ENDED_BY:  # an end that is news: its cause is the error line
+    if ended_by in ENDED_BY or ended_by is None and record.get("cause_text"):
+        # an end that is news - or a supervisor that ended while its sandbox runs on -: its cause is the error line
         return {"error": cause, "warnings": warnings, "text": "\n".join(lines).strip()}
     return {"error": None, "warnings": warnings, "text": "\n".join([cause, *lines]).strip()}
 

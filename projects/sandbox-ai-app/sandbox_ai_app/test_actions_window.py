@@ -241,7 +241,7 @@ class TestActionsWindow(QDialog):
         # What the choices open, said before anything is applied, and the confirmation.
         self.opens = plain_label("", selectable=True)
         self.opens.setAccessibleName(tr("What this opens"))
-        page.addWidget(self.opens)
+        page.addWidget(widgets.bounded(self.opens, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         page.addWidget(plain_label(tr(TARGET_NOTE), role="secondary"))
         self.understood = QCheckBox(tr("I understand what this opens, for the hosts and the run named above"))
         page.addWidget(self.understood)

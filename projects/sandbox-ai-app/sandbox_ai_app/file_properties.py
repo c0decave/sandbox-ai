@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
 )
 
-from . import files
+from . import files, widgets
 from .files import printable
 from .i18n import N_, tr
 from .widgets import background, button, number, plain_label, set_enabled
@@ -188,10 +188,10 @@ class PropertiesDialog(QDialog):
         if untrusted:
             why.append(tr("Set-user-ID, set-group-ID and sticky bits are never set in a sandbox's folder."))
         self.note = plain_label("\n".join(why + problems), role="secondary")
-        layout.addWidget(self.note)
+        layout.addWidget(widgets.bounded(self.note, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         self.note.setVisible(bool(why or problems))  # (in the dialog first: no window of its own for a moment)
         self.message = plain_label(selectable=True, log="files")
-        layout.addWidget(self.message)
+        layout.addWidget(widgets.bounded(self.message, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         buttons = QHBoxLayout()
         buttons.addStretch()
         if owner is not None and self.infos and not root_itself:

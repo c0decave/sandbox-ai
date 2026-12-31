@@ -147,6 +147,16 @@ class ApiChanges:
             if not (NET_HOST.fullmatch(value) or NET_WILDCARD.fullmatch(value)):
                 raise Refused(400, f"not a host name or *.DOMAIN.TLD: {printable(value)}")
             args.append(f"--no-inspect={value.lower()}")
+        # a CA of yours given during the run for a server, taken back by the server's name (revoke only: the CA
+        # file of an allow is read on that host, never sent through here - dead-end R09: "on that host: sandbox-ai
+        # net revoke")
+        ca = net_items(body, "upstream_ca")
+        if ca and op != "revoke":
+            raise Refused(400, "upstream_ca is for revoke: a CA of yours is given on that host (net allow --upstream-ca)")
+        for value in ca:
+            if not NET_HOST.fullmatch(value):
+                raise Refused(400, f"not a host name: {printable(value)}")
+            args.append(f"--upstream-ca={value.lower()}")
         for value in net_items(body, "allow_udp"):  # (through the proxy's UDP relay, every datagram recorded)
             if not NET_UDP.fullmatch(value):
                 raise Refused(400, f"IP:PORT, [IPv6]:PORT or IP:FIRST-LAST: {printable(value)}")
@@ -207,7 +217,15 @@ class ApiChanges:
             confirmed(body, "net-allow", f"{' '.join(args[3:])} for {args[2]}")
         if "--keep" in args:  # and written into the project's .sandbox-ai.json for every later start of it
             confirmed(body, "net-keep", f"{' '.join(a for a in args[3:] if a != '--keep')} for {args[2]}")
-        return self.done(params["host"], args, 60)
+        # (what a running sandbox cannot take while it runs - the restart that gives it, a pause - comes back as the
+        # launcher's own refusal with its restart or resume, and the page offers that: dead-end round R06)
+        found = self.live_answer(params["host"], args, 60)
+        if found.get("ok") is not False:  # (net allow --json: {"ok": true, "output"} - its words, as without it)
+            with contextlib.suppress(ValueError, RecursionError, AttributeError):
+                said = json.loads(found.get("output") or "")
+                if isinstance(said, dict) and said.get("ok") is True:
+                    found = {**found, "output": printable(str(said.get("output") or ""))[-4000:]}
+        return found
 
     def net_resume_writes(self, params, body):
         """sandbox-ai net resume-writes NAME: the pause of the run's writes lifted (asked first)."""
@@ -223,6 +241,16 @@ class ApiChanges:
             raise Refused(400, "part is agent or artex, on is true or false")
         return self.done(params["host"], ["net", "peek", name, "--part", body["part"], "on" if body["on"] else "off"],
                          60)
+
+    def net_cut(self, params, body):
+        """sandbox-ai net cut NAME MODE --json: the kill switch of a running start - remote, local, api or all cut it
+        (at once, nothing to confirm: it only takes away), off lifts the cut (it gives back only what the run may
+        reach). Dead-end round R15: the page had no kill switch, its Blocked list named `net cut RUN off` to type."""
+        name = start_name(params["name"])
+        mode = body.get("mode")
+        if mode not in ("remote", "local", "api", "all", "off"):
+            raise Refused(400, "mode is remote, local, api, all or off")
+        return self.json_of(params["host"], ["net", "cut", name, mode, "--json"], 60)
 
     def net_untaint(self, params, body):
         """sandbox-ai net untaint NAME: the run's taint taken back (asked first)."""
@@ -287,6 +315,26 @@ class ApiChanges:
                 *(["--restart", *[f"--drop-option={d}" for d in drops], *restart_words(body, True)] if restart else []),
                 "--json"]
         return self.answered(self.mode_json, host, args, 660 if restart else 150)
+
+    # Pentest Mode of a running start (sandbox-ai pentest NAME on|off|status on its host; sandbox/pentest_mode.py says
+    # what its JSON holds): on needs {"confirm": true} (the page asks once, naming it), a restart for the rest too.
+    def pentest_show(self, params, body):
+        """sandbox-ai pentest NAME status --json: on or off, what waits for a restart."""
+        return self.mode_json(params["host"], ["pentest", start_name(params["name"]), "status", "--json"], 60)
+
+    def pentest_change(self, params, body):
+        """sandbox-ai pentest NAME on|off [--restart]: {"on": true|false, "restart": also restart it for what only a new
+        start sets}. On is confirmed first ({"confirm": true}); a restart so too."""
+        name, on, restart = start_name(params["name"]), body.get("on"), body.get("restart", False)
+        if not isinstance(on, bool) or not isinstance(restart, bool):
+            raise Refused(400, "on and restart are true or false")
+        if on:
+            confirmed(body, "pentest-mode", name)
+        if restart:
+            confirmed(body, "mode-restart", f"{name} for Pentest Mode")
+        args = ["pentest", name, "on" if on else "off", *(["--yes"] if on else []), *(["--restart"] if restart else []),
+                "--json"]
+        return self.mode_json(params["host"], args, 660 if restart else 150)
 
     # what a running sandbox is given while it runs: host directories (sandbox-ai workspace), devices (sandbox-ai
     # devices) and its resource limits (sandbox-ai limits); each with that command's checks on its host. What widens
@@ -437,20 +485,35 @@ class ApiChanges:
             raise Refused(400, "force is true or false")
         if force:
             confirmed(body, "toolchain-force", toolchain)
-        return self.done(params["host"], ["toolchain", "detach", name, toolchain, *(["--force"] if force else [])], 150)
+
+        def refusal(status, out, err):
+            # (one given at the start: out of the session's options now, the restart without it offered - the
+            # page's "Restart" - never its line to copy; dead-end R05)
+            said = f"{err}\n{out}"
+            match = TOOLCHAIN_RESTART.search(said)
+            if match is None:
+                return None
+            session = match[1]
+            return Refused(409, printable(said[:match.start()].strip().rsplit("\n", 1)[-1].removeprefix(
+                "sandbox-ai toolchain: ").rstrip(" -"))[:600], code="restart-needed", params={
+                "host": host_name(params["host"]), "name": session,
+                "restart": json.dumps(["resume", session, "--restart"])})
+        return self.done(params["host"], ["toolchain", "detach", name, toolchain, *(["--force"] if force else [])], 150,
+                         refusal=refusal)
 
     def limits(self, params, body):
-        """sandbox-ai limits NAME --show --json: {"memory": bytes, "memory_high": bytes, "cpus": N, "pids": N},
-        each null without a limit."""
+        """sandbox-ai limits NAME --show --json: {"memory": bytes, "memory_high": bytes, "cpus": N, "pids": N, "swap":
+        bytes, "swap_used": bytes}, each null without a limit (swap 0: none allowed; swap and swap_used: 0.2.91)."""
         return self.json_of(params["host"], ["limits", start_name(params["name"]), "--show", "--json"], 30)
 
     def set_limits(self, params, body):
-        """sandbox-ai limits NAME --memory=SIZE --cpus=N --pids=N (each one given or not). A limit above the current
-        one (limits --show, read first unless the request is confirmed) or none (no limit) needs {"confirm": true}:
-        a huge value is no limit either. The security mode's cap is kept by the command."""
+        """sandbox-ai limits NAME --memory=SIZE --swap=SIZE --cpus=N --pids=N (each one given or not; swap 0: no
+        swap). A limit above the current one (limits --show, read first unless the request is confirmed) or none (no
+        limit) needs {"confirm": true}: a huge value is no limit either. The security mode's cap is kept by the
+        command; a host before 0.2.91 has no --swap (NEWER: its update offered)."""
         name = start_name(params["name"])
         args, values = ["limits", name], {}
-        for key in ("memory", "cpus", "pids"):
+        for key in ("memory", "swap", "cpus", "pids"):
             value = body.get(key)
             if value in (None, ""):
                 continue
@@ -459,7 +522,7 @@ class ApiChanges:
             args.append(f"--{key}={value}")
             values[key] = value
         if not values:
-            raise Refused(400, "nothing to change: give memory, cpus or pids")
+            raise Refused(400, "nothing to change: give memory, swap, cpus or pids")
         if body.get("confirm") is not True:
             removed = [key for key, value in values.items() if value == "none"]
             if removed:
@@ -772,12 +835,17 @@ class ApiChanges:
         return self.json_of(params["host"], ["mcp", "tools", server, "--json", f"--project={project}"], 60, ok=(0,))
 
     def mcp_tool_repin(self, params, body):
-        """sandbox-ai mcp tools NAME --repin: confirmed (mcp-pin-repin); refused there when the list holds hidden
-        text."""
+        """sandbox-ai mcp tools NAME --repin: confirmed (mcp-pin-repin); where the list holds hidden text, the page
+        asks with the findings (pin_findings: mcp-pin-findings) and sends it again with "force" (--force)."""
         server, project = self.pin_target(body)
         confirmed(body, "mcp-pin-repin", f"re-pin {server}")
-        return self.json_of(params["host"], ["mcp", "tools", server, "--repin", "--json", f"--project={project}"], 60,
-                            ok=(0,))
+        force = body.get("force", False)
+        if not isinstance(force, bool):
+            raise Refused(400, "force is true or false")
+        if force:
+            confirmed(body, "mcp-pin-findings", f"pin {server} with what the hidden-text checker found")
+        return self.json_of(params["host"], ["mcp", "tools", server, "--repin", *(["--force"] if force else []),
+                                             "--json", f"--project={project}"], 60, ok=(0,), refusal=pin_findings)
 
     def mcp_tool_forget(self, params, body):
         """sandbox-ai mcp tools NAME --forget: confirmed (mcp-pin-forget)."""
@@ -1216,10 +1284,14 @@ class ApiChanges:
         return self.json_of(params["host"], ["plugins", "marketplaces", "--json"], 60, ok=(0,))
 
     def kit_new(self, params, body):
-        return self.done(params["host"], ["kits", "new", *kit_agents(body), "--", kit_name(body.get("name"))], 60)
+        """{name, agents?, from?}: FROM a built-in kit (or one of yours) - the new kit starts as its copy (kits new
+        --from), so a built-in kit's part can be taken out of the copy that replaces it."""
+        origin = ["--from", kit_name(body.get("from"))] if body.get("from") not in (None, "") else []
+        return self.done(params["host"], ["kits", "new", *kit_agents(body), *origin, "--",
+                                          kit_name(body.get("name"))], 120)
 
     def kit_change(self, params, body):
-        """add-skill {path, as?, agents?}, new-skill {skill, description?, agents?}, add-plugin {plugin, agent?,
+        """add-skill {path, as?, agents?, replace?}, new-skill {skill, description?, agents?}, add-plugin {plugin, agent?,
         source?}, add-marketplace {marketplace, source, agent?}, remove-skill {skill, agents?}, remove-plugin
         {plugin, agent?}; with "create": true the kit is created first (sandbox-ai kits new), so what is added to
         a built-in kit's selection lands in a new kit of yours. enable-plugin, disable-plugin {plugin, agent?},
@@ -1237,6 +1309,10 @@ class ApiChanges:
             if body.get("as") not in (None, ""):
                 options.append(f"--as={kit_name(body['as'], 'as')}")
             options += kit_agents(body)
+            if body.get("replace") not in (None, False, True):
+                raise Refused(400, "replace is true or false")
+            if body.get("replace") is True:  # (a skill of that name in the kit: replaced after the page's question)
+                options.append("--replace")
         elif action in ("new-skill", "remove-skill"):
             skill = body.get("skill")
             pattern = KIT_SKILL if action == "new-skill" else KIT_NAME
@@ -1270,6 +1346,10 @@ class ApiChanges:
                 options.append(f"--matcher={one_line(body['matcher'], 'matcher', 200)}")
             if body.get("timeout") not in (None, ""):
                 options.append(f"--timeout={whole(body['timeout'], 'timeout', 1, 3600)}")
+            if body.get("replace") not in (None, False, True):
+                raise Refused(400, "replace is true or false")
+            if body.get("replace") is True:  # (a hook of that name in the kit: replaced after the page's question)
+                options.append("--replace")
         elif action == "remove-hook":
             hook = body.get("file")
             if not (isinstance(hook, str) and HOOK_FILE.fullmatch(hook)):
@@ -1307,7 +1387,16 @@ class ApiChanges:
                 existing = set()
             if name not in existing:
                 first = self.done(params["host"], ["kits", "new", "--", name], 60)["output"] + "\n"
-        result = self.done(params["host"], ["kits", action, *options, "--", name, *values], 300)
+        def hook_there(status, out, err):
+            # (kits add-hook: "kit NAME already has the hook FILE for AGENTS; give --replace ..." - Replace it on the
+            # page, then the same with replace - dead-end R18)
+            found = KIT_HOOK_THERE.search(f"{err}\n{out}") if action == "add-hook" else None
+            if not found:
+                return None
+            return Refused(409, f"the kit {name} has a hook {found[1]} already ({found[2]})", code="hook-there",
+                           params={"host": host_name(params["host"]), "kit": name, "file": found[1],
+                                   "agents": found[2]})
+        result = self.done(params["host"], ["kits", action, *options, "--", name, *values], 300, refusal=hook_there)
         return {"output": first + result["output"]}
 
     # what the agents on that host have set up themselves (sandbox-ai kits host-list, host-show: read only), and the
@@ -1504,6 +1593,14 @@ class ApiChanges:
                                                          or all_of_kind or no_open):
             raise Refused(400, "mirrors is true or false, only for an allow, alone")
         extra = ["--mirrors"] if mirrors else []
+        # A lookup whose name points only at non-public addresses (the LAN, this host, a VPN): opened only once the
+        # human said yes to it (approvals allow --private) - the page asks when sandbox-ai refused it (private_address).
+        private = body.get("private", False)
+        if not isinstance(private, bool) or private and decision != "allow":
+            raise Refused(400, "private is true or false, and only for an allow")
+        if private:
+            confirmed(body, "net-allow", "addresses of this host, your network or a VPN for the question's sandbox")
+            extra += ["--private"]
         if address:
             confirmed(body, "net-allow", "every port of the question's address for its sandbox")
             extra = ["--address"]
@@ -1535,7 +1632,7 @@ class ApiChanges:
                                             *(["--all-of-kind"] if all_of_kind else []),
                                             *(["--host"] if host_only else []), *(["--keep"] if keep else []),
                                             *extra],
-                           module("approvals").VERIFY_WAIT + 60)
+                           module("approvals").VERIFY_WAIT + 60, refusal=private_address)
         if callback and not loopback_address(getattr(REQUEST, "address", None)):
             # The browser runs on another machine than this web interface: no catcher can start for it - the page
             # asks for the address the browser ended on and hands it over (login_callback_paste), no other login.
@@ -1925,6 +2022,10 @@ class ApiChanges:
         if key == "budget" and value is not None and not (
                 isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1_000_000):
             raise Refused(400, "budget is a number of USD from 0 to 1000000 (a start's --budget; sandbox-ai spend)")
+        if key == "login" and value is not None and not all(
+                isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,31}", name) and ".." not in name
+                for name in (value.values() if isinstance(value, dict) else [value])):
+            raise Refused(400, "login is a login name (sandbox-ai login AGENT --name NAME), or {\"AGENT\": \"NAME\"}")
         if key == "file_reads" and value is not None and value not in FILE_READS:
             raise Refused(400, f"file_reads is {', '.join(FILE_READS)}")
         if key == "connection_bodies" and value is not None and value not in CONNECTION_BODIES:

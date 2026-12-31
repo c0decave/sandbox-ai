@@ -40,6 +40,21 @@ def test_a_board_a_running_start_uses_is_refused_naming_it_and_the_ways_out(boar
     assert "a team's board runs once" in text and "axross-other" in text
     assert "sandbox-ai stop axross-other" in text and "sandbox-ai mcp stop team-axross" in text
     assert board == [], "a board a running start uses is never stopped by another's start"
+    # (dead-end round R01: the way out is offered - the start, the app and the web ask and do it - never only named)
+    assert [item["commands"] for item in refused.value.fixes] == [[["sandbox-ai", "mcp", "stop", "team-axross"]]]
+    assert refused.value.fixes[0]["choice"], "a choice: the starts that use it lose it, never done by --fix"
+
+
+def test_a_linked_server_running_with_another_definition_offers_its_stop(monkeypatch):
+    """Dead-end round R01: an MCP server linked to a service of the start (--mcp-service) that runs with another
+    definition was refused with "stop it first: sandbox-ai mcp stop ..." to type - now offered as the fix."""
+    monkeypatch.setattr(m, "start_definition", lambda name, a, servers=None: (
+        "ssh.1a2b3c4d", {"command": ["x"], "service_link": {"service": "s", "port": 22, "run": "r"}}, "new"))
+    monkeypatch.setattr(m, "status", lambda name: "running")
+    monkeypatch.setattr(m, "load_state", lambda name: {"definition": "old"})
+    with pytest.raises(ValueError, match="different definition") as refused:
+        m.start_instance("ssh", object())
+    assert [item["commands"] for item in refused.value.fixes] == [[["sandbox-ai", "mcp", "stop", "ssh.1a2b3c4d"]]]
 
 
 def test_a_start_that_reaches_only_another_instance_does_not_count(board, monkeypatch):

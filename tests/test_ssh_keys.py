@@ -64,6 +64,7 @@ def run(*words, secret_ok=True, mode="mcp"):
 def test_the_default_mode_is_proxy_and_the_add_says_what_is_recorded(tmp_path):
     status, text = run("add", "web", "--secret", "WEB_KEY", "--for", "www.example.org", mode=None)
     assert status == 0 and keys.find("web")["mode"] == "proxy"
+    text = " ".join(text.split())  # (wrapped at the terminal's width since review R4)
     assert "NOT redacted" in text and "redact_activity" in text and "watch a session live" in text and "TARGET's side" in text
     assert "sandbox-ai build ssh" in text
 
@@ -201,7 +202,7 @@ def test_an_allow_list_holds_plain_words_only(tmp_path):
 def test_list_show_and_remove(tmp_path):
     run("add", "web", "--secret", "WEB_KEY", "--for", "www.example.org")
     _, listed = run("list")
-    assert "web: www.example.org" in listed and "WEB_KEY" in listed
+    assert listed.splitlines()[1].split()[:3] == ["web", "mcp", "WEB_KEY"] and listed.endswith("www.example.org")
     as_json = json.loads(run("list", "--json")[1])
     assert as_json[0]["name"] == "web"
     _, shown = run("show", "web")
@@ -529,8 +530,10 @@ def test_the_containers_memory_grows_with_what_one_transfer_may_be():
 def test_list_and_show_say_what_a_proxy_key_is_and_has_no_rules():
     run("add", "px", "--secret", "PX_KEY", "--for", "www.example.org", mode=None)
     _, listed = run("list")
-    assert "px: www.example.org" in listed and "mode proxy (an SSH proxy beside the agent" in listed and "watch, type and end" in listed
+    assert listed.splitlines()[1].split()[:3] == ["px", "proxy", "PX_KEY"] and "recorded; watch, type, end" in listed
+    assert listed.endswith("www.example.org")
     status, shown = run("show", "px")
+    shown = " ".join(shown.split())  # (its notes wrap at the terminal)
     assert status == 0 and "no MCP server and no rules" in shown and "NOT redacted" in shown and "TARGET's side" in shown
     assert "sandbox-ai ssh-keys sessions|watch|inject|kill|replay" in shown
     status, as_json = run("show", "px", "--json")
@@ -562,6 +565,7 @@ def test_the_log_lists_what_a_proxy_recorded_and_refused_logins_are_the_refusals
     (folder / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     status, text = run("log")
+    text = " ".join(text.split())  # (a table: its last column wraps)
     assert status == 0
     assert "login" in text and "ls -l" in text and "sftp-upload" in text and "/srv/a.txt (12 bytes)" in text
     assert "NOT ALLOWED BY YOU" in text and "legacy-crypto" in text and "other" not in text and "pty-resize" not in text
@@ -605,6 +609,7 @@ def test_the_log_writes_nothing_the_agent_or_the_target_named_raw_into_your_term
     assert status == 0 and "ssh_exec" in text and "too big" in text and "Disconnect:" in text and "sftp-upload" in text
     assert raw(text) == []
     assert not any(line.startswith("agent-sandbox:") for line in text.splitlines()), "no line of the agent's own making"
-    assert len(text.splitlines()) == 8, text  # two calls (one with its reason), four of the proxy (one with its reason)
+    # a table: two calls, four uses of the proxy - one row each (its rest wrapped under its last column)
+    assert sum(line[:4].isdigit() for line in text.splitlines()) == 6, text
     status, as_json = run("log", "--json")
     assert raw(as_json) == [] and [e["what"] for e in json.loads(as_json) if e["tool"] == "ssh_exec"] == ["ls " + HOSTILE]

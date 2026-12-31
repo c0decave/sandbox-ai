@@ -94,9 +94,12 @@ def test_the_command_keeps_the_projects_allow_list(home):
 def test_the_status_says_what_the_guard_looks_for_and_never_a_value(home):
     done = cli("status")
     assert done.returncode == 0, done.stderr
-    assert "env:NAME (--secret-env, --env with a secret's name)" in done.stdout
-    assert "github-token: GitHub token (its own service: github.com, *.github.com" in done.stdout
-    assert "private-key: private key material" in done.stdout and "a known value reported, a shape reported" in done.stdout
+    assert any(line.split(None, 1) == ["env:NAME", "--secret-env, --env with a secret's name"]
+               for line in done.stdout.splitlines())
+    row = next(line.split() for line in done.stdout.splitlines() if line.split()[:1] == ["github-token"])
+    assert row[1:4] == ["GitHub", "token", "github.com,"]
+    flat = " ".join(done.stdout.split())
+    assert "private-key private key material" in flat and "a known value reported, a shape reported" in flat
     info = json.loads(cli("--json").stdout)
     assert info["defaults"] == {"on_send": "report", "on_shape": "report"} and info["decisions"] == ["report", "ask", "block"]
     assert [shape["id"] for shape in info["shapes"]] == [ident for ident, _, _ in guard.builtin_shapes()]
@@ -386,7 +389,7 @@ def test_rules_check_names_a_rulesets_secrets_section(home):
         return subprocess.run([str(ROOT / "sandbox-ai"), "rules", "check", str(path)], capture_output=True, text=True,
                               timeout=60, stdin=subprocess.DEVNULL)
     done = check(strict)
-    assert done.returncode == 0 and "secret guard: on_send block, on_shape ask" in done.stdout
+    assert done.returncode == 0 and "secret guard: on_send block, on_shape ask" in " ".join(done.stdout.split())
     done = check(broken)
     assert done.returncode == 1
-    assert '"secrets" takes "on_send" and "on_shape" (report, ask, block)' in done.stdout + done.stderr
+    assert '"secrets" takes "on_send" and "on_shape" (report, ask, block)' in " ".join((done.stdout + done.stderr).split())

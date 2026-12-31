@@ -442,3 +442,67 @@ def test_the_android_dev_recipe_builds_and_has_its_tools(tmp_path, own_config):
     assert len(found.get("tools", "").split()) == 5, report
     removed = sandbox_ai(own_config, "images", "remove", "android-dev")
     assert removed.returncode == 0, removed.stderr
+
+
+# --- a ready service: --service postgres with one word (service_ready.py) -----------------------------------------
+
+READY_AGENT = r"""
+echo "RESULT url $DATABASE_URL"
+echo "RESULT pgport $PGPORT"
+echo "RESULT envfile $(grep -c '^DATABASE_URL=' /sandbox/session/services.env)"
+(exec 3<>/dev/tcp/127.0.0.1/5432 && echo "RESULT tcp open") 2>/dev/null || echo "RESULT tcp closed"
+printf '%s' "$DATABASE_URL" > /work/url.txt
+sleep 30
+"""
+
+
+def test_a_ready_postgres_with_one_word(tmp_path, own_config):
+    """--service postgres: sandbox-ai's own Containerfile built (its FROM pinned by digest), the service started with its
+    defaults (user 999, read-only root, no capabilities), the agent given DATABASE_URL, PG* and services.env; the
+    password made for the run is accepted by the server, a wrong one refused."""
+    built = sandbox_ai(own_config, "images", "build-image", "postgres", "--builtin", "postgres", "--json")
+    assert built.returncode == 0, built.stdout[-3000:] + built.stderr[-3000:]
+    assert "@sha256:" in json_of(built, "images build-image --json")["from"][0]["pinned"]
+    work = tmp_path / "work"
+    work.mkdir()
+    command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
+               "--no-auth", "--no-tmux", "--no-keep", "--ask", "off", "--service", "postgres",
+               "--binary", "/bin/bash", "--", "-c", READY_AGENT]
+    process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True, env=own_config)
+    answers, status = {}, ""
+    try:
+        container = wait_for_container("sandbox-ai.service=postgres", process=process)
+        deadline = time.monotonic() + 120
+        while container and time.monotonic() < deadline and not (work / "url.txt").is_file():
+            time.sleep(1)
+        if container and (work / "url.txt").is_file():
+            url = (work / "url.txt").read_text()
+            for name, target in (("right", url), ("wrong", url.replace(url.split(":")[2].split("@")[0], "wrong"))):
+                done = subprocess.run([PODMAN, "exec", container, "psql", target, "-tAc", "select 6*7"],
+                                      capture_output=True, text=True, timeout=60)
+                answers[name] = (done.returncode, done.stdout.strip(), done.stderr.strip()[-300:])
+            status = subprocess.run([PODMAN, "exec", container, "cat", "/proc/1/status"], capture_output=True,
+                                    text=True, timeout=60).stdout
+        stdout, stderr = process.communicate(timeout=900)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=60)
+        pytest.fail(f"the sandbox timed out\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}")
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=60)
+        sandbox_ai(own_config, "images", "remove", "postgres", timeout=300)
+    report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}\nPSQL: {answers}\nSTATUS:\n{status}"
+    ci_annotations.report("services-ready-postgres", report)
+    found = results(stdout)
+    assert process.returncode == 0, report
+    assert found.get("url", "").startswith("postgresql://dev:") and found["url"].endswith("@localhost:5432/dev"), report
+    assert found.get("pgport") == "5432" and found.get("envfile") == "1" and found.get("tcp") == "open", report
+    assert "service postgres (postgres): for the agent DATABASE_URL" in stderr, report
+    assert answers.get("right", (1,))[:2] == (0, "42"), report
+    assert answers.get("wrong", (0,))[0] != 0 and "password authentication failed" in answers["wrong"][2], report
+    caps = {line.split(":")[0]: line.split()[1] for line in status.splitlines() if line.startswith("Cap")}
+    assert caps.get("CapEff") == "0000000000000000", report
+    assert next(line for line in status.splitlines() if line.startswith("Uid:")).split()[1] == "999", report

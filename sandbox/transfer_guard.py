@@ -7,7 +7,11 @@
   in the sessions folder made the next copy fail with "no space left"), and gives back what they held (a session they
   paused). A pid that was reused by another process is no owner.
 - transfer_lock(DIRECTORY, WHAT) allows one transfer of a session at a time - an flock, so that it is never stale: a
-  process that died holds nothing.
+  process that died holds nothing. holder(DIRECTORY) names the one that runs (a resume, a start, a delete, an
+  export of the session refuse while it does).
+- held(ROOT, KEY): a relayed move's hold (export --hold) of the session, left alone by reap until its relay stops or
+  resumes it there (release) or its bound passes - another transfer's reap gave it back while the relay still
+  imported and started it elsewhere (copy/move review round 3).
 - terminable() turns SIGTERM and SIGHUP into an exception (Interrupted) for the duration of a transfer, so that its
   finally blocks run: the pause is undone, the partial files removed, the connection ended. Only the first signal:
   one that follows while the clean-up runs is ignored.
@@ -129,6 +133,8 @@ def reap(root, on_reaped=None, young=YOUNG, prefixes=STAGING):
             if time.time() - info.st_mtime < young:
                 continue
             record = {}
+        elif holding(record):
+            continue  # (a relayed move's hold: its relay imports and starts it elsewhere - its stop or resume ends it)
         elif (known := alive(record)) is None:
             if time.time() - info.st_mtime < FOREIGN:
                 continue  # (not ours to judge: left alone until it is a day old)
@@ -149,47 +155,116 @@ class Busy(ValueError):
     """Another copy or move of the session runs."""
 
 
+def busy_text(other):
+    """The refusal of a transfer while OTHER ({"pid", "what"}: the lock's holder) runs."""
+    other = other if isinstance(other, dict) else {}
+    pid = other.get("pid") if isinstance(other.get("pid"), int) else None
+    return (f"a {str(other.get('what') or 'copy or move')[:80]} of this session is running already"
+            + (f" (pid {pid})" if pid else "") + ": wait for it to end, or cancel it" + (f" (kill {pid})" if pid else ""))
+
+
+def _written(fd):
+    other = {}
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        other = json.loads(os.pread(fd, 4096, 0).decode() or "{}")
+    return other if isinstance(other, dict) else {}
+
+
+_HELD = {}  # the folders whose transfer lock this process holds: {real path: how many times it is taken}
+
+
 @contextlib.contextmanager
-def transfer_lock(directory, what):
+def transfer_lock(directory, what, reentrant=False):
     """The session's transfer lock (an flock on DIRECTORY/transfer.lock), held while WHAT ("copy to ct1") runs. Busy
-    when another process holds it, naming it. Released when this process ends, however it ends."""
+    when another holds it, naming it. Released when this process ends, however it ends. REENTRANT: one this process
+    holds already is taken over (an export inside its own move or duplicate: nothing changes)."""
+    path = os.path.realpath(directory)
+    if reentrant and _HELD.get(path):
+        yield
+        return
     fd = os.open(Path(directory) / "transfer.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            other = {}
-            with contextlib.suppress(OSError, ValueError, RecursionError):
-                other = json.loads(os.pread(fd, 4096, 0).decode() or "{}")
-            other = other if isinstance(other, dict) else {}
-            pid = other.get("pid")
-            raise Busy(f"a {str(other.get('what') or 'copy or move')[:80]} of this session is running already"
-                       + (f" (pid {pid})" if pid else "") + ": wait for it to end, or cancel it"
-                       + (f" (kill {pid})" if pid else "")) from None
+            raise Busy(busy_text(_written(fd))) from None
         os.ftruncate(fd, 0)
         os.pwrite(fd, json.dumps({"pid": os.getpid(), "what": what, "at": time.time()}).encode(), 0)
-        yield
+        _HELD[path] = _HELD.get(path, 0) + 1
+        try:
+            yield
+        finally:
+            _HELD[path] -= 1
+            if not _HELD[path]:
+                del _HELD[path]
     finally:
         os.close(fd)  # (and with it the lock)
+
+
+def holder(directory, theirs=False):
+    """{"pid", "what"} of the transfer of the session whose folder is DIRECTORY that runs now (its lock is held), else
+    None. THEIRS: only another one than this process's own (a move's own thaw of its snapshot is no other)."""
+    if theirs and _HELD.get(os.path.realpath(directory)):
+        return None
+    try:
+        fd = os.open(Path(directory) / "transfer.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None  # (never transferred: no lock file)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return _written(fd)
+        except OSError:
+            return None
+        return None
+    finally:
+        os.close(fd)
 
 
 def busy(directory):
     """Whether a transfer of the session whose folder is DIRECTORY runs now (its lock is held): what takes a HOME away
     (gc --pack, delete) or rewrites it (transcripts compacted) leaves a session alone while its state is being read."""
-    try:
-        fd = os.open(Path(directory) / "transfer.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return False  # (never transferred: no lock file)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        except OSError:
-            return False
-        return False
-    finally:
-        os.close(fd)
+    return holder(directory) is not None
+
+
+# --- a relayed move's hold -----------------------------------------------------------------------------------------------
+
+HOLD_SECONDS = 7200  # a relayed move's hold (export --hold) is left alone this long: the relay's own bound
+
+
+def held(root, key):
+    """The marker of a relayed move that holds the session KEY paused (export --hold: a staging folder in ROOT whose
+    owner, the export, has ended - the relay imports and starts it elsewhere, then stops or resumes it here), while
+    it is younger than its bound; else None."""
+    with contextlib.suppress(OSError):
+        for name in sorted(os.listdir(root)):
+            if not name.startswith(STAGING[1]):
+                continue
+            with contextlib.suppress(OSError, ValueError, RecursionError):
+                record = json.loads((Path(root) / name / OWNER).read_text())
+                if isinstance(record, dict) and record.get("thaw") == key and holding(record):
+                    return {**record, "folder": str(Path(root) / name)}
+    return None
+
+
+def holding(record):
+    """Whether the marker RECORD is a relayed move's hold that is still within its bound."""
+    with contextlib.suppress(TypeError, ValueError):
+        return bool(record.get("hold")) and time.time() < float(record.get("until") or 0)
+    return False
+
+
+def release(root, key):
+    """The relayed move's hold of the session KEY given back (its stop or resume here: the relay ended it, or the
+    human did): its markers removed. The folders removed."""
+    removed = []
+    while (found := held(root, key)) is not None:
+        shutil.rmtree(found["folder"], ignore_errors=True)
+        if os.path.exists(found["folder"]):
+            break
+        removed.append(found["folder"])
+    return removed
 
 
 # --- SIGTERM as an exception ------------------------------------------------------------------------------------------

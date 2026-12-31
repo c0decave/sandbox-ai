@@ -489,7 +489,10 @@ toolchain `jdk` (the JDK, Gradle, Kotlin), added and mounted with it, and opens 
 **What a toolchain needs.** Under Podman the sandbox's `/usr` is the agent image's, under Bubblewrap it is your
 host's. A toolchain brings everything but the kernel, the C library and the few libraries its entry names
 (`sandbox-ai toolchain show NAME`: `needs: glibc 2.28+, libstdc++.so.6`). A host below that is refused with the
-reason before anything is mounted; an image of your own (`--image`) is not known and gets a note.
+reason before anything is mounted; an image of your own (`--image`) is not known and gets a note. A library the
+agent's image lacks is looked up in the image itself (`ldconfig -p`, no network); one it really lacks is offered as
+the image's extension with its Debian package and a rebuild (`images extend AGENT --add-os PKG`, then the build),
+and a Bubblewrap start whose host is too old is offered under Podman (`--backend podman`).
 
 **In the sandbox.** `/opt/toolchains` is a folder of the run on your host, read-only in the sandbox: sandbox-ai
 writes one small wrapper per command into `/opt/toolchains/bin` (first on the agent's PATH; the supervisor's own
@@ -511,8 +514,10 @@ later). A command the agent starts afterwards finds the toolchain at once (the f
 start); each new `bash -c` also has its variables (`BASH_ENV`), a shell that is already open reads them with
 `. /opt/toolchains/env.sh`. `detach` takes the commands away first, then unmounts - refused while a process of
 the sandbox still runs from the toolchain or has a file of it open (`--force` detaches it anyway). A toolchain
-given at the start stays for the run; one attached to a session is kept in its options, so a restart starts with
-it. On macOS a toolchain is given at a start only (the sandbox's namespaces are in `podman machine`'s VM), and so is
+given at the start stays for the run; `detach` takes it out of the session's options and offers the restart
+without it. One attached to a session is kept in its options, so a restart starts with it. A toolchain another
+one requires (`jdk` for `android-sdk`) is detached after those, asked first; `toolchain remove` of one a running
+sandbox uses asks to detach it there (or stop that run, for one given at its start) first. On macOS a toolchain is given at a start only (the sandbox's namespaces are in `podman machine`'s VM), and so is
 it for a run of an older sandbox-ai or on another Podman service: there `attach` keeps `--toolchain NAME` in the
 session's options and says so - the restart `sandbox-ai resume NAME --restart` starts with it (a run without a kept
 session: `sandbox-ai resume NAME --restart --toolchain NAME`).
@@ -736,8 +741,8 @@ question (kind `device`: its nodes, IDs, product, the serial's hash, the rule)
 appears in `sandbox-ai approvals`, the app and as a desktop notification, and
 once allowed the device is attached. *Allow always* counts for the run, and
 with `run` a replug is not asked about again. With `--ask off` a start with a
-device an ask rule holds is refused; `devices add` waits for the answer at the
-terminal.
+device an ask rule holds is refused; `devices add` on a terminal asks the
+question right there (No first), elsewhere it waits for the answer.
 
 **The log.** With a log directory (the default with the proxy),
 `devices.jsonl` records each grant, refusal, question, answer, attach, detach,

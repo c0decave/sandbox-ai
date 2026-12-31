@@ -116,6 +116,86 @@ def check_pull_room(local, entry):
                      " (--no-pull when its image is there already)")
 
 
+def add_remote(name, url=None, transport="http", login=True, client_id=None, scope=None, out=print,
+               client_document=None, offer=None, key=False, header=None):
+    """sandbox-ai mcp add NAME --url URL (or a preset of mcp_remote.REMOTE_PRESETS without --url): a remote MCP
+    server hosted on the internet, written into mcp.json - nothing pulled, nothing of it runs here but its relay. Its
+    login follows (sandbox-ai mcp login NAME): OFFER(NAME) asks it on a terminal and runs it there (its exit status;
+    None: nobody asked, or declined - dead-end round R20: it was a line to type), else it is said."""
+    R = remote_module()
+    if not re.fullmatch(MCP_NAME_PATTERN, name) or name in BUILTIN:
+        raise ValueError(f"invalid or reserved server name: {name}")
+    preset = R.REMOTE_PRESETS.get(name) if url is None else None
+    if url is None and preset is None:
+        raise ValueError(f"{name} is no preset of a remote server ({', '.join(R.REMOTE_PRESETS)}): give its URL "
+                         "with --url https://HOST/PATH")
+    if key and not url:
+        raise ValueError(f"{name} is a preset with its own login: --api-key goes with --url")
+    # A login is kept as a secret named after the server in capitals, '-' as '_' (MCP_OAUTH_A_B, MCP_KEY_A_B): two
+    # names that differ only so would share it - one's login overwritten by, its logout deleting, its relay sending
+    # the other's (final review 0.2.91).
+    sharing = []
+    with contextlib.suppress(OSError, ValueError):  # (mcp.json not read: nothing to share a secret with)
+        sharing = sorted(other for other, definition in read_config()[1].items() if other != name
+                         and is_remote(definition) and R.key_secret(other) == R.key_secret(name))
+    if sharing:
+        raise ValueError(f"{name} would share its login with the remote server {sharing[0]} (their names differ only "
+                         f"in '-', '_' or capitals): give it another name, or remove {sharing[0]} first")
+    definition = R.shaped(url or preset["url"], transport=transport if url else preset["transport"],
+                          login="key" if key else "oauth" if login and (url or preset["login"] == "oauth") else "none",
+                          header=header if key else None,
+                          client_id=client_id, scope=scope or (preset or {}).get("scope"), preset=name if preset else None,
+                          description=preset["description"] if preset else None, client_document=client_document)
+    if sys.platform == "darwin":
+        problem = machine_module().unsupported(name, definition)
+        if problem:
+            raise machine_module().add_refusal(problem, name, fix=launcher().FIXES.fix)
+    write_definition(name, definition)
+    LOG.info("mcp", f"{name} added: {R.label(definition)}")
+    out(f"sandbox-ai mcp: {name} added: {R.label(definition)}; " + R.network_text(definition))
+    if R.needs_key(definition) and (offer is None or offer(name) is None):
+        out(f"sandbox-ai mcp: keep its API key once (typed, never shown): sandbox-ai mcp login {name}")
+    elif R.needs_login(definition) and (offer is None or offer(name) is None):
+        out(f"sandbox-ai mcp: log in to it once (your browser opens): sandbox-ai mcp login {name}")
+    return definition
+
+
+def remote_added(name, host=None, read=None, hosts=None, out=print):
+    """`mcp login NAME` for a NAME that is not added here (HOST None) or on HOST (sandbox-ai hosts): added right there
+    after one question - a remote preset (mcp_remote.REMOTE_PRESETS: elevenlabs) as it is ([Y/n], --fix: yes),
+    another name with its https URL asked on this terminal (empty: cancel) - so that the login goes on (dead-end round
+    R20). Its definition (here), True (on HOST), None: nobody to ask, or declined. ValueError: the add refused."""
+    F, R = launcher().FIXES, remote_module()
+    preset = R.REMOTE_PRESETS.get(name)
+    where = f" on {host}" if host else ""
+    url = None
+    if preset:
+        if not F.step_asked(f"MCP server {name} is not added{where}: add the remote server {name} ({preset['url']})",
+                            ["sandbox-ai", "mcp", "add", name], read=read, terminal=True if read else None):
+            return None
+    else:
+        if read is None and not F.on_terminal():
+            return None
+        try:
+            url = (read or (lambda prompt: (print(prompt, end="", file=sys.stderr, flush=True), input())[1]))(
+                f"agent-sandbox: MCP server {name} is not added{where}: its https URL, to add it as a remote server "
+                "(empty: cancel): ").strip()
+        except EOFError:
+            return None
+        if not url:
+            return None
+    if host:
+        status, text, err = (hosts or R.hosts_module()).run(host, ["mcp", "add", name, *(["--url", url] if url else [])],
+                                                            timeout=120)
+        if status != 0:
+            raise ValueError(f"{host}: {name} was not added: {(err or text).strip()[-400:] or f'exit status {status}'}")
+        for line in (text or "").strip().splitlines()[:4]:
+            if "sandbox-ai mcp login" not in line:  # (the login follows right here)
+                out(shown_text(line))  # (that host's words: escaped)
+        return True
+    return add_remote(name, url, out=lambda line: None if "sandbox-ai mcp login" in line else out(line))
+
+
 def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=None, catalogs=None,
         pull=True, fetch=None, out=print, vpn=None, unsigned=False, backend=None, cpus=None, tmp=None,
         allow_private=(), allow_tcp=(), built=None, burp=None, probe_url=None, endpoint=None, allow_hosts=(),
@@ -198,7 +278,7 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
         raise ValueError(endpoint_refusal(local, definition, "--network targets, --allow-host and --allow-given"
                                           if network_value(network) == "targets" or allow_hosts or allow_given
                                           else f"--network {network_word(network_value(network))}"))
-    if sys.platform == "darwin" and ("image" in definition or "rootfs" in definition):
+    if sys.platform == "darwin" and image_kind(definition):
         # Runs in podman machine's VM (mcp_machine.py); what does not run there yet is refused before the download.
         problem = machine_module().unsupported(local, definition, vpn=vpn)
         if problem:
@@ -211,15 +291,18 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
     if not (allow_private or allow_tcp or allow_hosts):
         # The target it was given in a variable (-e GITEA_HOST=...): proposed for release (asked on a terminal).
         definition = propose_given(local, definition, entry, out=out, given=allow_given)
+    # What its network, limits and folders mean, the risk of a network or folder you chose: notes of an add that
+    # works - in launcher.log, said only in debug mode (quiet on success, dead-end round R01; launchlog.note)
+    note = LOG.noter(out, area="mcp")
     for line in network_said(local, definition, entry, network):
-        out(line)
+        note(line)
     recommended = {key: value for key, value in recommended_limits(entry).items()
                    if not {"memory": memory, "cpus": cpus, "pids": pids, "tmp": tmp}[key]}
     if recommended:
-        out(f"sandbox-ai mcp: {local} gets the limits its catalog entry recommends: {limits_text(recommended)} "
-            f"(sandbox-ai mcp set {local} changes them)")
-    if "image" in definition or "rootfs" in definition:  # (a folder you chose with a risk: said, then added)
-        check_image_mounts(local, definition, remember=False, warn=lambda line: out(f"sandbox-ai mcp: warning: {line}"))
+        note(f"sandbox-ai mcp: {local} gets the limits its catalog entry recommends: {limits_text(recommended)} "
+             f"(sandbox-ai mcp set {local} changes them)")
+    if image_kind(definition):  # (a folder you chose with a risk: noted, then added)
+        check_image_mounts(local, definition, remember=False, warn=lambda line: note(f"sandbox-ai mcp: warning: {line}"))
     checked_behind_tor(local, definition, vpn, out, entry)
     create_mounts(definition, out, local, create=False)  # (its own folders: nothing in their way, before the pull)
     if pull:
@@ -242,7 +325,7 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
         form += ", built here, not signed"
     LOG.info("mcp", f"{local} added ({form}; catalog {definition.get('catalog') or 'none'})")
     if definition.get("mounts"):
-        out(f"sandbox-ai mcp: {local}'s folders (in its container: on this machine): {folders_text(local, definition)}"
+        note(f"sandbox-ai mcp: {local}'s folders (in its container: on this machine): {folders_text(local, definition)}"
             + (" - the exchange folder is made for each session (the agent has it as /mcp/" + local + "; copy there "
                "what the server shall work on; copies take space on the host's disk), the project's, read-only unless :rw: "
                "--mount /work=workspace" if any(m["host"] == EXCHANGE_HOST for m in definition["mounts"]) else
@@ -298,10 +381,9 @@ def network_said(local, definition, entry=None, given=None):
 
 def metadata_said(definition):
     """What of DEFINITION's allow_tcp and allow_private names a cloud's metadata service (vpn_runtime.EGRESS_METADATA:
-    instance credentials): an exact ADDRESS:PORT you named is opened - a warning of what that hands the server (the
-    user, 2026-12-27) -, a network that holds one leaves it refused (weekly review R1-C: said, so that the line of what
-    it reaches promises nothing it never reaches)."""
-    import ipaddress
+    instance credentials): an ADDRESS:PORT you named (in any notation) and a network you named that holds one are
+    opened - a warning of what that hands the server (the user, 2026-12-27 and 2026-12-28: the human decides, as for
+    the agent's own --allow-tcp and --allow-net: launcher.metadata_warnings)."""
     rt = egress_module().runtime()
     found = []
     for value in definition.get("allow_tcp", []) or []:
@@ -311,10 +393,12 @@ def metadata_said(definition):
                              "host's cloud credentials there (its instance role, tokens)")
     for value in definition.get("allow_private", []) or []:
         with contextlib.suppress(ValueError):
-            net = ipaddress.ip_network(str(value), strict=False)
-            if any(net.version == meta.version and net.overlaps(meta) for meta in rt.EGRESS_METADATA):
-                found.append(f"{value} holds a cloud's metadata service (instance credentials): that address stays "
-                             "refused (only --allow-tcp ADDRESS:PORT, named exactly, opens it)")
+            net = rt.egress_network(value)
+            held = [str(meta.network_address) for meta in rt.EGRESS_METADATA
+                    if net.version == meta.version and net.overlaps(meta)]
+            if held:
+                found.append(f"WARNING: {value} holds a cloud's metadata service ({', '.join(held)}): the server "
+                             "reaches it and can take this host's cloud credentials there (its instance role, tokens)")
     return found
 
 
@@ -396,10 +480,16 @@ def set_definition(name, changes, entry=None, fetch=None, catalogs=None):
     _path, document = read_config()
     if name not in document:
         if name not in BUILTIN and not name.startswith("team-"):
-            raise ValueError(f"MCP server {name} is defined nowhere (not in {config_file()}, not built in, not a team's "
-                             f"board): add it with sandbox-ai mcp add {name} (a server of a catalog: sandbox-ai mcp "
-                             f"catalog lists them); one a project file's mcp_servers defines is changed there or on "
-                             f"the board")
+            error = ValueError(f"MCP server {name} is defined nowhere (not in {config_file()}, not built in, not a "
+                               f"team's board): add it with sandbox-ai mcp add {name} (a server of a catalog: "
+                               f"sandbox-ai mcp catalog lists them); one a project file's mcp_servers defines is "
+                               f"changed there or on the board")
+            # (what adds it - its catalog's, a remote preset - for `mcp set`'s offer: dead-end round R30)
+            try:
+                error.fixes, error.mode = adding_fixes(launcher().parse_args(["codex"]), [name])
+            except Exception as exc:  # noqa: BLE001 - only for the offer: the refusal stands without it
+                LOG.debug("mcp", f"what adds {name} was not found", exc)
+            raise error
         where = "built in" if name in BUILTIN else "a team's board"
         raise ValueError(f"MCP server {name} is not in {config_file()} ({where}): only a server of yours can be set")
     old = validated({name: document[name]}, config_file())[name]
@@ -414,7 +504,7 @@ def set_definition(name, changes, entry=None, fetch=None, catalogs=None):
         if timeout is not None:
             new["tool_timeout"] = checked_tool_timeout(timeout, "--tool-timeout")
         if not changes:
-            return old, (validated_image(new, f"MCP server {name}") if "image" in old or "rootfs" in old
+            return old, (validated_image(new, f"MCP server {name}") if image_kind(old)
                          else validated({name: new}, config_file())[name])
     if changes.pop("recommended", False):
         # The limits its catalog entry recommends, for those not given here as well.
@@ -424,7 +514,7 @@ def set_definition(name, changes, entry=None, fetch=None, catalogs=None):
         changes = {**recommended, **changes}
     limits = checked_limits({key: changes[key] for key in LIMIT_KEYS if changes.get(key) not in (None, "")},
                             f"MCP server {name}")
-    if "image" not in old and "rootfs" not in old:
+    if not image_kind(old):
         if set(changes) - set(LIMIT_KEYS):
             raise ValueError(f"MCP server {name} runs a command: its network, folders and VPN are its options in "
                              f"{config_file()}; only --memory, --cpus, --pids and --tmp can be set here")
@@ -590,11 +680,12 @@ def set_server(name, changes, stop_running=False, out=print, fetch=None, catalog
         return result
     if "vpn" in changed:
         checked_behind_tor(name, new, new.get("vpn"), out)
+    note = LOG.noter(out, area="mcp")  # (what it means, a risk you chose: debug mode only - quiet on success, R01)
     if {"network", "hosts", "allow_private", "allow_tcp", "allow_hosts"} & set(changed):
         for line in network_said(name, new, given=new.get("network")):
-            out(line)
-    if "mounts" in changed and ("image" in new or "rootfs" in new):  # (a folder you chose with a risk: said, set)
-        check_image_mounts(name, new, remember=False, warn=lambda line: out(f"sandbox-ai mcp: warning: {line}"))
+            note(line)
+    if "mounts" in changed and image_kind(new):  # (a folder you chose with a risk: noted, set)
+        check_image_mounts(name, new, remember=False, warn=lambda line: note(f"sandbox-ai mcp: warning: {line}"))
     create_mounts(new, out, name)
     write_definition(name, new)
     running = instances(name)
@@ -613,6 +704,91 @@ def set_server(name, changes, stop_running=False, out=print, fetch=None, catalog
     result["message"] = text
     out(text)
     return result
+
+
+def remove_server(name, yes=False, ask=None, out=print):
+    """sandbox-ai mcp remove NAME (dead-end round R01: there was no way but editing mcp.json): server NAME taken out of
+    your mcp.json - its running instances stopped, the starts that name it detached (a running one live, where it
+    can be: its relay closed; every one out of its saved options, whose next start would refuse a server no longer
+    defined), a remote server's login deleted here. Asked first: ASK(question) -> bool (a terminal), YES without it;
+    neither: refused, nothing changed. {"server", "removed", "stopped": [instances], "detached": [starts],
+    "logged_out", "message"}."""
+    if not re.fullmatch(MCP_NAME_PATTERN, str(name or "")):
+        raise ValueError(f"Invalid MCP server name: {name!r}")
+    _, document = read_config()
+    if name not in document:
+        if name in BUILTIN:
+            raise ValueError(f"MCP server {name} is built in: it is in no mcp.json, nothing to remove")
+        if name in team_definitions():
+            raise ValueError(f"MCP server {name} is a team's board: it goes with its team (sandbox-ai team delete)")
+        raise ValueError(f"Unknown MCP server: {name} (sandbox-ai mcp list)")
+    try:
+        users = serving().get(name, [])
+    except (OSError, ValueError):
+        users = []
+    running = instances(name)
+    question = f"Remove the MCP server {name}?" + (
+        f" Its running {'instance stops' if len(running) == 1 else 'instances stop'} ({', '.join(running)})."
+        if running else "") + (f" {', '.join(map(shown_text, users))} go{'es' if len(users) == 1 else ''} without it."
+                               if users else "")
+    if not yes:
+        if ask is None:
+            raise ValueError(f"MCP server {name} is not removed: asked first on a terminal; give --yes to remove it "
+                             "without the question")
+        if not ask(question):
+            return {"server": name, "removed": False, "stopped": [], "detached": [], "logged_out": False,
+                    "message": f"MCP server {name} is not removed"}
+    detached = []
+    for start in users:
+        try:
+            entry = starts_module().find(start)
+            live = entry.get("state") in ("running", "paused") and entry.get("kind") != "mcp"
+            try:
+                detach(name, start, None, live, out=lambda text: LOG.info("mcp", f"remove {name}: {text}"))
+            except ValueError:
+                if not live:
+                    raise
+                detach(name, start, None, False, out=lambda text: LOG.info("mcp", f"remove {name}: {text}"))
+            detached.append(start)
+        except (OSError, ValueError) as exc:
+            LOG.warning("mcp", f"remove {name}: {start} not detached", exc)
+            out(f"sandbox-ai mcp: {shown_text(start)} still names {name}: {shown_text(str(exc))}")
+    for instance in running:
+        with server_lock(instance):
+            stop_locked(instance, quiet=True)
+    import tempfile
+    with config_lock():
+        path, document = read_config()
+        definition = document.pop(name, None)
+        fd, temporary = tempfile.mkstemp(prefix=".mcp-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                json.dump(document, stream, indent=2)
+            os.replace(temporary, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
+    logged_out = False
+    if isinstance(definition, dict) and is_remote(definition):
+        try:  # (its tokens: revoked where the server offers it, deleted here; an API key deleted here)
+            if remote_module().needs_key(definition):
+                logged_out = remote_module().forget_key(name)
+                said = "its API key deleted" if logged_out else "it had no API key here"
+            else:
+                said = remote_module().oauth_module().logout(name)
+                logged_out = "had no login" not in said
+            LOG.info("mcp", f"remove {name}: {said}")
+        except (OSError, ValueError) as exc:
+            LOG.warning("mcp", f"remove {name}: its login was not deleted", exc)
+            out(f"sandbox-ai mcp: the login of {name} is still kept: {shown_text(str(exc))} (sandbox-ai mcp logout "
+                f"{name})")
+    LOG.info("mcp", f"{name} removed" + (f"; stopped {', '.join(running)}" if running else "")
+             + (f"; detached from {', '.join(detached)}" if detached else ""))
+    message = f"sandbox-ai mcp: {name} removed"
+    out(message)
+    return {"server": name, "removed": True, "stopped": running, "detached": detached, "logged_out": logged_out,
+            "message": message}
 
 
 def catalog_label(source):
@@ -637,7 +813,11 @@ def origin(name, definition):
     since 0.1.78; an image server added before says so."""
     if name in BUILTIN and definition == BUILTIN[name]:
         return {"catalog": "built-in", "catalog_source": None, "signed": None}
-    if "image" not in definition and "rootfs" not in definition:
+    if is_remote(definition):  # (hosted on the internet: sandbox-ai's preset, or a URL you gave)
+        preset = definition["remote"].get("preset")
+        return {"catalog": f"remote, preset {preset}" if preset else "remote (your URL)", "catalog_source": None,
+                "signed": None}
+    if not image_kind(definition):
         return {"catalog": "team" if name.startswith("team-") else "own (mcp.json)", "catalog_source": None,
                 "signed": None}
     signed = (definition["signed_by"] is not None) if "signed_by" in definition else None
@@ -963,7 +1143,7 @@ def server_lock(name, timeout=180):
 def network_of(definition):
     """(reaches the network, its own VPN profile or None) of the server DEFINITION: an image's "network" and "vpn", a
     command's options (--offline, --vpn), a helper (it reaches its provider; its VPN is the one it is started with)."""
-    if "image" in definition or "rootfs" in definition:
+    if image_kind(definition):
         return definition.get("network", "none") != "none", definition.get("vpn")
     if "helper" in definition:
         return True, None
@@ -1141,7 +1321,7 @@ def checked_behind_tor(name, definition, vpn, out, entry=None):
 
 
 def server_kind(definition):
-    return "helper" if "helper" in definition else "image" if "image" in definition or "rootfs" in definition \
+    return "helper" if "helper" in definition else "image" if image_kind(definition) \
         else "command"
 
 
@@ -1480,11 +1660,20 @@ def check_vpn_starts(instance, plan, runs=None):
             server = server_of(instance)
             through = f"through {plan['vpn']} ({plan.get('vpn_type') or 'its type unknown'})" if plan.get("vpn") \
                 else "without a VPN"
-            raise ValueError(
+            error = ValueError(
                 f"MCP server {instance} serves the running start {shown_text(run)} behind "
                 f"{'Tor' if kind == 'tor' else 'the VPN'} {profile}, and would come up {through} now: that start "
                 f"would reach it there. Start it behind {profile} (sandbox-ai mcp start {server} --vpn {profile}), "
                 f"or end {shown_text(run)} first (sandbox-ai stop {shown_text(run)})")
+            try:  # (that start offered - the terminal, the app and the web ask and do it: dead-end round R01)
+                error.fixes = [launcher().FIXES.fix(
+                    "mcp", server, f"the MCP server {instance} is not running behind {profile}",
+                    f"start it behind {profile}, as {shown_text(run)} reaches it",
+                    [["sandbox-ai", "mcp", "start", server, "--vpn", profile]], duration="seconds",
+                    choice=f"mcp-vpn-start:{instance}", ident=f"mcp-start-vpn:{instance}")]
+            except Exception as exc:  # noqa: BLE001 - only for the offer: the refusal stands as it is without it
+                LOG.debug("mcp", f"the start of {instance} behind {profile} was not offered", exc)
+            raise error
 
 
 def start_servers(a):
@@ -1553,7 +1742,7 @@ def with_start_dns(a, definition):
     (start_dns_words; the server's own gives way). Another setting is another definition - an instance of its own
     (start_instance) - never the one that runs for starts with another. An image server, a helper (helper_command takes
     the setting itself) and a team's board are left as they are."""
-    if "command" not in definition or "helper" in definition or "image" in definition or "rootfs" in definition:
+    if "command" not in definition or "helper" in definition or image_kind(definition):
         return definition
     words, allow = start_dns_words(a), start_dns_allow_words(a)
     own = definition.get("options") or []
@@ -1587,7 +1776,7 @@ def with_start_session(a, definition):
     serves), so that its network is what that session may reach and a question for the rest (mcp_session_egress.py).
     Another session is another definition - an instance of its own (start_instance) - whose decisions are its own.
     A server started on its own (no start), and every other network, is left as it is."""
-    if network_value(definition.get("network")) != "full" or "image" not in definition and "rootfs" not in definition:
+    if network_value(definition.get("network")) != "full" or not image_kind(definition):
         return definition
     kind, key = exchange_key(a)
     if kind is None:
@@ -1650,8 +1839,8 @@ def start_instance(name, a, servers=None, lent_by=None, stop=False):
             raise ValueError(f"MCP server {name} is linked to a service (--mcp-service) and would borrow the start's "
                              "tunnel: a link is not made behind a VPN")
         if status(instance) == "running" and load_state(instance).get("definition") != digest:
-            raise ValueError(f"MCP server {instance} is running with a different definition or other rules; stop it "
-                             f"first: sandbox-ai mcp stop {instance}")
+            raise stop_first(f"MCP server {instance} is running with a different definition or other rules; stop it "
+                             f"first: sandbox-ai mcp stop {instance}", instance)
         return instance, definition, digest, None
     if lent_by is not None:
         launcher().load_vpn_module().check_run(lent_by)
@@ -1684,11 +1873,13 @@ def start_instance(name, a, servers=None, lent_by=None, stop=False):
                     f"any more (left by a start that ended): it was stopped and starts again as this start has it")
         printable = shown_text
         shown = ", ".join(printable(user) for user in users)
-        raise ValueError(f"MCP server {instance} is running with a different definition or other rules, and {what} "
+        # (the board's stop offered as the fix - the start, the app and the web ask and do it: dead-end round R01)
+        raise stop_first(f"MCP server {instance} is running with a different definition or other rules, and {what} "
                          f"runs once: {shown} use{'s' if len(users) == 1 else ''} it now. Stop "
                          + ("that start" if len(users) == 1 else "those starts") + " first ("
                          + "; ".join(f"sandbox-ai stop {printable(user)}" for user in users)
-                         + f"), then start again - or stop the board for all of them: sandbox-ai mcp stop {instance}")
+                         + f"), then start again - or stop the board for all of them: sandbox-ai mcp stop {instance}",
+                         instance)
     own = own_instance(name, digest)
     if status(own) == "running" and load_state(own).get("definition") != digest:
         raise stop_first(f"MCP server {own} is running with a different definition or other rules; stop it first: "
@@ -1816,7 +2007,7 @@ def runnable_problems(name, definition, a, given=None, present=None):
     present = present or image_present
     given = definition if given is None else given
     problems, fixes = [], []
-    if ("image" not in definition and "rootfs" not in definition) or is_endpoint(definition):
+    if (not image_kind(definition)) or is_endpoint(definition):
         # (a server reached at its endpoint - Burp in host mode - runs no container: nothing of this applies)
         return problems, fixes
     if server_engine(definition, a) == "podman":
@@ -1952,7 +2143,7 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
             if fixes is not None:  # (a read-only folder that is not there: made, empty, as the sandbox's --mount's is)
                 fixes.extend(getattr(exc, "fixes", None) or [])
             continue
-        if "image" in definition or "rootfs" in definition:
+        if image_kind(definition):
             if l.on_machine(a):  # (podman machine's VM is its Linux host: what does not run there yet is said)
                 reaches = network_value(definition.get("network", "none")) != "none"
                 unsupported = machine_module().unsupported(
@@ -1961,6 +2152,9 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
                     machine_module().emulation_problem(name, definition) else None)
                 if unsupported:
                     own_problems.append(unsupported)
+                    if fixes is not None:  # (its own VPN taken away: offered - dead-end round R01)
+                        fixes.extend(machine_module().unsupported_fixes(
+                            name, definition, getattr(a, "vpn", None) if reaches else None, l.FIXES.fix))
             for mount in definition.get("mounts", []):
                 with contextlib.suppress(KeyError):
                     if is_workspace_folder(name, mount["target"], mount["host"]) or is_session_folder(mount["host"]):
@@ -1984,8 +2178,18 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
             except ValueError as exc:
                 own_problems.append(str(exc))
             own_problems += run_variables(name, definition, notes=notes)[1]
-            if is_endpoint(definition) and not endpoint_listening(definition["endpoint"],
-                                                                  lan=endpoints_module().is_lan(definition)):
+            if is_remote(definition):  # (hosted on the internet: its login, offered right there - in a browser)
+                problem = remote_module().start_problem(name, definition)
+                if problem:
+                    own_problems.append(problem)
+                    if fixes is not None and "secrets unlock" not in problem:
+                        fixes.append(remote_module().login_fix(name, l.FIXES, definition))
+                    elif fixes is not None and all(item.get("id") != "secrets:unlock" for item in fixes):
+                        # (its login kept in locked secrets: unlocked right there, the password asked in this
+                        # terminal - dead-end round R20: "sandbox-ai secrets unlock" to type)
+                        fixes.append(l.FIXES.unlock_fix())
+            elif is_endpoint(definition) and not endpoint_listening(definition["endpoint"],
+                                                                    lan=endpoints_module().is_lan(definition)):
                 # Reached at its endpoint from this host (Burp in host mode, x64dbg in your VM): no image runs. It may
                 # come up later - a note, not a problem: the relay connects when the agent does.
                 notes.append(f"MCP server {name}: nothing answers on {definition['endpoint']} yet - " + (
@@ -2022,6 +2226,10 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
                 vpn_module.load_profile(own_vpn)
             except (OSError, ValueError) as exc:
                 own_problems.append(f"MCP server {name}: its VPN: {exc}")
+                # (the profile's own fixes offered - a Tor profile of that name, yours shown: dead-end round R01;
+                # not on a Mac, where a server behind a VPN does not run yet: there it is offered without it)
+                if fixes is not None and not l.on_machine(a):
+                    fixes.extend(getattr(exc, "fixes", None) or [])
         behind = None
         if getattr(a, "vpn", None):
             try:

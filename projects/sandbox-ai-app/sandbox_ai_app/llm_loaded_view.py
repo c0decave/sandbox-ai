@@ -25,10 +25,14 @@ from . import llm_loaded as LL
 from . import model_profile as MP
 from . import model_profile_view as MPV
 from . import wizard_llm as WL
+
 from .model_combo import searchable
 from .widgets import (
-    ask_first, background, explanation, fill, outcome, plain_label, row_key, safe_tooltip, set_enabled, table,
+    ask_first, background, confirm, explanation, fill, outcome, plain_label, row_key, safe_tooltip, set_enabled, table,
 )
+
+# `llm load`'s refusal of a model Ollama has not got (its --pull pulls it on the server first).
+OLLAMA_LACKS = "Ollama has no model "
 
 
 def failure(status, out, err):
@@ -363,10 +367,23 @@ class LoadedDialog(QDialog):
         self.status.setText(tr("Loading {model}…", model=model))
         background(lambda: self.run(*argv, timeout=LL.LOAD_SECONDS), owner=self, work=True,
                    source=[self.load_button, self.keep_button], timeout=LL.LOAD_SECONDS + 15,
-                   done=lambda result, error: self.loaded(model, dialog, result, error))
+                   done=lambda result, error: self.loaded(model, dialog, result, error, argv))
 
-    def loaded(self, model, dialog, result, error):
+    def loaded(self, model, dialog, result, error, argv=None):
         status, out, err = outcome(result, error)
+        if status != 0 and argv is not None and "--pull" not in argv and OLLAMA_LACKS in f"{out}\n{err}":
+            # (Ollama has not got it: pulled on its server after one question, then loaded - dead-end round R17;
+            # before: "ollama pull MODEL on the server first, or: sandbox-ai llm load ... --pull" to copy)
+            if confirm(self, tr("Load"), tr("{server} has no model {model}: pull it on the server now? It is a "
+                                            "download, often of gigabytes, and can take long.",
+                                            server=printable(self.name), model=printable(model)), tr("Pull and load")):
+                self.do_load(argv + ["--pull"], dialog)
+                return
+            text = tr("Not loaded: {server} has no model {model}.", server=printable(self.name), model=printable(model))
+            self.status.setText(text)
+            if dialog is not None and self.load_dialog is dialog:
+                dialog.failed(text)
+            return
         if status != 0:
             text = tr("sandbox-ai llm load refused it: {error}", error=failure(status, out, err))
             self.status.setText(text)

@@ -4,7 +4,8 @@ workspace added during the run, an MCP server's folder) that sandbox-ai refused 
 that names the concrete risk and the safer read-only choice - on standard error and in launcher.log. What stays
 refused: what is technically impossible, and what the human did not choose (a link an agent may have planted on the
 way, a preset passed on by someone else). Each start here is a dry run of the real ./sandbox-ai entry point
-(live_fakes.py)."""
+(live_fakes.py), in debug mode: since 2026-12-28 such a warning is a note of what worked, said on standard error only
+with --debug (SANDBOX_AI_DEBUG; test_quiet_on_success.py has it without)."""
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from live_fakes import ROOT, Host
 @pytest.fixture
 def host(tmp_path):
     host = Host(tmp_path)
+    host.env["SANDBOX_AI_DEBUG"] = "1"  # (the notes of what worked are said: debug mode)
     (host.home / ".config/sandbox-ai").mkdir(parents=True, exist_ok=True)
     (host.home / ".config/sandbox-ai/defaults.json").write_text('{"version": 1}')
     return host

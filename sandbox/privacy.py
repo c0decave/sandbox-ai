@@ -2113,7 +2113,7 @@ def check_command(argv):
                                                  "should stay private.")
     parser.add_argument("paths", nargs="*", default=["."], metavar="PATH", help="Git repositories (default: .)")
     parser.add_argument("-r", "--rules-dir", type=Path, help="your own rules (default: --privacy-rules of the project, "
-                                                       f"else the defaults' {DEFAULTS_KEY}, else {default_rules_dir()} "
+                                                       f"else the defaults' {DEFAULTS_KEY}, else {textout().home_short(default_rules_dir())} "
                                                        "if it exists)")
     parser.add_argument("-p", "--project", help="name of the project rule file (default: the directory name)")
     parser.add_argument("-a", "--all", action="store_true", help="every tracked and untracked file, also unchanged ones")
@@ -2150,12 +2150,52 @@ def check_command(argv):
                                           "severity": f.pattern.severity, "reason": f.pattern.reason,
                                           "line": shown(f.line, rules)} for f in report.findings]})
             continue
-        print(f"{path}: {summary(report)} (rules: {', '.join(rules.sources)}; {report.scanned} file(s) checked)")
-        for line in format_report(report, rules, limit=len(report.findings)):
-            print(f"  {line}")
+        t = textout()
+        # (the repository a heading with what was found, its findings a table, the notes wrapped - before: one line
+        # of every finding's fields)
+        print(t.style(t.home_short(str(path)), "accent") + "  "
+              + t.style(summary(report), "bad" if report.blocking else "warn" if report.findings else "ok") + "  "
+              + t.style(f"rules: {', '.join(rules.sources)}; {report.scanned} file(s) checked", "muted"))
+        findings_table(t, [(f.where, f.pattern.severity, f.pattern.id, f"{f.pattern.reason} | {shown(f.line, rules)}")
+                           for f in report.findings])
+        for note in report.notes:
+            t.paragraph(f"note: {note}", "muted", print, indent=2)
     if args.json:
         print(json.dumps(results, indent=2))
     return status
+
+
+def findings_table(t, rows):
+    """ROWS ([where, severity, rule, what]) as privacy-check's table, a blocking one's level red, a warning's yellow.
+    A WHERE so long that WHAT would wrap into a narrow strip ("file name ... (commit ...)"): WHAT on its own wrapped
+    lines under each row instead."""
+    if not rows:
+        return
+    cells = [[where, t.style(level, "bad" if level == BLOCK else "warn"), rule] for where, level, rule, _ in rows]
+    lead = sum(max([len(h)] + [t.visible_len(row[i]) for row in cells]) for i, h in enumerate(("WHERE", "LEVEL", "RULE")))
+    if t.width() - 2 - lead - 6 - 2 >= 40:
+        t.table(["WHERE", "LEVEL", "RULE", "WHAT"], [row + [what] for row, (*_, what) in zip(cells, rows)], print)
+        return
+    lines = []
+    t.table(["WHERE", "LEVEL", "RULE"], cells, lines.append)
+    if len(lines) != len(rows) + 1:  # (a rule id that wrapped: the plain table)
+        t.table(["WHERE", "LEVEL", "RULE", "WHAT"], [row + [what] for row, (*_, what) in zip(cells, rows)], print)
+        return
+    print(lines[0])
+    for line, (*_, what) in zip(lines[1:], rows):
+        print(line)
+        t.paragraph(what, out=print, indent=4)
+
+
+def textout():
+    """textout.py, loaded once (the layout of every command's tables); privacy-check runs on the host, beside it."""
+    loaded = globals().get("_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_privacy", HERE / "textout.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        globals()["_textout"] = loaded
+    return loaded
 
 
 TEXT_FILE_LIMIT = 4 << 20  # bytes of a text `privacy-check --text` reads
@@ -2192,10 +2232,13 @@ def check_text_command(args):
             for f in found]}, indent=2))
     else:
         blocking = sum(f["severity"] == BLOCK for f in found)
-        print(f"{args.text}: {blocking} blocking, {len(found) - blocking} warning(s) "
-              f"(rules: {', '.join(rules.sources)})")
-        for line, finding in zip(text_findings_lines(found), found):
-            print(f"  {line} | {finding['shown']}")
+        t = textout()
+        print(t.style(args.text, "accent") + "  "
+              + t.style(f"{blocking} blocking, {len(found) - blocking} warning(s)",
+                        "bad" if blocking else "warn" if found else "ok") + "  "
+              + t.style(f"rules: {', '.join(rules.sources)}", "muted"))
+        findings_table(t, [(f"line {f['line']}", f["severity"], f["id"], f"{f['reason']} | {f['shown']}")
+                           for f in found])
     return EXIT_FINDINGS if any(f["severity"] == BLOCK for f in found) else EXIT_CLEAN
 
 

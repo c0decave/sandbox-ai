@@ -103,7 +103,7 @@ class PrivacyResults(QDialog):
         notes = [printable(str(note)) for result in results for note in result.get("notes") or []][:20] + \
             [printable(line) for line in problems]
         self.notes = plain_label("\n".join(notes), role="secondary")
-        layout.addWidget(self.notes)
+        layout.addWidget(widgets.bounded(self.notes, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         self.notes.setVisible(bool(notes))  # (in the dialog first: else a window of its own for a moment)
         close = QDialogButtonBox()
         close.addButton(tr("Close"), QDialogButtonBox.ButtonRole.RejectRole)

@@ -85,6 +85,13 @@ def pytest_configure(config):
         # tests compare each harness's own configuration exactly. The intro's tests turn it on for every harness
         # (test_intro.py, test_resources_reach_agent.py); a user's start has it on.
         os.environ.setdefault("SANDBOX_AI_INTRO", "0")
+        # A session's supervisor gets no systemd unit of its own (liveness.unit_manager): the tests stand in for
+        # subprocess.Popen, and a test run as root on a systemd host would ask the real manager (the tests of that
+        # unit turn it on: test_supervisor_scope.py).
+        os.environ.setdefault("SANDBOX_AI_SUPERVISOR_SCOPE", "0")
+        # A run keeps no crash.log and no heartbeat (lifesigns.py: faulthandler and the hooks are this process's, and
+        # pytest's own faulthandler too); the tests of them turn it on (test_crash_why.py).
+        os.environ.setdefault("SANDBOX_AI_CRASH_CAPTURE", "0")
     config.addinivalue_line("markers", "agent_live: launches real sandboxes")
     config.addinivalue_line("markers", "agent_provider: makes a real authenticated model request")
     config.addinivalue_line("markers", "agent_network: downloads from the internet inside the sandbox")

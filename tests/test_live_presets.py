@@ -554,9 +554,10 @@ def test_a_preset_shows_its_live_light_only_with_evidence(tmp_path, monkeypatch,
     assert not any(mark in listed["pentest-lab"] for mark in ("✓", "✗", "live")), "no data: nothing extra"
     lines.clear()
     assert P.main(["show", "coding-claude"], out=lines.append) == 0
-    assert "  live: ✗ live check failed on 2026-11-23, sandbox-ai 0.1.212 (bwrap: pasta: x)" in lines
-    assert "    podman: passed on 2026-11-23 (sandbox-ai 0.1.212, REPORT-20261123-091500 (commit abc1234)): 61 s" \
-        in lines
+    flat = " ".join(" ".join(lines).split())  # (its fields aligned, the values wrapped)
+    assert "\n".join(lines).count("\n  live ") == 1
+    assert "live ✗ live check failed on 2026-11-23, sandbox-ai 0.1.212 (bwrap: pasta: x)" in flat
+    assert "podman: passed on 2026-11-23 (sandbox-ai 0.1.212, REPORT-20261123-091500 (commit abc1234)): 61 s" in flat
     lines.clear()
     assert P.main(["show", "pentest-lab"], out=lines.append) == 0
     assert not any("live" in line for line in lines)

@@ -207,7 +207,7 @@ def test_the_servers_menu_repeats_the_buttons_and_properties_opens_by_double_cli
     assert [a.text() for a in menu.actions()] == ["Start…", "Stop", "Attach to…", "Properties…", "Update",
                                                   "Update all", "Release a target…", "Check", "Check all", "Test",
                                                   "Test all…", "Restart",
-                                                  "Log…"]
+                                                  "Log…", "Remove…"]  # (Remove…: mcp remove, dead-end R01)
     opened = []
     monkeypatch.setattr(page, "properties", lambda *args: opened.append(args))
     page.servers.setFocus()

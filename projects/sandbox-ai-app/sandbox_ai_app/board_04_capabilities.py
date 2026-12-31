@@ -844,6 +844,11 @@ def mcp_summary(definition):
         if "endpoint" in definition:
             rows[1] = (tr("Runs"), tr("your Burp on this host, reached at {endpoint}",
                                       endpoint=printable(str(definition["endpoint"]))))
+    elif backend.is_remote_server(definition):
+        # hosted on the internet: the relay on that host reaches it, with your OAuth login (sandbox-ai mcp login)
+        rows[0] = (tr("Runs"), backend.remote_text(definition))
+        rows[1] = (tr("Network"), tr("none of its own: the relay reaches {url}",
+                                     url=printable(str(definition["remote"]["url"]))))
     elif backend.is_endpoint_server(definition):
         # x64dbg in your Windows VM (an endpoint entry): reached by the relay at its address there
         rows.insert(0, (tr("MCP server"), backend.endpoint_text(definition)))

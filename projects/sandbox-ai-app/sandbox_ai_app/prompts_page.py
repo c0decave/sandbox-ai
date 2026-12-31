@@ -329,7 +329,7 @@ class PromptsPage(QWidget):
             and self.name.text().strip().lower() == str(self.entry().get("name", "")).lower()
         words = self.arguments() + (["--force"] if own else [])
         self.run(words, lambda out: (self.say(tr("Kept: {name}.", name=printable(self.name.text().strip()))), self.refresh()),
-                 refreshed=False)
+                 refreshed=False, replaceable=True)
 
     def duplicate(self):
         entry = self.entry()
@@ -342,7 +342,7 @@ class PromptsPage(QWidget):
             return
         self.run(["prompts", "copy", entry["id"], name.strip()],
                  lambda out: (self.say(tr("Kept as a prompt of your own: {name}.", name=printable(name.strip()))),
-                              self.refresh()))
+                              self.refresh()), replaceable=True)
 
     def delete(self):
         entry = self.entry()
@@ -411,8 +411,11 @@ class PromptsPage(QWidget):
         background(lambda: ask("prompts", "import", "-", *(["--force"] if replace else []), timeout=60, input=text),
                    timeout=90, work=True, owner=self, done=finished)
 
-    def run(self, words, done, refreshed=True):
-        """A `sandbox-ai` command that changes the library: said while it runs, its answer to DONE(output) when it worked."""
+    def run(self, words, done, refreshed=True, replaceable=False):
+        """A `sandbox-ai` command that changes the library: said while it runs, its answer to DONE(output) when it worked.
+        REPLACEABLE (save, copy): a prompt of that name kept already is replaced after one question (prompt-replace),
+        the command run again with --force (dead-end R24: it ended in "... use --force")."""
+        given = list(words)  # (as asked for: a host's --text is rewritten below)
         self.busy = True
         self.say(tr("Working…"))
         self.update_buttons()
@@ -420,6 +423,16 @@ class PromptsPage(QWidget):
         def finished(result, error):
             self.busy = False
             if not alive(self):
+                return
+            said = printable_text((error or (result[2] or result[1] if result else "") or "?"))
+            if replaceable and error is None and result and result[0] != 0 and "is kept already" in said \
+                    and "--force" not in given:
+                if widgets.ask_first(self, "prompt-replace", tr("Save"), tr(
+                        "A prompt of that name is kept already. Replace it?"), tr("Replace")):
+                    self.run([*given, "--force"], done, refreshed)
+                    return
+                self.say(tr("Not replaced: the prompt kept under that name stays."))
+                self.update_buttons()
                 return
             if error is not None or not result or result[0] != 0:
                 self.say(tr("Not done: {error}", error=printable_text((error or (result[2] or result[1] if result else "") or "?"))

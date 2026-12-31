@@ -440,8 +440,11 @@ def test_the_board_starts_on_a_host_and_the_gallery_starts_the_emulated_device(u
     page.check()
     # (0.2.87, a775a24f5 P8: Apply writes and trusts that host's project file there - apply_on_host)
     assert page.apply_button.isEnabled() and "ct1" in page.host_note.text()
+    from sandbox_ai_app import remote_chooser as RC
+    asked = []
+    monkeypatch.setattr(RC, "choose_folder", lambda parent, host, title, *rest, **more: asked.append(host) or "")
     page.start(embedded=True)
-    assert any("Add a workspace first" in text for _, text, *_ in widgets.SHOWN), "no workspace: HOME there (M3)"
+    assert asked == ["ct1"] and not started, "no workspace: chosen among ct1's folders, never HOME there (M3)"
     widgets.SHOWN.clear()
     page.add_node("workspace", path="/srv/project")  # that host's folder, typed in
     page.start(embedded=True)

@@ -860,7 +860,7 @@ SECTIONS = (
          "- AGPL: sandbox-ai neither ships nor changes Cairn (your build fetches it from GitHub). Using it for "
          "yourself puts no duty on you; who changes it and lets others use it over a network, or passes it on, "
          "must offer them its source.\n\n"
-         "Podman only; on macOS no browser comes along (its live view is Linux-only for now). Cairn sends no "
+         "Podman only. Cairn sends no "
          "telemetry and contacts nothing of its own. The review and the design: docs/CAIRN_REVIEW.md.",
          "Cairn (oritera/Cairn, AGPL-3.0) ist ein Board aus Fakten, Absichten und Hinweisen mit einem Server, einer "
          "Weboberfläche und einem Verteiler, der Aufgaben an Coding-Agenten gibt. In sandbox-ai ist es ein eigenes "
@@ -906,7 +906,7 @@ SECTIONS = (
          "- AGPL: sandbox-ai liefert Cairn weder aus noch ändert es (Ihr Build holt es von GitHub). Wer es für sich "
          "nutzt, hat keine Pflicht; wer es ändert und anderen über ein Netz zur Nutzung gibt oder weitergibt, muss "
          "ihnen den Quelltext anbieten.\n\n"
-         "Nur mit Podman; unter macOS kommt kein Browser mit (seine Live-Ansicht gibt es vorerst nur unter Linux). "
+         "Nur mit Podman. "
          "Cairn sendet keine Telemetrie und kontaktiert selbst nichts. Prüfung und Entwurf: docs/CAIRN_REVIEW.md."),
         cli=("sandbox-ai build cairn", "sandbox-ai build browser", "--cairn",
              "--cairn-workers AGENT[=MODEL],...", "--cairn-origin TEXT", "--cairn-goal TEXT", "--cairn-hint TEXT",
@@ -1717,6 +1717,7 @@ SECTIONS = (
         "limits", "concepts", ("Resource limits", "Ressourcenlimits"),
         ("Every sandbox runs with limits on memory, CPU and processes:\n\n"
          "- `--memory SIZE`, default `8g`;\n"
+         "- `--swap SIZE`, default as much as the memory (`0`: no swap);\n"
          "- `--cpus N`, default half of the host's CPUs;\n"
          "- `--pids N`, default 4096.\n\n"
          "`none` removes a limit. `sandbox-ai limits RUN --memory 16g --cpus 4` changes them while the sandbox "
@@ -1724,9 +1725,11 @@ SECTIONS = (
          "applied live. Podman passes the limits to the container, Bubblewrap runs in a systemd scope. Both need "
          "a systemd user session with delegated cgroup controllers, as on every desktop; without one the sandbox "
          "starts without limits and says so. The security modes `high` and `paranoid` set smaller limits, and a "
-         "larger one widens them.",
+         "larger one widens them.\n\n"
+         "The swap is apart from the memory: without `--swap` a sandbox may swap as much as its memory limit, at the start and when `sandbox-ai limits --memory` changes it (a swap of its own stays); `--swap 0` allows none. On a Mac, more memory or CPUs than podman machine's VM has is said at once, with the VM's enlargement offered - asked first, since it ends every sandbox there.",
          "Jede Sandbox läuft mit Limits für Speicher, CPU und Prozesse:\n\n"
          "- `--memory GRÖSSE`, Vorgabe `8g`;\n"
+         "- `--swap GRÖSSE`, Vorgabe so viel wie der Speicher (`0`: kein Swap);\n"
          "- `--cpus N`, Vorgabe die Hälfte der CPUs des Hosts;\n"
          "- `--pids N`, Vorgabe 4096.\n\n"
          "`none` hebt ein Limit auf. `sandbox-ai limits RUN --memory 16g --cpus 4` ändert sie, während die "
@@ -1734,8 +1737,9 @@ SECTIONS = (
          "lässt sich sofort anwenden. Podman gibt die Limits an den Container, Bubblewrap läuft in einem "
          "systemd-Scope. Beide brauchen eine systemd-Benutzersitzung mit delegierten cgroup-Controllern, wie auf "
          "jedem Desktop; ohne sie startet die Sandbox ohne Limits und sagt es. Die Sicherheitsmodi `high` und "
-         "`paranoid` setzen kleinere Limits, und ein größeres erweitert sie."),
-        cli=("--memory", "--cpus", "--pids", "sandbox-ai limits RUN"),
+         "`paranoid` setzen kleinere Limits, und ein größeres erweitert sie.\n\n"
+         'Der Swap ist vom Speicher getrennt: ohne `--swap` darf eine Sandbox so viel swappen wie ihr Speicherlimit, beim Start und wenn `sandbox-ai limits --memory` es ändert (ein eigener Swap bleibt); `--swap 0` erlaubt keinen. Auf einem Mac wird mehr Speicher oder CPUs, als die VM von podman machine hat, sofort gesagt, mit ihrer Vergrößerung als Angebot - zuerst gefragt, da sie jede Sandbox dort beendet.'),
+        cli=("--memory", "--swap", "--cpus", "--pids", "sandbox-ai limits RUN"),
         see=("memory-watch", "page-sandboxes", "security-modes"),
         tours=()),
     section(

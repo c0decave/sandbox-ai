@@ -836,7 +836,8 @@ def test_a_running_start_on_another_host_is_changed_there(window, monkeypatch, w
     assert ("ct1", ("devices", "list", "web", "--json")) in ran
     page.limits()
     done("limits", "web", "--memory", "4g")
-    assert seen[-1] == ("limits", "ct1", {"memory": 8 << 30, "memory_high": 6 << 30, "cpus": 2, "pids": None})
+    assert seen[-1] == ("limits", "ct1", {"memory": 8 << 30, "memory_high": 6 << 30, "cpus": 2, "pids": None,
+                                          "swap": None, "swap_used": None})  # (that host says no swap: 0.2.90)
 
 
 def test_the_limits_and_workspace_dialogs_of_another_host(qapp):

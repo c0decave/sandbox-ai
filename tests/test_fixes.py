@@ -315,7 +315,7 @@ def test_a_session_keeps_none_of_their_short_forms_either():
     ('ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n', "linux",
      ["sudo", "zypper", "install", "podman", "passt", "shadow"]),
     ('ID=alpine\n', "linux", ["sudo", "apk", "add", "podman", "passt", "shadow-uidmap"]),
-    ("", "darwin", ["brew", "install", "podman", "passt"])])
+    ("", "darwin", ["brew", "install", "podman"])])  # (Homebrew's passt is Linux only: live on the Mac, R04)
 def test_a_missing_tool_is_the_distributions_package_command_never_run(tmp_path, release, platform, expected):
     path = tmp_path / "os-release"
     path.write_text(release)

@@ -1,6 +1,10 @@
 # Part 4 of 9 of sandbox/agent_sandbox.py: not a module. agent_sandbox.py runs it in its own namespace (run_part),
 # after the part before it and before the part after it, so that the names are the ones of agent_sandbox.py.
 def validate(a):
+    if getattr(a, "llm_vpn_clash", None):
+        # (--llm SERVER behind its VPN profile, and another --vpn: the start without one of them - what the start's own
+        # options give asked, what a file gives named there; before, "drop --vpn X" to retype - dead-end round R29)
+        raise option_ways(a, a.llm_vpn_clash, "--vpn", ["--llm"])
     check_user_homes(a)
     prefetch_image_check(a)  # (Podman answers while the checks below run: start_image_checks takes the answer)
     if a.offline and (git_token_values(a) or a.git_credentials):
@@ -11,14 +15,30 @@ def validate(a):
                       or a.allow_host_port or a.presets or a.frontier
                       or a.network or a.ip or a.ip6 or a.dns or a.nameserver or a.egress_all_allow
                       or a.subnet or a.subnet6):
-        raise ValueError("--offline conflicts with network permissions/options")
+        # (the ways on as fixes of the plan: without --offline, or without what opens network - dead-end round R02)
+        # (what the start's own options give: an --allow-domain's hosts, a profile's host sets, --dns of a nameserver
+        # go with the option that gave them)
+        given = [option for option in (
+            "--allow", "--allow-host", "--allow-domain", "--allow-tcp", "--allow-udp", "--allow-host-port",
+            "--frontier", "--network", "--ip", "--ip6", "--dns", "--nameserver", "--egress-all-allow", "--subnet",
+            "--subnet6",
+            "--profile", *(f"--allow-{preset}" for preset in PRESETS)) if typed_count(a, option)]
+        found = option_ways(a, "--offline conflicts with network permissions/options", "--offline", [],
+                            lacking="--offline beside options that open network").fixes
+        if given:
+            found.append(without_options_fix(a, {option: None for option in given}, found[0]["missing"],
+                                             found[0]["choice"], title="start offline, without " + " ".join(given)))
+        raise FIXES.Missing("--offline conflicts with network permissions/options", found)
     if getattr(a, "llm_traffic_limit", None) is not None:
         check_traffic_limit(a.llm_traffic_limit, "--llm-traffic-limit")
     tcp_targets(a)
     check_udp_targets(a)
     git_tokens(a)
     if host_ports(a) and (a.backend != "podman" or a.network):
-        raise ValueError("--allow-host-port needs the Podman backend with its default pasta network")
+        # (the ways on as fixes of the plan: Podman, its own network, or the start without the port - dead-end R02)
+        message = "--allow-host-port needs the Podman backend with its default pasta network"
+        raise backend_ways(a, message, "--allow-host-port") if a.backend != "podman" else \
+            option_ways(a, message, "--allow-host-port", ["--network"])
     for value in a.nameserver:
         try:
             ipaddress.ip_address(value)
@@ -27,7 +47,7 @@ def validate(a):
         if "%" in value:  # A scope ID may hold any text, which would reach resolv.conf and nft.
             raise ValueError(f"--nameserver does not accept an IPv6 scope ID: {value!r}")
     if a.local_config and (a.agent != "opencode" or not a.local_config.expanduser().is_file()):
-        raise ValueError("--local-config requires OpenCode and an existing configuration file")
+        raise conflict_ways(a, "--local-config requires OpenCode and an existing configuration file", ["--local-config"])
     for value in a.allow:
         if "%" in value:  # a scope ID may hold any text, which would reach nft
             raise ValueError(f"--allow does not accept an IPv6 scope ID: {value!r}")
@@ -72,39 +92,61 @@ def validate(a):
     if a.network in ("host", "none", "private", "bridge", "default", "slirp4netns", "pasta"):
         raise ValueError("Use a named Podman network, not a special network mode")
     if (a.ip or a.ip6) and not a.network:
-        raise ValueError("Static IP requires --network")
+        # (the ways on: the start without the address, or in a Podman network of yours - its name is yours to say)
+        error = conflict_ways(a, "Static IP requires --network", [o for o, v in (("--ip6", a.ip6), ("--ip", a.ip)) if v],
+                              lacking="a static address (--ip, --ip6) without --network")
+        error.fixes.insert(0, FIXES.fix("option", "with-network", error.fixes[0]["missing"], "start it in a Podman "
+                                        "network of yours", choice=error.fixes[0]["choice"],
+                                        manual="the network is yours to name: --network NAME, an existing Podman "
+                                               "network (podman network ls)"))
+        raise error
     for value, version in [(a.ip, 4), (a.ip6, 6)]:
         if value and (ipaddress.ip_address(value).version != version or "%" in value):
             raise ValueError(f"Expected IPv{version} address without scope ID")
     if a.backend == "bwrap" and (a.network or a.ip or a.ip6 or a.podman_url):
-        raise ValueError("--network/--ip/--ip6/--podman-url apply only to Podman")
+        given = [o for o, v in (("--network", a.network), ("--ip", a.ip), ("--ip6", a.ip6),
+                                ("--podman-url", a.podman_url)) if v]
+        error = backend_ways(a, "--network/--ip/--ip6/--podman-url apply only to Podman", given[0])
+        error.fixes += [without_options_fix(a, {option: None}, error.fixes[0]["missing"], error.fixes[0]["choice"])
+                        for option in given[1:]]
+        raise error
     if a.backend == "bwrap" and getattr(a, "policy_lsm", None):
-        raise ValueError(f"the administrator's policy starts every sandbox in a confinement of this host's security "
-                         f"module (lsm in {POLICY_FILE}), which Bubblewrap cannot apply; use --backend podman")
+        error = backend_ways(a, f"the administrator's policy starts every sandbox in a confinement of this host's "
+                                f"security module (lsm in {POLICY_FILE}), which Bubblewrap cannot apply",
+                             "--backend")
+        error.fixes = [item for item in error.fixes if item["id"] == "option:backend-podman"]  # (the policy stays)
+        raise error
     syscall_filter(a)  # (SANDBOX_AI_SYSCALL_FILTER: a known value, and never off in a strict mode)
-    own_address_subnets(a)  # (--allow-tcp of this computer's address: in the plan too; allowed hosts' at settle_network)
+    own_address_subnets(a)  # (--allow-tcp, --allow-net of this computer's address: in the plan; hosts': settle_network)
     check_subnets(a)
     if a.backend == "podman" and a.runtime:
-        raise ValueError("--runtime applies only to bwrap; install runtimes in the image")
-    if sum(bool(value) for value in (a.copy_auth, a.auth_file, a.import_codex_auth, a.no_auth,
-                                     getattr(a, "auth_from_session", None))) > 1:
-        raise ValueError("Choose one of --copy-auth, --auth-file, --auth-from-session, --import-codex-auth or "
-                         "--no-auth")
+        raise backend_ways(a, "--runtime applies only to bwrap; install runtimes in the image", "--runtime", "bwrap")
+    logins = [option for option, value in (("--copy-auth", a.copy_auth), ("--auth-file", a.auth_file),
+                                            ("--auth-from-session", getattr(a, "auth_from_session", None)),
+                                            ("--import-codex-auth", a.import_codex_auth), ("--no-auth", a.no_auth))
+              if value]
+    if len(logins) > 1:
+        raise conflict_ways(a, "Choose one of --copy-auth, --auth-file, --auth-from-session, --import-codex-auth or "
+                               "--no-auth", logins, lacking="more than one login: " + ", ".join(logins))
     if getattr(a, "auth_from_session", None) is not None:
         takes = load_session_login_module().AGENTS
         if a.agent not in takes:
-            raise ValueError(f"--auth-from-session: {a.agent} has no login sandbox-ai takes from a session (only "
-                             f"{', '.join(takes)})")
+            raise conflict_ways(a, f"--auth-from-session: {a.agent} has no login sandbox-ai takes from a session "
+                                   f"(only {', '.join(takes)})", ["--auth-from-session"])
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", a.auth_from_session):
             raise ValueError(f"--auth-from-session: not a start's name: {printable(a.auth_from_session)[:80]}")
+    load_claude_token_module().check_start(a)  # --auth-setup-token: Claude's start, the proxy, a token kept
     if a.copy_auth and a.agent in NO_LOGIN_AGENTS:
-        raise ValueError(f"--copy-auth: {a.agent} has no login of its own to copy (nothing of the host's {a.agent} "
-                         "is copied in); give it a key with --api-key HOST=NAME, or a model server with --llm")
+        raise conflict_ways(a, f"--copy-auth: {a.agent} has no login of its own to copy (nothing of the host's "
+                               f"{a.agent} is copied in); give it a key with --api-key HOST=NAME, or a model server "
+                               "with --llm", ["--copy-auth"])
     auth_targets = set(AUTH_TARGETS.values()) | {".claude.json"}
     if a.no_auth and any(":" in v and str(PurePosixPath(v.rsplit(":", 1)[1])) in auth_targets for v in a.copy):
-        raise ValueError("--no-auth conflicts with --copy of a credential file")
+        error = conflict_ways(a, "--no-auth conflicts with --copy of a credential file", ["--no-auth"])
+        error.fixes.append(without_options_fix(a, {"--copy": 1}, error.fixes[0]["missing"], error.fixes[0]["choice"]))
+        raise error
     if a.import_codex_auth and a.agent != "opencode":
-        raise ValueError("--import-codex-auth is supported only for OpenCode")
+        raise conflict_ways(a, "--import-codex-auth is supported only for OpenCode", ["--import-codex-auth"])
     for value in a.secret_env:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}(?:=[A-Za-z_][A-Za-z0-9_]{0,63})?", value):
             raise ValueError(f"--secret-env expects NAME or NAME=SECRET (letters, digits, _): {value!r}")
@@ -119,18 +161,34 @@ def validate(a):
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise ValueError("--env expects a variable NAME, without a value")
         if name not in os.environ:
-            raise ValueError(f"Host variable is not set: {name}")
+            raise FIXES.Missing(f"Host variable is not set: {name}", unset_variable_ways(a, name))
         if name in ("HOME", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
             raise ValueError(f"Sandbox-owned variable cannot be overridden: {name}")
     for mount in a.mount:
         parse_mount(mount)
     resource_limits(a)
+    check_swap(a)
     check_platform(a)
     check_machine_shares(a)
     if a.podman_url and (a.device or a.gpu in ("dri", "rocm")):
-        raise ValueError("--device and --gpu dri|rocm name devices of this host; with --podman-url only "
-                         "--gpu nvidia (the remote's CDI) is possible")
-    devices(a)
+        # (the start without them, a way of the plan: dead-end round R19)
+        raise option_ways(a, "--device and --gpu dri|rocm name devices of this host; with --podman-url only "
+                             "--gpu nvidia (the remote's CDI) is possible", None,
+                          [option for option, value in (("--device", a.device), ("--gpu", a.gpu)) if value],
+                          lacking="--device and --gpu dri|rocm name devices of this host, not of --podman-url's")
+    try:
+        devices(a)
+    except ValueError as exc:
+        if a.gpu and str(exc).startswith("--gpu "):
+            raise gpu_ways(a, exc) from None
+        # A --device that is not there (its node gone, a USB device not plugged in): the start without it, a way of
+        # the plan - not only the refusal (dead-end round R11; a kept start's device unplugged since)
+        said = str(exc)
+        if getattr(exc, "fixes", None) or not said.startswith("--device ") or not re.search(
+                r": (?:No such file or directory|no such USB device is plugged in)", said):
+            raise
+        raise FIXES.Missing(said, [without_options_fix(a, {"--device": 1}, said.split(" (lsusb")[0],
+                                                       "device:gone")]) from None
     for name in a.kit:
         load_kits_module().kit_path(name, a.agent)
     for name in getattr(a, "skip_kit", ()):
@@ -151,7 +209,8 @@ def validate(a):
                              "letter or digit")
     if a.name is not None:
         if a.session is not None:
-            raise ValueError(f"--session NAME names the start already; drop {given_from(a, '--name')}")
+            raise option_ways(a, f"--session NAME names the start already; drop {given_from(a, '--name')}",
+                              "--name", ["--session"])  # (R11: the ways on, one question)
         if a.name.startswith("mcp-"):
             raise ValueError("--name: names starting with mcp- belong to the MCP server sandboxes")
     if a.start_id is not None and not (re.fullmatch(START_ID, a.start_id) and a.tmux_socket_dir):
@@ -164,8 +223,9 @@ def validate(a):
         # refused here, and with it every start of the app, which starts each as a session (user report 2026-11-29).
         # Each refusal names the option and where it came from.
         if a.probe:
-            raise ValueError(f"{given_from(a, '--probe')} only checks the isolation, without an agent: it starts no "
-                             "session; drop --session NAME (in the app: untick \"as session\"), or drop --probe")
+            raise option_ways(a, f"{given_from(a, '--probe')} only checks the isolation, without an agent: it starts "
+                                 "no session; drop --session NAME (in the app: untick \"as session\"), or drop --probe",
+                              "--probe", ["--session"], lacking="--probe starts no session")
         internal = [option for option, value in (("--tmux-socket-dir", a.tmux_socket_dir), ("--pod-name", a.pod_name))
                     if value]
         if internal:
@@ -178,8 +238,8 @@ def validate(a):
     for value in getattr(a, "upstream_ca", None) or []:
         RUNTIME.upstream_ca_item(value)
     if getattr(a, "upstream_ca", None) and not proxy_enabled(a):
-        raise ValueError("--upstream-ca needs the connection proxy (it verifies the server's certificate): not with "
-                         "--no-proxy or --offline")
+        raise proxy_ways(a, "--upstream-ca needs the connection proxy (it verifies the server's certificate): not "
+                            "with --no-proxy or --offline", "--upstream-ca")
     if getattr(a, "upstream_ca", None) or (getattr(a, "upstream_ca_default_doc", None) or {}).get("upstream_ca"):
         upstream_ca_given(a)  # (the files are read here: a missing or wrong one stops the start, a dry run too)
     for value in a.no_inspect:
@@ -195,7 +255,8 @@ def validate(a):
                              "privacy check needs to see them (or start with --privacy-check off)")
     if a.token_proxy:
         if not proxy_enabled(a):
-            raise ValueError("--token-proxy needs the connection proxy (not with --no-proxy or --offline)")
+            raise proxy_ways(a, "--token-proxy needs the connection proxy (not with --no-proxy or --offline)",
+                             "--token-proxy")
         if a.git_credentials:
             raise ValueError("--token-proxy takes --git-token-env, --git-token-file or --git-token-secret, not "
                              "--git-credentials")
@@ -203,7 +264,8 @@ def validate(a):
             token_proxy_target(value, kind)
     if a.allow_http:
         if not proxy_enabled(a):
-            raise ValueError("--allow-http needs the connection proxy (not with --no-proxy or --offline)")
+            raise proxy_ways(a, "--allow-http needs the connection proxy (not with --no-proxy or --offline)",
+                             "--allow-http")
         http_rules(a)
     if a.llm:
         llm = load_llm_module()
@@ -212,18 +274,21 @@ def validate(a):
         check_host_source(a, llm.ca_dir(), "The LLM endpoints' CAs (XDG_CONFIG_HOME)")
         llm.validate(a, proxy_enabled(a), loopback_reachable(a), within_ceiling)
     elif getattr(a, "llm_param", None):
-        raise ValueError("--llm-param sets a parameter of --llm's model; add --llm NAME[:MODEL]")
+        raise llm_option_ways(a, "--llm-param sets a parameter of --llm's model; add --llm NAME[:MODEL]",
+                              "--llm-param")
     elif getattr(a, "llm_models", None):
-        raise ValueError("--llm-models names models of --llm's server; add --llm NAME[:MODEL]")
+        raise llm_option_ways(a, "--llm-models names models of --llm's server; add --llm NAME[:MODEL]", "--llm-models")
     elif getattr(a, "llm_via", None) is not None:
-        raise ValueError("--llm-via is the tunnel to --llm's server; add --llm NAME[:MODEL]")
+        raise llm_option_ways(a, "--llm-via is the tunnel to --llm's server; add --llm NAME[:MODEL]", "--llm-via")
     elif getattr(a, "llm_tools", None) is not None:
-        raise ValueError("--llm-tools chooses Claude Code's tools for --llm's model; add --llm NAME[:MODEL]")
+        raise llm_option_ways(a, "--llm-tools chooses Claude Code's tools for --llm's model; add --llm NAME[:MODEL]",
+                              "--llm-tools")
     elif getattr(a, "llm_translate", None) is not None:
-        raise ValueError("--llm-translate chooses the API translation for --llm's server; add --llm NAME[:MODEL]")
+        raise llm_option_ways(a, "--llm-translate chooses the API translation for --llm's server; add --llm "
+                                 "NAME[:MODEL]", "--llm-translate")
     elif getattr(a, "use_case", None):
-        raise ValueError("--use-case chooses among the models of a server of yours; add --llm NAME (sandbox-ai llm "
-                         "recommend shows what it would choose)")
+        raise llm_option_ways(a, "--use-case chooses among the models of a server of yours; add --llm NAME "
+                                 "(sandbox-ai llm recommend shows what it would choose)", "--use-case")
     # Inside an agent-visible tree the Firejail blacklist would not hide them.
     for path, option in [(a.log_dir, "--log-dir"), (a.gui_vnc, "--gui-vnc"), (a.tmux_socket_dir, "--tmux-socket-dir"),
                          (a.mcp_socket_dir, "--mcp-socket-dir"), (a.mcp_approvals_dir, "--mcp-approvals-dir")]:
@@ -233,7 +298,10 @@ def validate(a):
     if not match or not all(16 <= int(match[i]) <= 16384 for i in (1, 2)):
         raise ValueError("--gui-screen expects WIDTHxHEIGHTxDEPTH, e.g. 1920x1080x24")
     if a.gui_wayland:
-        wayland_socket()
+        try:
+            wayland_socket()
+        except ValueError as exc:  # (no Wayland session here: the sandbox's own display offered - dead-end R02)
+            raise virtual_display_ways(a, str(exc)) from None
     if not all(a.workspaces):
         raise ValueError("Empty --workspace entry")
     resolved = []
@@ -1494,7 +1562,7 @@ def loopback_only_rules(pairs):
 
 def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=(), proxy=None, vpn_mark=None,
                    vpn_rules=(), machine_host=None, check_mark=None, lend_mark=None, gate=None, loopback_refused=(),
-                   named=(), loopback_only=(), udp=()):
+                   named=(), loopback_only=(), udp=(), hidden=(), quic_direct=False, inbound=False, raw_direct=False):
     """The sandbox's nftables table. PROXY ({"port", "loopback"}) redirects every TCP connection of the agent
     to the connection proxy, except the proxy's own (PROXY_UID) and those to loopback ports other than
     LOOPBACK (the host's forwarded ports). UDP ([(address, port)]: --allow-udp; with PROXY only) redirects the
@@ -1520,6 +1588,13 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     the VPN container makes for those servers pass this table too, unredirected and whatever the allow-list says -
     they are the servers', whose own sandboxes judged them - but only AFTER the cut chain: the kill switch holds them
     as it holds the agent's own packets (an emergency stop that left the servers' way out open would be none).
+    QUIC_DIRECT (the security mode open): HTTP/3 is not redirected to the proxy's QUIC gateway, which reaches pinned
+    names only - it goes out as any UDP (runtime.QUIC_DIRECT, the end of the chain "udp_relay"). RAW_DIRECT (a start in
+    the mode open, NET_RAW kept): a raw socket's TCP is not redirected to the proxy (runtime.RAW_DIRECT: a SYN scan
+    with --send-ip gets the targets' own answers).
+    HIDDEN (host_hidden: IPv4 addresses of this host itself - podman machine's Mac and gateway, a gateway to the host):
+    the chain "hidden" refuses them to everything but a pair named (the TCP, UDP and nameserver sets of the start and of
+    the run): neither --egress-all-allow (ALLOW_ALL) nor a range (0.0.0.0/0) reaches them, the proxy's own dial neither.
 
     GATE ({"ask": bool}; with PROXY only): the SYN gate (runtime.gate_matches). The redirect to the proxy is accepted
     only for a connection whose original destination the run allows (the chain "proxied": the start's own allowances,
@@ -1546,7 +1621,10 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     lines += [
              " chain input { type filter hook input priority 0; policy drop;",
              '  iifname "lo" accept', "  ct state established,related accept",
-             "  ip6 hoplimit 255 icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept", " }",
+             "  ip6 hoplimit 255 icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept",
+             # INBOUND (a start in the mode open: Pentest Mode's restart): what comes in unasked is taken too - a
+             # reverse shell's callback, a listener's clients, a discovery's replies (the user 2026-12-30)
+             *(["  accept"] if inbound else []), " }",
              " chain forward { type filter hook forward priority 0; policy drop; }",
              " chain runtime {", " }",
              # The kill switch (sandbox-ai net cut; runtime.cut_rules fills it during the run): before everything else.
@@ -1576,6 +1654,7 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
                     # the output chain's end puts what it drops - the supervisor logs it (egress-denied.jsonl).
                     [*(f"  {rule}" for rule in RUNTIME.gate_record_rules() if log), f"  {RUNTIME.GATE_RESET}"]),
                   " }"]
+    lines += hidden_chain(hidden, log)
     lines += [
              " chain output { type filter hook output priority 0; policy drop;",
              *([f"  meta mark {int(check_mark):#x} accept"] if check_mark else []),
@@ -1604,6 +1683,8 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     # (the matches the mode chain lets pass too: firewall_passes)
     lines += [f"  {rule} jump proxied" if gate and proxy and rule.startswith("ct status dnat") and " tcp dport " in rule
               else f"  {rule} accept" for rule in firewall_passes(proxy, vpn_mark, machine_host)]
+    if hidden:  # (this host itself: only a pair the human named, see hidden_chain)
+        lines.append(f"  ip daddr {{ {', '.join(str(ipaddress.IPv4Address(h)) for h in hidden)} }} jump hidden")
     lines += ["  jump runtime"]
     # (one rule for each of the start's allow-lists, which are in sets: its size does not depend on the list's)
     lines += [f"  {rule}" for rule in RUNTIME.set_rules("start", "accept")]
@@ -1627,7 +1708,7 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
         # The UDP relay's chain too (runtime.udp_relay_lines: a redirect per --allow-udp pair; sandbox-ai net allow
         # --allow-udp replaces it while the run goes on).
         lines += [" chain relay {", " }", f" chain {RUNTIME.UDP_RELAY_CHAIN} {{",
-                  *[f"  {line}" for line in RUNTIME.udp_relay_lines(RUNTIME.udp_relay_map(udp))], " }",
+                  *[f"  {line}" for line in RUNTIME.udp_relay_lines(RUNTIME.udp_relay_map(udp), quic_direct)], " }",
                   " chain proxy { type nat hook output priority -100; policy accept;",
                   f"  meta skuid {PROXY_UID} return", *([f"  {vpn_mark} return"] if vpn_mark else []),
                   *([f"  meta mark {int(check_mark):#x} return"] if check_mark else []),
@@ -1642,6 +1723,8 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
                   else "  ip6 daddr ::1 return",
                   # QUIC to the proxy's gateway where it runs (runtime_18_quic.py, stage 2; PROXY "quic": its port)
                   *([f"  udp dport 443 redirect to :{int(proxy['quic'])}"] if proxy.get("quic") else []),
+                  # RAW_DIRECT (a start in the mode open, which keeps NET_RAW): a raw socket's SYN goes out as it came
+                  *([f"  {RUNTIME.RAW_DIRECT}"] if raw_direct else []),
                   f"  meta l4proto tcp redirect to :{int(proxy['port'])}", " }"]
     # The allow-lists' addresses: in calls to nft of their own where they do not fit one (runtime.firewall_text).
     elements = RUNTIME.allow_elements("start", nets=networks, https=addresses, tcp=tcp, dns=dns,
@@ -1649,6 +1732,24 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     return RUNTIME.firewall_text("\n".join(lines + ["}", ""]), elements) + \
         (RUNTIME.probe_named(RUNTIME.dial_first_named([{"addresses": [a], "port": p} for a, p in named]))
          if probe else "")
+
+
+# The sets whose pairs and nameservers reach this host's hidden addresses (hidden_chain): what the human named.
+HIDDEN_NAMED_SETS = ("start_tcp4", "start_udp4", "start_dns4", "run_tcp4", "run_udp4", "run_stub4")
+
+
+def hidden_chain(hidden, log=False):
+    """The chain "hidden" of firewall_rules (none without HIDDEN): what the start and the run name by address and port
+    (HIDDEN_NAMED_SETS) returns; anything else to this host itself is refused at once - a reset for TCP, so that the
+    proxy's dial and a client see a closed port - and recorded with LOG (egress-denied.jsonl)."""
+    if not hidden:
+        return []
+    named = [rule for rule in [*RUNTIME.set_rules("start", "return"), *RUNTIME.set_rules("run", "return")]
+             if any(f"@{name} " in rule for name in HIDDEN_NAMED_SETS)]
+    return [" chain hidden {", *(f"  {rule}" for rule in named),
+            *(["  meta nfproto ipv4 meta l4proto { tcp, udp } add @denied4 { ip daddr . meta l4proto . th dport }"]
+              if log else []),
+            "  meta l4proto tcp reject with tcp reset", "  reject", " }"]
 
 
 def llm_named(a):
@@ -1800,16 +1901,100 @@ def copy_auth_file(source, home, dest):
     return copy_private(source, home, dest, content)
 
 
-def auth_store(agent=None):
+# Named logins (sandbox-ai login AGENT --name NAME, a start's --login NAME): more than one login of an agent, each in
+# a store of its own (auth/named/AGENT/NAME); the unnamed one is "default" and stays where it always was (auth/AGENT).
+LOGIN_NAME = r"[a-z0-9][a-z0-9_.-]{0,31}"
+DEFAULT_LOGIN = "default"
+CHOSEN_LOGINS = {}  # agent (or store) -> the named login this process uses for it (use_login)
+LOGIN_STORES = {"claude": ("claude", "claude-setup-token")}  # what a login name of AGENT names (claude_token.STORE)
+
+
+def login_name(value):
+    """A login name (--login, --name): "default" (the unnamed login) or 1-32 of a-z, 0-9, '_', '.', '-'."""
+    text = str(value).strip()
+    if text == DEFAULT_LOGIN or re.fullmatch(LOGIN_NAME, text) and ".." not in text:
+        return text
+    raise argparse.ArgumentTypeError(f"{value!r} is no login name: 1-32 of a-z, 0-9, '_', '.', '-' (default: the "
+                                     "unnamed login)")
+
+
+def use_login(name, agents):
+    """The named login NAME (None or "default": the unnamed one) for AGENTS in this process: auth_store(), and with
+    it every login read, kept, given and refreshed back, is that login's."""
+    for agent in agents:
+        for store in LOGIN_STORES.get(agent, (agent,)):
+            if name in (None, "", DEFAULT_LOGIN):
+                CHOSEN_LOGINS.pop(store, None)
+            else:
+                CHOSEN_LOGINS[store] = login_name(name)
+
+
+def login_setting_problem(value):
+    """Why VALUE is no "login" of the defaults or a project file (a login name for every agent, or {AGENT: NAME}),
+    or None."""
+    names = value.items() if isinstance(value, dict) else [(None, value)]
+    for agent, name in names:
+        if agent is not None and agent not in AUTH_TARGETS:
+            return f"login names an agent with no login: {agent!r}"
+        try:
+            login_name(name) if isinstance(name, str) else login_name("..")
+        except argparse.ArgumentTypeError:
+            return 'login is a login name (or {"AGENT": "NAME"}): 1-32 of a-z, 0-9, \'_\', \'.\', \'-\''
+    return None
+
+
+def default_login(defaults, agent):
+    """The defaults' "login" for AGENT: a name for every agent, or {AGENT: NAME}; None when it names none."""
+    value = (defaults or {}).get("login")
+    value = value.get(agent) if isinstance(value, dict) else value
+    return value if isinstance(value, str) and value else None
+
+
+def apply_login(a, defaults=None, document=None):
+    """The start A's named login: --login NAME (also the project file's "login"), else the defaults' (DEFAULTS); the
+    lead agent's logins are that login's from here on (use_login). a.login: the name, None for the default. Each agent
+    --with takes the login the project file (DOCUMENT) or the defaults name for its agent ({AGENT: NAME}; a plain name
+    is the lead's, as --login) - auth review R3: a companion always had the unnamed one."""
+    name = getattr(a, "login", None) or default_login(defaults, a.agent)
+    a.login = login_name(name) if name and name != DEFAULT_LOGIN else None
+    use_login(a.login, [a.agent])
+    for agent in companions(a):
+        named = next((value.get(agent) for value in ((document or {}).get("login"), (defaults or {}).get("login"))
+                      if isinstance(value, dict) and isinstance(value.get(agent), str)), None)
+        use_login(login_name(named) if named and named != DEFAULT_LOGIN else None, [agent])
+    return a.login
+
+
+def chosen_login(agent):
+    """The named login this process uses for AGENT, or None (the default)."""
+    return CHOSEN_LOGINS.get(agent)
+
+
+def named_logins(agent):
+    """The names of AGENT's named logins kept (folders below auth/named/AGENT; no links), sorted."""
+    folder = auth_store() / "named" / agent
+    try:
+        return sorted(path.name for path in folder.iterdir() if path.is_dir() and not path.is_symlink()
+                      and re.fullmatch(LOGIN_NAME, path.name) and path.name != DEFAULT_LOGIN)
+    except OSError:
+        return []
+
+
+def auth_store(agent=None, name=None):
     """sandbox-ai's own logins for sandboxes (sandbox-ai login AGENT): one small HOME per agent,
-    kept apart from the host's login so that host and sandboxes never share a rotating refresh token."""
+    kept apart from the host's login so that host and sandboxes never share a rotating refresh token. NAME (else the
+    one use_login chose): a named login's own HOME (auth/named/AGENT/NAME)."""
     base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "sandbox-ai" / "auth"
-    return base / agent if agent else base
+    if not agent:
+        return base
+    name = CHOSEN_LOGINS.get(agent) if name is None else name
+    return base / agent if name in (None, "", DEFAULT_LOGIN) else base / "named" / agent / login_name(name)
 
 
-def store_login(agent):
-    """True if the login store holds a login for AGENT; sandboxes then use it instead of the host's."""
-    path = auth_store(agent) / AUTH_TARGETS[agent]
+def store_login(agent, name=None):
+    """True if the login store holds a login for AGENT (NAME: that named login's, else use_login's); sandboxes then use
+    it instead of the host's."""
+    path = auth_store(agent, name) / AUTH_TARGETS[agent]
     if agent == "claude":
         return claude_oauth(path, follow=False) is not None
     return stored_document(agent, path) is not None
@@ -2038,9 +2223,10 @@ def check_companions(a):
     if a.companions and (a.mcp_socket_dir or a.probe):
         raise ValueError("--with is for an agent's start, not for MCP servers or probes")
     if companions(a) and a.offline:
-        raise ValueError(f"--with {companions(a)[0]}: this run is --offline - no network at all, so no model for "
-                         "another agent (neither an LLM server nor a provider). Start without --offline (with --llm "
-                         "NAME the agents --with use that server)")
+        # (the ways on as fixes of the plan, one question: without --offline, or without --with - R11)
+        raise option_ways(a, f"--with {companions(a)[0]}: this run is --offline - no network at all, so no model for "
+                             "another agent (neither an LLM server nor a provider). Start without --offline (with "
+                             "--llm NAME the agents --with use that server)", "--offline", ["--with"])
     check_llm_for(a)
     if companions(a) and getattr(a, "llm", None):
         a.other_agents_llm = getattr(a, "other_agents_llm", None) or {}
@@ -2365,7 +2551,7 @@ def prepare_live_companion_home(a, agent, home):
     home = Path(home)
     if agent == "claude":
         claude_default_settings(home, skip_danger_prompt=a.dangerously_skip_permissions)
-        claude_default_state(home, claude_api_keys(a))
+        claude_default_state(home, claude_api_keys(a), token=bool(getattr(a, "auth_setup_token", False)))
         claude_trusted_workspaces(a, home)
     if agent == "codex":
         codex_trusted_workspaces(a, home)

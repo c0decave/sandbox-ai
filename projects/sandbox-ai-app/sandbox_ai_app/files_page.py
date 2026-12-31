@@ -141,7 +141,7 @@ from .state import choose_files, choose_folder
 from .widgets import (
     ModelTable, RowModel, Task, ask_first, background, button, choose, confirm, exec_dropped, explanation, fill, find_row,
     flow, inform, nav_button, plain_label, repaint_glyphs, row_key, safe_tooltip, select_keys, selected_rows, set_enabled, table, warn,
-    inset_close_tabs, shown_as_text, ROW_FLAGS,
+    inset_close_tabs, set_tab_button, shown_as_text, ROW_FLAGS,
 )
 
 from .part_loader import run_part

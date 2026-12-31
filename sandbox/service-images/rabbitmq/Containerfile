@@ -1,0 +1,16 @@
+# RabbitMQ 4.3.7 with its management plugin (the official Alpine image): a message broker (AMQP) beside the agent
+#
+# Build it once: sandbox-ai images build-image rabbitmq --builtin rabbitmq (a start with --service rabbitmq offers it).
+# The FROM below names an exact release (RabbitMQ 4.3.7, its image of 2026-11-17) pinned by its digest; its build adds
+# tini from the Alpine release of that image (the network: said when it builds) as its PID 1 - Erlang starts epmd
+# and port programs beside itself. Like every image of yours it is marked UNCHECKED: sandbox-ai has not reviewed
+# RabbitMQ's image (MPL-2.0; pulled from Docker Hub, never redistributed).
+#
+# As a service (--service rabbitmq) it runs beside the agent in the sandbox's pod: no capabilities, a read-only root,
+# user 100:101 (the rabbitmq user of this Alpine image), its data (and Erlang cookie) in memory, its network the
+# sandbox's. The agent gets AMQP_URL and RABBITMQ_URL (5672) and RABBITMQ_MANAGEMENT_URL (15672); the password is
+# made for the run. One RabbitMQ per start: Erlang's own ports (4369, 25672) are fixed.
+FROM docker.io/library/rabbitmq:4.3.7-management-alpine@sha256:70e84f027caee3c5f5d9f0fc8910de3e0f8d1e02a5972e170544fb504dc60935
+RUN apk add --no-cache tini && ln -s /sbin/tini /usr/bin/tini && tini --version
+USER 100:101
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "docker-entrypoint.sh", "rabbitmq-server"]

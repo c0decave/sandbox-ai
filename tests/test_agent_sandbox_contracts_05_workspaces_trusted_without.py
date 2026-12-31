@@ -1153,14 +1153,16 @@ def test_proxy_allow(scenario):
         a = s.parse_args(["codex", "--allow", "198.51.100.0/24", "--allow-tcp", "203.0.113.5:5432"])
         allow = s.proxy_allow(a, hosts)
         assert allow == {"all": False, "nets": ["198.51.100.0/24"], "https": ["192.0.2.10/32"],
-                         "tcp": [["203.0.113.5", 5432]], "loopback": []}
+                         "tcp": [["203.0.113.5", 5432]], "loopback": [],
+                         "hidden": ["169.254.1.2"]}  # (this host itself: Podman's host.containers.internal)
     elif scenario == "sad":
         assert s.proxy_allow(s.parse_args(["codex"]), {}) == {"all": False, "nets": [], "https": [], "tcp": [],
-                                                              "loopback": []}
+                                                              "loopback": [], "hidden": ["169.254.1.2"]}
     else:
         allow = s.proxy_allow(s.parse_args(["codex", "--egress-all-allow", "--allow-host-port", "3000"]), hosts)
         assert allow["all"] and allow["loopback"] == [3000]
         assert ["1.1.1.1", 53] in allow["tcp"]  # resolvers over TCP
+        assert "hidden" not in s.proxy_allow(s.parse_args(["codex", "--mode", "open"]), hosts)  # (open hides nothing)
 
 
 def test_proxy_config(scenario):

@@ -83,6 +83,43 @@ def test_a_login_is_shown_without_a_question_and_given_only_with_the_fingerprint
                                               "--json"])]
 
 
+def test_a_session_gets_the_setup_token_with_the_fingerprint_shown_on_the_page_host():
+    """Login... on a start's row: the setup token is offered (dry run, no question), then given with --yes, --expect
+    and --restart (sandbox-ai login give RUN claude --setup-token) - on the page's host, never another agent's."""
+    status, _, ran = post("/session-logins/give", {"run": "web", "agent": "claude", "setup_token": True,
+                                                   "check_only": True}, host="ct1")
+    assert status == 200 and ran == [("ct1", ["login", "give", "web", "claude", "--setup-token", "--dry-run",
+                                              "--json"])]
+    status, _, ran = post("/session-logins/give", {"run": "web", "agent": "claude", "setup_token": True,
+                                                   "fingerprint": "0123abcd", "restart": True, "confirm": True},
+                          host="ct1")
+    assert status == 200 and ran == [("ct1", ["login", "give", "web", "claude", "--setup-token", "--yes",
+                                              "--expect=0123abcd", "--restart", "--json"])]
+    for body in ({"run": "web", "agent": "codex", "setup_token": True},
+                 {"run": "web", "agent": "claude", "setup_token": True, "from_session": "other"}):
+        status, answer, ran = post("/session-logins/give", {**body, "check_only": True}, host="ct1")
+        assert status == 400 and ran == [] and "setup_token" in json.dumps(answer), answer
+
+
+def test_a_setup_token_typed_on_the_page_goes_on_standard_input_never_in_the_command_line():
+    """Logins, Claude setup token: kept on that host with the token on its standard input (no argument, no log of
+    the command shows it); a value that is no token is refused before anything runs."""
+    web = Web()
+    token = "sk-ant-oat01-" + "t" * 40  # (no real token: a made-up one of the shape claude setup-token prints)
+    status, _, data = web.request("POST", "/api/hosts/ct1/claude-setup-token", {"token": token},
+                                  web.headers("full"))
+    assert status == 200, data
+    kept = [entry for entry in web.processes.log if entry["args"][:3] == ["login", "claude", "--setup-token"]]
+    assert [entry["args"] for entry in kept] == [["login", "claude", "--setup-token"]]
+    assert kept[0]["host"] == "ct1" and kept[0]["input"] == token + "\n"
+    assert not any(token in json.dumps(entry["args"]) for entry in web.processes.log)
+    for bad in ("", "short", "two words in it here", {"x": 1}):
+        status, answer, ran = post("/claude-setup-token", {"token": bad, "confirm": True}, host="ct1")
+        assert status == 400 and ran == [], answer
+    status, _, ran = post("/claude-setup-token", {"from_secret": "MY_SETUP_TOKEN", "confirm": True}, host="ct1")
+    assert status == 200 and ran == [("ct1", ["login", "claude", "--setup-token", "--from-secret=MY_SETUP_TOKEN"])]
+
+
 def test_vpn_settings_go_in_a_fixed_order_and_the_name_after_two_dashes():
     status, _, ran = post("/vpn/mv/set", {"settings": {"hostname": "box", "provider": "office",
                                                        "bootstrap-attempts": "default"}, "confirm": True})

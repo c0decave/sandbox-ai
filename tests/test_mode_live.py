@@ -70,9 +70,9 @@ def test_every_part_of_a_mode_says_how_it_changes_for_a_running_sandbox():
     # what the brief names as live, and as a restart
     for key in ("network", "rules", "approval_scope", "packages", "secrets", "refuses"):
         assert modes.SWITCH[key][0] == "live", key
-    for key in ("ask", "limits", "other_workspaces_ro", "flags", "telemetry", "privacy_check"):
+    for key in ("ask", "limits", "other_workspaces_ro", "flags", "telemetry"):
         assert modes.SWITCH[key][0] == "restart", key
-    assert modes.SWITCH["taint"][0] == modes.SWITCH["canaries"][0] == "both"
+    assert modes.SWITCH["taint"][0] == modes.SWITCH["canaries"][0] == modes.SWITCH["privacy_check"][0] == "both"
     doc = modes.__doc__
     for word in ("live", "restart", "firewall", "approval scope", "package guard", "secret guard", "limits"):
         assert word in doc, word

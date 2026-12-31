@@ -16,7 +16,7 @@ Namen, Lösen, Behalten und Fortsetzen eines Starts; tmux-Modus; Projektkonfigur
 **Auf einen Blick**
 
 - **Jeder Start hat einen Namen** und steht in `sandbox-ai list`; Ctrl-b d (oder das Schließen des Terminals) löst ihn, der Agent arbeitet weiter, `sandbox-ai attach NAME` geht wieder hinein.
-- **Anhalten und fortsetzen:** `sandbox-ai stop NAME` beendet einen Start, behält aber sein HOME und seine Optionen; `sandbox-ai resume NAME` holt ihn zurück, und der Agent setzt seine Unterhaltung fort. `sandbox-ai delete NAME` entfernt ihn.
+- **Anhalten und fortsetzen:** `sandbox-ai stop NAME` beendet einen Start, behält aber sein HOME und seine Optionen; `sandbox-ai resume NAME` holt ihn zurück, und der Agent setzt seine Unterhaltung fort. `sandbox-ai delete NAME` entfernt ihn (im Terminal einmal gefragt - ein laufender wird nach eigener Frage zuerst angehalten; `--yes` im Skript).
 - **Was einem Fortsetzen fehlt:** `sandbox-ai resume NAME --fix-plan` gibt es als JSON aus (wie `--fix-plan` eines Starts, mit den Optionen des Fortsetzens; nichts wird gemacht oder gestartet). App und Weboberfläche fragen vor dem Fortsetzen einmal, beheben es auf diesem Host und setzen dann fort.
 - **Eine Sitzung, die nicht läuft:** `attach`, `shell` und die Live-Befehle (`net`, `mode`, `workspace add`, `toolchain attach` …) fragen im Terminal einmal, setzen sie fort oder starten sie und machen dann weiter; `--fix` antwortet ohne Terminal mit Ja, `--json` nennt die Wörter, die sie starten. Dasselbe für eine pausierte Sandbox (`browser`, `tor`, `kits`, `mcp start`, `bridge`, `secrets`, `usage`, `net show`). Ein Start unter dem Namen einer pausierten Sitzung setzt diese fort.
 - **Von einem Köder pausiert:** `list` zeigt `paused by a canary` (`--json`: `paused_by`, `canary`). Fortsetzen oder Neustarten ist Ihre ausdrückliche Antwort: eine Terminalfrage, die den Köder nennt (Nein zuerst), oder `sandbox-ai canaries resume NAME`; nie `--fix`, `--yes` oder ein Skript (`canary-paused`). `stop` und `delete` beenden sie wie immer; nach einem `stop` bleibt die Markierung (`stopped; a canary had paused it`), und das nächste `resume` fragt weiterhin. Kopieren, Verschieben, Duplizieren und Exportieren stellen dieselbe Frage, und die Kopie kommt markiert an. Die pausierte Sitzung setzt das nie fort: das tut nur die Köder-Antwort. `session new-from` und `session copy --config-only` nehmen nur ihre Einstellungen (kein Gespräch, kein HOME): eine Zeile sagt, dass ein Köder die Quelle pausiert hatte, und mit `--start` kommt die Frage vor dem Start. Siehe [Köderdateien](security.md#köderdateien-canaries).
@@ -332,6 +332,14 @@ startete, tut dasselbe, wenn ihr Supervisor endet. Jeder sagt es (Terminal, Desk
 `sandbox-ai list` (unter der Tabelle; `orphaned_why` in `--json`) und `sandbox-ai doctor` sagen, wann und warum der
 Supervisor endete und ob das Netz gekappt ist.
 
+Der Supervisor einer Sitzung läuft in einer eigenen Sitzung und unter Linux, wo ein systemd-Manager antwortet, in
+einer eigenen systemd-Unit (`sandbox-ai-supervisor-LAUF.scope`; die von root im Systemmanager): Schließen der App,
+ihres Terminalfensters oder der SSH-Verbindung, aus der er gestartet wurde, ein Neustart des Webdienstes oder
+systemd-oomd, das eines davon beendet, nehmen ihn nicht mehr mit. Wo kein Manager antwortet (ein Container, macOS),
+startet er wie bisher. Was ihn noch beendet, ist Ihr Benutzermanager bei Ihrer letzten Abmeldung, wenn Linger aus
+ist: Ein Start über SSH oder aus der App sagt das einmal und bietet `loginctl enable-linger` an. Ein Stopp, der einen
+Supervisor beenden muss, beendet auch, was in der eigenen Unit dieses Laufs übrig ist.
+
 Der Notschalter erreicht eine verwaiste Sandbox weiterhin: `sandbox-ai net cut NAME MODUS` (und `--all-runs`, der
 Notaus der App) fragt den Supervisor in der Sandbox über ihren Steuer-Socket; antwortet dort niemand, wird
 stattdessen ihr Pod gestoppt, gesagt und festgehalten - ein Kappen oder Stoppen wird erst gemeldet, wenn es bestätigt
@@ -444,7 +452,7 @@ Wunsch; aufgelistet und gefragt, oder `--yes`) in je ein Archiv daneben (`home.t
 sonst `home.tar.xz`): geschrieben, ganz zurückgelesen und über eine Prüfsumme jedes Eintrags verglichen, bevor das
 HOME entfernt wird - Links bleiben Links, nichts wird verfolgt. `resume`, `resume --review-home`,
 `resume --restore-home` und ein Start dieses Namens entpacken es zuerst unter der Sperre des Starts
-(`gc --unpack NAME` von Hand; `session files` und `session memory` fragen, ob sie es entpacken); ein Archiv, das nicht so zurückgelesen wird, wie es gepackt wurde, bleibt, und der
+(`gc --unpack NAME` von Hand; `session files` und `session memory` fragen, ob sie es entpacken, und die Sitzungsdateien der App und der Weboberfläche bieten es an); ein Archiv, das nicht so zurückgelesen wird, wie es gepackt wurde, bleibt, und der
 Start hält an - er startet nie mit einem leeren HOME. `gc --usage` kennzeichnet einen gepackten Start und nennt, was
 `--pack --older-than 30` packen würde.
 
@@ -474,7 +482,7 @@ NAME` ist der Speicher dieses einen Starts: sein HOME nach Art, Logs und Checkpo
 jede Aktion dafür (auch seine Transkripte älter als 90 Tage entfernen, entpacken, die Log-Dateien seines Projekts
 entfernen, in die 14 Tage nichts geschrieben wurde: `gc --only --logs-older-than TAGE --home NAME`). Jeder Befehl des
 Plans ist ein `gc --only ...` (das und nichts sonst: keine Reste, kein Ablauf, keine Log-Kompression) oder `gc --pack
---home NAME`. Die App führt die Prüfung bei ihrem Start und dann wöchentlich selbst aus (`storage_check`: off, weekly,
+--home NAME`; im Terminal fragt die Prüfung danach, was frei werden soll (die Nummern, `a` für alles), und führt es aus. Die App führt die Prüfung bei ihrem Start und dann wöchentlich selbst aus (`storage_check`: off, weekly,
 daily) und zeigt über der Schwelle einen Hinweis, der **Optimieren…** öffnet (Sitzungen, und je Host auf
 der Seite Hosts): den Plan mit einem Häkchen je Eintrag und einem **Ausgewählte anwenden**, vorher gefragt.
 **Speicher…** (ein Symbol in der Zeile einer Sitzung und ihr Kontextmenü) ist die Ansicht `--home NAME` eines Starts,
@@ -587,7 +595,7 @@ gespeicherte `--mcp`-Server auf diesem Rechner nicht mehr definiert sind (aus
 `~/.config/sandbox-ai/mcp.json` entfernt, oder eigene Server eines Projekts bei
 gespeichertem `--no-config`), wird abgelehnt, bevor etwas startet, mit ihren
 Namen und dem Weg ohne sie: `sandbox-ai resume NAME --drop-option mcp=SERVER`. Im Terminal fügt das Fortsetzen
-sie aus den Katalogen hinzu (gefragt) oder setzt, Nein zuerst, ohne sie fort.
+sie aus den Katalogen hinzu (gefragt) oder setzt, Nein zuerst, ohne sie fort; die Frage der App und der Weboberfläche vor dem Fortsetzen bietet dasselbe an (`session options NAME --drop-option mcp=SERVER`).
 Jeder Start lehnt einen MCP-Server, den kein Katalog definiert, vorab ab (auch
 sein Probelauf), und eine neue Sitzung, deren erster Start scheitert, wird nicht
 aufbewahrt: Derselbe Start läuft nach der Behebung einfach erneut.
@@ -654,21 +662,27 @@ dem ersten, der ihn nutzt), und nennt die anderen (`also serves NAME`); die
 MCP-Server, die kein gelisteter Start nutzt, folgen nach den Starts. `--flat`
 (`-f`) listet jede Zeile für sich. Laufende Starts stehen zuerst, der neueste
 zuerst; STARTED sagt wie `docker ps`, wie lange es her ist; Ihr HOME steht als
-`~`, und ein Workspace, der zu lang für das Terminal ist, wird von links
-gekürzt (`…/mcp/fetch/work`, unten in einem Terminal mit 140 Spalten; ganz mit
-`--no-trunc` oder `--wide`). `--json` bleibt
+`~`, und ein Workspace, der zu lang für das Terminal ist, wird in der Mitte
+gekürzt, Anfang und letzter Ordner bleiben (`~/.local/…/work`, unten in einem
+Terminal mit 140 Spalten; ganz mit `--no-trunc` oder `--wide`). MODE ist der
+Sicherheitsmodus (`pentest` im Pentest Mode, `ask allow` dahinter bei
+`--ask allow`, beides rot); VERSION die sandbox-ai-Version, die ihn gestartet
+hat - eine ältere als die installierte ist gelb, und eine Zeile unter der
+Tabelle sagt, wie man sie neu startet (ein laufender Start behält Proxy und
+Runtime der Version, die ihn gestartet hat). `--json` bleibt
 wie es ist: jedes Feld, ganze Pfade und UTC-Zeiten, in der Reihenfolge der
 Registry.
 
 ```
-NAME                           KIND     AGENT     STATE    STARTED       HOME  WORKSPACE
-opencode-tor-network-a3fb      session  opencode  running  2 hours ago   kept  ~/c0de/tor-network
-├─ mcp-search                  mcp      -         running  2 hours ago   -     ~/.local/state/sandbox-ai/mcp/search/work
-└─ mcp-fetch                   mcp      -         running  2 hours ago   -     …/mcp/fetch/work  (also serves claude-sandbox-ai-public-20c7)
-claude-sandbox-ai-public-20c7  session  claude    running  21 hours ago  kept  ~/c0de/sandbox-ai-public
-peers-ng-session               session  claude    stopped  2 weeks ago   kept  ~/c0de/peers-ng
-└─ mcp-yara                    mcp      -         stopped  12 days ago   -     -
-mcp-demo                       mcp      -         running  an hour ago   -     ~/.local/state/sandbox-ai/mcp/demo/work
+NAME                           KIND     AGENT     STATE    MODE    VERSION  STARTED       HOME  WORKSPACE
+opencode-tor-network-a3fb      session  opencode  running  medium  0.2.91   2 hours ago   kept  ~/c0de/tor-network
+├─ mcp-search                  mcp      -         running  -       -        2 hours ago   -     ~/.local/state/…/work
+└─ mcp-fetch                   mcp      -         running  -       -        2 hours ago   -     ~/.local/…/work  (also serves claude-sandbox-ai-public-20c7)
+claude-sandbox-ai-public-20c7  session  claude    running  high    0.2.90   21 hours ago  kept  ~/c0de/sandbox-ai-public
+peers-ng-session               session  claude    stopped  -       0.2.88   2 weeks ago   kept  ~/c0de/peers-ng
+└─ mcp-yara                    mcp      -         stopped  -       -        12 days ago   -     -
+mcp-demo                       mcp      -         running  -       -        an hour ago   -     ~/.local/state/…/work
+claude-sandbox-ai-public-20c7 runs on an older sandbox-ai (0.2.90; installed: 0.2.91): sandbox-ai resume claude-sandbox-ai-public-20c7 --restart
 ```
 
 Im Terminal ist die Tabelle farbig: die Überschriften fett, NAME und KIND nach

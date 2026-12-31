@@ -218,8 +218,13 @@ class BoardImagesMixin:
         elif not rows:
             note(tr("No images of yours yet on this computer (the Images page adds one)") if self.host() == LOCAL else
                  tr("No images of yours yet on {host} (the Images page adds one)", host=self.host_words()))
-        for name, entry in sorted(self.offered_templates().items()):
-            combo.addItem(tr("{name} · sandbox-ai's own, built when needed", name=printable(name)), name)
+        for name, entry in sorted(self.offered_templates().items(), key=lambda item: (not item[1].get("ready"), item[0])):
+            if entry.get("ready") is True:  # a ready service (postgres, redis …): its release and what it is
+                from .ready_services import label
+                combo.addItem(tr("{service} · ready, built when needed", service=label({**entry, "template": name})),
+                              name)
+            else:
+                combo.addItem(tr("{name} · sandbox-ai's own, built when needed", name=printable(name)), name)
             description = printable(str(entry.get("description") or "")).rstrip(".")
             template = printable(str(entry.get("template") or name))
             combo.setItemData(combo.count() - 1, safe_tooltip(tr(
@@ -834,8 +839,12 @@ class BoardImagesMixin:
             inform(self, tr("Clone"), tr("Choose another folder than this project's."))
             return False
         if os.path.exists(os.path.join(directory, ".sandbox-ai.json")):
-            warn(self, tr("Clone"), tr("{path} has a project file already: open it instead (Open project folder…).",
-                                       path=printable(directory)))
+            # (opened from here after one question - dead-end round R26: "open it instead (Open project folder…)")
+            from .widgets import choose
+            if choose(self, tr("Clone"), tr("{path} has a project file already: it is never overwritten.",
+                                            path=printable(directory)),
+                      [("open", tr("Open that project"))]) == "open":
+                (self.project_request or self.open_project)(directory)
             return False
         # That folder's board kept with changes not applied (its tab, another project's board) is replaced: asked.
         if self.dirty_for(directory) and not ask_first(
@@ -1033,7 +1042,7 @@ class BoardImagesMixin:
         warn(self, tr("MCP server"), printable_text(str(error)))
 
     def live_limits(self, run, props, button, host=LOCAL):
-        values = [props.get(o) for o in ("--memory", "--cpus", "--pids")]
+        values = [props.get(o) for o in ("--memory", "--cpus", "--pids", "--swap")]
         if not any(values):
             inform(self, tr("Board"), tr("Set a limit on the node first."))
             return
@@ -1044,9 +1053,9 @@ class BoardImagesMixin:
                                                                       current if error is None else None, host))
 
     def live_limits_known(self, run, values, button, current, host=LOCAL):
-        memory, cpus, pids = ("" if value in (None, "") else str(value) for value in values)
-        wanted = {"memory": memory, "cpus": cpus, "pids": pids}
-        labels = {"memory": tr("memory"), "cpus": tr("CPUs"), "pids": tr("processes")}
+        memory, cpus, pids, swap = ("" if value in (None, "") else str(value) for value in [*values, ""][:4])
+        wanted = {"memory": memory, "cpus": cpus, "pids": pids, **({"swap": swap} if swap else {})}
+        labels = {"memory": tr("memory"), "swap": tr("swap"), "cpus": tr("CPUs"), "pids": tr("processes")}
         changes = ", ".join(tr("{limit}: no limit", limit=labels[key]) if wanted[key].lower() == "none" else
                             tr("{limit}: {value}", limit=labels[key], value=printable(wanted[key]))
                             for key in backend.raised_limits(current, wanted))
@@ -1059,8 +1068,10 @@ class BoardImagesMixin:
                          detail={"current": current, "values": wanted}):
             return
         limit = self.sai.set_limits if host == LOCAL else functools.partial(self.sai.set_limits, host=host)
-        background(lambda: [limit(run, *values)], owner=self, work=True, source=button,
-                   timeout=150, done=lambda results, error: self.live_done(tr("Limits"), results, error))
+        # (--swap only when the part has one: a host's sandbox-ai before 0.2.91 takes none - set_limits says so)
+        given = (memory, cpus, pids)
+        background(lambda: [limit(run, *given, **({"swap": swap} if swap else {}))], owner=self, work=True,
+                   source=button, timeout=150, done=lambda results, error: self.live_done(tr("Limits"), results, error))
 
     def live_done(self, title, results, error):
         if error is not None:

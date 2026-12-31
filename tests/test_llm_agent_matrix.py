@@ -449,9 +449,9 @@ def test_show_and_the_json_say_the_gap_as_the_start_does():
     """llm show and llm list --json (what the app's LLM page and the web read) say what a start says: with the
     translation off, Claude Code and Codex meet the server's own refusal."""
     add("plain", "--translate", "never")
-    shown = "\n".join(llm.describe(llm.endpoint("plain")))
-    assert "claude: Anthropic Messages API not at the server and the translation is off" in shown
-    assert "codex: OpenAI Responses API not at the server" in shown and "a start says so and goes on" in shown
+    shown = " ".join(" ".join(llm.describe(llm.endpoint("plain"))).split())  # (its fields aligned, values wrapped)
+    assert "claude Anthropic Messages API not at the server and the translation is off" in shown
+    assert "codex OpenAI Responses API not at the server" in shown and "a start says so and goes on" in shown
     view = llm.public_view(llm.endpoint("plain"))
     assert set(view["gaps"]) == {"claude", "codex"} and "--translate never" in view["gaps"]["claude"]
     add("fine")

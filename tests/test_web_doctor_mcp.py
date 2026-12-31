@@ -390,9 +390,11 @@ const byId = (id) => body.all().find(n => n.id === id);
   result.models = select.children.map(o => [o.value, Boolean(o.attributes.disabled !== undefined), o.textContent]);
   select.value = "gw"; byId("start-only-server").checked = true;
   byId("options").value = "--mode high\n--model opus";
-  // no workspace (neither the field nor --workspace in the options): nothing starts, the form says why (review 5 M3)
+  // no workspace (neither the field nor --workspace in the options): nothing starts (review 5 M3) - that host's
+  // folders are offered right there, and the folder picked starts it (dead-end round R02)
   buttonIn(__main_of(), "Start in a terminal").fire("click"); await settle();
-  result.noWorkspace = [vm.runInContext("terminalsOpened.length", context), byId("start-status").textContent, byId("workspace-hint").textContent];
+  result.noWorkspace = [vm.runInContext("terminalsOpened.length", context), byId("start-status").textContent, byId("workspace-hint").textContent,
+    body.all().filter(n => String(n.className || "").split(" ").includes("host-browser")).length];
   byId("workspace").value = "/srv/w";
   buttonIn(__main_of(), "Start in a terminal").fire("click"); await settle();
   result.started = vm.runInContext("terminalsOpened[terminalsOpened.length - 1]", context);
@@ -485,8 +487,9 @@ def test_the_pages_of_the_clis_other_commands(tmp_path):
     assert values[""][0] is False and "provider" in values[""][1]
     assert values["gpu"][0] is True and "Anthropic" in values["gpu"][1], "Claude Code cannot use a plain vLLM server"
     assert values["gpu:qwen3"][0] is True and values["gw"][0] is False
-    opened, said, hint = result["noWorkspace"]
-    assert opened == 0 and "Which workspace? Name the folder on ct1 the agent works on" in said
+    opened, said, hint, browsers = result["noWorkspace"]
+    assert opened == 0 and "Which folder on ct1 does the agent work on (its /work)? Choose it below" in said
+    assert browsers == 1, "the chooser of ct1's folders is open below the field"
     assert "Required" in hint and "never taken instead" in hint
     assert result["namesWorkspace"] == [True, True, True, False, False, False]
     assert result["started"]["kind"] == "start" and result["started"]["agent"] == "claude"

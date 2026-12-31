@@ -51,19 +51,21 @@ def test_the_right_click_is_grouped_with_lines_between_the_groups(window):  # no
         top = [entry if isinstance(entry, str) else entry[0] for group in groups for entry in group]
         # (it had 45 lines; 18, Show on the Board (todos.txt board 8), Security mode, Operator mode (user 2026-11-24),
         # Agents ▸ (agents and teams while it runs, 2026-11-25), Restart (user 2026-11-30), New from this sandbox ▸)
-        assert len(top) <= 24, top  # (0.2.73: New from this sandbox ▸)
+        assert len(top) <= 24, repr(top)  # (0.2.73: New from this sandbox ▸)
         assert groups[0] == ["Show on the Board", "Operator mode", "Attach", "Attach in the app", "Shell",
                              "Browser"], groups[0]
         # (its run: resume, restart (user 2026-11-30), pause, stop, the kill switch and - one entry, a submenu - its
         # security mode)
         assert [e if isinstance(e, str) else e[0] for e in groups[1]] == [
-            "Resume", "Resume with…", "Restart", "Pause", "Stop…", "Kill switch", "Security mode"], groups[1]
+            "Resume", "Resume with…", "Restart", "Pause", "Stop…", "Kill switch", "Security mode",
+            "Pentest Mode"], groups[1]
         assert dict(e for e in groups[1] if not isinstance(e, str))["Security mode"] == [
-            "lax", "low", "medium", "high", "paranoid", "lax and restart", "low and restart", "medium and restart",
+            "Everything allowed", "lax", "low", "medium", "high", "paranoid", "Everything allowed and restart",
+            "lax and restart", "low and restart", "medium and restart",
             "high and restart", "paranoid and restart"]
         titles = [e[0] for group in groups[2:] for e in group if not isinstance(e, str)]
-        assert titles == ["Network", "Add…", "Remove…", "Agents", "Look inside", "Copy, move, export",
-                          "New from this sandbox", "Manage"], titles
+        assert titles == ["Network", "Add…", "Remove…", "Agents", "Limits and secrets", "Look inside",
+                          "Copy, move, export", "New from this sandbox", "Manage"], titles
         assert sub_of(groups, "Agents") == ["Add agent…", "Make it a team…", "Add member…", "Remove member…",
                                                      "Swap agent…"]
         sub = {e[0]: e[1] for group in groups for e in group if not isinstance(e, str)}
@@ -105,6 +107,8 @@ def test_a_disabled_command_in_a_submenu_says_why(window):  # noqa: F811
     menu = widgets.context_menu(page.table, page.table.menu_entries())
     try:
         delete = next(action for action in everything(menu) if action.text() == "Delete")
-        assert not delete.isEnabled() and delete.toolTip() == page.session_buttons["delete"].toolTip()
+        # (a running session's Delete: why, and - dead-end round R26 - its fix from here: stopped, then deleted)
+        assert delete.toolTip() == page.session_buttons["delete"].toolTip() and "Not while" in delete.toolTip()
+        assert delete.isEnabled() == (widgets.fix_of(page.session_buttons["delete"]) is not None)
     finally:
         menu.deleteLater()

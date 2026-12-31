@@ -359,6 +359,7 @@ class TorWindow(QDialog):
             self.shown_state = state
             self.dot.setIcon(icon_of(state, 18))
         self.head.setText(summary(status, error))
+        self.offer_fix(status, error)
         circuits = (status or {}).get("circuits")
         if self.shown_circuits is NOT_SHOWN or circuits != self.shown_circuits:
             self.shown_circuits = circuits  # (the same circuits: the tree, its folds, selection and scroll stay)
@@ -380,6 +381,23 @@ class TorWindow(QDialog):
                                  else " ".join(filter(None, [self.notice, printable_text(error or "")])))
         set_enabled(self.renew_button, status is not None and state != "down" and not self.renewing,
                     tr("Tor does not answer: there is nobody to ask for new circuits."))
+
+    def offer_fix(self, status, error):
+        """What fixes what the head says, as a button beside it (dead-end round R08: words only before): a tor that
+        does not answer - its container gone or hung, one of an older sandbox-ai - the start's restart (the Sessions
+        page's: asked first, in a terminal tab on its host), a paused start its resume (asked once), then tor read
+        again."""
+        code = getattr(error, "code", None)
+        name = self.start
+        if code == "paused":
+            from . import live_fixes
+            self.head.offer(tr("Resume {name}…", name=printable(self.name)), lambda: live_fixes.resume_then(
+                self, self.sai, self.host, name, self.refresh, tr("Tor of {name}", name=printable(self.name)),
+                str(error)))
+        elif state_of(status) == "down" or code in ("old-container", "failed"):
+            from . import restart_question
+            self.head.offer(tr("Restart {name}…", name=printable(self.name)),
+                            lambda: restart_question.restart_now(self, self.sai, self.host, name))
 
     def fill_circuits(self, status):
         self.tree.clear()

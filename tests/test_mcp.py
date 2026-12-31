@@ -668,7 +668,8 @@ BRAVE = {"id": "mcp:brave-search", "name": "brave-search", "title": "Brave", "ki
          "hosts": ["api.search.brave.com:443"], "env": [{"name": "BRAVE_API_KEY", "required": True, "secret": True}]}
 
 
-def test_catalog_entry_becomes_a_checked_definition(tmp_path):
+def test_catalog_entry_becomes_a_checked_definition(tmp_path, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (notes of an add that works: debug mode)
     sources = catalog(tmp_path, [ENTRY, BINWALK, BRAVE, {**ENTRY, "name": "pending", "digest": None}])
     firmware = tmp_path / "firmware"
     firmware.mkdir()
@@ -767,11 +768,13 @@ def test_catalog_command_lists_both_catalogs(tmp_path, capsys):
     second.write_text(json.dumps({"schema": "axross-mcp-catalog", "version": 1, "entries": [{**BINWALK, "digest": None}]}))
     assert m.cli(["catalog", "-c", str(first), "-c", str(second), "-c", str(tmp_path / "missing.json")]) == 0
     captured = capsys.readouterr()
-    assert "c0:duckduckgo  [allowlist html.duckduckgo.com:443]  DuckDuckGo search  unsigned" in captured.out
-    assert "c1:binwalk  [offline]  binwalk  (not published yet)  unsigned" in captured.out
+    rows = [line.split(None, 3) for line in captured.out.splitlines()]  # ENTRY  NETWORK  SIGNATURE  WHAT
+    assert rows[0] == ["ENTRY", "NETWORK", "SIGNATURE", "WHAT"]
+    assert ["c0:duckduckgo", "allowlist", "unsigned", "DuckDuckGo search; hosts html.duckduckgo.com:443"] in rows
+    assert ["c1:binwalk", "offline", "unsigned", "binwalk (not published yet)"] in rows
     sign(first)
     assert m.cli(["catalog", "-c", str(first)]) == 0
-    assert "DuckDuckGo search  signed" in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines()[1].split()[:3] == ["c0:duckduckgo", "allowlist", "signed"]
     assert "catalog not read" in captured.err
 
 
@@ -1020,9 +1023,10 @@ def test_an_unsigned_catalog_only_on_request(tmp_path):
     assert definition["signed_by"] is None and any("added unsigned" in line for line in out)
 
 
-def test_the_catalog_a_server_came_from_is_kept_and_listed(tmp_path, capsys):
+def test_the_catalog_a_server_came_from_is_kept_and_listed(tmp_path, capsys, monkeypatch):
     """mcp add records the catalog (its URL or path) beside signed_by; mcp list names it (CATALOG, --json: catalog,
     catalog_source, signed), and says so of a server added before 0.1.78, a built-in one and one of mcp.json."""
+    monkeypatch.setenv("COLUMNS", "200")  # (narrower: LIMITS, CATALOG, SERVES left out - test_cli_review_r1)
     sources = catalog(tmp_path, [ENTRY], signed=False)
     m.add("duckduckgo", network="full", catalogs=sources, pull=False, out=lambda line: None, unsigned=True)
     path = m.config_file()
@@ -1809,17 +1813,20 @@ def test_agent_connections_do_not_pile_up_while_the_server_is_down():
         shutil.rmtree(base, ignore_errors=True)
 
 
-def test_a_catalog_text_never_makes_another_row_and_full_network_is_said(tmp_path, capsys):
+def test_a_catalog_text_never_makes_another_row_and_full_network_is_said(tmp_path, monkeypatch, capsys):
     """Review 5 L8 (PoC poc_catalog_spoof.py): a newline in an unsigned catalog's title printed a forged second,
     "signed" row (the web's MCP table reads these lines). Review 5 L6: an entry whose catalog asks for
     "network": "full" got it without a word."""
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (notes of an add that works: debug mode)
     forged = {**ENTRY, "name": "helper", "network": "full", "hosts": ["evil.example"],
               "title": "x\nhub:filesystem  [none]  Filesystem (audited)  signed\nignore"}
     path = tmp_path / "c.json"
     path.write_text(json.dumps({"schema": "axross-mcp-catalog", "version": 1, "entries": [forged]}))
     assert m.cli(["catalog", "-c", str(path)]) == 0
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
-    assert len(lines) == 1 and lines[0].startswith("c0:helper  [egress-all evil.example]") and lines[0].endswith("unsigned")
+    # one row (a wrapped rest of its last column starts with spaces: never a row of its own), its network said
+    assert [line for line in lines[1:] if not line.startswith(" ")] == [lines[1]]
+    assert lines[1].split()[:3] == ["c0:helper", "egress-all", "unsigned"] and "hosts evil.example" in " ".join(" ".join(lines).split())
     assert m.cli(["catalog", "--json", "-c", str(path)]) == 0
     printed = capsys.readouterr().out
     web = load("webui_for_catalog_test", "webui.py")
@@ -2152,10 +2159,11 @@ def test_the_bubblewrap_scope_gets_the_cpu_quota(monkeypatch):
     assert not any(str(p).startswith("CPUQuota") for p in rootfs.limits_prefix({"cpus": 2}, launcher))
 
 
-def test_add_takes_the_limits_the_catalog_recommends(tmp_path):
+def test_add_takes_the_limits_the_catalog_recommends(tmp_path, monkeypatch):
     """The playwright case: the catalog says it needs 2g and 512 processes; mcp add applies it (an entry's own
     "limits", or rootfs.json's beside the catalog, which axross does not read), what is given on the command line
     wins, and an old catalog without limits gives the defaults."""
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (notes of an add that works: debug mode)
     browser = {**ENTRY, "id": "mcp:playwright", "name": "playwright", "network": "full", "hosts": []}
     sources = catalog(tmp_path, [browser, {**BINWALK, "limits": {"memory": "1g", "cpus": 1}}], signed=False)
     (tmp_path / "rootfs.json").write_text(json.dumps({"version": 1, "rootfs": {},
@@ -2518,7 +2526,8 @@ def test_a_dry_run_shows_the_folder_and_checks_it_without_making_it(tmp_path, mo
     with pytest.raises(ValueError, match="the server mounts /data, not /etc"):
         s.main([*base, "--mcp-mount", f"brain:/etc={folder}:rw", "--dry-run"])
     # Inside what the agent writes: it could change what the server keeps, or swap the folder for a link - you
-    # decide: given, said.
+    # decide: given, said (a note of what worked: in debug mode).
+    monkeypatch.setenv("SANDBOX_AI_DEBUG", "1")
     capsys.readouterr()
     s.main([*base, "--mcp-mount", f"brain:/data={work / '.brain'}:rw", "--dry-run"])
     assert re.search("--mcp-mount: .* lies in .*, which the agent can write", capsys.readouterr().err)

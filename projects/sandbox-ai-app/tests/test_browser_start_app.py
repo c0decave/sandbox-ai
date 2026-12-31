@@ -421,3 +421,32 @@ def test_browser_entries_of_a_session_say_what_can_be_done_and_why_not(ui, sai, 
     entries = {text: (enabled, why) for text, enabled, why, _ in page.browser_entries(paused)}
     assert not entries["Stop its browser"][0] and not entries["Reconnect"][0]
     assert all(not enabled for text, enabled, why, _ in page.browser_entries(None))
+
+
+def test_the_tab_menu_s_browser_entries_of_an_older_run_or_a_stopped_session_have_a_way_on(ui, sai, monkeypatch):
+    """Dead-end round R16: a terminal tab's Browser ▸ of a running session that cannot take a browser while it runs
+    (an older sandbox-ai) greyed "Start its browser…" ("start it with --browser") and "Other browser…" (its words named
+    a Restart with it the menu does not have); of a stopped one "Start its browser…" was greyed the same. Now: the
+    running one's both offer the restart with it (asked once, in a terminal tab); the stopped one's resumes it
+    first (the Sessions page's own Resume), then its browser."""
+    instance = session(live=False)
+    page = page_on(ui, sai, monkeypatch, instance)
+    tabs = terminals(page, monkeypatch)
+    monkeypatch.setattr(sai, "session_start", lambda ident: ("claude", [], []))  # (no --browser in its options)
+    entries = {text: (enabled, why, callback) for text, enabled, why, callback in page.browser_entries(instance)}
+    enabled, why, callback = entries["Start its browser…"]
+    assert enabled, why
+    callback()
+    assert ui.asked and ui.asked[-1][0] == "start-restart", ui.asked
+    assert tabs and tabs[-1][0][-5:] == ["resume", "api", "--restart", "--browser", "chromium"]
+    enabled, why, callback = entries["Other browser…"]
+    fix = widgets.entry_fix(page, "Other browser…", why, callback) if not enabled else callback
+    assert fix is not None, "greyed with nothing to press: " + str(why)
+    ui.asked.clear()
+    fix()
+    assert ui.asked and ui.asked[-1][0] == "start-restart", ui.asked
+    stopped = session(state="stopped")
+    entries = {text: (enabled, why, callback) for text, enabled, why, callback in page.browser_entries(stopped)}
+    enabled, why, callback = entries["Start its browser…"]
+    assert enabled or widgets.entry_fix(page, "Start its browser…", why, callback) is not None, \
+        "greyed with nothing to press: " + str(why)

@@ -114,8 +114,9 @@ def test_the_page_lists_every_kit_what_it_brings_and_the_marketplace(fake):
 def test_only_your_kits_can_be_changed_and_why(fake, env):
     page = fake.kits
     select_kit(page, "builtin", "egm")
-    assert not any(b.isEnabled() for b in page.change_buttons)
-    assert "read-only" in page.remove_button.toolTip() and "read-only" in page.delete_button.toolTip()
+    # (Remove: out of a copy of yours, made first after its question - dead-end R05; Delete stays theirs)
+    assert page.remove_button.isEnabled() and not page.delete_button.isEnabled()
+    assert "read-only" in page.delete_button.toolTip()
     assert all(b.isEnabled() for b in page.add_buttons), "adding goes to a kit of yours, chosen first"
     assert "read-only" in page.add_hint.text() and "a kit of yours" in page.add_hint.text()
     # (audit r4 P17: no project yet - a click opens the project chooser, then uses the kit; tests/test_r4_low.py)
@@ -575,6 +576,32 @@ def test_hooks_are_added_and_removed_with_sandbox_ai_kits(hooked, env, monkeypat
     assert wait(lambda: calls[-1] == ("remove-hook", "mine", "check.sh", "--agent=claude"), 10)
 
 
+def test_remove_from_a_built_in_kit_makes_a_copy_of_yours_first(fake, monkeypatch, wait):
+    """Dead-end R05: Remove was greyed for a built-in kit ("create a kit of your own"); now the copy that replaces it
+    for that agent is made (kits new NAME --from NAME) and the plugin taken out of it, after one question."""
+    page, calls = fake.kits, fake.calls
+
+    class Remove:
+        def __init__(self, parent, entries):
+            assert ("plugin", "claude", "egm@sandbox-ai") in entries
+
+        def exec(self):
+            return QtWidgets.QDialog.DialogCode.Accepted
+
+        def chosen(self):
+            return ("plugin", "claude", "egm@sandbox-ai")
+    monkeypatch.setattr(kits_page, "RemoveDialog", Remove)
+    asked = []
+    monkeypatch.setattr(kits_page, "ask_first", lambda parent, action, title, text, accept, **more:
+                        asked.append((action, text)) or True)
+    select_kit(page, "builtin", "egm")
+    page.remove()
+    assert wait(lambda: len(calls) >= 2, 10)
+    assert calls[-2:] == [("new", "egm", "--from=egm", "--agent=claude"),
+                          ("remove-plugin", "egm", "egm@sandbox-ai", "--agent=claude")]
+    assert asked[-1][0] == "kit-remove" and "a copy of yours replaces it for claude" in asked[-1][1]
+
+
 def test_a_hook_file_of_definitions_takes_no_event_or_matcher(window):
     dialog = kits_page.HookDialog(window, ["claude"])
     dialog.file.setText("/x/hooks.json")
@@ -608,7 +635,7 @@ VENDORED = {"hallmark": "hallmark", "superpowers": "brainstorming", "playwright-
             "hyperframes": "hyperframes-cli", "security-audit": "security-audit", "design-system": "design-system",
             "ffuf": "ffuf-web-fuzzing", "tdd": "tdd", "bughunter": "bug-bounty",
             "cloudflare": "wrangler", "osint": "osint-autopilot", "specterops": "ludus-development",
-            "trailofbits": "fp-check"}  # kit -> one of its skills
+            "trailofbits": "fp-check", "elevenlabs": "text-to-speech"}  # kit -> one of its skills
 
 
 def test_the_vendored_skill_kits_are_listed_and_switched_on_and_off(window, env, wait):

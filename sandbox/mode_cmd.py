@@ -9,7 +9,7 @@
                                                    (as sandbox-ai resume RUN --restart --mode MODE: the agent
                                                    continues its conversation)
 
-MODE: lax, low, medium, high, paranoid (docs/guide/security.md "Security modes"). RUN as for sandbox-ai net; left out when only one
+MODE: open, lax, low, medium, high, paranoid (docs/guide/security.md "Security modes"). RUN as for sandbox-ai net; left out when only one
 sandbox runs, or only one for this folder.
 
 Stricter is applied at once, without a question: what the new mode does not allow is closed (the firewall, the
@@ -403,6 +403,8 @@ def parts(was, started, target, found, found_started, dropped, record):
     for key in differing(was, target) + (["refuses"] if (was in m.STRICT) != (target in m.STRICT)
                                          and "refuses" not in differing(was, target) else []):
         how, text = m.SWITCH[key]
+        if key == "privacy_check":
+            continue  # (below: live only in a run whose proxy takes it, and only where the start had the check)
         if how in ("live", "both") and not any(item["text"] == text for item in live):
             live.append({"key": key, "text": text})
     if network_of(found) != network_of(found_started) and not any(item["key"] == "network" for item in live):
@@ -416,7 +418,13 @@ def parts(was, started, target, found, found_started, dropped, record):
             + (" - until then nothing is asked: what the new mode would ask about is refused"
                if found_started.get("ask") == "off" else " - until then the questions stay on"),
             found.get("ask"))
-    if found.get("privacy_check") != found_started.get("privacy_check"):
+    # Off, and on again, at once (the proxy's SSH block, push and publish checks: ProxyServer.privacy_lifted) where the
+    # start had the check; a run of an older sandbox-ai (no "privacy_live": its proxy knows no such setting) restarts.
+    off_live = bool(record.get("privacy_live")) and found_started.get("privacy_check") != "off" and \
+        "off" in (found.get("privacy_check"), m.MODES[was].get("privacy_check")) and "privacy_check" in differing(was, target)
+    if off_live:
+        live.append({"key": "privacy_check", "text": m.SWITCH["privacy_check"][1]})
+    if found.get("privacy_check") != found_started.get("privacy_check") and not (off_live and found.get("privacy_check") == "off"):
         add("privacy_check", f"the privacy check of pushes: {found.get('privacy_check')} instead of "
                              f"{found_started.get('privacy_check')}", found.get("privacy_check"))
     if found.get("privacy_writes") and found_started.get("privacy_writes") and \
@@ -443,6 +451,10 @@ def parts(was, started, target, found, found_started, dropped, record):
     if cats(found) != cats(found_started):
         add("canaries", "the canary files planted: " + (", ".join(cats(found)) or "none"),
             ", ".join(cats(found)) or "-")
+    if m.MODES[target].get("addresses") != m.MODES[started].get("addresses"):
+        opened = m.MODES[target].get("addresses") == "open"
+        add("addresses", ("this host's loopback, and names that follow into private, link-local and metadata "
+                          "addresses: " + ("open" if opened else "closed again")), "open" if opened else "closed")
     if m.MODES[target].get("taint") != m.MODES[started].get("taint") or \
             m.MODES[target].get("rules") != m.MODES[started].get("rules"):
         add("taint", "questions before MCP tool calls and the agent's own tools in a tainted run; the rule for "
@@ -459,6 +471,51 @@ def drop_options(dropped):
     for given, _ in dropped:  # (without the dashes, as --drop-option takes a name: `--drop-option allow-host`)
         names += [token.partition("=")[0].lstrip("-") for token in given.split() if token.startswith("--")]
     return list(dict.fromkeys(names))
+
+
+def own_decisions(data):
+    """{"decide": {KIND: VALUE} of the start's own --decide (DATA: its session.json; the later of one kind wins),
+    "pentest_all": whether its own options have --pentest-all} - what a change to or from the mode open leaves as it
+    is (open_requests)."""
+    decide, pentest_all = {}, False
+    with contextlib.suppress(Exception):  # (a run without its saved options has no own --decide to keep)
+        options = [str(token) for token in module("sessions").run_options(data or {})]
+        for index, token in enumerate(options):
+            if token == "--pentest-all":
+                pentest_all = True
+            value = token[len("--decide="):] if token.startswith("--decide=") else \
+                options[index + 1] if token == "--decide" and index + 1 < len(options) else None
+            if value:
+                kind, _, setting = value.partition("=")
+                decide[kind] = setting
+    return {"decide": decide, "pentest_all": pentest_all}
+
+
+def open_requests(was, target, start):
+    """[the supervisor's requests] that a change from the mode WAS to TARGET sends beside the op mode: the mode open's
+    pentest profile pentest-everything for every host (--pentest-all; `approvals all RUN on --scope all`) and its
+    decisions per kind (`approvals kinds RUN KIND=VALUE`), each put on or taken back. START (own_decisions): what the
+    start's own options set stays - its --decide of a kind, its own --pentest-all. [] where neither differs."""
+    m = modes()
+    mine, before = m.MODES[target].get("decide") or {}, m.MODES[was].get("decide") or {}
+    on, off = bool(m.MODES[target].get("pentest_all")), bool(m.MODES[was].get("pentest_all"))
+    own = (start or {}).get("decide") or {}
+    requests = []
+    if on != off and not (start or {}).get("pentest_all"):
+        if on:
+            profile = launcher().load_pentest_profiles_module().resolve("pentest-everything", scope=[])
+            requests.append({"op": "pentest-profile", "action": "apply", "profile": profile})
+        else:
+            requests.append({"op": "pentest-profile", "action": "off"})
+    guards = launcher().RUNTIME.GUARD_VALUES
+    for kind, value in mine.items():
+        if before.get(kind) != value and kind not in own:
+            requests.append({"op": "decide-kind", "action": "set", "category": kind, "value": value})
+    for kind in before:
+        if kind not in mine:
+            back = own.get(kind) or ("default" if kind in guards else "ask")
+            requests.append({"op": "decide-kind", "action": "set", "category": kind, "value": back})
+    return requests
 
 
 def direction(was, target):
@@ -526,9 +583,12 @@ def prepare(record, target):
                                  if k in guard}} if isinstance(guard, dict) else {}),
                 **({"secrets": {k: secrets_[k] for k in ("on_send", "on_shape") if k in secrets_}}
                    if isinstance(secrets_, dict) else {}),
-                **({"canary_block": canaries.get("on_send") != "report"} if canaries.get("on_send") else {})}}
+                **({"canary_block": canaries.get("on_send") != "report"} if canaries.get("on_send") else {}),
+                # (off: lifted live - the proxy's SSH block, push and publish checks; on: back where the start had it)
+                **({"privacy_check": found["privacy_check"]} if found.get("privacy_check") in ("on", "off") else {})}}
         change["_allow"] = options
         change["_canary"] = {k: canaries[k] for k in ("on_read", "on_send") if k in canaries}
+        change["_open"] = open_requests(was, target, own_decisions(data))
     else:
         change["live"] = []
     if record.get("ask") == "allow" and target in m.STRICT:
@@ -656,6 +716,13 @@ def apply_live(record, change, out):
     net = module("net")
     run = record.get("run")
     answer = net.ask(record["directory"], change["_request"])
+    for request in change.get("_open") or []:  # (the mode open's pentest-all and decisions per kind, on or back)
+        try:
+            net.ask(record["directory"], request)
+        except (ValueError, OSError) as exc:  # (the administrator's policy holds a part back: said, the rest holds)
+            what = "--pentest-all" if request["op"] == "pentest-profile" else \
+                f"--decide {request.get('category')}={request.get('value')}"
+            change["notes"].append(f"{what} was not set while it runs: {printable(str(exc))[:300]}")
     try:
         set_wildcards(record, change.get("_wildcards") or [])
     except (ValueError, OSError) as exc:
@@ -733,10 +800,10 @@ def restart(record, change, drops, out, again=None, take_kept=None):
 
 def text_lines(change, dry):
     """The change as lines for a terminal."""
-    lines = []
+    lines, t = [], module("textout")
     name = change["name"]
     if change["refused"]:
-        return [f"{name}: not changed: {change['refused']}"]
+        return [t.style(f"{name}: not changed: {change['refused']}", "bad")]
     head = f"{name}: security mode {change['was']} -> {change['mode']} ({change['direction']})"
     lines.append(head + (" - what would change:" if dry else ""))
     if change["can_live"]:
@@ -752,7 +819,7 @@ def text_lines(change, dry):
                      "  only with a restart (until then as it started):")
         lines += [f"    {item['text']}" for item in change["restart"]]
     if change["restart_error"]:
-        lines.append("  NOT restarted: " + "\n    ".join(printable(line) for line in
+        lines.append("  " + t.style("NOT restarted:", "bad") + " " + "\n    ".join(printable(line) for line in
                                                          change["restart_error"].splitlines()))
     if not change["applied"]["restart"] and (change["restart"] or not change["can_live"]):
         if change["can_restart"]:
@@ -877,21 +944,30 @@ def show(name):
                       for other in m.NAMES]}
 
 
-def show_lines(found):
-    lines = [f"{found['name']}: security mode {found['mode']}"
-             + (f" (it started as {found['started']}; changed {found['changed'] or '?'})"
-                if found["started"] != found["mode"] else "")]
+def show_lines(found, colour=None):
+    """The security mode of a running sandbox for a terminal: its name and mode, what may change it (aligned), then a
+    table of the modes - the one it has marked, stricter and laxer in their colours, a refused one in red."""
+    t, lines = module("textout"), []
+    colour = t.colour_enabled() if colour is None else colour
+    t.section(f"{found['name']}: security mode {found['mode']}", lines.append, colour,
+              note=f"started as {found['started']}; changed {t.ago(found['changed']) if found['changed'] else '?'}"
+              if found["started"] != found["mode"] else "")
+    fields = []
     if found["floor"]:
-        lines.append(f"  floor: {found['floor']['mode']} ({printable(found['floor']['by'])})")
-    lines += [f"  needs a restart still: {text}" for text in found["pending"]]
-    lines.append("  while it runs: " + ("it can be changed (sandbox-ai mode " + found["name"] + " MODE)"
-                                         if found["live"] else f"not changeable: {found['live_why']}"))
-    lines.append("  with a restart: " + ("sandbox-ai mode " + found["name"] + " MODE --restart"
-                                         if found["restartable"] else f"not possible: {found['restart_why']}"))
-    for entry in found["modes"]:
-        mark = "*" if entry["direction"] == "same" else " "
-        lines.append(f"  {mark} {entry['name']:<9}{entry['direction']:<9}"
-                     + (f"refused: {entry['refused']}" if entry["refused"] else entry["summary"]))
+        fields.append(("floor", f"{found['floor']['mode']} ({printable(found['floor']['by'])})"))
+    fields += [("needs a restart", text) for text in found["pending"]]
+    fields.append(("while it runs", f"it can be changed: sandbox-ai mode {found['name']} MODE" if found["live"] else
+                   t.style(f"not changeable: {found['live_why']}", "warn", colour)))
+    fields.append(("with a restart", f"sandbox-ai mode {found['name']} MODE --restart" if found["restartable"] else
+                   t.style(f"not possible: {found['restart_why']}", "warn", colour)))
+    t.pairs(fields, lines.append, colour=colour)
+    lines.append("")
+    kinds = {"same": "ok", "stricter": "accent", "laxer": "warn"}
+    t.table(["", "MODE", "DIRECTION", "WHAT"],
+            [["*" if entry["direction"] == "same" else "", entry["name"],
+              t.style(entry["direction"], kinds.get(entry["direction"]), colour),
+              t.style(f"refused: {entry['refused']}", "bad", colour) if entry["refused"] else entry["summary"]]
+             for entry in found["modes"]], lines.append, colour=colour)
     return lines
 
 
@@ -934,7 +1010,7 @@ def main(argv, out=print, read=None):
                 run, target = None, run
         if target is None:
             if args.restart or args.dry_run or args.yes or args.drop_option:
-                raise ValueError("name the mode to change to (lax, low, medium, high, paranoid)")
+                raise ValueError("name the mode to change to (open, lax, low, medium, high, paranoid)")
             found = show(run)
             if args.json:
                 out(json.dumps(found, indent=2))

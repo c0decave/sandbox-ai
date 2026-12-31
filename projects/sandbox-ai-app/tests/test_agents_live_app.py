@@ -393,3 +393,28 @@ def test_a_swap_asks_what_was_released_and_kept_first(ui, sai, monkeypatch):
     page.agents.swap_agent(session())
     assert [what for what, *_ in seen] == ["again", "kept"]
     assert terminals[0][0][-8:] == ["agents", "swap", "--yes", "--no-again", "--no-take-kept", "--", "api", "codex"]
+
+
+@pytest.mark.parametrize("state", ["orphaned", "stopped"])
+def test_a_companions_terminal_of_a_session_that_does_not_run_offers_its_way_on(ui, sai, monkeypatch, state):
+    """Dead-end round R26: the agent's row below an orphaned (its supervisor gone) or a stopped session said "Only
+    while the session runs." with nothing to press. Now an orphaned one offers its restart (the one restart
+    question), a stopped kept one its resume (this page's Resume) - then its terminal."""
+    from sandbox_ai_app import live_fixes, restart_question
+    instance = backend.Instance("session", "session:api", "api", run="claude-1", session="api", state=state,
+                                agent="claude", record={"mcp_servers": [], "companions": ["codex"],
+                                                        "agent_tabs": ["codex"]})
+    page = page_on(ui, sai, monkeypatch, instance)
+    terminals = opened(page, monkeypatch)
+    why = page.companion_terminal_why(instance, "codex")
+    assert why and live_fixes.fix_for(page, why) is not None, why
+    if state == "orphaned":
+        monkeypatch.setattr(restart_question, "ask_first", lambda *a, **k: True)
+        page.open_companion_terminal(instance, "codex")
+        assert terminals and terminals[-1][0][-3:] == ["resume", "api", "--restart"], terminals
+    else:
+        resumed = []
+        monkeypatch.setattr(page, "session", lambda action, i: resumed.append((action, i.name)))
+        monkeypatch.setattr(widgets, "choose", lambda *a, **k: "do")
+        page.open_companion_terminal(instance, "codex")
+        assert resumed == [("resume", "api")], resumed

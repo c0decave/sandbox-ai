@@ -548,8 +548,9 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
 # The choices of "Login from", each with the options it sets (the others of LOGIN_OPTIONS are taken away): the central
 # login and this computer's are both the launcher's automatic choice (the central one when one is stored).
 LOGIN_CHOICES = (("central", N_("Central login (sandbox-ai login)")), ("host", N_("This computer's login")),
-                 ("session", N_("From a session…")), ("file", N_("Login file…")), ("none", N_("No login")))
-LOGIN_OPTIONS = ("--no-auth", "--auth-file", "--auth-from-session", "--import-codex-auth")
+                 ("session", N_("From a session…")), ("token", N_("Claude setup token")), ("file", N_("Login file…")),
+                 ("none", N_("No login")))
+LOGIN_OPTIONS = ("--no-auth", "--auth-file", "--auth-from-session", "--auth-setup-token", "--import-codex-auth")
 ROTATING_WARNING = N_("Subscription logins rotate their refresh tokens: this start and the session {name} refreshing "
                       "one login outside the central store can log each other out. Safer: import it as the central "
                       "login (Import as central login instead).")
@@ -564,6 +565,8 @@ def login_choice(props, central=None):
         return "file"
     if "--auth-from-session" in props or props.get("login_from") == "session":
         return "session"
+    if props.get("--auth-setup-token"):  # (Claude Code's setup token: sandbox-ai login claude --setup-token)
+        return "token"
     return "host" if central is False else "central"
 
 
@@ -585,6 +588,8 @@ def set_login_choice(props, choice, value=None):
             props["--auth-from-session"] = str(value)
         else:
             props["login_from"] = "session"
+    elif choice == "token":
+        props["--auth-setup-token"] = True
 
 
 SSH_KEY_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,26}")
@@ -623,6 +628,9 @@ def model_source_problems(sai, board, agent, values_):
     if values_.get("--auth-from-session") and sai is not None and agent not in takes:
         found.append(Problem("error", tr("--auth-from-session: {agent} has no login sandbox-ai takes from a session "
                                          "(only {takes})", agent=printable(agent), takes=", ".join(takes)), where))
+    if values_.get("--auth-setup-token") and agent != "claude":
+        found.append(Problem("error", tr("--auth-setup-token: the setup token is Claude Code's (claude setup-token), "
+                                         "not {agent}'s: choose another login", agent=printable(agent)), where))
     if values_.get("--copy-auth") and sai is not None and agent in sai.no_login_agents():
         found.append(Problem("error", tr("--copy-auth: {agent} has no login of its own to copy (nothing of the host's "
                                          "{agent} is copied in); give it a key with --api-key HOST=NAME, or a model "

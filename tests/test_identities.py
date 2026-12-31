@@ -43,7 +43,7 @@ def test_an_identity_with_git_and_publish_logins(capsys):
     assert "has no login for http://localhost:3080" in capsys.readouterr().err
     assert run("check", "c0decave")[0] == 1  # GH_OTHER is not kept
     ids.module("agent_sandbox").load_secret_store_module().FileStore().set("GH_OTHER", "ghp_x")
-    assert run("check") == (0, "c0decave: https://github.com: ok")
+    assert run("check") == (0, "IDENTITY  LOGIN               SECRET    STATE\nc0decave  https://github.com  GH_OTHER  ok")
     assert run("set", "c0decave", "--email", "")[0] == 0 and "email" not in ids.get("c0decave")
     assert run("remove", "c0decave")[0] == 0 and ids.load() == {}
 

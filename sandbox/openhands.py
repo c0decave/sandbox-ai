@@ -28,7 +28,6 @@ Standard library only.
 """
 import json
 import re
-import sys
 
 # The releases reviewed and built into localhost/openhands-sandbox (Containerfile.openhands): the newest Agent Canvas
 # at least 14 days old when it was taken in, with the agent server it was released with (its config/defaults.json:
@@ -322,11 +321,8 @@ def canvas_note(a):
         return None
     if args and (args[0] == TASK or args[0] in ("-h", "--help", "-v", "--version", "--info")):
         return None
-    if sys.platform == "darwin" and getattr(a, "backend", None) == "podman" and not getattr(a, "podman_url", None):
-        # (a Mac: the session browser you see is refused there, browser.check)
-        return ("OpenHands' Agent Canvas, its web UI, runs on the sandbox's loopback (http://127.0.0.1:8000), which no "
-                "browser of this machine reaches, and the session browser's live view (--browser) is Linux-only for "
-                "now, not on this Mac: give it one task without the UI: sandbox-ai openhands -- task \"TASK\"")
+    # (a Mac too: the session browser's view is served there since the live audit r3, R2 - browser.serve_view; its
+    # note said "Linux-only" until dead-end round R21)
     return ("OpenHands' Agent Canvas, its web UI, runs on the sandbox's loopback (http://127.0.0.1:8000), which no "
             "browser of this machine reaches: start with --browser to see it in the sandbox's own browser (Podman; "
             "the app's Browser button), or give it one task without the UI: sandbox-ai openhands -- task \"TASK\"")

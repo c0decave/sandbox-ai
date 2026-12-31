@@ -1089,11 +1089,16 @@ class BoardFrameMixin:
         if key is None:
             return None
         if key == "project" and self.host() != LOCAL:
-            # (this computer's project: the board starts on that host, where Open project folder… chooses)
-            warn(self, tr("Board"), tr("{path} is this computer's, but the board starts on {host}: its folders and "
-                                       "files are {host}'s. Open project folder… lists {host}'s folders.",
-                                       path=printable(paths[0]), host=printable(self.host())))
-            return None
+            # (this computer's project: the board starts on that host - opened here on a yes, the Board on this
+            # computer; dead-end round R26: "Open project folder… lists {host}'s folders" was all it said)
+            if widgets.choose(self, tr("Board"), tr(
+                    "{path} is this computer's, but the board starts on {host}: its folders and files are {host}'s.",
+                    path=printable(paths[0]), host=printable(self.host())),
+                    [("here", tr("Open it on this computer"))]) != "here" or not self.choose_host_by_hand(LOCAL):
+                return None
+            directory = os.path.dirname(paths[0]) if os.path.isfile(paths[0]) else paths[0]
+            (self.project_request or self.open_project)(directory)
+            return key
         if key in ("use", "workspace", "mount-ro", "mount-rw") and self.host() != LOCAL:
             # (what was dropped is this computer's: no folder of the host the board starts on)
             warn(self, tr("Board"), tr("{path} is this computer's, but the board starts on {host}: its folders and "
@@ -1189,6 +1194,8 @@ class BoardFrameMixin:
         self.look_at_agent_image()
         if getattr(self, "restyle_pending", False):
             self.restyle()
+        if getattr(self.window(), "picture_restore", False):  # back after a picture of another page (the Help's,
+            return  # MainWindow.showing; nothing painted between): arranged and checked already - no dry run again
         if not event.spontaneous():  # switched to (not the window coming back from the taskbar): arranged and centred
             self.fitted = True
             self.arrange_quietly()

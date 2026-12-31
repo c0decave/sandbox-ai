@@ -228,8 +228,9 @@ def test_the_board_offers_the_hosts_sessions_and_checks_them(page, qapp, wait):
     home = inspect_home(page, qapp)
     combo = page.login_combo
     keys = [combo.itemData(i) for i in range(combo.count())]
-    assert keys == ["central", "host", "session", "file", "none"] and combo.currentData() == "central"
-    assert not combo.model().item(combo.findData("host")).isEnabled(), "a central login is stored: it is the one"
+    assert keys == ["central", "host", "session", "token", "file", "none"] and combo.currentData() == "central"
+    assert combo.model().item(combo.findData("host")).isEnabled(), \
+        "a central login is stored: choosing this computer's offers to forget it (R16: greyed, a command to copy)"
     combo.setCurrentIndex(combo.findData("session"))
     qapp.processEvents()
     assert page.board.node(home.id).props == {"--auth-from-session": "web"}, "the agent's first session with a login"
@@ -252,6 +253,37 @@ def test_the_board_offers_the_hosts_sessions_and_checks_them(page, qapp, wait):
     page.set_prop(home.id, "--auth-from-session", "api")
     page.refresh()
     assert any(p.level == "error" and "runs codex" in p.text for p in page.problems)
+
+
+@needs_checkout
+@pytest.mark.parametrize("host", ["local", "ct1"])
+def test_this_computer_s_login_while_a_central_one_is_stored_offers_to_forget_it(page, qapp, wait, monkeypatch, host):
+    """Dead-end round R16: "This computer's login" was greyed while a central login is stored, its tooltip the
+    command to type (sandbox-ai login claude --logout). Chosen now, it asks once, forgets the central login on the
+    board's host, and the start takes this computer's own."""
+    monkeypatch.setattr(page, "host", lambda: host)
+    page.session_login_data[host] = json.loads(json.dumps(SESSIONS))
+    page.session_login_when[host] = time.monotonic()
+    ran, asked = [], []
+    from sandbox_ai_app import board_view
+
+    def run(where, *args, **kw):
+        ran.append((where, *args))
+        return 0, "Forgot the stored claude login", ""
+    monkeypatch.setattr(page.sai, "host_run", run)
+    monkeypatch.setattr(board_view, "ask_first", lambda parent, action, title, text, accept, **kw: asked.append(
+        (action, text)) or True)
+    forgotten = json.loads(json.dumps(SESSIONS))
+    forgotten["central"]["claude"] = None
+    page.sai.session_logins = lambda where="local": forgotten
+    home = inspect_home(page, qapp)
+    combo = page.login_combo
+    combo.setCurrentIndex(combo.findData("host"))
+    qapp.processEvents()
+    assert asked and asked[0][0] == "login-logout" and "central" in asked[0][1], asked
+    assert wait(lambda: ran, 10) and ran[0] == (host, "login", "claude", "--logout"), ran
+    assert wait(lambda: page.central_login("claude") is False, 10), "the logins read again: none stored now"
+    assert B.login_choice(page.board.node(home.id).props, False) == "host"
 
 
 @needs_checkout
@@ -338,3 +370,15 @@ def test_the_window_lists_imports_and_starts_with_a_sessions_login(window, env, 
     from sandbox_ai_app import applog
     log = applog.log_path()
     assert SECRET not in (log.read_text(errors="replace") if log.exists() else ""), "no token in the app's log"
+
+
+def test_a_token_that_wins_is_its_login_from_never_the_raw_source_word(qapp):
+    """Auth review R2: a session started with the setup token or a secret's token showed "setup-token" or
+    "token-secret" as its Login from, and nothing said a token wins over its login file."""
+    from sandbox_ai_app import session_logins_view as V
+    row = {"name": "web", "agent": "claude", "source": "token-secret", "source_secret": "MY_OAT", "uses": "token",
+           "token": {"fingerprint": "99990000", "kind": "secret", "secret": "MY_OAT"}, "login": True, "info": {}}
+    assert V.source_text(row) == "the token of the secret MY_OAT (99990000)"
+    assert V.source_text({**row, "source": "setup-token", "token": {"fingerprint": "abcdef12", "kind": "setup-token",
+                                                                    "central": True}}) == \
+        "the central setup token (abcdef12)"

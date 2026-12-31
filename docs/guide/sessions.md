@@ -16,7 +16,7 @@ Names, detaching, keeping and resuming a start; tmux mode; project configuration
 **At a glance**
 
 - **Every start has a name** and is listed by `sandbox-ai list`; Ctrl-b d (or closing the terminal) detaches, the agent keeps working, `sandbox-ai attach NAME` goes back in.
-- **Stop and resume:** `sandbox-ai stop NAME` ends a start but keeps its HOME and options; `sandbox-ai resume NAME` brings it back, and the agent continues its conversation. `sandbox-ai delete NAME` removes it.
+- **Stop and resume:** `sandbox-ai stop NAME` ends a start but keeps its HOME and options; `sandbox-ai resume NAME` brings it back, and the agent continues its conversation. `sandbox-ai delete NAME` removes it (on a terminal asked once - a running one is stopped first after its own question; `--yes` in a script).
 - **What a resume lacks:** `sandbox-ai resume NAME --fix-plan` prints it as JSON (as a start's `--fix-plan`, with the resume's options; nothing made or started). The app and web interface ask once before Resume, fix it on that host, then resume.
 - **A session that does not run:** `attach`, `shell` and the live commands (`net`, `mode`, `workspace add`, `toolchain attach` …) ask once on a terminal, resume or start it, then go on; `--fix` answers yes without a terminal, `--json` names the words that start it. The same for a paused sandbox (`browser`, `tor`, `kits`, `mcp start`, `bridge`, `secrets`, `usage`, `net show`). A start under a paused session's name continues that session.
 - **Paused by a canary:** `list` says `paused by a canary` (`--json`: `paused_by`, `canary`). Resuming or restarting it is your explicit answer: a terminal question that names the canary (No first), or `sandbox-ai canaries resume NAME`; never `--fix`, `--yes` or a script (`canary-paused`). `stop` and `delete` end it as ever; after a `stop` the mark stays (`stopped; a canary had paused it`) and the next `resume` still asks. A copy, move, duplicate or export asks the same question, and the copy arrives marked. It never resumes the paused session: only the canary answer does. `session new-from` and `session copy --config-only` take its settings alone (no conversation, no HOME): one line says a canary had paused the source, and with `--start` the question comes before the start. See [canary files](security.md#canary-files).
@@ -307,6 +307,13 @@ the terminal that started a session does the same when its supervisor ends. Each
 `launcher.log`), and `sandbox-ai list` (below the table; `orphaned_why` in `--json`) and `sandbox-ai doctor` say
 when and why the supervisor ended and whether the network was cut.
 
+A session's supervisor runs in a session of its own and, on Linux where a systemd manager answers, in a systemd
+unit of its own (`sandbox-ai-supervisor-RUN.scope`; root's in the system manager): closing the app, its terminal
+window or the SSH connection it was started from, a restart of the web service or systemd-oomd ending one of those no
+longer takes it along. Where no manager answers (a container, macOS) it starts as before. What still ends it is
+your user manager at your last logout when linger is off: a start over SSH or from the app says that once and offers
+`loginctl enable-linger`. A stop that has to kill a supervisor also kills what is left in that run's own unit.
+
 The kill switch still reaches an orphaned run: `sandbox-ai net cut NAME MODE` (and `--all-runs`, the app's emergency
 stop) asks the supervisor inside the sandbox through its control socket; when nothing answers there, the pod is
 stopped instead, said and recorded - a cut or stop is reported only once confirmed. Lifting its cut (`off`) is
@@ -413,7 +420,7 @@ What gc would free  nothing goes before you run the command
 asked, or `--yes`) into one archive each beside it (`home.tar.zst` with zstd installed, else `home.tar.xz`): written,
 read back whole and compared by a digest of every entry before the HOME is removed - links stay links, nothing is
 followed. `resume`, `resume --review-home`, `resume --restore-home` and a start of that name unpack it first under the
-start's lock (`gc --unpack NAME` by hand; `session files` and `session memory` ask to unpack it); an archive that does not read back as packed stays and the start stops -
+start's lock (`gc --unpack NAME` by hand; `session files` and `session memory` ask to unpack it, and the app's and the web's Session files offer it); an archive that does not read back as packed stays and the start stops -
 it never starts with an empty HOME. `gc --usage` marks a packed start and names what `--pack --older-than 30` would
 pack.
 
@@ -440,7 +447,8 @@ Above `storage_threshold_gb` (5) it says "12.4 GiB could be freed …"; a start 
 start alone: its HOME by kind, the logs and checkpoints of its project, its growth, and every action for it (also
 remove its transcripts older than 90 days, unpack, remove its project's log files not written for 14 days:
 `gc --only --logs-older-than DAYS --home NAME`). Each command of the plan is a `gc --only ...` (that and nothing
-else: no leftovers, no expiry, no log compression) or `gc --pack --home NAME`. The app runs the check by itself at
+else: no leftovers, no expiry, no log compression) or `gc --pack --home NAME`; in a terminal the check then asks which
+to free (their numbers, `a` for all) and runs them. The app runs the check by itself at
 its start and then weekly (`storage_check`: off, weekly, daily) and shows a notice above the threshold that opens
 **Optimize…** (Sessions, and per host on the Hosts page): the plan with a checkbox per item and one
 **Apply selected**, asked first. **Storage…** (an icon of a session's row, and its right-click menu) is the
@@ -544,7 +552,7 @@ file sets is not among the saved options: change the file. A start whose saved
 `~/.config/sandbox-ai/mcp.json`, or a project's own servers with `--no-config` saved) is refused
 before anything starts, naming them and the way back without them: `sandbox-ai
 resume NAME --drop-option mcp=SERVER`. On a terminal the resume adds them from
-the catalogs (asked) or, No first, resumes without them. Every start refuses an MCP server that
+the catalogs (asked) or, No first, resumes without them; the app's and the web's question before a resume offer the same (`session options NAME --drop-option mcp=SERVER`). Every start refuses an MCP server that
 no catalog defines up front (its dry run too), and a new session whose first
 start fails is not kept: the same start, once fixed, simply runs again.
 
@@ -605,20 +613,25 @@ was started for (else the first that uses it), and names the others (`also
 serves NAME`); the MCP servers no listed start uses follow the starts.
 `--flat` (`-f`) lists every row on its own. Running starts come first, the
 newest first; STARTED says how long ago, as `docker ps` does; your HOME is
-written `~`, and a workspace too long for the terminal is cut from the left
-(`…/mcp/fetch/work`, below on a terminal of 140 columns; whole with `--no-trunc`
-or `--wide`). `--json` is unchanged:
+written `~`, and a workspace too long for the terminal is cut in its middle,
+its start and last folder kept (`~/.local/…/work`, below on a terminal of 140
+columns; whole with `--no-trunc` or `--wide`). MODE is the security mode
+(`pentest` in Pentest Mode, `ask allow` after it for `--ask allow`, both red);
+VERSION the sandbox-ai that started it - an older one than the installed is
+yellow, and one line below the table says how to restart them (a running start
+keeps the proxy and runtime of the version that started it). `--json` is unchanged:
 every field, full paths and UTC times, in the registry's order.
 
 ```
-NAME                           KIND     AGENT     STATE    STARTED       HOME  WORKSPACE
-opencode-tor-network-a3fb      session  opencode  running  2 hours ago   kept  ~/c0de/tor-network
-├─ mcp-search                  mcp      -         running  2 hours ago   -     ~/.local/state/sandbox-ai/mcp/search/work
-└─ mcp-fetch                   mcp      -         running  2 hours ago   -     …/mcp/fetch/work  (also serves claude-sandbox-ai-public-20c7)
-claude-sandbox-ai-public-20c7  session  claude    running  21 hours ago  kept  ~/c0de/sandbox-ai-public
-peers-ng-session               session  claude    stopped  2 weeks ago   kept  ~/c0de/peers-ng
-└─ mcp-yara                    mcp      -         stopped  12 days ago   -     -
-mcp-demo                       mcp      -         running  an hour ago   -     ~/.local/state/sandbox-ai/mcp/demo/work
+NAME                           KIND     AGENT     STATE    MODE    VERSION  STARTED       HOME  WORKSPACE
+opencode-tor-network-a3fb      session  opencode  running  medium  0.2.91   2 hours ago   kept  ~/c0de/tor-network
+├─ mcp-search                  mcp      -         running  -       -        2 hours ago   -     ~/.local/state/…/work
+└─ mcp-fetch                   mcp      -         running  -       -        2 hours ago   -     ~/.local/…/work  (also serves claude-sandbox-ai-public-20c7)
+claude-sandbox-ai-public-20c7  session  claude    running  high    0.2.90   21 hours ago  kept  ~/c0de/sandbox-ai-public
+peers-ng-session               session  claude    stopped  -       0.2.88   2 weeks ago   kept  ~/c0de/peers-ng
+└─ mcp-yara                    mcp      -         stopped  -       -        12 days ago   -     -
+mcp-demo                       mcp      -         running  -       -        an hour ago   -     ~/.local/state/…/work
+claude-sandbox-ai-public-20c7 runs on an older sandbox-ai (0.2.90; installed: 0.2.91): sandbox-ai resume claude-sandbox-ai-public-20c7 --restart
 ```
 
 On a terminal the table is coloured: the headers bold, NAME and KIND by kind

@@ -255,33 +255,67 @@ def levels_text(entry):
     return text + (f" (default {entry['default_effort']})" if entry.get("default_effort") else "")
 
 
+def effort_cell(model, levels):
+    """A model's effort levels in the listing: only its default when it takes every level of the agent (its header
+    names them), else the levels it takes."""
+    efforts = model.get("efforts")
+    if efforts is not None and list(efforts) == list(levels) and model.get("default_effort"):
+        return f"all (default {model['default_effort']})"
+    return levels_text(model)
+
+
 def lines(agents, document=None):
-    """The listing of AGENTS' models as text: per agent its effort levels, then its models grouped by provider."""
-    out = []
+    """The listing of AGENTS' models as text: per agent its effort levels, then its models grouped by provider, each
+    group a table."""
+    t, out = textout(), []
     for agent in agents:
         entry = agent_entry(agent, document)
         levels = entry.get("efforts") or []
         how = f"{', '.join(levels)} ({entry.get('effort_option')})" if levels else \
             f"--effort is refused; {entry.get('effort_note') or 'set per model in its own configuration'}"
-        out.append(f"{entry.get('name') or agent} ({agent}) - effort: {how}")
+        t.section(f"{entry.get('name') or agent} ({agent})", out.append)
+        t.prose(f"effort: {how}", out.append, indent=2)
         if entry.get("note"):
-            out.append(f"  {entry['note']}")
+            out.extend("  " + t.style(line, "muted") for line in t.wrap(entry["note"], t.width() - 2))
         groups = {}
         for model in entry.get("models") or []:
             groups.setdefault(model["provider"], []).append(model)
-        width = max([len(m["id"]) for m in entry.get("models") or []] + [10])
         for provider, rows in groups.items():
-            out.append(f"  {provider}")
-            for model in rows:
-                extra = [model["name"]]
-                if levels:
-                    extra.append(f"effort: {levels_text(model)}")
-                if model.get("context"):
-                    extra.append(context_text(model["context"]))
-                out.append(f"    {model['id']:{width}}  " + " · ".join(extra))
+            out.append(f"  {t.style(provider, 'bold')}")
+            out.extend(models_table(t, rows, levels))
         out.append("")
-    out.append(f"Checked {table(document).get('checked')}; a model not listed can always be typed (--model).")
+    t.prose(f"Checked {table(document).get('checked')}; a model not listed can always be typed (--model).", out.append)
     return out
+
+
+def models_table(t, models, levels):
+    """The lines of one provider's MODELS as a table that fits the terminal: MODEL NAME CONTEXT EFFORT; else (a long
+    name) the name last, where it wraps; else (a long model id) MODEL and the rest in one wrapped column."""
+    cells = [[model["id"], model["name"], context_text(model.get("context")) or "-",
+              *([effort_cell(model, levels)] if levels else [])] for model in models]
+    headers = ["MODEL", "NAME", "CONTEXT", *(["EFFORT"] if levels else [])]
+    layouts = [(headers, cells), ([headers[0], *headers[2:], headers[1]], [[c[0], *c[2:], c[1]] for c in cells]),
+               (["MODEL", ", ".join(headers[1:])], [[c[0], "; ".join(c[1:])] for c in cells])]
+    shown = []
+    for heads, rows in layouts:
+        lines = []
+        t.grid(heads, rows, out=lines.append, indent=4)
+        widest = max(t.visible_len(line) for line in lines)
+        if widest <= t.width():
+            return lines
+        shown.append((widest, lines))
+    return min(shown, key=lambda each: each[0])[1]
+
+
+def textout():
+    """textout.py beside this file (aligned tables, colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
 
 
 def help_style(prog):

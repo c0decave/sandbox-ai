@@ -29,7 +29,7 @@ class GiveDialog(QDialog):
 
     def __init__(self, parent, sai, host=LOCAL, start=None, kind="kit", value=""):
         super().__init__(parent)
-        self.sai, self.fixed_start, self.token = sai, start, 0
+        self.sai, self.fixed_start, self.token, self.wants_start = sai, start, 0, False
         self.setWindowTitle(tr("Give to a running sandbox"))
         form = QFormLayout(self)
         self.hosts = None
@@ -42,7 +42,20 @@ class GiveDialog(QDialog):
             form.addRow(self.hosts)
             form.addRow(tr("Running start"), self.starts)
             self.starts_note = plain_label(role="secondary")
-            form.addRow(self.starts_note)
+            # (dead-end R27: "No kept start runs there now." and OK greyed - a start offered right here: the dialog
+            # closes, the Board starts on that host - a kit with --kit KIT - and the dialog comes back once it runs)
+            self.start_button = QPushButton(tr("Start a session…"))
+            self.start_button.setObjectName("kits_give_start")
+            self.start_button.setToolTip(tr("The Board's start on that host; this dialog comes back once it runs (a kit "
+                                            "is put onto the start)"))
+            self.start_button.clicked.connect(lambda _=False: self.start_wanted())
+            self.start_button.hide()
+            note = QWidget()
+            note_line = QHBoxLayout(note)
+            note_line.setContentsMargins(0, 0, 0, 0)
+            note_line.addWidget(self.starts_note, 1)
+            note_line.addWidget(self.start_button)
+            form.addRow(note)
         else:
             self.fixed_host = host
             form.addRow(tr("row|Start"), plain_label(on_host(host, printable(start)), selectable=True))
@@ -174,8 +187,13 @@ class GiveDialog(QDialog):
             (printable(f"{name} ({row.get('agent') or '?'})"), name, True, name)  # (running starts: A-Z)
             for row, name in ((row, str(row.get("name") or "")) for row in rows or []) if backend.valid_run(name)])
         self.starts_note.setText("" if self.starts.count() else tr("No kept start runs there now."))
+        self.start_button.setVisible(not self.starts.count())
         self.load_inventory()
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.starts.count()))
+
+    def start_wanted(self):
+        self.wants_start = True
+        self.reject()
 
     def values(self):
         """(host, start, kind, value, keep)."""

@@ -93,6 +93,12 @@ def table(language, area="app"):
     return _loaded[key]
 
 
+def spoken(language):
+    """Whether the app may have said something in LANGUAGE in this run: English and German (every entry has both),
+    an added language once its texts were read (table)."""
+    return language not in ADDED or (language, "app") in _loaded
+
+
 def plural_category(language, count):
     """The CLDR plural category of COUNT in LANGUAGE: "one" or "other" (English, German, Finnish), "one", "few",
     "many" or "other" (Polish: 1 plik, 2-4 pliki, 5 plików, 22 pliki, 12 plików; "other" for fractions). COUNT may

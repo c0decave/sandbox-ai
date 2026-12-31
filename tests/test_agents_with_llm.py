@@ -262,12 +262,14 @@ def served(tmp_path):
     return host
 
 
-def helper_plans(host, *argv, lead="opencode"):
+def helper_plans(host, *argv, lead="opencode", debug=False):
     """The start's dry run (in a process of its own, its arguments kept) and each helper's sandbox as its MCP server
-    starts it, as a dry run: {"lead": plan, "helpers": {name: {"argv", "status", "stderr", "plan"}}}."""
+    starts it, as a dry run: {"lead": plan, "helpers": {name: {"argv", "status", "stderr", "plan"}}}. DEBUG: in debug
+    mode (the notes of what worked said too: a risk you chose)."""
     done = subprocess.run([sys.executable, str(HELPER_PLAN), str(ROOT), json.dumps(
         [lead, "--dry-run", "--workspace", str(host.workspace), *argv]), str(host.directory / "helpers")],
-        env={**host.env, "SANDBOX_AI_NO_AUTO_BUILD": "1"}, capture_output=True, text=True, timeout=600)
+        env={**host.env, "SANDBOX_AI_NO_AUTO_BUILD": "1", **({"SANDBOX_AI_DEBUG": "1"} if debug else {})},
+        capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(done.stdout), done.stderr
 
@@ -457,7 +459,7 @@ def test_the_strict_modes_refuse_a_helper_with_its_own_provider():
 
 def test_a_helper_with_its_own_provider_gets_its_hosts_and_login_in_its_own_sandbox_only(served):
     found, said = helper_plans(served, "--llm", "lm", "--no-provider-defaults", "--helper", "codex", "--llm-for",
-                               "codex=provider", "--yes")
+                               "codex=provider", "--yes", debug=True)  # (the provider you chose: a note, debug mode)
     (helper,) = found["helpers"].values()
     assert "--llm" not in helper["argv"] and helper["status"] == 0, helper["stderr"]
     assert "api.openai.com" in json.dumps(helper["plan"]["https_hosts"])
@@ -521,7 +523,8 @@ def test_e2e_agents_add_a_helper_on_the_runs_server_its_dry_run_says_where_its_m
     done, answer = agents(llm_run, "add", "web", "codex", "--helper", "--dry-run", "--json")
     assert done.returncode == 0 and answer["where"] == "local: lm:qwen3-coder", done.stdout + done.stderr
     assert "(its model: local: lm:qwen3-coder)" in answer["message"]
-    done, answer = agents(llm_run, "add", "web", "codex", "--helper", "--provider", "--dry-run", "--json")
+    # (the provider you chose: a note of what worked - said with --debug)
+    done, answer = agents(llm_run, "add", "web", "codex", "--helper", "--provider", "--dry-run", "--json", "--debug")
     assert done.returncode == 0 and answer["where"].startswith("its provider: api.openai.com"), done.stdout
     assert "would use its own provider" in done.stderr and "(--llm-for: your choice)" in done.stderr
 

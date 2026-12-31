@@ -50,7 +50,10 @@ def test_the_sessions_own_services_come_first_then_a_free_one(ui, sai, monkeypat
     monkeypatch.setattr(SL, "exec_dropped", pick)
     widgets.SHOWN.clear()
     page.add_service()
-    assert seen == [["db:image=postgres,port=5432", "pcap", "bench"]], "then sandbox-ai's own packet capture and workbench"
+    assert seen[0][:3] == ["db:image=postgres,port=5432", "pcap", "bench"], \
+        "then sandbox-ai's own packet capture and workbench"
+    assert "postgres" in seen[0] and "redis" in seen[0], "then the ready services"
+    assert seen[0][-1] == SL.OTHER, "Other… last: a free one typed in"
     assert ran(sai, "local", "service", "add") == ("local", "service", "add", "--json", "--", "api",
                                                    "db:image=postgres,port=5432")
     assert any("has the service db now" in text for _title, text, _ in widgets.SHOWN)
@@ -84,8 +87,8 @@ def test_remove_offers_the_ones_added_while_it_runs_and_on_a_host(ui, sai, monke
     page.remove_service()
     assert ran(sai, "ct1", "service", "remove") == ("ct1", "service", "remove", "--json", "--", "api", "db")
     widgets.SHOWN.clear()
-    page.remove_service(session(services=[{"name": "cache"}]))
-    assert any("No service was added" in text for _t, text, _ in widgets.SHOWN)
+    page.remove_service(session(services=[]))
+    assert any("api runs no service" in text for _t, text, _ in widgets.SHOWN)
 
 
 def test_the_operator_has_a_services_section(ui, sai, monkeypatch, qapp):
@@ -133,3 +136,29 @@ def test_audit_r3_r5_an_unbuilt_service_image_is_built_after_asking_and_the_serv
     assert len([one for one in ui.asked[asked:] if one[0] == "service-add"]) == 1, "asked to add once"
     assert any("has the service db now" in shown for _t, shown, _ in widgets.SHOWN)
     assert not any("did not start" in shown for _t, shown, _ in widgets.SHOWN)
+
+
+def test_the_ready_services_are_offered_by_name_version_and_what_and_a_second_is_named_apart(ui, sai, monkeypatch):
+    """Add a service…: the ready services of the session's host (postgres 17.11 · relational SQL database …) - chosen,
+    its --service value is added (postgres; with a postgres running already postgres2:postgres); Other… is typed."""
+    instance = session(services=[{"name": "postgres"}])
+    page = page_on(ui, sai, monkeypatch, instance)
+    monkeypatch.setattr(sai, "session_start", lambda ident: ("claude", [], []))
+    sai.answers[("service", "add")] = answer(ADDED)
+    labels = []
+
+    def pick(dialog):
+        index = dialog.spec.findData("postgres2:postgres")
+        labels.append(dialog.spec.itemText(index))
+        dialog.spec.setCurrentIndex(index)
+        return QtWidgets.QDialog.DialogCode.Accepted
+    monkeypatch.setattr(SL, "exec_dropped", pick)
+    page.add_service()
+    assert labels and labels[0].startswith("postgres 17.11 · ") and "SQL" in labels[0]
+    assert ran(sai, "local", "service", "add")[-1] == "postgres2:postgres"
+    dialog = SL.AddDialog(None, "api", [], [("redis", {"template": "redis", "version": "7.4.12", "about": "cache"})])
+    assert dialog.value() == "redis", "the first ready one chosen"
+    dialog.other(dialog.spec.findData(SL.OTHER))
+    assert dialog.value() == ""
+    dialog.spec.setEditText("web:image=nginx")
+    assert dialog.value() == "web:image=nginx"

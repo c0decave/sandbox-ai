@@ -12,7 +12,8 @@ Build the images of sandbox-ai: an agent'"'"'s, a variant of yours, or a part be
 agent. What follows the targets goes to podman build.
 
 Targets:
-  AGENT       codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi|omp|vibe|zcode
+  AGENT       codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands,
+              nanobot, letta, pi, omp, vibe, zcode
   VARIANT     One of your variants (sandbox-ai images): its agent'"'"'s base, then the
               variant; NAME@AGENT where several agents have one of that name
   all         Every image: the fifteen agents, team, cairn, artex, browser, ssh, vpn|tor and
@@ -127,19 +128,19 @@ NAME --base IMAGE) gets the agent'"'"'s layers on that image instead (Debian 12;
 but uv'"'"'s image is pulled), then its extension.
 
 team builds localhost/team-sandbox:latest with Claude Code, Codex and OpenCode, the
-image of a start with --with AGENT (each agent at its reviewed release, or a newer
-one its images there have, or --build-arg CLAUDE_VERSION=X.Y.Z and so on; no
-extensions). Building claude, codex or opencode builds the team images there too. team --with A,B (or
---with A --with B, or --with all) builds localhost/team-A-B-sandbox:latest: that
-image with Hermes, DSH, Qwen Code, Goose, OpenHands, nanobot, Letta Code, OpenCode 2
-Pi, oh-my-pi, Mistral Vibe or ZCode as layers on it (dsh, goose, hermes, letta, nanobot,
-omp, opencode2, openhands, pi, qwen, vibe, zcode), each made from its own Containerfile at the release sandbox-ai reviewed (its
-lock, its checks, its telemetry guard; OpenCode 2 is opencode2 there, opencode stays
-OpenCode 1). The base is built first when it is not there; images whose layers
-begin alike share them, and every one shares the base: building team again builds
-the team images with layers that are there again, on the new base. A start with
---with builds the one it needs when it is missing, or takes a built one that holds
-more agents.
+image of a start with --with AGENT (each agent at its reviewed release, or a newer one
+its images there have, or --build-arg CLAUDE_VERSION=X.Y.Z and so on; no extensions).
+Building claude, codex or opencode builds the team images there too. team --with A,B
+(or --with A --with B, or --with all) builds localhost/team-A-B-sandbox:latest: that
+image with Hermes, DSH, Qwen Code, Goose, OpenHands, nanobot, Letta Code, OpenCode 2,
+Pi, oh-my-pi, Mistral Vibe or ZCode as layers on it (dsh, goose, hermes, letta,
+nanobot, omp, opencode2, openhands, pi, qwen, vibe, zcode), each made from its own
+Containerfile at the release sandbox-ai reviewed (its lock, its checks, its telemetry
+guard; OpenCode 2 is opencode2 there, opencode stays OpenCode 1). The base is built
+first when it is not there; images whose layers begin alike share them, and every one
+shares the base: building team again builds the team images with layers that are there
+again, on the new base. A start with --with builds the one it needs when it is
+missing, or takes a built one that holds more agents.
 
 cairn builds localhost/sandbox-ai-cairn:latest, the container of --cairn: Cairn
 at the commit sandbox-ai reviewed (docs/CAIRN_REVIEW.md), unchanged, its Python
@@ -184,20 +185,36 @@ torbrowser builds localhost/sandbox-ai-torbrowser:latest, the sandbox'"'"'s brow
 Tor Browser (--browser torbrowser, only with a Tor profile as --vpn): the Tor
 Project'"'"'s own build for Linux (x86_64 or aarch64) at the version sandbox-ai pins,
 installed only when its SHA-256 is the pinned one and its signature verifies with
-the Tor Browser Developers'"'"' key (fingerprint EF6E 286D DA85 EA2A 4BA7  DE68 4E2C
-6E87 9329 8290, committed with sandbox-ai); its own tor is removed. Its Debian base
-is pinned by digest as the browser'"'"'s. It needs archive.torproject.org (or
-dist.torproject.org) while it builds.'
-# A help page: on a terminal coloured as every help of sandbox-ai (textout.help_page), else as it is. Colour as
-# textout.colour_enabled decides it: never with NO_COLOR (sandbox-ai --no-color sets it), always with FORCE_COLOR.
+the Tor Browser Developers'"'"' key (committed with sandbox-ai; its fingerprint below);
+its own tor is removed. Its Debian base is pinned by digest as the browser'"'"'s. It
+needs archive.torproject.org (or dist.torproject.org) while it builds.
+
+  EF6E 286D DA85 EA2A 4BA7  DE68 4E2C 6E87 9329 8290'
+# A help page: on a terminal coloured as every help of sandbox-ai (textout.help_page), else as it is; wider than the
+# terminal, laid out anew within it (helpstyle.fitted, as main.py's pages). Colour as textout.colour_enabled decides
+# it: never with NO_COLOR (sandbox-ai --no-color sets it), always with FORCE_COLOR.
 show_help() {
+  local colour=0 status=0
   if [[ -z "${NO_COLOR:-}" ]] && { [[ -n "${FORCE_COLOR:-}" ]] || [[ -t 1 && "${TERM:-}" != dumb ]]; }; then
-    "${SANDBOX_AI_PYTHON:-python3}" -I -c 'import importlib.util, sys
-spec = importlib.util.spec_from_file_location("textout", sys.argv[1])
-textout = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(textout)
-print(textout.help_page(sys.stdin.read().rstrip("\n"), True))' "$script_dir/textout.py" <<<"$1" && return 0
+    colour=1
   fi
+  "${SANDBOX_AI_PYTHON:-python3}" -I -c 'import importlib.util, shutil, sys
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, sys.argv[1] + "/" + name + ".py")
+    made = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(made)
+    return made
+text = sys.stdin.read().rstrip("\n")
+width = shutil.get_terminal_size((100, 24)).columns
+if any(len(line) > min(width, 100) for line in text.split("\n")):
+    text = load("helpstyle").fitted(text, max(40, min(width, 100) - 2))
+try:
+    print(load("textout").help_page(text, True) if sys.argv[2] == "1" else text, flush=True)
+except BrokenPipeError:  # (| head: the reader went - nothing more to say, no second copy below; review R4)
+    import os
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    sys.exit(141)' "$script_dir" "$colour" <<<"$1" 2>/dev/null && return 0 || status=$?
+  [[ $status == 141 ]] && exit 141
   printf '%s\n' "$1"
 }
 # A wrong call: the short synopsis, as docker does, and where the whole help is.

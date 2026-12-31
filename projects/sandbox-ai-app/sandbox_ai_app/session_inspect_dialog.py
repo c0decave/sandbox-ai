@@ -142,7 +142,7 @@ class SessionInspectDialog(QDialog):
         split.setStretchFactor(1, 3)
         layout.addWidget(split, 1)
         self.status = plain_label("", role="secondary", selectable=True)
-        layout.addWidget(self.status)
+        layout.addWidget(widgets.bounded(self.status, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         buttons = QHBoxLayout()
         self.export_button = QPushButton(tr("Export…"))
         self.export_button.setAccessibleName(tr("Export the start's folder"))

@@ -635,6 +635,7 @@ def mcp_host(tmp_path):
 
 def test_mcp_env_ld_preload_of_yours_is_set_with_a_warning(mcp_host):
     """End to end: `--mcp-env duckduckgo:LD_PRELOAD=...` was taken without a word."""
+    mcp_host.env["SANDBOX_AI_NOTES"] = "1"  # (a risk you chose: a note of what worked, said in debug mode - quiet on success)
     done = mcp_host.run("claude", "--mcp", "duckduckgo", "--mcp-env", "duckduckgo:LD_PRELOAD=/work/x.so", "--dry-run")
     assert done.returncode == 0, done.stderr
     assert "warning: --mcp-env duckduckgo:LD_PRELOAD" in done.stderr and "changes what code runs" in done.stderr
@@ -666,7 +667,7 @@ def test_mcp_env_node_options_in_a_preset_passed_on_is_refused(mcp_host, tmp_pat
     own = mcp_host.home / ".config/sandbox-ai/presets"
     own.mkdir(parents=True, exist_ok=True)
     (own / "mine.json").write_text(json.dumps({**document, "id": "mine"}))
-    mine = mcp_host.run("claude", "--preset", "mine", "--dry-run")
+    mine = mcp_host.run("claude", "--preset", "mine", "--dry-run", env={"SANDBOX_AI_NOTES": "1"})  # (a note: debug mode)
     assert mine.returncode == 0 and "warning: --mcp-env duckduckgo:NODE_OPTIONS" in mine.stderr, mine.stderr
 
 

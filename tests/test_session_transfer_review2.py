@@ -79,9 +79,14 @@ def test_x2_an_export_that_holds_leaves_the_session_paused_and_a_marker_that_giv
     assert calls == ["pause"] and result["held"] is True
     markers = [path for path in m.root().glob(".transfer-*") if (path / "owner.json").is_file()]
     assert len(markers) == 1 and json.loads((markers[0] / "owner.json").read_text())["thaw"] == "work"
-    # (the process that held it is gone and nothing stopped it: the next transfer or import here gives it back)
+    # (the process that held it is gone: its relay imports and starts it elsewhere - left alone by the next transfer
+    # or import here, copy/move review round 3, R3-2 - until its bound passed: then given back)
     record = json.loads((markers[0] / "owner.json").read_text())
+    assert record["hold"] is True and record["until"] > record["at"]
     (markers[0] / "owner.json").write_text(json.dumps({**record, "pid": 2 ** 22 + 7, "start": "0"}))
+    st.reap_stale(m)
+    assert calls == ["pause"] and list(m.root().glob(".transfer-*"))
+    (markers[0] / "owner.json").write_text(json.dumps({**record, "pid": 2 ** 22 + 7, "start": "0", "until": 1}))
     st.reap_stale(m)
     assert calls == ["pause", "resume"] and not list(m.root().glob(".transfer-*"))
 
@@ -405,7 +410,8 @@ def test_x7_a_relayed_move_keeps_it_too_and_counts_what_the_targets_disk_left_ou
 
 def test_x7_the_import_names_what_this_disk_left_out_for_the_machine_that_sent_it(st):
     assert st.answered(json.dumps({"asked": [], "warnings": ["w"], "same_name": ["home/a", 7, "workspace/b"]})) == {
-        "asked": [], "warnings": ["w"], "same_name": ["home/a", "workspace/b"], "not_carried": []}
+        "asked": [], "warnings": ["w"], "same_name": ["home/a", "workspace/b"], "not_carried": [],
+        "carried": []}
     assert st.answered("[]")["same_name"] == []
 
 

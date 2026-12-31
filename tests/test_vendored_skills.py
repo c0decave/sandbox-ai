@@ -1,5 +1,5 @@
 """The third-party skills sandbox-ai ships as built-in kits (hallmark, superpowers, playwright-skill, hyperframes,
-security-audit, design-system, ffuf, tdd, bughunter, cloudflare, trailofbits, specterops, osint; hallmark-hook for hallmark's edit-time lint hook): vendored, reviewed
+security-audit, design-system, ffuf, tdd, bughunter, cloudflare, trailofbits, specterops, osint, elevenlabs; hallmark-hook for hallmark's edit-time lint hook): vendored, reviewed
 (docs/skills-review.md), pinned to an upstream commit at least 14 days old, the same files for Claude Code, Codex
 and OpenCode, off unless a start names the kit, their hooks off until approved, their telemetry off, and nothing
 fetched at run time.
@@ -108,6 +108,12 @@ OSINT_LONG = ["cloud-saas-exposure", "continuous-exposure-monitoring", "email-do
               "exposure-risk-quantification", "identity-provider-recon", "org-attack-surface"]
 OSINT_SKILLS = sorted(["osint-autopilot", *OSINT_LONG])
 OSINT_LEFT_OUT_NAMES = ["offensive-osint", "osint-methodology"]
+# elevenlabs came with 0.2.90 (2026-12-28): its pin is the newest first-parent commit at least 14 days old (2026-12-08;
+# the next one, 2026-12-15, was 13 days old).
+PIN_LIMIT["elevenlabs"] = "2026-12-14"
+ELEVENLABS_SKILLS = ["agents", "dubbing", "migration", "music", "onboarding", "realtime", "setup-api-key",
+                     "sound-effects", "speech-engine", "speech-to-text", "text-to-speech", "voice-changer",
+                     "voice-isolator"]
 
 # kit -> (upstream repository, pinned commit, the skills it brings)
 VENDORED = {
@@ -140,6 +146,8 @@ VENDORED = {
                    SPECTEROPS_SKILLS),
     "osint": ("https://github.com/elementalsouls/Claude-OSINT", "c359ec1b44d01d324ba98698277e96ccbcd3e890",
               OSINT_SKILLS),
+    "elevenlabs": ("https://github.com/elevenlabs/skills", "19f67eb4da5a6f66466f2f57baf01909d137241f",
+                   ELEVENLABS_SKILLS),
 }
 # Files of sandbox-ai's own in a vendored kit (kit.json lists every upstream file).
 OWN = {"kit.json", "README.md", "NOTICE"}
@@ -275,7 +283,7 @@ def test_the_pins_are_the_ones_the_review_names():
     for kit, (repository, commit, _) in VENDORED.items():
         assert commit in review and repository in review, kit
     for heading in ("## hallmark", "## superpowers", "## playwright-skill", "## claude-d3js-skill", "## hyperframes",
-                    "## security-audit", "## design-system", "## ffuf", "## tdd", "## bughunter", "## cloudflare", "## trailofbits", "## specterops", "## osint"):
+                    "## security-audit", "## design-system", "## ffuf", "## tdd", "## bughunter", "## cloudflare", "## trailofbits", "## specterops", "## osint", "## elevenlabs"):
         assert heading in review, heading
 
 
@@ -1082,3 +1090,91 @@ def test_the_kit_readmes_and_the_review_say_what_the_files_do():
         assert needed in words(section), needed
     cloud_section = review[review.index("\n## cloudflare\n"):review.index("\n## trailofbits\n")]
     assert "42a677c" in cloud_section and "hosted `prompt.md`" in words(cloud_section)
+
+
+# --- elevenlabs (elevenlabs/skills): the key stays out of the sandbox, no maintainer skill, no MCP config ---------------
+
+def test_elevenlabs_kit_brings_no_maintainer_skill_evaluations_or_mcp_configuration():
+    """The maintainers' update-skills-from-changelog (it rewrites the repository's skills), the evaluations (two stub
+    executables for npx and the CLI, a .pyc) and the hosted MCP server's configuration are left out, each with a reason;
+    the 13 skills are markdown only: nothing in the kit is executable."""
+    document = provenance("elevenlabs")
+    for left in (".agents/", "evals/", "mcp.json", "logo.png", "README.md", ".env.example"):
+        assert left in document["left_out"], left
+        assert any(left.rstrip("/") in reason for reason in document["left_out_reasons"]), left
+    root = k.BUILTIN_KITS / "elevenlabs"
+    assert not list(root.rglob("update-skills-from-changelog")) and not (root / "mcp.json").exists()
+    assert {entry["mode"] for entry in document["files"].values()} == {"100644"}
+    assert {Path(name).suffix for name in document["files"] if name != "LICENSE"} == {".md"}
+    assert "Copyright (c) 2024 ElevenLabs" in (root / "LICENSE").read_text()
+    assert not {"sandbox-ai", "sandbox-example"} & set(ELEVENLABS_SKILLS)
+
+
+def test_elevenlabs_kit_declares_the_api_key_its_skills_use():
+    """kit.json "needs": the skills call api.elevenlabs.io with ELEVENLABS_API_KEY (the xi-api-key header): the
+    start offers `--api-key api.elevenlabs.io=ELEVENLABS_API_KEY`, which keeps the key out of the sandbox."""
+    assert provenance("elevenlabs")["needs"] == {"api_keys": ["api.elevenlabs.io=ELEVENLABS_API_KEY"]}
+    assert k.kit_needs("elevenlabs") == {"api_keys": [("api.elevenlabs.io", "ELEVENLABS_API_KEY")]}
+    assert k.kit_needs("cloudflare") == {"api_keys": []}  # no declaration: nothing offered
+    readme = words((k.BUILTIN_KITS / "elevenlabs/README.md").read_text())
+    for needed in ("--api-key api.elevenlabs.io=ELEVENLABS_API_KEY", "xi-api-key", "xi_api_key", "--allow-npm",
+                   "elevenlabs-cli-installer.sh", "phone calls", "residency", "sandbox-ai mcp"):
+        assert needed in readme, needed
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "opencode"])
+def test_elevenlabs_dry_start_through_the_launcher_offers_the_key_until_it_is_given(tmp_path, agent):
+    """`sandbox-ai AGENT --kit elevenlabs --dry-run`: the kit's 13 skills for the agent and a note that names the
+    option the kit needs; with `--api-key api.elevenlabs.io=ELEVENLABS_API_KEY` (a kept secret) the note is gone,
+    and with --secret-env alone it names the host that is still closed."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "SANDBOX_AI_SECRETS": "file",
+           "SANDBOX_AI_SECRETS_PLAIN": "1"}
+    kept = subprocess.run([str(ROOT / "sandbox-ai"), "secrets", "set", "ELEVENLABS_API_KEY"], input="sk_test_0123\n",
+                          env=env, capture_output=True, text=True, timeout=60)
+    assert kept.returncode == 0, kept.stderr
+    base = [str(ROOT / "sandbox-ai"), agent, "--workspace", str(tmp_path / "work"), "--no-auth", "--dry-run",
+            "--kit", "elevenlabs"]
+
+    def plan(*options):
+        done = subprocess.run(base + list(options), env=env, capture_output=True, text=True, timeout=120, cwd=tmp_path)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout[done.stdout.index("{"):])["kits"]
+    offered = plan()
+    assert {"kit": "kit elevenlabs", "path": str(k.BUILTIN_KITS / "elevenlabs" / agent)} in offered["sources"]
+    assert set(ELEVENLABS_SKILLS) <= set(offered["entries"]["skills"])
+    note = [n for n in offered["notes"] if n.startswith("kit elevenlabs:")]
+    assert len(note) == 1 and "--api-key api.elevenlabs.io=ELEVENLABS_API_KEY" in note[0]
+    assert "sandbox-ai secrets set ELEVENLABS_API_KEY" in note[0]
+    given = plan("--api-key", "api.elevenlabs.io=ELEVENLABS_API_KEY")
+    assert not [n for n in given["notes"] if n.startswith("kit elevenlabs:")]
+    half = [n for n in plan("--secret-env", "ELEVENLABS_API_KEY")["notes"] if n.startswith("kit elevenlabs:")]
+    assert len(half) == 1 and "--allow-host api.elevenlabs.io" in half[0]
+    assert not [n for n in plan("--secret-env", "ELEVENLABS_API_KEY", "--allow-host", "api.elevenlabs.io")["notes"]
+                if n.startswith("kit elevenlabs:")]
+
+
+def test_elevenlabs_kits_list_and_show_through_the_real_command(tmp_path):
+    """`sandbox-ai kits list --json` and `sandbox-ai kits show elevenlabs`, as a user runs them: the kit with its 13
+    skills for every agent, off, and what it needs."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
+    listed = subprocess.run([str(ROOT / "sandbox-ai"), "kits", "list", "--json"], env=env, capture_output=True,
+                            text=True, timeout=60)
+    assert listed.returncode == 0, listed.stderr
+    kit = next(x for x in json.loads(listed.stdout)["kits"] if x["name"] == "elevenlabs")
+    assert kit["kind"] == "builtin" and set(kit["agents"]) == set(AGENTS)
+    assert kit["agents"]["claude"]["skills"] == ELEVENLABS_SKILLS
+    assert kit["needs"] == {"api_keys": ["api.elevenlabs.io=ELEVENLABS_API_KEY"]}
+    assert kit["description"].startswith("ElevenLabs skills (ElevenLabs, MIT)")
+    shown = subprocess.run([str(ROOT / "sandbox-ai"), "kits", "show", "elevenlabs"], env=env, capture_output=True,
+                           text=True, timeout=60)
+    assert shown.returncode == 0, shown.stderr
+    assert "elevenlabs: built-in kit of sandbox-ai" in shown.stdout and "--kit elevenlabs" in shown.stdout
+    assert "needs: --api-key api.elevenlabs.io=ELEVENLABS_API_KEY" in shown.stdout
+    assert "text-to-speech" in shown.stdout and "codex" in shown.stdout
+    other = subprocess.run([str(ROOT / "sandbox-ai"), "kits", "show", "cloudflare"], env=env, capture_output=True,
+                           text=True, timeout=60)
+    assert other.returncode == 0 and "needs:" not in other.stdout

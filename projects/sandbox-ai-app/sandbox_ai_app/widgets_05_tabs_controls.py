@@ -141,6 +141,20 @@ def tab_close_button(bar, tooltip=None):
     return holder, close
 
 
+def set_tab_button(bar, index, side, widget):
+    """WIDGET (or None) beside the name of tab INDEX of BAR, at SIDE; the widget there before goes. Qt's setTabButton
+    only hides it: every tab a closable row ever had kept Qt's own close button, hidden, for as long as the row lived
+    (a terminal tab opened and closed: one widget more for good; RAM round 0.2.91, app pages). It leaves the row (a
+    deleteLater() alone left PySide's wrapper of a button Qt made in the row's list) and is deleted (a holder of ours
+    that only left the row stayed, a window of its own: its close button's connection holds it)."""
+    before = bar.tabButton(index, side)
+    bar.setTabButton(index, side, widget)
+    if before is not None and before is not widget:
+        before.hide()
+        before.setParent(None)
+        before.deleteLater()
+
+
 # -- a tab row's arrows --
 # Every tab row of the app is an ArrowTabBar (arrow_tabs, inset_close_tabs, the window's ProjectTabs). When its tabs no
 # longer fit, ← → and ▾ appear together at the row's right end: ← and → select the tab before or after the current one
@@ -434,11 +448,21 @@ class InsetCloseTabBar(ArrowTabBar):
         super().tabInserted(index)
         if self.tabsClosable():
             holder, _close = tab_close_button(self)
-            self.setTabButton(index, QTabBar.ButtonPosition.RightSide, holder)
+            set_tab_button(self, index, QTabBar.ButtonPosition.RightSide, holder)
             # (a style that puts Qt's own [x] at the left, macOS': it is replaced by ours at the right - no second one,
             # and nothing left of the tab's name)
             if self.tabButton(index, QTabBar.ButtonPosition.LeftSide) is not None:
-                self.setTabButton(index, QTabBar.ButtonPosition.LeftSide, None)
+                set_tab_button(self, index, QTabBar.ButtonPosition.LeftSide, None)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        """A middle click on a closable tab closes it as its [x] does (tabCloseRequested: what runs in it is asked
+        about first)."""
+        index = self.tabAt(event.position().toPoint()) if event.button() == Qt.MouseButton.MiddleButton else -1
+        if index >= 0 and self.tabsClosable():
+            event.accept()
+            self.tabCloseRequested.emit(index)
+            return
+        super().mouseReleaseEvent(event)
 
     def changeEvent(self, event):  # noqa: N802
         super().changeEvent(event)

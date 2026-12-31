@@ -506,8 +506,26 @@ def usage_tokens(usage):
     them, out, reasoning of them) of a usage object as the connection log keeps it (UsageScanner: the API's own
     counters, any API) - the spend log's. Its counters summed by name are no kinds: Anthropic's input_tokens leaves
     out the cache's, OpenAI's prompt_tokens has it in, total_tokens is both again, ephemeral_1h_input_tokens is part
-    of cache_creation_input_tokens."""
-    return runtime().spend_tokens(None, usage)
+    of cache_creation_input_tokens. runtime.spend_tokens(None, USAGE) - a copy (a test keeps both the same): `sandbox-ai
+    logs` and report loaded all of runtime.py (~15 MiB) for it."""
+    usage = usage if isinstance(usage, dict) else {}
+
+    def number(*keys):
+        for key in keys:
+            value = usage.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                return value
+        return 0
+    if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
+        # Anthropic's Messages API: input_tokens without the cache's
+        write = number("cache_creation_input_tokens")
+        return {"in": number("input_tokens"), "cached": number("cache_read_input_tokens"), "write": write,
+                "write_1h": min(write, number("ephemeral_1h_input_tokens")), "out": number("output_tokens"),
+                "reasoning": number("reasoning_tokens")}
+    total = number("input_tokens", "prompt_tokens")
+    cached = min(total, number("cached_tokens"))
+    return {"in": total - cached, "cached": cached, "write": 0, "write_1h": 0,
+            "out": number("output_tokens", "completion_tokens"), "reasoning": number("reasoning_tokens")}
 
 
 def tokens_text(number):
@@ -844,33 +862,36 @@ def run_listing(args, out):
                         "prices": {"date": table.get("date")}}, indent=2))
         return 0
     if not rows:
-        out("no model requests counted" + (" in that time" if since else "") + " (the proxy counts them while a run "
-            "makes model requests)")
+        # (one muted line, as every empty list - folded on a terminal by main's FittedOut, whole in a pipe: review R4)
+        t = module("textout")
+        out(t.style("no model requests counted" + (" in that time" if since else "") + " (the proxy counts them while "
+                    "a run makes model requests)", "muted"))
         return 0
-    head = args.by.upper()
-    width = max([len(head)] + [len(printable(r["key"])) for r in rows[:200]])
-    width = min(width, 48)
-    out(f"{head:<{width}}  {'REQUESTS':>8}  {'INPUT':>7}  {'CACHED':>7}  {'WRITTEN':>7}  {'OUTPUT':>7}  COST")
-    for row in rows[:200]:
-        out(f"{printable(row['key'])[:width]:<{width}}  {row['requests']:>8}  {tokens_text(row['in']):>7}  "
-            f"{tokens_text(row['cached']):>7}  {tokens_text(row['write']):>7}  {tokens_text(row['out']):>7}  "
-            f"{cost_text(row)}")
+    t = module("textout")
+    shown = rows[:200]
+    # (a grid: the counts right-aligned, the total under a rule - before: f-string padding of fixed widths)
+    t.grid([args.by.upper(), "REQUESTS", "INPUT", "CACHED", "WRITTEN", "OUTPUT", "COST"],
+           [[t.shortened(printable(row["key"]), 48), row["requests"], *(tokens_text(row[k]) for k in TOKEN_COLUMNS),
+             cost_text(row)] for row in shown], right=(1, 2, 3, 4, 5), out=out, indent=0,
+           footer=["total", total["requests"], *(tokens_text(total[k]) for k in TOKEN_COLUMNS), cost_text(total)])
     if len(rows) > 200:
-        out(f"... and {len(rows) - 200} more (--json lists them all)")
-    out(f"{'total':<{width}}  {total['requests']:>8}  {tokens_text(total['in']):>7}  {tokens_text(total['cached']):>7}"
-        f"  {tokens_text(total['write']):>7}  {tokens_text(total['out']):>7}  {cost_text(total)}")
+        t.paragraph(f"... and {len(rows) - 200} more (--json lists them all)", "muted", out)
     unknown = sorted({m for r in rows for m in r["unknown_models"]})
     if unknown:
-        out(f"note: {total['unknown']} request(s) of unknown cost - no price for {', '.join(map(printable, unknown))}; "
-            "set one: sandbox-ai spend prices set MODEL in=USD out=USD")
+        t.paragraph(f"note: {total['unknown']} request(s) of unknown cost - no price for "
+                    f"{', '.join(map(printable, unknown))}; set one: sandbox-ai spend prices set MODEL in=USD out=USD",
+                    "warn", out)
     said, models = fallback_text(rows)
     if said:
-        out(f"note: {said} (no price known for {', '.join(map(printable, models))}) - a run with a budget counts "
-            "such a model so; set one: sandbox-ai spend prices set MODEL in=USD out=USD")
+        t.paragraph(f"note: {said} (no price known for {', '.join(map(printable, models))}) - a run with a budget "
+                    "counts such a model so; set one: sandbox-ai spend prices set MODEL in=USD out=USD", "warn", out)
     if total["subscription"]:
-        out(f"note: {total['subscription']} request(s) on a subscription (Claude Pro/Max, a ChatGPT plan): counted in "
-            "tokens, no price per token")
+        t.paragraph(f"note: {total['subscription']} request(s) on a subscription (Claude Pro/Max, a ChatGPT plan): "
+                    "counted in tokens, no price per token", "muted", out)
     return 0
+
+
+TOKEN_COLUMNS = ("in", "cached", "write", "out")
 
 
 def bar(share, width=20):
@@ -884,26 +905,30 @@ def show_run(args, out):
         out(json.dumps(state, indent=2))
         return 0
     row = {**state, "unknown_models": state["unknown_models"]}
-    out(f"{printable(state['name'] or state['run'])}: {cost_text(row)} - {state['requests']} model requests, "
-        f"input {tokens_text(state['in'])}, cached {tokens_text(state['cached'])}, written "
-        f"{tokens_text(state['write'])}, output {tokens_text(state['out'])}"
-        + (f" (reasoning {tokens_text(state['reasoning'])})" if state["reasoning"] else ""))
+    t = module("textout")
+    # (one run: its name as the heading, its counts as aligned fields, each budget a bar - before: one long sentence)
+    t.section(printable(state["name"] or state["run"]), out=out, note=cost_text(row))
+    t.fields([("requests", state["requests"]), ("input", tokens_text(state["in"])),
+             ("cached", tokens_text(state["cached"])), ("written", tokens_text(state["write"])),
+             ("output", tokens_text(state["out"])
+              + (f" (reasoning {tokens_text(state['reasoning'])})" if state["reasoning"] else "")),
+             *([("raised", f"by USD {state['raised']:.2f} during the run")] if state["raised"] else [])], out=out)
     for budget in state["budgets"]:
-        out(f"  {bar(budget['share'])} {round(budget['share'] * 100)} % of USD {budget['usd']:.2f} - "
+        level = "bad" if budget["share"] >= 1 else "warn" if budget["share"] >= 0.8 else "ok"
+        out(f"  {t.style(bar(budget['share']), level)} {round(budget['share'] * 100)} % of USD {budget['usd']:.2f} - "
             f"{budget['label']}")
-    if state["raised"]:
-        out(f"  raised by USD {state['raised']:.2f} during the run")
     if state["refused"]:
-        out(f"  refused model requests: a budget is used up (sandbox-ai spend raise {state['run']} USD)")
+        t.paragraph(f"refused model requests: a budget is used up (sandbox-ai spend raise {state['run']} USD)", "bad",
+                    out, indent=2)
     if not state["budgets"]:
-        out("  no budget (--budget USD, sandbox-ai spend limit set)")
+        t.paragraph("no budget (--budget USD, sandbox-ai spend limit set)", "muted", out, indent=2)
     if state["unknown"]:
-        out(f"  {state['unknown']} request(s) of unknown cost: no price for "
-            f"{', '.join(map(printable, state['unknown_models']))}")
+        t.paragraph(f"{state['unknown']} request(s) of unknown cost: no price for "
+                    f"{', '.join(map(printable, state['unknown_models']))}", "warn", out, indent=2)
     said, models = fallback_text([state])
     if said:
-        out(f"  {said}: no price known for {', '.join(map(printable, models))} (set one: sandbox-ai spend prices "
-            "set MODEL in=USD out=USD)")
+        t.paragraph(f"{said}: no price known for {', '.join(map(printable, models))} (set one: sandbox-ai spend "
+                    "prices set MODEL in=USD out=USD)", "warn", out, indent=2)
     return 0
 
 
@@ -917,6 +942,12 @@ def parse_values(values):
     return check_price(entry, "prices set")
 
 
+def price_shown(value):
+    """A price of the table as a human reads it: 3, 0.25, 1000 (not 1000.0); "-" for none."""
+    return f"{value:g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else \
+        "-" if value is None else printable(value)
+
+
 def prices_command(args, out):
     if args.action is None:
         table = price_table()
@@ -924,17 +955,21 @@ def prices_command(args, out):
         if args.json:
             out(json.dumps({**table, "own": own}, indent=2))
             return 0
-        out(f"USD per million tokens - built in as of {table.get('date') or '?'} (yours marked *); "
-            "in / cached / written / out")
+        t = module("textout")
+        t.section("USD per million tokens", out=out,
+                  note=f"built in as of {table.get('date') or '?'}; yours marked *")
         for provider, models in sorted(table["providers"].items()):
-            out(f"{provider}:")
+            mine = {str(m).lower() for m in own.get(provider, {})}
+            rows = []
             for model, entry in sorted(models.items()):
-                mark = "*" if str(model).lower() in {str(m).lower() for m in own.get(provider, {})} else " "
-                long = f"  (above {entry['long']['above']} tokens: in {entry['long'].get('in')}, out " \
-                    f"{entry['long'].get('out')})" if isinstance(entry.get("long"), dict) else ""
-                out(f" {mark}{model:<28} {entry.get('in')} / {entry.get('cached', entry.get('in'))} / "
-                    f"{entry.get('write', '-')} / {entry.get('out')}{long}")
-        out(f"source: {table.get('source') or '?'}")
+                long = f"above {entry['long']['above']} tokens: in {entry['long'].get('in')}, out " \
+                    f"{entry['long'].get('out')}" if isinstance(entry.get("long"), dict) else ""
+                rows.append([("*" if str(model).lower() in mine else "") + printable(model),
+                             *(price_shown(entry.get(key, entry.get("in") if key == "cached" else None))
+                               for key in ("in", "cached", "write", "out")), long])
+            out(t.style(f"{printable(provider)}:", "bold"))
+            t.grid(["MODEL", "IN", "CACHED", "WRITTEN", "OUT", "LONG PROMPTS"], rows, right=(1, 2, 3, 4), out=out)
+        t.paragraph(f"source: {table.get('source') or '?'}", "muted", out)
         return 0
     model = args.model.strip().lower()
     if not MODEL.fullmatch(model):
@@ -977,11 +1012,15 @@ def limit_command(args, out):
             out(json.dumps({"limits": [{**entry, "id": limit_id(entry), "label": limit_label(entry)}
                                        for entry in listed]}, indent=2))
             return 0
+        t = module("textout")
         if not listed:
-            out("no limits; set one, e.g.: sandbox-ai spend limit set --project . --day 10")
-        for entry in listed:
-            out(f"USD {entry['usd']:.2f} - {limit_label(entry)}"
-                + (f" ({printable(entry.get('path') or entry['project'])})" if entry["scope"] == "project" else ""))
+            t.paragraph("no limits; set one, e.g.: sandbox-ai spend limit set --project . --day 10", "muted", out)
+            return 0
+        # (a table: the amount right-aligned, the project's folder last - before: "USD 10.00 - LABEL (PATH)" lines)
+        t.grid(["USD", "LIMIT", "PROJECT"],
+               [[f"{entry['usd']:.2f}", limit_label(entry),
+                 t.home_short(printable(entry.get("path") or entry["project"])) if entry["scope"] == "project"
+                 else "-"] for entry in listed], right=(0,), out=out, indent=0)
         return 0
     period = "day" if args.day else "month"
     if args.all:

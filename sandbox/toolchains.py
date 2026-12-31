@@ -162,7 +162,11 @@ LIMITS = {"commands": 256, "env": 32, "caches": 16, "hosts": 64, "allow": 8, "li
 # of the runtime libraries Playwright's Chromium needs, which the same base installs (libnss3, libnspr4, libasound2,
 # libatk1.0-0, libatk-bridge2.0-0, libatspi2.0-0, libgbm1, libxcomposite1, libxdamage1, libxext6, libxfixes3,
 # libxrandr2, libxcb1; libexpat1 and libudev1 come with fontconfig and util-linux): what chrome-headless-shell of the
-# toolchain security loads.
+# toolchain security loads. The fourth is of X libraries Blender loads (toolchain art-blender): libxi6, libxrender1,
+# libsm6 and libice6, which the same base installs by name. The fifth is of Debian's Essential packages, in every
+# image: libtinfo.so.6 (bash) for Erlang/OTP, libgmp.so.10 (coreutils) for GHC's runtime. The sixth is what Swift's
+# SwiftPM, sourcekit-lsp and docc load: libcurl (curl), libuuid (Essential), libxml2 and libsqlite3 (named in every
+# agent image).
 OWN_IMAGE = {"glibc": "2.36", "libraries": frozenset({"libgcc_s.so.1", "libstdc++.so.6", "libatomic.so.1",
                                                      "libz.so.1", "libssl.so.3", "libcrypto.so.3",
                                                      "libzstd.so.1", "libglib-2.0.so.0", "libgthread-2.0.so.0",
@@ -175,7 +179,10 @@ OWN_IMAGE = {"glibc": "2.36", "libraries": frozenset({"libgcc_s.so.1", "libstdc+
                                                      "libatk-bridge-2.0.so.0", "libatspi.so.0", "libasound.so.2",
                                                      "libgbm.so.1", "libXcomposite.so.1", "libXdamage.so.1",
                                                      "libXext.so.6", "libXfixes.so.3", "libXrandr.so.2",
-                                                     "libxcb.so.1", "libexpat.so.1", "libudev.so.1"})}
+                                                     "libxcb.so.1", "libexpat.so.1", "libudev.so.1",
+                                                     "libXi.so.6", "libXrender.so.1", "libSM.so.6", "libICE.so.6",
+                                                     "libtinfo.so.6", "libgmp.so.10", "libuuid.so.1",
+                                                     "libsqlite3.so.0", "libxml2.so.2", "libcurl.so.4"})}
 # glibc's own libraries: never named in "needs.libraries" (the floor covers them).
 GLIBC_LIBRARIES = frozenset({"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
                              "libutil.so.1", "libresolv.so.2", "libanl.so.1", "libmvec.so.1",
@@ -191,6 +198,12 @@ PROFILE_TEXT = ("# sandbox-ai: the toolchains' commands on a login shell's PATH 
                 f'case ":${{PATH}}:" in *:{BIN}:*) ;; *) PATH="{BIN}:${{PATH}}"; export PATH ;; esac\n'
                 f"[ -r {ENV_FILE} ] && . {ENV_FILE}\n")
 _modules = {}
+
+
+def noted(out=print):
+    """OUT for a note of what worked (launchlog.note: always in launcher.log, said by OUT only in debug mode -
+    --debug, SANDBOX_AI_DEBUG; a front end's debug setting: SANDBOX_AI_NOTES)."""
+    return module("launchlog").load().noter(out)
 
 
 def module(name):
@@ -875,10 +888,43 @@ def host_has_library(name, root=Path("/")):
     return any((directory / name).exists() for directory in library_dirs(root))
 
 
-def needs_problem(entry, backend, own_image=True, glibc=host_glibc, has_library=host_has_library):
-    """(why ENTRY cannot run in a sandbox of BACKEND here, a note or None): under Bubblewrap the host's glibc and
-    libraries are the sandbox's; under Podman sandbox-ai's own images are known (OWN_IMAGE), an image of your own
-    (OWN_IMAGE False) is not - a note then."""
+class Problem(str):
+    """Why a toolchain cannot run here (needs_problem), with what makes it run: LIBRARIES the agent's image lacks (its
+    extension's Debian packages bring them: debian_package), PODMAN True where Podman's image has what this host
+    lacks (Bubblewrap runs the host's own /usr)."""
+    libraries = ()
+    podman = False
+
+
+def problem(text, libraries=(), podman=False):
+    found = Problem(text)
+    found.libraries, found.podman = tuple(libraries), bool(podman)
+    return found
+
+
+# The Debian package of a library where it is not Debian's rule (policy 8.1: the library's name and its soname's
+# version, a hyphen between when the name ends in a digit) in bookworm, sandbox-ai's images' release.
+DEBIAN_PACKAGES = {"libjpeg.so.62": "libjpeg62-turbo", "libGLU.so.1": "libglu1-mesa", "libnss3.so": "libnss3",
+                   "libnssutil3.so": "libnss3", "libsmime3.so": "libnss3", "libnspr4.so": "libnspr4",
+                   "libplc4.so": "libnspr4", "libplds4.so": "libnspr4", "libpython3.11.so.1.0": "libpython3.11"}
+
+
+def debian_package(library):
+    """The Debian package that brings LIBRARY (a soname such as libXtst.so.6: libxtst6), or None."""
+    if library in DEBIAN_PACKAGES:
+        return DEBIAN_PACKAGES[library]
+    match = re.fullmatch(r"(lib[A-Za-z0-9_+.-]*?[A-Za-z0-9+])\.so\.([0-9]+(?:\.[0-9]+)*)", str(library))
+    if not match:
+        return None
+    name = match[1].lower().replace("_", "-")
+    return f"{name}{'-' if name[-1].isdigit() else ''}{match[2]}"
+
+
+def needs_problem(entry, backend, own_image=True, glibc=host_glibc, has_library=host_has_library, probe=None):
+    """(why ENTRY cannot run in a sandbox of BACKEND here - a Problem -, a note or None): under Bubblewrap the host's
+    glibc and libraries are the sandbox's; under Podman sandbox-ai's own images are known (OWN_IMAGE), an image of
+    your own (OWN_IMAGE False) is not - a note then. PROBE(libraries): those of LIBRARIES the agent's image really
+    lacks (its extension may bring what OWN_IMAGE has not), None when it cannot be looked at."""
     name, needs = f"{entry['name']} {entry['version']}", entry.get("needs") or {}
     floor, libraries = glibc_tuple(needs.get("glibc")), list(needs.get("libraries") or [])
     if entry.get("arch") != machine():
@@ -893,21 +939,48 @@ def needs_problem(entry, backend, own_image=True, glibc=host_glibc, has_library=
             return (f"{name} needs glibc {needs['glibc']} or newer, sandbox-ai's images have {OWN_IMAGE['glibc']}",
                     None)
         missing = [library for library in libraries if library not in OWN_IMAGE["libraries"]]
-        return (f"{name} needs {', '.join(missing)}, which sandbox-ai's images do not have" if missing else None,
+        lacking = probe(missing) if missing and probe is not None else None
+        if lacking is not None:  # (the image itself, extended with the packages that bring them)
+            missing = [library for library in missing if library in lacking]
+        where = "the agent's image does" if lacking is not None else "sandbox-ai's images do"
+        return (problem(f"{name} needs {', '.join(missing)}, which {where} not have", missing) if missing else None,
                 None)
     have = glibc()
     if floor and have is None:
-        return (f"{name} needs glibc {needs['glibc']} or newer; this host's C library is not glibc (with Bubblewrap "
-                "the sandbox runs the host's own /usr): use Podman"), None
+        return problem(f"{name} needs glibc {needs['glibc']} or newer; this host's C library is not glibc (with "
+                       "Bubblewrap the sandbox runs the host's own /usr): use Podman", podman=True), None
     if floor and have < floor:
-        return (f"{name} needs glibc {needs['glibc']} or newer, this host has {have[0]}.{have[1]} (with Bubblewrap "
-                "the sandbox runs the host's own /usr): use Podman, whose image has "
-                f"{OWN_IMAGE['glibc']}"), None
+        return problem(f"{name} needs glibc {needs['glibc']} or newer, this host has {have[0]}.{have[1]} (with "
+                       f"Bubblewrap the sandbox runs the host's own /usr): use Podman, whose image has "
+                       f"{OWN_IMAGE['glibc']}", podman=True), None
     missing = [library for library in libraries if not has_library(library)]
     if missing:
-        return (f"{name} needs {', '.join(missing)}, which this host does not have (with Bubblewrap the sandbox "
-                "runs the host's own /usr): install it, or use Podman"), None
+        return problem(f"{name} needs {', '.join(missing)}, which this host does not have (with Bubblewrap the "
+                       "sandbox runs the host's own /usr): install it, or use Podman", podman=True), None
     return None, None
+
+
+IMAGE_PROBE = ('c=$( (ldconfig -p || /sbin/ldconfig -p) 2>/dev/null); for l; do printf "%s\\n" "$c" '
+               '| grep -q "^[[:space:]]*$l " || echo "$l"; done')
+
+
+def image_lacks(podman, image, libraries, run=subprocess.run, container=None):
+    """[those of LIBRARIES the image IMAGE lacks] - its loader's cache read in a throwaway container of it, without
+    network; CONTAINER: in that running container instead (a live attach: what it was started from) - or None when it
+    cannot be read (the image not built, no Podman). PODMAN: the podman command line."""
+    libraries = [library for library in libraries if SONAME.fullmatch(str(library))]
+    if not libraries:
+        return []
+    how = ["exec", container, "/bin/sh"] if container else \
+        ["run", "--rm", "--pull=never", "--network=none", "--user=0:0", "--entrypoint=/bin/sh", image]
+    try:
+        result = run([*podman, *how, "-c", IMAGE_PROBE, "sh", *libraries], capture_output=True, text=True,
+                     timeout=120, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return [line.strip() for line in (result.stdout or "").splitlines() if line.strip() in libraries]
 
 
 # --- the store ------------------------------------------------------------------------------------------------
@@ -1225,12 +1298,18 @@ def add(value, catalog=None, unsigned=False, out=print, fetch=None, opener=None,
     return done
 
 
-def users_of(sha256, runs=None):
-    """The names of the running sandboxes that have the tree SHA256 mounted."""
+def users_of(sha256, runs=None, records=False):
+    """The names of the running sandboxes that have the tree SHA256 mounted; RECORDS: [(name, record, how it came:
+    "added" during the run or "start")]."""
     net = module("net")
     runs = net.running() if runs is None else runs
-    return [str(record.get("name") or run) for run, record in runs.items()
-            if any(entry.get("sha256") == sha256 and entry.get("state") == "attached" for entry in load(record))]
+    found = []
+    for run, record in runs.items():
+        held = [entry for entry in load(record) if entry.get("sha256") == sha256 and entry.get("state") == "attached"]
+        if held:
+            found.append((str(record.get("name") or run), record, "added" if held[0].get("source") == "added"
+                          else "start"))
+    return found if records else [name for name, _record, _how in found]
 
 
 def remove(value, out=print, runs=None):
@@ -1247,10 +1326,12 @@ def remove(value, out=print, runs=None):
                              "the store")
         for at in taken:
             entry = versions[at]
-            using = users_of(entry["sha256"], runs)
+            using = users_of(entry["sha256"], runs, records=True)
             if using:
-                raise ValueError(f"{name} {at} is mounted in {', '.join(map(shown, using))}: detach it there "
-                                 f"(sandbox-ai toolchain detach RUN {name}) or stop the sandbox first")
+                error = ValueError(f"{name} {at} is mounted in {', '.join(shown(run) for run, _, _ in using)}: detach "
+                                   f"it there (sandbox-ai toolchain detach RUN {name}) or stop the sandbox first")
+                error.holders = using  # (main asks once and detaches it there - or stops what got it at its start)
+                raise error
             del versions[at]
             save_installed(found)
             if not any(other["sha256"] == entry["sha256"] for all_versions in found.values()
@@ -1438,20 +1519,23 @@ def missing(values, found=None):
 
 
 def start_plan(values, backend, own_image=True, strict=False, offline=False, mode=None, found=None, presets=(),
-               glibc=host_glibc, has_library=host_has_library, policy_refuses=None):
+               glibc=host_glibc, has_library=host_has_library, policy_refuses=None, probe=None):
     """What the start does with --toolchain VALUES: {"entries": [the installed entries], "hosts": [...],
     "presets": [...] (opened with them), "closed": [...] (hosts and presets left closed), "notes": [...]}.
     ValueError for one that is not in the store or cannot run here. STRICT (the modes high and paranoid) and OFFLINE
     (--toolchain-offline, --offline) open nothing. PRESETS: the launcher's own (an unknown name is left out).
     POLICY_REFUSES(kind, value) ("host", NAME or "preset", NAME): True for what the administrator's policy does not
-    take (its ceiling, an option it forbids) - left closed as well, said in a note."""
+    take (its ceiling, an option it forbids) - left closed as well, said in a note. PROBE: needs_problem's. A refusal
+    for what the image or the host lacks carries the Problem's "libraries" and "podman" (the launcher's fixes)."""
     entries, notes = resolved(values, found), []
     for entry in entries:
         unusable(entry)
     for entry in entries:
-        problem, note = needs_problem(entry, backend, own_image, glibc, has_library)
-        if problem:
-            raise ValueError(f"--toolchain {entry['name']}: {problem}")
+        why, note = needs_problem(entry, backend, own_image, glibc, has_library, probe)
+        if why:
+            error = ValueError(f"--toolchain {entry['name']}: {why}")
+            error.libraries, error.podman = getattr(why, "libraries", ()), getattr(why, "podman", False)
+            raise error
         if note:
             notes.append(f"note: toolchain {note}")
         if not entry.get("signed_by"):
@@ -1798,15 +1882,16 @@ def keep(record, value, add=True):
     return True
 
 
-def refuse_live(record, value, why, keeper=keep):
+def refuse_live(record, value, why, keeper=keep, backend=None):
     """Refuse a live attach to RECORD that only a restart can give (WHY), keeping --toolchain VALUE in the run's
-    session so that its next start has it: the restart is all that is left to do."""
+    session so that its next start has it: the restart is all that is left to do (BACKEND: the restart with it, the
+    backend that runs it - Podman where Bubblewrap cannot; resume takes the launcher's options)."""
     session = session_of(record)
     if session and keeper(record, value):
+        words = ["resume", session, "--restart", *(["--backend", backend] if backend else [])]
         error = ValueError(f"{shown(record.get('run'))} {why}. --toolchain {value} is kept in the session's options: "
-                           f"its next start has it - restart it now with: sandbox-ai resume {shown(session)} "
-                           "--restart")
-        error.code, error.restart = "restart", ["resume", session, "--restart"]  # (--json: live_refusal)
+                           f"its next start has it - restart it now with: sandbox-ai {' '.join(map(shown, words))}")
+        error.code, error.restart = "restart", words  # (--json: live_refusal)
         raise error
     raise ValueError(f"{shown(record.get('run'))} {why}: start it with --toolchain {value} (sandbox-ai resume NAME "
                      f"--restart --toolchain {value})")
@@ -1860,8 +1945,19 @@ def attach_offered(record, value, offline=False, out=print, launcher=None, read=
     return attach(record, value, offline=offline, out=out, launcher=launcher, **kwargs)
 
 
+def live_probe(record, launcher):
+    """needs_problem's PROBE for the running sandbox RECORD of Podman (on this host): what its container lacks."""
+    if record.get("backend") != "podman" or record.get("podman_url") or not shutil.which("podman"):
+        return None
+    try:
+        container = launcher.run_container(record)
+    except (AttributeError, ValueError):
+        return None
+    return lambda libraries: image_lacks(["podman"], None, libraries, container=container)
+
+
 def attach(record, value, offline=False, out=print, runner=None, finder=finder_default, found=None, launcher=None,
-           net_main=None, glibc=host_glibc, has_library=host_has_library, own_image=None, keeper=keep):
+           net_main=None, glibc=host_glibc, has_library=host_has_library, own_image=None, keeper=keep, probe=None):
     """`toolchain attach RUN NAME[@VERSION]`: the installed toolchain (and what it requires) mounted into the running
     sandbox RECORD, its commands on PATH, its registries opened. The names attached."""
     launcher = launcher or module("agent_sandbox")
@@ -1904,10 +2000,21 @@ def attach(record, value, offline=False, out=print, runner=None, finder=finder_d
             raise error
     if own_image is None:
         own_image = not record.get("custom_image")
+    if probe is None and own_image:
+        probe = live_probe(record, launcher)
     for entry in wanted:
-        problem, note = needs_problem(entry, record.get("backend"), own_image, glibc, has_library)
+        problem, note = needs_problem(entry, record.get("backend"), own_image, glibc, has_library, probe)
         if problem:
             log(record, "refuse", {**entry, "source": "added"}, reason=problem)
+            if getattr(problem, "libraries", ()):
+                # (its image gets them only by a new start - which offers the image extended and built: kept in the
+                # session's options, its restart offered; dead-end R05)
+                refuse_live(record, value, f"runs an image without {', '.join(problem.libraries)}, which "
+                            f"{entry['name']} needs", keeper)
+            if getattr(problem, "podman", False) and record.get("backend") == "bwrap":
+                # (Bubblewrap runs this host's own /usr: only Podman's image runs it - kept, the restart with Podman
+                # offered, which offers Podman's install where it is not; dead-end R14: it was "use Podman" alone)
+                refuse_live(record, value, f"runs with Bubblewrap: {problem}", keeper, backend="podman")
             raise ValueError(problem)
         if note:
             out(f"  note: {note}")
@@ -1959,8 +2066,8 @@ def attach(record, value, offline=False, out=print, runner=None, finder=finder_d
                if preset in launcher.PRESETS]
     if hosts or presets:
         shown_hosts = ", ".join([*hosts, *(f"--allow-{preset}" for preset in presets)])
-        if offline:
-            out(f"  --offline: its registries stay closed ({shown_hosts})")
+        if offline:  # (what --offline means: a note of what worked)
+            noted(out)(f"  --offline: its registries stay closed ({shown_hosts})")
         elif open_network(record, hosts, presets, out, net_main):
             with locked(record):
                 entries = load(record)
@@ -1975,10 +2082,11 @@ def attach(record, value, offline=False, out=print, runner=None, finder=finder_d
             log(record, "closed", None, names=[item["name"] for item in done], hosts=hosts, presets=presets)
             out(f"  its registries stay closed ({shown_hosts}): what the sandbox may reach did not change (the "
                 "reason above); the toolchain is mounted and works without them")
+    # What was kept and where to look: notes of what worked (launcher.log; said in debug mode only).
     if keeper(record, value):
-        out("  kept in the session's options: a restart starts with it")
-    out("  commands the agent starts from now on find it; a shell that is open reads its variables with: "
-        f". {ENV_FILE}")
+        noted(out)("  kept in the session's options: a restart starts with it")
+    noted(out)("  commands the agent starts from now on find it; a shell that is open reads its variables with: "
+               f". {ENV_FILE}")
     module("intro").refreshed(record, out)  # /sandbox/session/INTRO.md names it (a run with an intro)
     return [item["name"] for item in done]
 
@@ -1993,12 +2101,23 @@ def detach(record, value, force=False, out=print, runner=None, finder=finder_def
             raise ValueError(f"{name} is not attached to {shown(record.get('run'))}")
         entry = matches[0]
         if entry.get("source") != "added":
+            # (it leaves the session's options, and the restart that is then all that is left is offered - main;
+            # dead-end R05: it was a refusal without a way on)
+            session = session_of(record)
+            if session and keeper(record, name, False):
+                error = ValueError(f"{name} was given at the start of {shown(record.get('run'))} and stays for this "
+                                   f"run; it is out of the session's options now: its next start is without it - "
+                                   f"restart it now with: sandbox-ai resume {shown(session)} --restart")
+                error.code, error.restart = "restart", ["resume", session, "--restart"]
+                raise error
             raise ValueError(f"{name} was given at the start of {shown(record.get('run'))} and stays for the run "
                              "(toolchains attached during the run can be detached)")
         needing = [other["name"] for other in entries if other["state"] == "attached"
                    and name in (other["manifest"].get("requires") or [])]
         if needing:
-            raise ValueError(f"{', '.join(needing)} requires {name}: detach it first")
+            error = ValueError(f"{', '.join(needing)} requires {name}: detach it first")
+            error.needing = needing  # (main asks once and detaches them first - dead-end R05)
+            raise error
         processes = finder(record)
         if not processes:
             raise ValueError("the sandbox's processes were not found (has it ended?)")
@@ -2135,56 +2254,65 @@ def built_here_lines(rows):
     return lines
 
 
-def table(rows):
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
-    return ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)) + "  " + row[-1] for row in rows]
+def table(rows, out, right=()):
+    """ROWS (the first: the headers) as textout's grid at the left edge: the sizes right-aligned, the last column
+    wrapped at the terminal's width, "yes" and "NO" in their state's colour."""
+    t = module("textout")
+    t.grid(rows[0], [[t.state(cell) if cell in ("yes", "NO") else cell for cell in row] for row in rows[1:]],
+           right=right, out=out, indent=0)
 
 
 def size_shown(value):
-    return f"{value / (1 << 20):.0f} MiB" if value else "-"
+    """VALUE bytes as every command says a size ("2.8 GiB", "48.3 MiB": textout.size_text - "2827 MiB" before)."""
+    return module("textout").size_text(value) if value else "-"
 
 
-def needs_shown(needs, requires=()):
-    """What an entry needs of the host (glibc, libraries) and the toolchains it requires (added with it)."""
-    parts = ([f"glibc {needs['glibc']}+"] if needs.get("glibc") else []) + list(needs.get("libraries") or [])
+def needs_shown(needs, requires=(), brief=False):
+    """What an entry needs of the host (glibc, libraries) and the toolchains it requires (added with it); BRIEF: more
+    than 3 libraries as their count (a table's cell)."""
+    libraries = list(needs.get("libraries") or [])
+    if brief and len(libraries) > 3:
+        libraries = [f"{len(libraries)} libraries"]
+    parts = ([f"glibc {needs['glibc']}+"] if needs.get("glibc") else []) + libraries
     host = ", ".join(parts) or ("" if requires else "nothing but the kernel")
     others = f"the toolchain{'s' if len(requires) > 1 else ''} {', '.join(requires)}" if requires else ""
     return "; ".join(part for part in (host, others) if part)
 
 
 def show_lines(entry):
-    lines = [f"{entry['name']} {entry['version']} ({entry['arch']})"
-             + (f": {shown(entry['title'])}" if entry.get("title") else "")]
+    """`toolchain show`'s lines: its name, version and machine as the heading, then its fields aligned (a long one
+    wrapped at the terminal's width) - before: "  key: value" lines of every width."""
+    t = module("textout")
+    lines = [t.style(f"{entry['name']} {entry['version']} ({entry['arch']})", "accent")
+             + (f"  {shown(entry['title'])}" if entry.get("title") else "")]
     if entry.get("description"):
-        lines.append(f"  {shown(entry['description'], 1000)}")
+        t.paragraph(shown(entry["description"], 1000), out=lines.append, indent=2)
     signer = entry.get("signed_by") or (entry.get("_signature") or {}).get("signer")
     unsigned = "nobody (added unsigned)" if "path" in entry else "nobody: its catalog is not signed by a trusted key"
-    lines += [f"  licence: {shown(entry.get('license') or '-')}   {shown(entry.get('homepage') or '')}".rstrip(),
-              f"  in the sandbox: {MOUNT}/{entry['name']} (read-only)",
-              "  commands: " + ", ".join(f"{command} ({path})" for command, path in entry["commands"].items()),
-              "  variables: " + (", ".join([*(f"{key}={expanded(value, entry['name'])}"
-                                              for key, value in entry["env"].items()),
-                                            *(f"{key}=~/{path}" for key, path in entry["caches"].items())])
-                                 or "none"),
-              "  opens: " + (", ".join([*entry["hosts"], *(f"--allow-{preset}" for preset in entry["allow"])])
-                             or "nothing"),
-              f"  needs: {needs_shown(entry['needs'])}"
-              + (f"; the toolchains {', '.join(entry['requires'])}" if entry["requires"] else ""),
-              *([f"  archive: {shown(entry['url'])}"] if not entry.get("recipe") else
-                ["  built on this machine from its publisher's downloads (a signed recipe, no archive):",
-                 *(f"    {shown(url)} ({size} bytes)" for url, size in module("toolchain_recipes").downloads(entry))]),
-              f"  sha256: {entry['sha256']}" + (" (of the recipe)" if entry.get("recipe") else ""),
-              f"  signed by: {signer or unsigned}"]
+    fields = [("licence", f"{shown(entry.get('license') or '-')}   {shown(entry.get('homepage') or '')}".rstrip()),
+              ("in the sandbox", f"{MOUNT}/{entry['name']} (read-only)"),
+              ("commands", ", ".join(f"{command} ({path})" for command, path in entry["commands"].items())),
+              ("variables", ", ".join([*(f"{key}={expanded(value, entry['name'])}" for key, value in entry["env"].items()),
+                                       *(f"{key}=~/{path}" for key, path in entry["caches"].items())]) or "none"),
+              ("opens", ", ".join([*entry["hosts"], *(f"--allow-{preset}" for preset in entry["allow"])]) or "nothing"),
+              ("needs", needs_shown(entry["needs"])
+               + (f"; the toolchains {', '.join(entry['requires'])}" if entry["requires"] else "")),
+              *([("archive", t.home_short(shown(entry["url"])))] if not entry.get("recipe") else
+                [("archive", "none: built on this machine from its publisher's downloads (a signed recipe):"),
+                 *(("", f"{shown(url)} ({size} bytes)") for url, size in module("toolchain_recipes").downloads(entry))]),
+              ("sha256", entry["sha256"] + (" (of the recipe)" if entry.get("recipe") else "")),
+              ("signed by", signer or t.style(unsigned, "warn"))]
     terms = terms_shown(entry)
     if terms:
-        lines.append(f"  license: {terms['title']} ({terms['url']}), " + (
+        fields.append(("license", f"{terms['title']} ({terms['url']}), " + (
             f"accepted {terms['accepted']} ({'with ' + terms['option'] if terms.get('how') == 'option' else 'asked'})"
-            if terms.get("accepted") else f"accepted when you add it (asked, or {terms['option']})"))
+            if terms.get("accepted") else f"accepted when you add it (asked, or {terms['option']})")))
     if "path" in entry:
-        lines.append(f"  store: {entry['path']}")
+        fields.append(("store", t.home_short(entry["path"])))
     for source in entry.get("sources") or []:
-        lines.append(f"  from: {shown(source['url'])} sha256 {source['sha256']}"
-                     + (f" ({shown(source['signature'])})" if source.get("signature") else ""))
+        fields.append(("from", f"{shown(source['url'])} sha256 {source['sha256']}"
+                               + (f" ({shown(source['signature'])})" if source.get("signature") else "")))
+    t.fields(fields, out=lines.append)
     return lines
 
 
@@ -2306,34 +2434,57 @@ def main(argv, out=print):
                 print(f"sandbox-ai toolchain: {shown(problem, 500)}", file=sys.stderr)
             state = f"signed by {signature['signer']}" if signature["state"] == "good" else \
                 f"NOT signed by a trusted key ({signature.get('reason')})"
-            out(f"the catalog is {state}")
+            module("textout").paragraph(f"the catalog is {state}", "ok" if signature["state"] == "good" else "bad", out)
             if "no signing key is trusted" in str(signature.get("reason") or "") and newer_offered(argv) is not None:
                 return 0  # (a newer sandbox-ai brings the keys: updated after one question, the catalog shown again)
             if not rows:
                 out(f"it has no toolchain for this machine ({machine()})")
                 return 0
-            out("\n".join(table([["NAME", "VERSION", "SIZE", "NEEDS", "IN STORE", "COMMANDS"], *(
+            # (NEEDS - a list of libraries, 300 characters for qt - in short, and left out where the terminal is too
+            #  narrow for it: the table ran to 370 of 80 columns; toolchain show NAME says it whole; cli review R5)
+            headers, cells = module("textout").fit_columns(["NAME", "VERSION", "SIZE", "NEEDS", "IN STORE", "COMMANDS"], [
                 [row["toolchain"], row["version"], size_shown(row["unpacked"] or row["size"]),
-                 needs_shown(row["needs"], row.get("requires")),
+                 needs_shown(row["needs"], row.get("requires"), brief=True),
                  "yes" if row["installed"] else "-", ", ".join(row["commands"][:8])
-                 + (" ..." if len(row["commands"]) > 8 else "")] for row in rows)])))
+                 + (" ..." if len(row["commands"]) > 8 else "")] for row in rows], [3])
+            table([headers, *cells], out, right=(2,))
+            t = module("textout")
             for line in built_here_lines(rows):
-                out(line)
+                t.paragraph(line, out=out)
             other = elsewhere(entries)
             if other:  # (never silently left out: what this machine cannot have, and where it is)
-                out("only for other machines: " + ", ".join(f"{item['name']} ({', '.join(item['arch'])})"
-                                                            for item in other))
+                t.paragraph("only for other machines: " + ", ".join(f"{item['name']} ({', '.join(item['arch'])})"
+                                                                    for item in other), "muted", out)
             older = next((row for row in rows if "@" in row["toolchain"]), None)
             if older:
-                out(f"NAME is what `sandbox-ai toolchain add` and --toolchain take: {older['name']} for its newest, "
-                    f"{older['toolchain']} for {older['version']}")
+                t.paragraph(f"NAME is what `sandbox-ai toolchain add` and --toolchain take: {older['name']} for its "
+                            f"newest, {older['toolchain']} for {older['version']}", "muted", out)
             return 0
         if args.command == "add":
             add(args.name, args.catalog, args.unsigned, out=out, accepted=args.accept_android_sdk_license,
                 mode=default_mode())
             return 0
         if args.command == "remove":
-            remove(args.name, out=out)
+            try:
+                remove(args.name, out=out)
+            except ValueError as exc:
+                # (mounted in a running sandbox: asked once - No first, it takes the commands away there - then
+                # detached there, or that sandbox stopped where it came with its start, and removed; dead-end R05)
+                holders = getattr(exc, "holders", None)
+                stops = [run for run, _record, how in holders or [] if how == "start"]
+                runs = ", ".join(shown(run) for run, _, _ in holders or [])
+                if not holders or not module("fixes").choice_asked(
+                        f"detach it from {runs}" + (f" (stops {', '.join(map(shown, stops))}: given at its start)"
+                                                    if stops else "") + ", then remove it"):
+                    raise
+                print(f"sandbox-ai toolchain: {shown(str(exc), 4000)}", file=sys.stderr)
+                for run, record, how in holders:
+                    if how == "added":
+                        detach(record, spec(args.name)[0], out=out)
+                    elif module("fixes").run_one(["sandbox-ai", "stop", run], True)[0] != 0:
+                        raise ValueError(f"{shown(run)} was not stopped: {spec(args.name)[0]} stays in the store") \
+                            from None
+                remove(args.name, out=out)
             return 0
         if args.command == "update":
             say = (lambda text: print(text, file=sys.stderr)) if args.json else out
@@ -2358,16 +2509,18 @@ def main(argv, out=print):
             if args.json:
                 out(json.dumps(rows, indent=2))
             elif not rows:
-                out("no toolchain is in the store (sandbox-ai toolchain catalog, then: sandbox-ai toolchain add NAME)")
+                out(module("textout").style("no toolchain is in the store (sandbox-ai toolchain catalog, then: "
+                                            "sandbox-ai toolchain add NAME)", "muted"))  # (muted: review R4)
             else:
-                out("\n".join(table([["NAME", "VERSION", "SIZE", "SIGNED", "USED BY", "COMMANDS"], *(
+                table([["NAME", "VERSION", "SIZE", "SIGNED", "USED BY", "COMMANDS"], *(
                     [row["toolchain"], row["version"], size_shown(row["size"]), "yes" if row["signed_by"] else "NO",
                      ", ".join(map(shown, row["used_by"])) or "-", ", ".join(row["commands"][:8])
-                     + (" ..." if len(row["commands"]) > 8 else "")] for row in rows)])))
+                     + (" ..." if len(row["commands"]) > 8 else "")] for row in rows)], out, right=(2,))
             for row in rows:
                 if row["refused"]:
-                    out(f"refused: {row['name']} {row['version']}: {row['refused']} - not mounted; sandbox-ai "
-                        f"toolchain remove {row['name']}@{row['version']}")
+                    module("textout").paragraph(
+                        f"refused: {row['name']} {row['version']}: {row['refused']} - not mounted; sandbox-ai "
+                        f"toolchain remove {row['name']}@{row['version']}", "bad", out)
             return 0
         if args.command == "list":
             runs = net.running()
@@ -2381,10 +2534,10 @@ def main(argv, out=print):
             elif not rows:
                 out(f"no toolchain is attached to {shown(record.get('run'))}")
             else:
-                out("\n".join(table([["NAME", "VERSION", "GIVEN", "AT", "COMMANDS"], *(
+                table([["NAME", "VERSION", "GIVEN", "AT", "COMMANDS"], *(
                     [row["name"], row["version"], "at the start" if row["source"] == "start" else "during the run",
                      row["sandbox"], ", ".join(row["commands"][:8]) + (" ..." if len(row["commands"]) > 8 else "")]
-                    for row in rows)])))
+                    for row in rows)], out)
             return 0
         if len(args.args) > 2:
             raise ValueError(f"give [RUN] NAME{'[@VERSION]' if args.command == 'attach' else ''}")
@@ -2417,8 +2570,20 @@ def main(argv, out=print):
                 print(f"sandbox-ai toolchain: {shown(str(exc), 4000)}", file=sys.stderr)
                 return module("agent_sandbox").live_refused(exc, mode=mode, out=out)
         else:
-            detach(record, value, force=args.force, out=out)
+            try:
+                detach(record, value, force=args.force, out=out)
+            except ValueError as exc:
+                # (what requires it: asked once - No first - and detached first, then it; dead-end R05)
+                needing = getattr(exc, "needing", None)
+                if not needing or not module("fixes").choice_asked(
+                        f"detach {', '.join(needing)} first, then {spec(value)[0]}"):
+                    raise
+                for other in needing:
+                    detach(record, other, force=args.force, out=out)
+                detach(record, value, force=args.force, out=out)
         return 0
+    except BrokenPipeError:
+        raise  # (the reader of the output went - toolchain catalog | head: the dispatcher ends it without a word)
     except (ValueError, OSError) as exc:
         print(f"sandbox-ai toolchain: {exc}", file=sys.stderr)
         if getattr(exc, "update", False) and not getattr(args, "json", False):

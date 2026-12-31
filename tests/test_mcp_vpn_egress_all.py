@@ -139,7 +139,7 @@ def test_the_watch_behind_a_vpn_listens_on_loopback_only(monkeypatch):
     made = []
 
     class Stub:
-        def __init__(self, ask, port=53, bind=("0.0.0.0", "::")):
+        def __init__(self, ask, port=53, bind=("0.0.0.0", "::"), forward=None):
             made.append(bind)
 
         def open(self):

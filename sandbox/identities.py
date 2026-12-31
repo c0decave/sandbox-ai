@@ -150,13 +150,27 @@ def git_url(url):
 
 
 def describe(name, identity, out):
+    """One identity: its commit name and address, then its logins as a table (git and publish)."""
+    t = module("textout")
     who = " ".join(part for part in (identity.get("name"), f"<{identity['email']}>" if identity.get("email") else None)
                    if part) or "(no commit name)"
-    out(f"{name}: {who}" + (f" - {identity['description']}" if identity.get("description") else ""))
-    for login in identity.get("git", []):
-        out(f"  git      {login['url']:<36} user {login['user']:<16} secret {login['secret']}")
-    for login in identity.get("publish", []):
-        out(f"  publish  {login['kind']:<9} {login['host']:<26} secret {login['secret']}")
+    t.section(f"{name}: {who}", out, note=identity.get("description") or "")
+    rows = [["git", login["url"], login["user"], login["secret"]] for login in identity.get("git", [])]
+    rows += [["publish", f"{login['kind']} {login['host']}", "-", login["secret"]]
+             for login in identity.get("publish", [])]
+    if rows:
+        t.grid(["LOGIN", "SERVER", "USER", "SECRET"], rows, out=out)
+
+
+def listing(identities, out):
+    """`identities list`: one row per identity (its logins in full: identities show NAME)."""
+    t = module("textout")
+    rows = []
+    for name, identity in sorted(identities.items()):
+        logins = [f"{len(identity.get(kind) or [])} {kind}" for kind in ("git", "publish") if identity.get(kind)]
+        rows.append([name, identity.get("name") or "-", identity.get("email") or "-", ", ".join(logins) or "-",
+                     identity.get("description") or ""])
+    t.grid(["NAME", "COMMIT NAME", "ADDRESS", "LOGINS", "DESCRIPTION"], rows, out=out, indent=0)
 
 
 def help_style(prog):
@@ -215,6 +229,14 @@ def main(argv, out=print):
         return 1
 
 
+def secret_name(name):
+    """NAME when it is a valid secret name; else, asked once on a terminal, its nearest valid one (secret_store's
+    name_offered); without a terminal the refusal names it (dead-end round R25)."""
+    if SECRET.fullmatch(name):
+        return name
+    return module("agent_sandbox").load_secret_store_module().name_offered(name, "nothing was changed")
+
+
 def run_command(args, out):
     """One command of main (the changing ones under the file's lock, from reading it to writing it back)."""
     try:
@@ -247,8 +269,9 @@ def run_command(args, out):
             get(name)
         if args.command == "login":
             url = git_url(args.url)
-            if not SECRET.fullmatch(args.secret) or not USER.fullmatch(args.user):
-                raise ValueError("--secret is a secret's name (letters, digits, _), --user letters, digits, ._-")
+            if not USER.fullmatch(args.user):
+                raise ValueError("--user is letters, digits, ._-")
+            args.secret = secret_name(args.secret)
             identity = identities[name]
             identity["git"] = [e for e in identity.get("git", []) if e["url"] != url] + [
                 {"url": url, "user": args.user, "secret": args.secret}]
@@ -260,8 +283,7 @@ def run_command(args, out):
                 raise ValueError(f"identity {name} has no login for {url}")
         elif args.command == "publish":
             host = module("publish_logins").server_host(args.kind, args.url)
-            if not SECRET.fullmatch(args.secret):
-                raise ValueError("--secret is a secret's name (letters, digits, _)")
+            args.secret = secret_name(args.secret)
             identity = identities[name]
             identity["publish"] = [e for e in identity.get("publish", []) if e["kind"] != args.kind] + [
                 {"kind": args.kind, "host": host, "secret": args.secret}]
@@ -278,11 +300,11 @@ def run_command(args, out):
         elif args.command == "list":
             if args.json:
                 out(json.dumps(identities, indent=2))
+            elif not identities:
+                module("textout").prose("no identities; add one with: sandbox-ai identities add NAME --name "
+                                        "'Your Name' --email ADDRESS", out=out)
             else:
-                for each, identity in sorted(identities.items()):
-                    describe(each, identity, out)
-                if not identities:
-                    out("no identities; add one with: sandbox-ai identities add NAME --name 'Your Name' --email ADDRESS")
+                listing(identities, out)
             return 0
         elif args.command == "show":
             if args.json:
@@ -291,15 +313,23 @@ def run_command(args, out):
                 describe(name, identities[name], out)
             return 0
         elif args.command == "check":
-            store, missing = module("agent_sandbox").load_secret_store_module(), 0
+            store, missing, rows = module("agent_sandbox").load_secret_store_module(), 0, []
+            t = module("textout")
             for each, identity in sorted(identities.items()):
                 if name and each != name:
                     continue
                 for login in identity.get("git", []) + identity.get("publish", []):
-                    ok = store.get(login["secret"]) is not None
-                    missing += not ok
                     target = login.get("url") or login.get("kind")
-                    out(f"{each}: {target}: {'ok' if ok else 'the secret ' + login['secret'] + ' is missing'}")
+                    ok = store.get(login["secret"]) is not None or (  # (kept here after one question - round R15)
+                        module("agent_sandbox").FIXES.secret_offered(login["secret"], f"{each}'s login for {target}")
+                        and store.get(login["secret"]) is not None)
+                    missing += not ok
+                    rows.append([each, target, login["secret"], t.state("ok" if ok else "missing")])
+            t.grid(["IDENTITY", "LOGIN", "SECRET", "STATE"], rows, out=out, indent=0,
+                    empty="no logins to check" + (f" of {name}" if name else ""))
+            # (one unwrapped line each: the web page offers the value field by these words - saidOffer)
+            for secret in dict.fromkeys(row[2] for row in rows if "missing" in row[3]):
+                out(f"keep {secret}: sandbox-ai secrets set {secret}")
             return 1 if missing else 0
         save(identities)
         describe(name, identities[name], out)

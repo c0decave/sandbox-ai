@@ -203,8 +203,9 @@ class WindowNoticesMixin:
         if name:
             from .pages import name_refused
             refused = name_refused(approvals, entry, scope)
-            if refused:
-                self.notify(tr("Not answered"), refused, level="info")
+            if refused:  # (its question on the Approvals page, as the other refusals' - dead-end round R16)
+                self.notify(tr("Not answered"), refused, level="info", action=(tr("Open approvals"),
+                                                                                 lambda k=key: self.open_question(k)))
                 return
         approvals.answer(decision, scope, entry=entry, parent=self, asked=True, name=name, all_of_kind=all_of_kind,
                          keep_host=keep_host)

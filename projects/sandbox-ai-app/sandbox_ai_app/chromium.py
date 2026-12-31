@@ -161,6 +161,17 @@ def check(timeout=5, **kwargs):
 def unavailable_text(result):
     """Why no terminal tab now, and what you can do (wrapped by the label or dialog that shows it)."""
     from .i18n import tr
+    why = unavailable_why(result)
+    return tr("Terminal tabs show a web view, and Chromium's sandbox for it cannot start right now: {why}. Making "
+              "the view now would end the whole app, so the command opens in a terminal window instead.\n\nWhat you "
+              "can do: end sandboxes you no longer need, or raise the limit (sysctl user.max_user_namespaces); the "
+              "next terminal checks again. Or switch on Settings › Window › \"Use web views without Chromium's "
+              "sandbox\" (applies at the next start).", why=why)
+
+
+def unavailable_why(result):
+    """Why Chromium's sandbox cannot start now (RESULT: a probe that was not ok), in a few words."""
+    from .i18n import tr
     if result.error in ("EPERM", "EACCES"):
         why = tr("this system does not allow unprivileged user namespaces ({error})", error=result.error)
     elif result.error == "timeout":
@@ -168,8 +179,4 @@ def unavailable_text(result):
     else:
         why = tr("no user namespace is available ({error}: user.max_user_namespaces reached or out of memory)",
                  error=result.error)
-    return tr("Terminal tabs show a web view, and Chromium's sandbox for it cannot start right now: {why}. Making "
-              "the view now would end the whole app, so the command opens in a terminal window instead.\n\nWhat you "
-              "can do: end sandboxes you no longer need, or raise the limit (sysctl user.max_user_namespaces); the "
-              "next terminal checks again. Or switch on Settings › Window › \"Use web views without Chromium's "
-              "sandbox\" (applies at the next start).", why=why)
+    return why

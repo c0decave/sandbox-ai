@@ -156,20 +156,22 @@ def check(files=(), project=None):
 def show_check(results, out, as_json):
     if as_json:
         out(json.dumps({"rulesets": results, "ok": all(entry["ok"] for entry in results)}, indent=2))
-    elif not results:
-        out("no rulesets: none of yours (~/.config/sandbox-ai/rules.json), none in the administrator's policy, none in "
-            "the project file here")
-    for entry in [] if as_json else results:
-        where = f" ({printable(entry['path'])})" if entry.get("path") else ""
-        if entry["ok"]:
+    t = module("textout")
+    if not results and not as_json:  # (the file this machine reads - XDG_CONFIG_HOME -, not a path of the docs)
+        out(f"no rulesets: none of yours ({t.home_short(str(launcher().user_rules_file()))}),")
+        out("  none in the administrator's policy, none in the project file here")
+    if results and not as_json:
+        rows = []
+        for entry in results:
             trust = "" if entry.get("trusted", True) else " - the project file is not trusted (sandbox-ai wizard trust)"
-            out(f"ok     {printable(entry['name'])}{where}: {entry['summary']}{trust}")
-        else:
-            out(f"error  {printable(entry['name'])}{where}: {printable(entry['error'])}")
+            where = f" ({t.home_short(printable(entry['path']))})" if entry.get("path") else ""
+            rows.append([t.state("ok" if entry["ok"] else "error"), printable(entry["name"]),
+                         (f"{entry['summary']}{trust}" if entry["ok"] else printable(entry["error"])) + where])
+        t.table(["STATE", "RULESET", "SUMMARY"], rows, out=out, indent=0)
     for entry in [] if as_json else results:  # (shown and trusted right here when you trust it - dead-end r9)
         if entry["ok"] and not entry.get("trusted", True) and entry.get("path") and \
                 launcher().FIXES.trust_offered(entry["path"]):
-            out(f"ok     {printable(entry['name'])} ({printable(entry['path'])}): trusted now")
+            out(f"{printable(entry['name'])} ({t.home_short(printable(entry['path']))}): trusted now")
     return 0 if all(entry["ok"] for entry in results) else 1
 
 
@@ -223,10 +225,22 @@ def start_rulesets(agent, options=(), directory=None):
     return a, shown
 
 
-def rule_text(section, rule):
+def match_text(rule):
+    """What RULE matches, in words: "host api.example.org; methods GET; path /v1/**; reason ..." (no JSON)."""
     rest = {key: value for key, value in rule.items() if key not in ("id", "decision", "priority", "addresses")}
-    text = json.dumps(rest, ensure_ascii=True, sort_keys=True, default=sorted)
-    return f"  {section:<8}{rule['id']}: {rule['decision']} {text[:160]}{'...' if len(text) > 160 else ''}"
+
+    def said(value):
+        if isinstance(value, (list, tuple, set)):
+            return ", ".join(said(item) for item in (sorted(value) if isinstance(value, set) else value))
+        if isinstance(value, dict):
+            return ", ".join(f"{key}={said(item)}" for key, item in sorted(value.items()))
+        return str(value).lower() if isinstance(value, bool) else str(value)
+    text = "; ".join(f"{key} {said(value)}" for key, value in sorted(rest.items()))
+    return text[:300] + ("..." if len(text) > 300 else "")
+
+
+def rule_text(section, rule):
+    return f"  {section:<8}{rule['id']}: {rule['decision']} {match_text(rule)}"
 
 
 def show_start(sources, out, as_json, agent=None, project_config=None):
@@ -237,14 +251,30 @@ def show_start(sources, out, as_json, agent=None, project_config=None):
     if not sources:
         out("no rulesets: every request and tool call this start makes is decided by its options alone")
         return 0
-    out(f"rulesets of a start of {printable(agent)} here, in order (each decides on its own, the strictest wins):")
+    t = module("textout")
+    t.prose(f"rulesets of a start of {printable(agent)} here, in order (each decides on its own, the strictest wins):",
+            out=out)
     for source in sources:
-        out(f"{printable(source['name'])} (from {printable(source['from'] or '?')}): {summary(source)}")
-        for section in SECTIONS:
-            for rule in source.get(section, []):
-                out(printable(rule_text(section, rule)))
-        for entry in source.get("untrusted", []):
-            out(printable(f"  untrusted {entry.get('id')}"))
+        out("")
+        note = f"from {t.home_short(printable(source['from'] or '?'))}: {summary(source)}"
+        if len(printable(source["name"])) + 2 + len(note) <= t.width():
+            t.section(printable(source["name"]), out=out, note=note)
+        else:  # (a note too long beside the name: below it, wrapped, never wider than the terminal)
+            t.section(printable(source["name"]), out=out)
+            for line in t.fit("  " + note):
+                out(t.style(line, "muted"))
+        rows = [[section, printable(rule["id"]), t.state(printable(rule["decision"])), printable(match_text(rule))]
+                for section in SECTIONS for rule in source.get(section, [])]
+        rows += [["untrusted", printable(entry.get("id")), "-", "-"] for entry in source.get("untrusted", [])]
+        if rows:
+            # (a path longer than the room of its column - /api/claude_code_shared_session_transcripts/** - cut at
+            # its end: never wider than the terminal; --json has it whole)
+            heads = ["KIND", "RULE", "DECISION"]
+            room = max(20, t.width() - 2 - sum(max(t.visible_len(row[index]) for row in [heads, *rows]) + 2
+                                               for index in range(3)) - 2)
+            rows = [[*row[:3], " ".join(word if len(word) <= room else t.shortened(word, room)
+                                        for word in row[3].split(" "))] for row in rows]
+            t.table(["KIND", "RULE", "DECISION", "MATCHES"], rows, out=out)
     return 0
 
 
@@ -320,8 +350,12 @@ def reloaded_sources(record):
     RUNTIME = l.RUNTIME
     recorded = record.get("rules_sources")
     if not isinstance(recorded, dict):
-        raise ValueError("this sandbox was started by an older sandbox-ai, which did not record its rulesets: stop it "
-                         "and start it again")
+        error = ValueError("this sandbox was started by an older sandbox-ai, which did not record its rulesets: a "
+                           "restart reads them anew")
+        start = record.get("start") or record.get("name")
+        if isinstance(start, str) and start:  # (asked on a terminal, a button in the app: dead-end round R06)
+            error.code, error.restart = "restart", ["resume", start, "--restart"]
+        raise error
     files = [(l.user_rules_file(), l.RULES_NAME)] if l.user_rules_file().exists() else []
     files += [(Path(path), l.ruleset_label(path)) for path in recorded.get("files") or [] if isinstance(path, str)]
     sources, taken = [], {"policy", "--allow-http", "project", "publish", "telemetry"}
@@ -419,11 +453,15 @@ def builtin(name=None, audit=False, out=print, as_json=False):
         if as_json:
             out(json.dumps(rows, indent=2))
             return 0
+        t = module("textout")
         for row in rows:
-            out(f"builtin:{row['name']}  ({row['summary']})")
-            out(f"  {row['description']}")
-        out("Use one with --rules builtin:NAME (opt-in); try it first with: sandbox-ai rules builtin NAME --audit > "
-            "FILE, then --rules FILE (records what it would decide: sandbox-ai rules audit)")
+            t.section(f"builtin:{row['name']}", out=out, note=row["summary"])
+            for part in t.wrap(row["description"], max(20, t.width() - 2)):
+                out(f"  {part}")
+            out("")
+        out("Use one with --rules builtin:NAME (opt-in); try it first with:")
+        out("  sandbox-ai rules builtin NAME --audit > FILE, then --rules FILE")
+        out("  (records what it would decide: sandbox-ai rules audit)")
         return 0
     if name not in names:
         raise ValueError(f"no built-in ruleset {name!r}; there are: {', '.join(names)}")
@@ -504,8 +542,11 @@ def show_audit(report, out, as_json):
         out(json.dumps(report, indent=2))
         return 0
     if not report["hits"]:
-        out(f"No audit ruleset would have decided anything in {printable(report['log_dir'])} (a ruleset with "
-            "\"mode\": \"audit\" records what it would decide; sandbox-ai rules builtin NAME --audit writes one)")
+        t = module("textout")
+        t.prose(f"No audit ruleset would have decided anything in {t.home_short(printable(report['log_dir']))}",
+                out=out)
+        out("  a ruleset with \"mode\": \"audit\" records what it would decide;")
+        out("  sandbox-ai rules builtin NAME --audit writes one")
         return 0
     out(f"What the audit rulesets would have decided ({printable(report['log_dir'])}; nothing of it was enforced):")
     for hit in report["hits"]:
@@ -621,7 +662,13 @@ def main(argv, out=print):
         a, sources = start_rulesets(agent, options, directory)
         return show_start(sources, out, args.json, agent, a.project_config)
     except (ValueError, OSError) as exc:
+        if getattr(args, "json", False) and getattr(exc, "restart", None):  # (a program offers the restart itself)
+            out(json.dumps({**launcher().live_refusal(exc), "error": printable(str(exc))}))
         print(f"sandbox-ai rules {args.command}: {printable(exc)}", file=sys.stderr)
+        if getattr(exc, "restart", None) and not getattr(args, "json", False):
+            status = launcher().FIXES.restart_offered(exc)  # (asked once on a terminal, No first, run right here)
+            if status is not None:
+                return status
         return 1
 
 

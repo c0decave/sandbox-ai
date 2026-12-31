@@ -123,18 +123,26 @@ SESSION_OPTIONS = {"claude": {"--continue", "-c", "--resume", "-r", "--session-i
 _launcher = None
 _launcher_source = None  # starts.py's launcher() when starts.py loaded this module: one launcher for all of its modules
 _starts = None
+_starts_source = None  # the launcher's starts.py (load_starts_module) when the launcher loaded this module for its run
 
 
 def starts():
-    """starts.py (names, history), sharing this module's launcher."""
+    """starts.py (names, history), sharing this module's launcher - the launcher's own for its run (_starts_source)."""
     global _starts
+    if _starts is None and _starts_source is not None:
+        with LOADING:
+            if _starts is None:
+                _starts = _starts_source()
     if _starts is None:
         spec = importlib.util.spec_from_file_location("sandbox_starts_for_sessions", HERE / "starts.py")
         with LOADING:  # published only once loaded: another thread never sees a half-made module
             if _starts is None:
                 loaded = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(loaded)
-                loaded._modules["agent_sandbox"] = launcher()
+                if _launcher is not None:
+                    loaded._modules["agent_sandbox"] = _launcher
+                else:  # (this module's launcher, loaded when either needs it: `session status` needs none)
+                    loaded._launcher_source = launcher
                 _starts = loaded
     return _starts
 
@@ -576,7 +584,7 @@ def orphan_cause(name, data, deep=False):
             tail=run_log_tail(directory, data, 12).splitlines(),
             launcher_lines=launcher_lines((facts or {}).get("pid") or data.get("pid"),
                                           since=(facts or {}).get("started")),
-            free=free, run=run, first_seen=first_seen)
+            free=free, run=run, first_seen=first_seen, life=life_signs(facts, directory, deep))
     except Exception as exc:  # noqa: BLE001 - a listing never fails for it: the general reason is said
         LOG.warning("session", f"{display(name, data)}: why its supervisor ended could not be told", exc)
         return shown_cause(kept) if kept else None
@@ -587,6 +595,18 @@ def orphan_cause(name, data, deep=False):
         LOG.error("session", f"{display(name, data)} runs on without its supervisor: {found['words']} - "
                              f"{found['evidence']} ({cause.orphan_when(found)})")
     return shown_cause(found)
+
+
+def life_signs(facts, directory, deep=False):
+    """What the run's life signs prove of how its supervisor ended (lifesigns.diagnose): its crash.log, its heartbeat
+    and sandbox-ai's own kills always (files: cheap), the journals and a Mac's logs only when DEEP (`sandbox-ai why`)
+    and not with SANDBOX_AI_WHY_NO_HOST_CHECKS=1 (the tests). None without the run's facts."""
+    if not isinstance(facts, dict):
+        return None
+    checks = deep and os.environ.get("SANDBOX_AI_WHY_NO_HOST_CHECKS") != "1"
+    with contextlib.suppress(Exception):  # noqa: BLE001 - the cause is told without them
+        return starts().module("lifesigns").diagnose(facts, directory, platform=None if checks else "files")
+    return None
 
 
 def shown_cause(found):
@@ -914,9 +934,41 @@ def machine_relay_listening(data, runner=None):
     return done.returncode == 0
 
 
+# launcher().machine_record and AUTH_TARGETS, without loading the launcher for them (a test keeps both the same): `session
+# status NAME` - the app asks it before a start - loaded the launcher and runtime.py for them (~45 ms, ~12 MiB).
+MACHINE_SIDE_ENV = "SANDBOX_AI_MACHINE_SIDE"
+_auth_targets = {}
+
+
+def machine_record(record):
+    """A run (its run.json or session.json RECORD) whose sockets are in podman machine's VM (launcher.machine_record)."""
+    if _launcher is not None:
+        return _launcher.machine_record(record)
+    return (sys.platform == "darwin" or os.environ.get(MACHINE_SIDE_ENV) == "1") and isinstance(record, dict) and \
+        record.get("backend") == "podman" and not record.get("podman_url")
+
+
+def auth_target(agent):
+    """The HOME path of AGENT's login file (agent_sandbox.AUTH_TARGETS), or None: the launcher's once it is loaded,
+    else its table read from the launcher's source (agent_sandbox.py, the small file: a literal there)."""
+    if _launcher is not None:
+        return _launcher.AUTH_TARGETS.get(agent)
+    if "table" not in _auth_targets:
+        import ast
+        table = None
+        with contextlib.suppress(OSError, ValueError, SyntaxError, MemoryError, RecursionError):
+            source = (HERE / "agent_sandbox.py").read_text()
+            start = source.index("\nAUTH_TARGETS = {") + len("\nAUTH_TARGETS = ")
+            table = ast.literal_eval(source[start:source.index("\n# ", start)])
+        _auth_targets["table"] = table if isinstance(table, dict) else None
+    if _auth_targets["table"] is None:
+        return launcher().AUTH_TARGETS.get(agent)
+    return _auth_targets["table"].get(agent)
+
+
 def terminal_listening(name, data):
     """The session's terminal relay still accepts connections (the sandbox runs)."""
-    if launcher().machine_record(data):
+    if machine_record(data):
         return machine_relay_listening(data)
     return relay_listening(relay_socket(session_dir(name), data))
 
@@ -1643,6 +1695,61 @@ def logout_note(backend="podman"):
     return None
 
 
+LINGER_SAID = "linger-said"  # in the state root: the logout note was said (once: say_logout_note)
+
+
+def say_logout_note(backend="podman"):
+    """Say once (LINGER_SAID) that a logout would end this host's sessions (logout_note: linger is off, and the start
+    came over SSH or from the desktop app), with its fix offered on a terminal: loginctl enable-linger (your own
+    user's: no root on most systems). Never raises."""
+    note = logout_note(backend)
+    if not note:
+        return
+    marker = starts().state_root() / LINGER_SAID
+    try:
+        if marker.exists():
+            return
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ\n", time.gmtime()))
+    except OSError as exc:
+        LOG.debug("session", "the logout note is said again next time (its mark could not be written)", exc)
+    print(f"agent-sandbox: warning: {note}", file=sys.stderr)
+    with contextlib.suppress(Exception):  # noqa: BLE001 - an offer, never a reason for a start to fail
+        launcher().FIXES.step_offered("keep your user session, and its sandboxes, when you log out",
+                                      ["loginctl", "enable-linger"])
+
+
+def start_supervisor(name, data, run, cmd, env, log):
+    """Start the session NAME's supervisor CMD (its run RUN) with ENV, its output to LOG (supervisor.log, open), in a
+    session of its own (closing the terminal does not end it) and - where a systemd manager answers - in a scope unit
+    of its own (liveness.unit_manager: sandbox-ai-supervisor-RUN.scope, recorded in DATA "unit"), so that the end of
+    the unit it was started from (the app's, a terminal window's, an SSH login's, the web service's) does not end
+    it. Where that scope cannot be made it is started as before, and nothing is said. (process, where its words
+    begin in LOG: wait_ready's FOLLOW)."""
+    live = liveness()
+    data.pop("unit", None)
+    data.pop("unit_manager", None)
+    if live.host_platform().startswith("linux"):
+        starter = starts().module("endcause").own_cgroup()  # (the cgroup of what started it: its run's facts)
+        env = {**env, **({live.STARTER_ENV: starter} if starter else {})}
+    manager = live.unit_manager(env)
+    unit = live.supervisor_unit(run) if manager and live.scope_works(manager) else None
+    follow = log.tell()  # what the supervisor says from here on is said in this terminal too (wait_ready)
+    if unit is not None:
+        scoped = [*live.scope_prefix(run, manager, f"sandbox-ai session {name} (run {run})"), *cmd]
+        process = subprocess.Popen(scoped, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                   cwd=data["cwd"], env={**env, live.UNIT_ENV: unit})
+        if live.scope_started(process, scoped, log.name, follow):
+            data.update(unit=unit, unit_manager=manager)
+            return process, follow
+        LOG.info("session", f"{name}: its supervisor's own unit {unit} could not be made (supervisor.log says why): "
+                            "started as before")
+        follow = log.tell()
+    process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                               cwd=data["cwd"], env=env)
+    return process, follow
+
+
 def launch_env(directory, event, data, extra=()):
     """The environment of a start's supervisor (launch): where it writes what ended a failed start and its log, that
     it is a restart, and what its resume released again (keep.again_at_resume, never saved): the words EXTRA (net
@@ -1717,15 +1824,12 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
     limit, keep = supervisor_log_limits()
     trim_log(directory / "supervisor.log", keep, limit)  # (appended at every start and resume)
     with open(directory / "supervisor.log", "ab") as log:
-        follow = log.tell()  # what the supervisor says from here on is said in this terminal too (wait_ready)
-        # Own session: closing the terminal no longer ends the sandbox.
         # The message that ends a failed start is written whole to START_ERROR too (agent_sandbox.note_start_error):
         # said as one block, its cause first (failed_start).
-        process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                   start_new_session=True, cwd=data["cwd"],
-                                   env=env)
+        process, follow = start_supervisor(name, data, run, cmd, env, log)
     LOG.info("session", f"{display(name, data)}: {event}: its supervisor runs as PID {process.pid} (run {run}, pod "
-                        f"{data['pod']}); its output: {directory / 'supervisor.log'}")
+                        f"{data['pod']}" + (f", unit {data['unit']}" if data.get("unit") else "") +
+                        f"); its output: {directory / 'supervisor.log'}")
     LOG.debug("session", f"the supervisor's command: {LOG.command_line(cmd)}")
     data.update(pid=process.pid, pid_start=launcher().process_start(process.pid, PROC), started=now(),
                 pid_ns=liveness().pid_namespace(),  # only a process in this PID namespace judges it by its PID
@@ -1756,9 +1860,7 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
                            f"{shown_text}") from exc
     start_done(directory)  # (from here on a message of its supervisor is no failure of the start: why, failed_start)
     LOG.info("session", f"{shown}: its terminal is ready after {time.monotonic() - begun:.1f} s")
-    note = logout_note(data.get("backend") or "podman")
-    if note:
-        print(f"agent-sandbox: warning: {note}", file=sys.stderr)
+    say_logout_note(data.get("backend") or "podman")
     watch_supervisor(name, process, run)  # reaped when it ends (never a zombie); its end is acted on
     if not data.get("ready"):
         data["ready"] = True

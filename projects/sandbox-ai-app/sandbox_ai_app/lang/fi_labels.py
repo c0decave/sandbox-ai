@@ -164,4 +164,5 @@ TEXTS = {
     'API translation for this start (auto, always, never)': 'API-käännös tälle käynnistykselle (auto, always, never)',
     'Mistral Vibe: features turned on again': 'Mistral Vibe: uudelleen käyttöön otetut toiminnot',
     'ZCode: features turned on again': 'ZCode: uudelleen käyttöön otetut toiminnot',
+    'Named login': 'Nimetty kirjautuminen',
 }

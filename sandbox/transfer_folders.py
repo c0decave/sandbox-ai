@@ -556,6 +556,30 @@ def session_there(host, name, run):
     return state if isinstance(state, str) and state else None
 
 
+def duplicate_there(s, host, name, new_name, run, maps=(), with_workspace=False, checkpoints=True,
+                    include_caches=False, include_secrets=False, grant=False, yes=False):
+    """`session copy HOST:NAME HOST`: a second session on the host it is on is its duplicate there - on a terminal
+    offered once (under NEW_NAME, else the first NAME-2, NAME-3 ... that host has no session of) and run right here
+    (`sandbox-ai hosts run HOST -- session duplicate NAME NEW`, with the copy's state options); its exit status, None
+    when nobody was asked or it was declined (the refusal stands) - dead-end round R12, as session copy NAME local."""
+    new = new_name
+    if not new:
+        for number in range(2, 30):
+            candidate = f"{name}-{number}"
+            if re.fullmatch(s.SESSION_NAME, candidate) and session_there(host, candidate, run) in ("", None):
+                new = candidate
+                break
+    if not new or not re.fullmatch(s.SESSION_NAME, new):
+        return None
+    command = ["sandbox-ai", "hosts", "run", host, "--", "session", "duplicate", name, new,
+               *[word for value in maps for word in ("--map", value)],
+               *(["--with-workspace"] if with_workspace else []), *([] if checkpoints else ["--no-checkpoints"]),
+               *(["--include-caches"] if include_caches else []), *(["--include-secrets"] if include_secrets else []),
+               *(["--grant-approvals"] if grant else []), *(["--yes"] if yes else [])]
+    return s.launcher().FIXES.step_offered(f"{printable(host)} is where the session is: a second session there is a "
+                                           f"duplicate - make it as {printable(new)}", command)
+
+
 def settle_name(s, host, name, replace, run, command, there, out, ask=None, terminal=None):
     """A session NAME on HOST already, before anything is sent: (its name there, whether that one is replaced).
     Asked once on a terminal - r: replaced (deleted there first, its HOME there too), a name typed: this one's name
@@ -603,3 +627,47 @@ def settle_name(s, host, name, replace, run, command, there, out, ask=None, term
                              f"(exit {status}): {last}")
         out(f"sandbox-ai session {command}: {shown} stopped on {there} (it is replaced)")
     return name, True
+
+
+def spelled_maps(maps, data):
+    """MAPS (--map LOCAL=REMOTE values, as given) with each one's other spellings of the same folder of this machine:
+    its resolved path, and the spellings the session DATA itself uses (its workspace, its cwd, the folders its options
+    name) for that folder or one below it. The host compares a map with the paths the archive names as they are, and
+    cannot resolve a link of this machine: a folder reached through one (HOME a link to another disk) was mapped in
+    one spelling and looked for in the other (user 2026-12-13: the move made the old path there). A value that is no
+    LOCAL=REMOTE stays as it is (the host refuses it)."""
+    result = [str(value) for value in maps]
+    if not maps:
+        return result
+    named = [data.get("workspace"), data.get("cwd")] if isinstance(data, dict) else []
+    options = data.get("options") if isinstance(data, dict) else None
+    named += [word for word in (options if isinstance(options, list) else []) if isinstance(word, str)
+              and word.startswith("/")]
+    named = [path.rstrip("/") or "/" for path in named if isinstance(path, str) and path.startswith("/")]
+
+    def real(path):
+        try:
+            return os.path.realpath(path)
+        except (OSError, ValueError):
+            return path
+    for value in list(result):
+        local, equals, remote = value.partition("=")
+        if not equals or not local.startswith("/") or not remote.startswith("/"):
+            continue
+        local, remote = local.rstrip("/") or "/", remote.rstrip("/") or "/"
+        resolved = real(local)
+        spellings = {resolved} if resolved != local else set()
+        for path in named:
+            path_real = real(path)
+            if path_real == resolved:
+                spellings.add(path)
+            elif path_real.startswith(resolved.rstrip("/") + "/"):
+                # (a folder below LOCAL in another spelling: mapped as such, with the same tail there)
+                tail = path_real[len(resolved.rstrip("/")):]
+                if not path.startswith(local.rstrip("/") + "/"):
+                    spellings.add((path, remote.rstrip("/") + tail))
+        for spelling in spellings:
+            pair = f"{spelling[0]}={spelling[1]}" if isinstance(spelling, tuple) else f"{spelling}={remote}"
+            if pair not in result:
+                result.append(pair)
+    return result

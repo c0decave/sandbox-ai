@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
                                QLineEdit, QPushButton, QWidget)
 
@@ -204,16 +205,16 @@ class McpCopyDialog(QDialog):
             box = QCheckBox(tr(text))
             self.flags[key] = box
             form.addRow(box)
-        self.folders_holder = QWidget()
-        self.folders = QFormLayout(self.folders_holder)
-        self.folders.setContentsMargins(0, 0, 0, 0)
-        form.addRow(self.folders_holder)
+        # (the folders, the secrets lacking and the plan: a few shown, the rest scrolls - many made the dialog higher
+        # than the screen)
+        folders = widgets.bounded_rows("form", rows=4, name=tr("Folders"))
+        self.folders_holder, self.folders = folders.widget(), folders.rows
+        form.addRow(folders)
         self.folder_fields = {}  # the other host's folder -> (PathField, "leave out" QCheckBox)
-        self.secrets_holder = QWidget()
-        self.secrets_row = QHBoxLayout(self.secrets_holder)
-        self.secrets_row.setContentsMargins(0, 0, 0, 0)
-        form.addRow(self.secrets_holder)
-        self.plan = widgets.MessageText()
+        secrets = widgets.bounded_rows(rows=3, name=tr("Secrets"))
+        self.secrets_holder, self.secrets_row = secrets.widget(), secrets.rows
+        form.addRow(secrets)
+        self.plan = widgets.MessageText(lines=widgets.BOUNDED_LINES)
         self.plan.setAccessibleName(tr("What is copied"))
         self.plan.setPlaceholderText(tr("Check says what is copied, what changes, and what {host} cannot take as it "
                                         "is.", host=label(target)) if target else
@@ -462,8 +463,7 @@ class McpCopyDialog(QDialog):
                                               "set there); the other host's value is never read",
                                               host=where(self.target))))
             button.clicked.connect(lambda _=False, n=name: self.keep_secret(n))
-            self.secrets_row.addWidget(button)
-        self.secrets_row.addStretch()
+            self.secrets_row.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
 
     def keep_secret(self, name):
         """The secret NAME typed here and kept on the target (its value on standard input there), then checked

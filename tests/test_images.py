@@ -76,7 +76,9 @@ def test_images_and_packages(capsys):
         im.packages("other", run=fake)
     assert im.main([], run=fake) == 0
     out = capsys.readouterr().out
-    assert "codex              not built (sandbox-ai build codex)" in out and "2.9.1" in out and "2.1 GB" in out
+    assert out.split("\n")[0].split() == ["NAME", "AGENT", "CREATED", "SIZE", "EXTENSION"], "a table (2026-12-30)"
+    assert re.search(r"^codex +- +- +- +not built \(sandbox-ai build codex\)$", out, re.M), out
+    assert "2.9.1" in out and "2.0 GiB" in out and "2026-11-03 10:00" in out
     assert "no extension" in out
     assert im.main(["packages", "claude", "--json"], run=fake) == 0
     assert json.loads(capsys.readouterr().out)[0] == {"kind": "deb", "name": "git", "version": "1:2.47"}
@@ -322,7 +324,7 @@ class Engine:
 
 def test_layers_are_built_on_the_base_and_labelled(config, tmp_path, capsys):
     engine = Engine()
-    with pytest.raises(ValueError, match="no base image"):
+    with pytest.raises(ValueError, match="the base image .* is not built yet"):
         im.build_layers("claude", run=engine)
     engine.images["localhost/claude-sandbox:base"] = {"Id": "base1", "Config": {"Labels": {}}}
     # No extension: the base is the agent's image.

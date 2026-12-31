@@ -418,8 +418,9 @@ def test_allow_always_remembers_the_rules_to_the_repository_and_forget_takes_it_
         assert known["details"][f"push_warnings:{ENTRY}"]["question"] == "1-1-7"
         listed = []
         assert approvals.main(["remembered"], out=listed.append) == 0
-        assert any(line.startswith(f"  allow {ENTRY}  push to a repository with a privacy warning; added")
-                   for line in listed), listed
+        # (a table, its last column wrapped at the width, since the CLI tables of 0.2.91: read with its blanks joined)
+        assert f"allow {ENTRY} push to a repository with a privacy warning; added" in " ".join(" ".join(listed).split()), \
+            listed
         assert approvals.main(["forget", project, ENTRY], out=listed.append) == 0
         assert approvals.push_for(tmp_path / "app") == [f"push:hidden-unicode@{REPO}"]
         assert approvals.forget(project, f"push:hidden-unicode@{REPO}")

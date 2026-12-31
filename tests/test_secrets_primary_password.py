@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import signal
 import socket
@@ -965,7 +966,8 @@ def test_e2e_no_password_and_no_value_in_arguments_environments_logs_or_files(ho
     # another command reads the secret through the agent
     assert cli(home, "git-logins", "add", "https://git.example.org", "--secret", "GH_PAT").returncode == 0
     plan = cli(home, "git-logins", "check")
-    assert plan.returncode == 0 and "https://git.example.org: ok" in plan.stdout, plan.stdout + plan.stderr
+    assert plan.returncode == 0 and re.search(r"^https://git\.example\.org +GH_PAT +ok$", plan.stdout, re.M), \
+        plan.stdout + plan.stderr
     # (the agent itself is not dumpable, so its /proc entries are closed to its own user too: how it is started
     # is test_the_agent_gets_the_key_through_a_pipe)
     for pid, (cmdline, environ) in processes().items():
@@ -1070,7 +1072,11 @@ def test_the_json_of_a_refusal_and_of_a_kept_secret(tmp_path):
     assert json.loads(said[0]) == {"name": "GH_PAT", "backend": "file", "encrypted": False}
     other = []
     assert ss.main(["set", "BAD NAME", "--json"], stdin=io.StringIO("a\n"), out=other.append) == 1
-    assert json.loads(other[0])["error"] == "failed", "every other failure: status 1, another error"
+    # (a name that is not valid: bad-name, with its nearest valid one - 0.2.91)
+    assert json.loads(other[0])["error"] == "bad-name" and json.loads(other[0])["name"] == "BAD_NAME"
+    assert ss.main(["set", "GH_PAT", "--plain", "--json", "--from-env", "SANDBOX_AI_NO_SUCH_VARIABLE"],
+                   out=other.append) == 1
+    assert json.loads(other[1])["error"] == "failed", "every other failure: status 1, another error"
 
 
 def test_the_exit_status_through_the_launcher_script(home):

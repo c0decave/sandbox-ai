@@ -1,0 +1,10 @@
+<!-- sandbox-ai: the ports of ClickHouse as a service beside the agent (service-images/clickhouse). Its two ports come
+     from the environment (sandbox-ai sets them: a second ClickHouse of a start gets others); the listeners for MySQL
+     and PostgreSQL clients and between servers are off: in the sandbox's pod each would take a port of the agent's. -->
+<clickhouse>
+    <http_port from_env="CLICKHOUSE_HTTP_PORT"/>
+    <tcp_port from_env="CLICKHOUSE_TCP_PORT"/>
+    <mysql_port remove="1"/>
+    <postgresql_port remove="1"/>
+    <interserver_http_port remove="1"/>
+</clickhouse>

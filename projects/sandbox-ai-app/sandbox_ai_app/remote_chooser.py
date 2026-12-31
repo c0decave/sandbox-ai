@@ -24,7 +24,7 @@ import unicodedata
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QStyle,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QStyle,
     QVBoxLayout,
 )
 
@@ -134,11 +134,13 @@ def remember_folder(host, folder):
 
 # -- choosing --
 
-def choose(parent, host, title, mode="folder", key="folder", start="", sai=None, name_filter=""):
+def choose(parent, host, title, mode="folder", key="folder", start="", sai=None, name_filter="", target=None):
     """A path on HOST chosen by the human ("" when cancelled): MODE "folder" or "file". This machine: its file dialog
     (starting where the last one of KEY ended). Another host: RemoteChooser on it, starting at START (the field's
-    value) when that is an absolute path, else in the remote HOME. The path is that host's, as it is there."""
-    if is_local(host):
+    value) when that is an absolute path, else in the remote HOME. The path is that host's, as it is there. TARGET (a
+    remote.Target): a machine that is no host of sandbox-ai - an SSH name or address of ~/.ssh/config, the machine
+    of a folder of another machine (sshfs://) -, reached as ssh reaches it; HOST is then only its name."""
+    if is_local(host) and target is None:
         from . import state as state_module
         return state_module.choose_folder(parent, title, key) if mode == "folder" else \
             state_module.choose_file(parent, title, key, name_filter)
@@ -146,15 +148,15 @@ def choose(parent, host, title, mode="folder", key="folder", start="", sai=None,
     # (a child of the window, not of the field: a form rebuilt meanwhile - the Board's inspector - deleted the field,
     # and the dialog with it, while the human was choosing)
     window = parent.window() if parent is not None else None
-    dialog = RemoteChooser(window, sai, host, title, mode, start)
+    dialog = RemoteChooser(window, sai, host, title, mode, start, target=target)
     path = run_dialog(dialog)
     if path:
         remember_folder(host, path if mode == "folder" else posixpath.dirname(path) or "/")
     return path
 
 
-def choose_folder(parent, host, title, key="folder", start="", sai=None):
-    return choose(parent, host, title, "folder", key, start, sai)
+def choose_folder(parent, host, title, key="folder", start="", sai=None, target=None):
+    return choose(parent, host, title, "folder", key, start, sai, **({"target": target} if target is not None else {}))
 
 
 def choose_file(parent, host, title, key="file", start="", sai=None, name_filter=""):
@@ -259,10 +261,12 @@ def run_dialog(dialog):
 class RemoteChooser(QDialog):
     """A folder (or file: MODE "file") on HOST, browsed over SSH (see the module). chosen() is the remote path."""
 
-    def __init__(self, parent, sai, host, title, mode="folder", start=""):
+    def __init__(self, parent, sai, host, title, mode="folder", start="", target=None):
         super().__init__(parent)
         self.sai, self.host, self.mode = sai, host, mode
         self.root, self.folder, self.token, self.target = None, "", 0, None
+        self.given_target = target  # (a machine that is no host of sandbox-ai: reached as ssh reaches it)
+        self.listing = None  # what the folder listed holds (the hidden names shown or not without asking again)
         self.names = frozenset()  # every entry of the folder listed (files and links too: a new folder's name is new)
         self.select_after = ""  # the folder just made: selected once the folder is listed again
         self.busy = False
@@ -294,15 +298,21 @@ class RemoteChooser(QDialog):
                                                                    shortcut=key_text("Ctrl+Shift+N")),
                                             self.new_folder, "folder-new")
         self.new_folder_button.setEnabled(False)  # (once a folder is listed)
+        # Names with a leading dot: left out unless asked for (as a file manager does); the folder is not asked again.
+        self.hidden = QCheckBox(tr("Hidden"))
+        self.hidden.setToolTip(widgets.safe_tooltip(tr("Show the names that start with a dot ({shortcut})",
+                                                       shortcut=key_text("Ctrl+H"))))
+        self.hidden.toggled.connect(lambda _on: self.show_listing())
         bar.addWidget(self.path, 1)
         for widget in (self.go_button, self.up_button, self.home_button, self.refresh_button,
-                       self.new_folder_button):
+                       self.new_folder_button, self.hidden):
             bar.addWidget(widget)
         layout.addLayout(bar)
         # (a key does what its button does, and only while the button may: not while the host is asked)
         for keys, widget in (("Alt+Up", self.up_button), ("Alt+Home", self.home_button),
                              ("Ctrl+R", self.refresh_button), ("Ctrl+Shift+N", self.new_folder_button)):
             QShortcut(QKeySequence(keys), self, activated=lambda w=widget: w.isEnabled() and w.click())
+        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.hidden.toggle)
         self.recent = QComboBox()
         self.recent.setAccessibleName(tr("Folders chosen last on {host}", host=printable(host)))
         self.recent.addItem(tr("Recent folders on {host}…", host=printable(host)), "")
@@ -350,11 +360,13 @@ class RemoteChooser(QDialog):
     def connect_host(self):
         from . import remote
         try:
-            self.target = host_target(self.sai, self.host)
+            self.target = self.given_target if self.given_target is not None else host_target(self.sai, self.host)
         except Refused as exc:
             self.say_problem(printable_text(exc))
             return False
-        target, ssh, known, config = self.target, SSH, KNOWN_HOSTS or known_files(self.sai), SSH_CONFIG
+        target, ssh, config = self.target, SSH, SSH_CONFIG
+        # (a machine that is no host of sandbox-ai: your own known_hosts, as ssh and sshfs check it there)
+        known = KNOWN_HOSTS or (None if self.given_target is not None else known_files(self.sai))
         self.say(tr("Connecting to {host}…", host=printable(target.text())))
         self.set_busy(True)
         # (no owner: a connection made after the dialog went must still reach connected, which ends it)
@@ -493,14 +505,32 @@ class RemoteChooser(QDialog):
         self.names = frozenset(entry.name for entry in listing)
         self.set_busy(False)  # (New folder: now that a folder is listed)
         self.path.setText(path)
+        self.listing = listing
+        problem, self.pending_problem = self.pending_problem, ""
+        self.show_listing(made, problem)
+        if getattr(self, "folder_wanted", False):
+            self.folder_wanted = False
+            QTimer.singleShot(0, lambda: alive(self) and not self.closed and self.new_folder())
+        return True
+
+    def show_listing(self, made="", problem=""):
+        """The folder listed, as the Hidden box asks (names with a leading dot left out unless ticked): folders - and
+        files where a file is asked for -, links named with their target; MADE (the folder just made) selected. Said
+        under it: a PROBLEM, a cut listing, an empty one; nothing when it simply worked."""
+        listing, path = self.listing, self.folder
+        if listing is None:
+            return False
         self.list.clear()
         style = self.style()
         icons = {"dir": style.standardIcon(QStyle.StandardPixmap.SP_DirIcon),
                  "link": style.standardIcon(QStyle.StandardPixmap.SP_FileLinkIcon),
                  "file": style.standardIcon(QStyle.StandardPixmap.SP_FileIcon)}
-        shown = 0
+        shown = hidden = 0
         for entry in listing:
             if entry.kind != "dir" and entry.kind != "link" and (self.mode != "file" or entry.kind != "file"):
+                continue
+            if entry.name.startswith(".") and not self.hidden.isChecked():
+                hidden += 1
                 continue
             text = printable(entry.name) + ("/" if entry.kind == "dir" else "")
             if entry.kind == "link":
@@ -512,22 +542,16 @@ class RemoteChooser(QDialog):
             shown += 1
             if made and entry.kind == "dir" and entry.name == made:
                 self.list.setCurrentItem(item)  # the folder just made: Choose takes it
-        problem, self.pending_problem = self.pending_problem, ""
-        if made and self.current() is not None:
-            self.say(tr("Folder {name} created in {path} on {host}.", name=printable(made), path=printable(path),
-                        host=printable(self.host)))
-        elif problem:
+        if problem:
             self.say(problem, "notice-warn")
         elif getattr(listing, "truncated", False):
             self.say(tr("Only the first {count} entries are listed.", count=shown), "notice-warn")
-        else:
-            self.say(tr("{path} on {host}", path=printable(path), host=printable(self.host)) if shown else
-                     tr("{path} on {host}: no folders in it", path=printable(path), host=printable(self.host))
+        elif not shown:
+            self.say(tr("{path} on {host}: no folders in it", path=printable(path), host=printable(self.host))
                      if self.mode == "folder" else
                      tr("{path} on {host}: empty", path=printable(path), host=printable(self.host)))
-        if getattr(self, "folder_wanted", False):
-            self.folder_wanted = False
-            QTimer.singleShot(0, lambda: alive(self) and not self.closed and self.new_folder())
+        else:
+            self.say("")  # (it worked: nothing to say - the path bar names the folder)
         return True
 
     def up(self):

@@ -60,7 +60,8 @@ def test_pages_and_preview(window, env):
     assert launch.preview.toPlainText() == ("sandbox-ai codex --profile development --allow-host example.org "
                                             "--dangerously-skip-permissions -- --model gpt")
     assert launch.start() is False, "no workspace: the app's own folder never becomes /work (review 5, M3)"
-    assert widgets.SHOWN[-1][0] == "Not started" and not window.started
+    # (the folder is asked right there since dead-end R02 - none chosen here: nothing started, no "Not started" box)
+    assert not window.started and not [shown for shown in widgets.SHOWN if shown[0] == "Not started"]
     window.set_project(str(env))  # the project's own start: its folder is the workspace
     set_fields()
     launch.start()

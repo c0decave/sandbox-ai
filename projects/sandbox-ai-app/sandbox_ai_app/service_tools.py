@@ -310,6 +310,24 @@ def wireshark():
     return None
 
 
+# Wireshark's package where its name is not "wireshark" (hostinit's package manager names; Homebrew: its cask, the app).
+WIRESHARK_PACKAGES = {"pacman": "wireshark-qt"}
+
+
+def wireshark_install(sai, platform=None, which=shutil.which):
+    """The commands that install Wireshark on this computer - Homebrew's cask on a Mac, the distribution's package
+    elsewhere (sandbox-ai's hostinit: its package manager, with sudo) - or [] when no package manager is known."""
+    if (platform or sys.platform) == "darwin":
+        return [["brew", "install", "--cask", "wireshark"]] if which("brew") or os.path.exists(
+            "/opt/homebrew/bin/brew") else []
+    try:
+        name, words = sai.module("hostinit").package_manager()
+    except Exception as _exc:  # noqa: BLE001 - an installation that cannot be read: no command to offer
+        applog.swallowed("service_tools", "wireshark_install: no package manager known", _exc)
+        return []
+    return [[*words, WIRESHARK_PACKAGES.get(name, "wireshark")]] if words else []
+
+
 def fetch(sai, host, start, name, target):
     """The file NAME (FOLDER/FILE, as `service files` names it) of START on HOST written to TARGET (a new file):
     this machine's copied, a host's fetched piece by piece (`service get --json --offset`). Returns TARGET."""
@@ -380,8 +398,11 @@ class ServiceFiles(QDialog):
         row = self.selected()
         none = tr("Select a file first.")
         set_enabled(self.save_button, row is not None, none)
-        set_enabled(self.wireshark_button, row is not None and wireshark() is not None,
-                    none if row is None else tr("Wireshark is not installed on this computer."))
+        # (not installed: a click offers its installation, in a terminal tab - then the file opens; dead-end R10)
+        missing = row is not None and wireshark() is None
+        set_enabled(self.wireshark_button, row is not None and not missing,
+                    none if row is None else tr("Wireshark is not installed on this computer."),
+                    fix=self.install_wireshark if missing and wireshark_install(self.sai) else None)
         set_enabled(self.folder_button, row is not None and self.folder_request is not None,
                     none if row is None else tr("The file manager is not here."))
 
@@ -436,6 +457,23 @@ class ServiceFiles(QDialog):
                    done=lambda result, error: alive(self) and self.status.setText(
                        tr("Not saved: {error}", error=printable_text(str(error))) if error is not None else
                        tr("Saved: {path}", path=printable(result))))
+
+    def install_wireshark(self):
+        """Wireshark installed on this computer in a terminal tab of the app (asked first: sudo or Homebrew there), and
+        the file chosen opened in it once that ended well."""
+        from . import root_fix
+        commands = wireshark_install(self.sai)
+        if not commands:
+            return
+
+        def ended(status):
+            if not alive(self):
+                return
+            self.update_buttons()
+            if status == 0 and wireshark() is not None:
+                self.open_wireshark()
+        root_fix.run(self, self.sai, LOCAL, commands, tr("Install Wireshark"), ended=ended,
+                     what=tr("Wireshark is not installed on this computer."))
 
     def open_wireshark(self):
         row, argv = self.selected(), wireshark()

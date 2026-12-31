@@ -1,0 +1,13 @@
+{
+  "spec": "port=27017,user=999:999,env=MONGO_INITDB_ROOT_USERNAME=dev,env=MONGO_INITDB_DATABASE=dev,data=/data/db,data=/data/configdb,memory=1g,pids=1024,cmd=mongod --wiredTigerEngineConfigString=log=(file_max=16MB)",
+  "about": "document database, one per start",
+  "version": "8.0.38",
+  "connect": {
+    "passwords": [
+      "MONGO_INITDB_ROOT_PASSWORD"
+    ],
+    "variables": {
+      "MONGODB_URI": "mongodb://{MONGO_INITDB_ROOT_USERNAME}:{pw}@localhost:{port}/{MONGO_INITDB_DATABASE}?authSource=admin"
+    }
+  }
+}

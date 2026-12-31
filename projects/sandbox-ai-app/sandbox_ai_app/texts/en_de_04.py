@@ -778,9 +778,6 @@ TEXTS = {
     'not defined: add it on the MCP servers page': {
         'en': 'not defined: add it on the MCP servers page',
         'de': 'nicht definiert: auf der Seite MCP-Server hinzufügen'},
-    'Add a workspace first: the file is written there.': {
-        'en': 'Add a workspace first: the file is written there.',
-        'de': 'Fügen Sie zuerst einen Arbeitsordner hinzu: Die Datei wird dort geschrieben.'},
     'Add rule': {
         'en': 'Add rule',
         'de': 'Regel hinzufügen'},

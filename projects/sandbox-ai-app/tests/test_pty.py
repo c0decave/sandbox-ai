@@ -183,3 +183,23 @@ def test_bridge_stops_reading_while_the_page_does_not_keep_up(bridge_class, wait
     expected = (bytes(range(32, 127)) * (total // 95 + 1))[:total]
     assert data[:total] == expected and b"END" in data[total:], "nothing lost: every byte, in order"
     bridge.close()
+
+
+def test_closing_a_tab_keeps_its_hang_up_where_sandbox_ai_keeps_its_kills(tmp_path, monkeypatch):
+    """0.2.91 (user report 2026-12-29: "no clear why"): a supervisor that ran in a tab the app closed is said by
+    `sandbox-ai why` to have been hung up by the desktop app - kills.jsonl, sandbox-ai's own (lifesigns.record_kill)."""
+    import json
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    pty = Pty(["sh", "-c", "echo up; sleep 60"])
+    read_until(pty, b"up")
+    pid = pty.pid
+    pty.close()
+    try:
+        pty.wait(5)
+    except Exception:  # noqa: BLE001
+        pty.kill()
+        pty.wait(5)
+    lines = [json.loads(line) for line in (tmp_path / "sandbox-ai" / "kills.jsonl").read_text().splitlines()]
+    assert lines[0]["pid"] == pid and lines[0]["group"] is True and lines[0]["signal"] == "SIGHUP"
+    assert lines[0]["who"] == "the desktop app" and lines[0]["why"] == "its terminal tab was closed"
+    assert (tmp_path / "sandbox-ai" / "kills.jsonl").stat().st_mode & 0o777 == 0o600

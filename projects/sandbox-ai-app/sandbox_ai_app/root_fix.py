@@ -54,6 +54,24 @@ def run(parent, sai, host, commands, title, ended=None, ask=True, what=""):
     return bool(in_terminal(argv, f"{where}: {title}", embedded=True, ended=ended))
 
 
+def offered_for(parent, sai, host, error, title, then=None):
+    """ERROR (a refusal of the launcher, raised in this process: a folder it cannot make here) with a fix of root's -
+    sudo, its commands shown - run in a terminal tab on HOST after one question, and THEN once it ended well. True
+    when it was offered (the human answers it), False when ERROR carries none: say ERROR then (dead-end round R02:
+    "Not created: ... not writable for you" was all a workspace below a folder of root's got)."""
+    found = [item for item in getattr(error, "fixes", None) or [] if isinstance(item, dict) and runnable(item)
+             and item.get("verdict") == "manual" and any(command[:1] == ["sudo"] for command in item["commands"])]
+    if not found:
+        return False
+
+    def ended(status):
+        if status == 0 and then is not None:
+            then()
+    commands = [command for item in found for command in item["commands"]]
+    run(parent, sai, host, commands, title, ended=ended, what=printable_text(str(error)).split("\n")[0])
+    return True
+
+
 def problem_action(page, sai, host, item, then=None):
     """(label, callable) of a start's problem row (prerequisites) for the manual fix ITEM: its commands run in a
     terminal tab on HOST (the button is the choice: no second question; sudo asks there), and once they ended well

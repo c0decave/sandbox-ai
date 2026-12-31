@@ -479,7 +479,7 @@ def test_two_sessions_of_one_other_host_are_bridged_there(three, world):  # noqa
                                                                                "host1:beta")]
     said.clear()
     assert b.main(["list", "--hosts"], out=said.append) == 0
-    assert said[0].startswith(f"host1:{ident}  active")
+    assert said[1].startswith(f"host1:{ident}  active"), said
     said.clear()
     assert b.main(["show", f"host1:{ident}", "--json"], out=said.append) == 0
     assert json.loads(said[-1])["host"] == "host1" and json.loads(said[-1])["id"] == ident

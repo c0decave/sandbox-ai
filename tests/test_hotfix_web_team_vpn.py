@@ -335,7 +335,7 @@ def terminal(web, **query):
     argv, _ = web.svc.websocket("/api/terminal?" + urllib.parse.urlencode({"host": "local", "csrf": web.csrf,
                                                                           **query}),
                                 {"Host": matrix.HOST, "Origin": matrix.ORIGIN, **headers}, "192.0.2.1")
-    assert argv[:3] == [sys.executable, "-I", str(ROOT / "sandbox" / "main.py")]
+    assert argv[:3] == [sys.executable, "-I", str(ROOT / "sandbox" / "launcher" / "main.py")]
     return argv, subprocess.run(argv, cwd=web.host.workspace, env=web.host.env, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=300)
 

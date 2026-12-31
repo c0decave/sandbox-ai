@@ -27,6 +27,9 @@ class BoardOptionsMixin:
             if long == "--ask":  # its values in words, "allow" marked and explained below it (ask_note)
                 from . import ask_choice as AC
                 widget = self.ask_box = AC.AskChoice(items)
+            elif long in ("--mode", "--mode-at-least"):  # each mode by its label (open: "Everything allowed")
+                from .security_mode import ModeChoice
+                widget = ModeChoice(items)
             else:
                 widget = QComboBox()
                 widget.addItems(items)
@@ -46,7 +49,7 @@ class BoardOptionsMixin:
                 index = items.index("torbrowser")
                 widgets.set_row_enabled(widget, index, chosen or str(value) == "torbrowser")
                 widgets.set_row_tip(widget, index, tr(TOR_BROWSER_TIP if chosen else TOR_BROWSER_WHY))
-            if long == "--ask":  # the value, not the words shown
+            if long in ("--ask", "--mode", "--mode-at-least"):  # the value, not the words shown
                 widget.currentIndexChanged.connect(lambda _i, box=widget: self.set_prop(
                     node_id, long, "" if box.currentText() == default else box.currentText()))
             else:

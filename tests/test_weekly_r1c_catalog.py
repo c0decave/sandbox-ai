@@ -69,10 +69,12 @@ def test_a_run_that_asks_is_asked_before_playwrights_evaluate(isolated):
     assert rt.Ruleset(config["rules"]).mcp("playwright", "browser_navigate", {})["decision"] == "allow"
 
 
-def test_a_metadata_address_released_in_a_definition_is_said_to_stay_refused(isolated, capsys):
+def test_a_metadata_address_released_in_a_definition_is_said_with_its_warning(isolated, capsys, monkeypatch):
     """B19/B11 (R1-C): `mcp set x --allow-tcp 169.254.169.254:80` said "x reaches only the targets you release for it:
-    169.254.169.254:80" - but every server's egress table refuses the clouds' metadata services first, and `mcp allow`
-    refuses them while it runs ("never released"): the line promised what never happens. It says so now."""
+    169.254.169.254:80" - but the egress table refused it: the line promised what never happens. Since 0.2.89 the
+    address you name is opened, since 0.2.90 a network you name that holds one too (the user's decision 2026-12-28;
+    this test said the network "stays refused" before): each is said with the warning of what it hands the server."""
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (a risk you chose: a note, said in debug mode - quiet on success)
     from test_mcp_robust import DIGEST, define, m
     define({"x": {"image": f"ghcr.io/c0decave/sandbox-ai-mcp-time@{DIGEST}", "network": "targets"}})
     assert m.cli(["set", "x", "--allow-tcp", "169.254.169.254:80,192.168.1.20:8080"]) == 0
@@ -81,4 +83,5 @@ def test_a_metadata_address_released_in_a_definition_is_said_to_stay_refused(iso
     assert "169.254.169.254:80 is a cloud's metadata service" in text and "192.168.1.20:8080 is" not in text, text
     assert m.cli(["set", "x", "--allow-private", "169.254.0.0/16"]) == 0
     said = capsys.readouterr()
-    assert "169.254.0.0/16 holds a cloud's metadata service" in said.out + said.err
+    assert "WARNING: 169.254.0.0/16 holds a cloud's metadata service" in said.out + said.err
+    assert "stays refused" not in said.out + said.err

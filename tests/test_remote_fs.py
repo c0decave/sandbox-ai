@@ -269,8 +269,9 @@ def found(record):
     return {"pids": [100], "mntns": {"a": 100}, "user": 100, "cgroup": "/x"}
 
 
-def test_workspace_add_mounts_a_remote_folder_on_the_host_and_remove_unmounts_it(running, capsys):
+def test_workspace_add_mounts_a_remote_folder_on_the_host_and_remove_unmounts_it(running, capsys, monkeypatch):
     record = running
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (the remote folder's risk: a note of what worked, in debug mode)
     mounted, unmounted, helper, lines = [], [], [], []
 
     def mounter(entry, interactive):
@@ -293,6 +294,7 @@ def test_workspace_add_mounts_a_remote_folder_on_the_host_and_remove_unmounts_it
     warned = capsys.readouterr().err
     assert "lies in" not in warned and "sandbox-ai's own" not in warned  # (no false own-folder warning)
     assert any("changes and deletes files on dev@build1" in line for line in lines)
+    monkeypatch.delenv("SANDBOX_AI_NOTES")
     [row] = [entry for entry in W.listing(record) if entry["source"] == "added"]
     assert row["remote"] == "sshfs://dev@build1/srv/data" and row["host"] == point
     assert "sshfs://dev@build1/srv/data" in "\n".join(W.list_lines(record, W.listing(record)))

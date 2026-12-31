@@ -233,7 +233,7 @@ def test_a_running_session_without_its_terminal_says_so(tmp_path, monkeypatch):
     lines = []
     st.show(listed(), out=lines.append)
     text = "\n".join(lines)
-    assert "running (no terminal: see its log)" in text and "running (starting)" in text
+    assert "running (no terminal)" in text and "running (starting)" in text
     # A start that began a moment ago: starting, whatever its log says.
     data = sessions.load("stuck")
     assert sessions.terminal_state("stuck", data, clock=lambda: sessions.utc_seconds(data["started"]) + 5)[0] == \
@@ -299,13 +299,12 @@ def test_show(scenario, tmp_path):
     if scenario == "happy":
         make_start("web", tmp_path, pid=41)
         st.show(st.entries(), lines.append)
-        assert lines[0].split() == ["NAME", "KIND", "AGENT", "STATE", "STARTED", "HOME", "WORKSPACE"]
-        assert re.fullmatch(r"web +session +codex +running +(\d+|a|an) (minute|hour|day|week|month|year)s? ago +kept "
+        assert lines[0].split() == ["NAME", "KIND", "AGENT", "STATE", "MODE", "VERSION", "STARTED", "HOME", "WORKSPACE"]
+        assert re.fullmatch(r"web +session +codex +running +- +- +(\d+|a|an) (minute|hour|day|week|month|year)s? ago +kept "
                             r"+/srv/app", lines[1]), lines[1]
     elif scenario == "sad":
         st.show([], lines.append)
-        assert lines == ["Nothing runs and no start is kept. Start one with: sandbox-ai claude (or another agent: "
-                         "sandbox-ai --help)"]
+        assert lines == ["Nothing runs, no start is kept. Start one: sandbox-ai claude (or another agent)"]
     else:
         # Names and workspaces come from files the sandbox may have influenced: shown escaped.
         register("claude-1", name="evil\x1b[2Jname", workspace="/w/\x07bell")
@@ -348,7 +347,7 @@ def test_main_and_alias(scenario, tmp_path):
     command = {"happy": ["list"], "sad": ["list", "--bogus"], "edge": ["ps", "--json"]}[scenario]
     result = subprocess.run([str(ROOT / "sandbox-ai"), *command], capture_output=True, text=True, env=env)
     if scenario == "happy":
-        assert result.returncode == 0 and result.stdout.startswith("Nothing runs and no start is kept. Start one")
+        assert result.returncode == 0 and result.stdout.startswith("Nothing runs, no start is kept. Start one")
     elif scenario == "sad":
         assert result.returncode == 2 and "unrecognized arguments" in result.stderr
     else:
@@ -1285,12 +1284,13 @@ def flat_show(found, out):
     t = st.module("textout")
     printable = launcher.printable
     rows = [[printable(e["name"]), e["kind"], printable(e.get("agent") or "-"),
-             e["state"] + (", expired" if e.get("expired") else ""), t.ago(e.get("started")), e.get("home") or "-",
+             e["state"] + (", expired" if e.get("expired") else ""), e.get("mode") or "-", e.get("version") or "-",
+             t.ago(e.get("started")), e.get("home") or "-",
              printable(t.home_short(e.get("workspace") or ("serves " + ", ".join(e["serves"]) if e.get("serves")
                                                             else "leftover: no start uses it" if e.get("leftover")
                                                             else "-")))]
             for e in sorted(found, key=st.newest_first)]
-    t.table(["NAME", "KIND", "AGENT", "STATE", "STARTED", "HOME", "WORKSPACE"], rows, out, indent=0,
+    t.table(["NAME", "KIND", "AGENT", "STATE", "MODE", "VERSION", "STARTED", "HOME", "WORKSPACE"], rows, out, indent=0,
             colour=False, empty=st.EMPTY)
     for e in found:  # (a leftover server: why, and how it is ended, below the table)
         if e.get("kind") == "mcp" and e.get("leftover"):
@@ -1407,10 +1407,10 @@ def test_list_aligns_coloured_columns(tmp_path, terminal):
 
 def test_list_is_a_readable_table_running_and_newest_first(tmp_path, terminal, monkeypatch):
     """`sandbox-ai list` as `docker ps`: running first, the newest first; STARTED as how long ago; your HOME as ~; a
-    workspace too long for the terminal cut from the left with an ellipsis (whole with --no-trunc, or --wide); colour on
+    workspace too long for the terminal cut in its middle with an ellipsis (whole with --no-trunc, or --wide); colour on
     a terminal only; --json in the registry's order with its keys and full values."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("COLUMNS", "90")
+    monkeypatch.setenv("COLUMNS", "104")
     terminal.encoding = "utf-8"
     now = st.module("textout").utc_seconds(st.now())
 
@@ -1422,9 +1422,10 @@ def test_list_is_a_readable_table_running_and_newest_first(tmp_path, terminal, m
     make_start("kept", started=stamp(86400 * 3))
     lines = shown(["list", "-a", "-nc"])
     assert names_shown(lines) == ["newer", "older", "kept"]
-    assert lines[0].split() == ["NAME", "KIND", "AGENT", "STATE", "STARTED", "HOME", "WORKSPACE"]
-    assert re.search(r"  5 minutes ago  +discarded  +\u2026", lines[1]) and lines[1].endswith("/app"), lines[1]
-    assert all(len(line) <= 90 for line in lines), lines
+    assert lines[0].split() == ["NAME", "KIND", "AGENT", "STATE", "MODE", "VERSION", "STARTED", "HOME", "WORKSPACE"]
+    # (cut in its middle: ~/ and its first folder, its last folder kept - user report 2026-12-30)
+    assert re.search(r"  5 minutes ago  +discarded  +~/src/\u2026/app$", lines[1]), lines[1]
+    assert all(len(line) <= 104 for line in lines), lines
     assert re.search(r"  2 hours ago  +discarded  +~/src/x$", lines[2]) and "  3 days ago  " in lines[3]
     for flag in ("--no-trunc", "--wide"):
         whole = "\n".join(shown(["list", "-a", "-nc", flag]))

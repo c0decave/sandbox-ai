@@ -198,12 +198,14 @@ def test_the_session_s_agents_are_cairn_s_workers_and_its_board_opens_in_the_bro
     assert "start_url" not in browser.config(checked("--browser"))
 
 
-def test_on_macos_no_browser_comes_along(monkeypatch):
+def test_on_macos_the_browser_comes_along_too(monkeypatch):
+    """Dead-end round R21: a Mac got no browser (its view was Linux-only until the live audit r3, R2) and so no way to
+    see Cairn's board; the view is served there now (browser.serve_view), so --cairn brings it as on Linux."""
     monkeypatch.setattr(s, "on_machine", lambda a: True)
     a = start("--cairn")
     s.check_cairn(a)
-    assert a.browser is None and not a.cairn_browser
-    assert any("no browser shows the board" in note for note in cairn.notes(a))
+    assert a.browser == "chromium" and a.cairn_browser
+    assert not any("Linux-only" in note for note in cairn.notes(a))
 
 
 def test_workers_with_their_own_models():

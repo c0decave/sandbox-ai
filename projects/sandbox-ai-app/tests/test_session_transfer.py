@@ -141,13 +141,31 @@ def test_the_folders_of_a_session_read_from_its_plan(sai, monkeypatch):
                                       "paths": ["/srv/w", "/srv/data"], "problems": ["no rules"]}), ""),
                "gone": (1, "", "sandbox-ai session: No session named gone\n"), "odd": (0, "[]", "")}
     monkeypatch.setattr(sai, "call", lambda *args, timeout=None: answers[args[2]])
-    assert sai.session_transfer_plan("web") == (["/srv/w", "/srv/data"], ["no rules"])
+    assert sai.session_transfer_plan("web") == (["/srv/w", "/srv/data"], ["no rules"], [])
     with pytest.raises(ValueError, match="No session named gone"):
         sai.session_transfer_plan("gone")
     with pytest.raises(ValueError, match="not a plan"):
         sai.session_transfer_plan("odd")
     with pytest.raises(ValueError):
         sai.session_transfer_plan("-x")
+
+
+def test_what_goes_along_is_said_as_such_never_as_a_problem(ui, sai, monkeypatch):
+    """User 2026-12-28 ("session move" refused for a project with its own MCP servers and ruleset: "DAS ist doch
+    KEIN Grund ... wieder eine Sackgasse"): the plan names them under "along" - they go along (registered there) -,
+    and the dialog says so, not "Cannot be taken along"."""
+    along = ["the project's MCP servers fetch, search: registered there (under another name when that host has "
+             "another server of the name)", "the project's ruleset: kept there, given as --rules"]
+    answer = {"agent": "claude", "options": [], "agent_args": [], "paths": ["/srv/w"], "problems": [], "along": along}
+    monkeypatch.setattr(sai, "call", lambda *args, timeout=None: (0, json.dumps(answer), ""))
+    assert sai.session_transfer_plan("web") == (["/srv/w"], [], along)
+    from sandbox_ai_app.session_transfer import SessionTransferDialog
+    monkeypatch.setattr(sai, "session_transfer_plan", lambda name: (["/srv/w"], [], along))
+    dialog = SessionTransferDialog(None, sai, "web", move=True, succeeded=lambda *a: None)
+    dialog.plan_read((["/srv/w"], [], along), None)
+    text = dialog.status.text()
+    assert "Goes along: the project's MCP servers fetch, search" in text and "Cannot be taken along" not in text, text
+    dialog.close()
 
 
 # -- the Sessions page's buttons --

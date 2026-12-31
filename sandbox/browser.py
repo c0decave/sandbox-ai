@@ -407,20 +407,72 @@ def check_tor_browser(a, l, control):
     which Tor Browser does not reach), its SocksPort no port of the host's. The agent's control is your choice, said
     (tor_browser_notes), never refused."""
     if not launcher_tor(a):
-        raise ValueError("--browser torbrowser needs a Tor profile as --vpn (sandbox-ai vpn add NAME --tor, then --vpn "
-                         "NAME): this Tor Browser never starts a tor of its own - it reaches the internet only "
-                         "through the Tor container's SocksPort; without Tor it would either fail or pass the "
-                         "sandbox's firewall with a tor of its own")
+        error = ValueError("--browser torbrowser needs a Tor profile as --vpn (sandbox-ai vpn add NAME --tor, then "
+                           "--vpn NAME): this Tor Browser never starts a tor of its own - it reaches the internet only "
+                           "through the Tor container's SocksPort; without Tor it would either fail or pass the "
+                           "sandbox's firewall with a tor of its own")
+        error.fixes = tor_browser_ways(a, l)
+        raise error
     if l.on_machine(a):  # (vpn.tor_browser_wanted: no Tor start on a Mac opens its SocksPort - as browser start says)
-        raise ValueError("--browser torbrowser does not run on macOS yet: no Tor start there opens its SocksPort (Tor "
-                         "Browser would reach nothing); Chromium or Firefox the "
-                         "agent drives: --browser chromium --browser-control agent")
+        error = ValueError("--browser torbrowser does not run on macOS yet: no Tor start there opens its SocksPort (Tor "
+                           "Browser would reach nothing); Chromium or Firefox the "
+                           "agent drives: --browser chromium --browser-control agent")
+        error.fixes = other_browser_ways(a, l, "--browser torbrowser does not run on macOS yet")
+        raise error
     if getattr(a, "cairn", False) or getattr(a, "cairn_container", None):
-        raise ValueError("--browser torbrowser with --cairn: Cairn's board is a page of the pod's loopback, and Tor "
-                         "Browser reaches nothing but Tor; leave --browser out (Cairn brings Chromium)")
+        error = ValueError("--browser torbrowser with --cairn: Cairn's board is a page of the pod's loopback, and Tor "
+                           "Browser reaches nothing but Tor; leave --browser out (Cairn brings Chromium)")
+        error.fixes = other_browser_ways(a, l, "--browser torbrowser does not go with --cairn", chromium=False)
+        raise error
     if TOR_BROWSER_SOCKS_PORT in set(l.host_ports(a)):
         raise ValueError(f"--allow-host-port {TOR_BROWSER_SOCKS_PORT}: Tor Browser's SocksPort is there in the "
                          "sandbox (--browser torbrowser)")
+
+
+def tor_browser_ways(a, l):
+    """The ways on of a start A with --browser torbrowser whose --vpn is no Tor profile (fixes.py, one question): the
+    start with a Tor profile that is there as its --vpn, or one made now (`vpn add tor --tor`: nothing to fill in), or
+    the start without the browser - never only the two commands to type (dead-end round R11). [] where none can be
+    said (a launcher without the fixes)."""
+    fixes = getattr(l, "FIXES", None)
+    if fixes is None:
+        return []
+    choice = "browser:torbrowser"
+    missing = "--browser torbrowser needs a Tor profile as --vpn"
+    try:
+        vpn = l.load_vpn_module()
+        names = vpn.list_profiles()
+        tor = []
+        for name in names:
+            with contextlib.suppress(Exception):  # (a profile that cannot be read is no Tor profile to offer)
+                if vpn.load_profile(name).get("type") == "tor":
+                    tor.append(name)
+    except Exception:  # noqa: BLE001 - only the offer: the refusal stands as it is without it
+        return []
+    change = {"add": [], "remove": ["--vpn"]}
+    found = [fixes.fix("option", f"vpn-{name}", missing, f"start with the Tor profile {name} as --vpn",
+                       options={**change, "add": ["--vpn", name]}, choice=choice) for name in tor]
+    if not tor:
+        name = next(name for name in ("tor", "tor-browser", "tor-start") if name not in names)
+        found.append(fixes.fix("vpn", name, missing, f"make a Tor profile {name} and start with it as --vpn",
+                               [["sandbox-ai", "vpn", "add", name, "--tor"]], duration="seconds",
+                               options={**change, "add": ["--vpn", name]}, choice=choice,
+                               security="the sandbox's connections go through Tor: its exits see them"))
+    found.append(l.without_options_fix(a, {"--browser": None}, missing, choice))
+    return found
+
+
+def other_browser_ways(a, l, missing, chromium=True):
+    """The ways on of a start A whose Tor Browser cannot be (MISSING, in words; fixes.py, one question): the start with
+    Chromium instead (CHROMIUM), or without the browser (dead-end round R11). [] for a launcher without the fixes."""
+    fixes = getattr(l, "FIXES", None)
+    if fixes is None:
+        return []
+    choice = "browser:torbrowser"
+    found = [fixes.fix("option", "browser-chromium", missing, "start with Chromium instead",
+                       options={"add": ["--browser", "chromium"], "remove": ["--browser"]}, choice=choice)
+             ] if chromium else []
+    return [*found, l.without_options_fix(a, {"--browser": None}, missing, choice)]
 
 
 def notes(a):

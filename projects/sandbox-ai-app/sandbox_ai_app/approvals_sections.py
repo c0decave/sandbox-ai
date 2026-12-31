@@ -554,8 +554,10 @@ class BlockedSection(QWidget):
         kind, run = entry.get("kind"), entry.get("run")
         target = self.header.remote_target()
         host = target[0] if target is not None else "local"
-        if kind not in ("cut", "blocked", "taint") or not backend.valid_run(run or ""):
+        if kind not in ("cut", "blocked", "taint", "mode") or not backend.valid_run(run or ""):
             return None
+        if kind == "mode":  # (dead-end round R15: the reason said "start again with a laxer mode", no way from here)
+            return tr("Security mode…"), lambda: self.laxer_mode(host, run)
 
         def done(result, error):
             self.acting = None
@@ -594,6 +596,25 @@ class BlockedSection(QWidget):
             "Forget the block of {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now "
             "keep refusing it until they end (allow it there on the Blocked tab).", entry=printable(value),
             project=printable(project))), tr("Forget")) and send("approvals", "forget", project, value)
+
+    def laxer_mode(self, host, run):
+        """The run's security mode changed on its host after the human picked one (security_mode.change: its plan,
+        its one question, a restart where one is needed) - the way on of a refusal of kind mode."""
+        from types import SimpleNamespace
+        from . import security_mode
+        records = dict(self.header.records())
+        record = next(iter(records.values()), {}) if host != LOCAL else records.get(run) or {}
+        record = record if isinstance(record, dict) else {}
+        now = (record.get("mode") or {}).get("name") if isinstance(record.get("mode"), dict) else None
+        modes = [mode for mode in reversed(security_mode.MODES) if mode != now]
+        mode = choose(self, tr("Security mode: {run}", run=printable(run)), tr(
+            "The security mode {mode} of {run} refuses it. Change it to:", mode=printable(now or "?"),
+            run=printable(run)), [(mode, security_mode.mode_label(mode)) for mode in modes], destructive=tuple(modes))
+        if mode is None:
+            return
+        instance = SimpleNamespace(kind="session", state="running", host=host, name=record.get("name") or run,
+                                   run=run if host == LOCAL else None, record={**record, "run": run})
+        security_mode.change(self, self.sai, instance, mode, done=lambda result: self.refresh(force=True))
 
     def update_buttons(self):
         chosen = self.selected()
@@ -945,8 +966,7 @@ def everything_refusal(record):
     refused = [option for option in ("--allow", "--dns") if option in (listed or [])]
     if refused or (mode.get("name") in STRICT_MODES and not listed):
         return tr("The security mode {mode} of this sandbox refuses it: a running sandbox opens nothing its mode "
-                  "refuses. Answer its questions instead (Blocked), or start it again with a laxer mode.",
-                  mode=printable(mode.get("name") or "?"))
+                  "refuses.", mode=printable(mode.get("name") or "?"))
     return None
 
 
@@ -1314,7 +1334,7 @@ class AllowedSection(QWidget):
             set_enabled(button, one is None, one, fix=self.read_fix(button, one))
         why = self.everything_why()
         set_enabled(self.everything, why is None, why,
-                    fix=self.read_fix(self.everything, why) if self.rows_run in (None, ALL) else None)
+                    fix=self.read_fix(self.everything, why) if self.rows_run in (None, ALL) else self.laxer_fix(why))
         tainted = isinstance(self.taint, dict) and bool(self.taint.get("tainted"))
         why = one or (None if tainted else tr("It is not tainted: no untrusted content entered it (or its taint was "
                                                "taken back)."))
@@ -1400,6 +1420,47 @@ class AllowedSection(QWidget):
         self.run_command("net", "allow", run, *[token for net in EVERYTHING_NETS for token in ("--allow-net", net)],
                          "--dns", *(["--keep"] if answer == "keep" else []),
                          done=lambda result, error: self.done(result, error))
+
+    def run_record(self):
+        """The record of the run shown (this machine's list or another host's start), or {}."""
+        record = self.header.remote.get(self.rows_run) or self.header.runs.get(self.rows_run)
+        return record if isinstance(record, dict) else {}
+
+    def laxer_fix(self, why):
+        """What a click on Allow everything… does while WHY is the run's strict security mode refusing it (dead-end
+        round R08; audit A9 had left "start it again with a laxer mode"): the laxer mode asked, changed on the run's
+        host as the Sessions page's menu changes it (security_mode.change: its plan and its one question, a restart
+        where it needs one), and once the run's record says it no longer refuses, Allow everything asked as always.
+        None: WHY is something else."""
+        target = self.target()
+        record = self.run_record()
+        if why is None or target is None or everything_refusal(record) != why:
+            return None
+        return lambda: self.laxer_then_everything(target, record)
+
+    def laxer_then_everything(self, target, record):
+        from types import SimpleNamespace
+        from . import live_fixes, security_mode
+        host, run = target
+        now = (record.get("mode") or {}).get("name") or "?"
+        laxer = [mode for mode in reversed(security_mode.MODES) if mode not in STRICT_MODES]
+        title = tr("Allow everything: {run}", run=printable(run))
+        mode = choose(self, title, self.on_host(tr(
+            "The security mode {mode} of {run} refuses opening everything. Change it to a laxer mode first? Allow "
+            "everything is asked then.", mode=printable(now), run=printable(run))),
+            [(mode, security_mode.mode_label(mode)) for mode in laxer], destructive=tuple(laxer))
+        if mode is None:
+            return
+        instance = SimpleNamespace(kind="session", state="running", host=host, name=record.get("name") or run,
+                                   run=run if host == LOCAL else None,
+                                   record={**record, "run": run} if host == LOCAL else dict(record))
+
+        def changed(result):
+            if result is None:  # (declined, or not changed: said there)
+                return
+            self.refresh()
+            live_fixes.wait_then(self, lambda: self.everything_why() is None, self.allow_everything, seconds=90)
+        security_mode.change(self, self.sai, instance, mode, done=changed)
 
     def untaint_run(self):
         """`sandbox-ai net untaint RUN` (on its host): the rules for tainted runs no longer hold - asked first."""

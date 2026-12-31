@@ -1,7 +1,8 @@
 """Independent verification A (2026-11-19, docs/reviews/credentials-verify-A.md): the web interface takes back what it
 gives a running start - a Git login and an API key (`sandbox-ai net revoke NAME --git-token-*|--api-key`), on this
 machine and on a host of sandbox-ai hosts. Through the real Service and Api down to the command line (test_web_matrix:
-only the process is faked)."""
+only the process is faked). A live change goes as --json (dead-end R06: its refusal with the restart that gives
+it), the command as before."""
 import json
 
 import pytest
@@ -18,7 +19,8 @@ def test_the_web_takes_back_a_git_login_it_gave(host):
         **BODY, "op": "revoke", "git_login": {"url": "https://github.com", "kind": "env", "ref": "REVOKE"}},
         web.headers("full"))
     assert status == 200, data
-    assert web.processes.args() == [(host, ["net", "revoke", "web", "--git-token-env=https://github.com=REVOKE"])]
+    assert web.processes.args() == [(host, ["net", "revoke", "web", "--git-token-env=https://github.com=REVOKE",
+                                             "--json"])]
 
 
 @pytest.mark.parametrize("host", ("local", "ct1"))
@@ -45,7 +47,7 @@ def test_a_revoke_of_an_api_key_names_its_variable_and_nothing_else(tmp_path):
                                                                       "api_key": {"name": "OR_KEY"}},
                                   web.headers("full"))
     assert status == 200, data
-    assert web.processes.args() == [("local", ["net", "revoke", "web", "--api-key=OR_KEY"])]
+    assert web.processes.args() == [("local", ["net", "revoke", "web", "--api-key=OR_KEY", "--json"])]
     for bad in ({"name": "--keep"}, {"name": "A=B"}, {}, "OR_KEY"):
         web = Web()
         status, _, data = web.request("POST", "/api/hosts/local/net/web", {**BODY, "op": "revoke", "api_key": bad},
@@ -57,9 +59,9 @@ def test_a_revoke_of_an_api_key_names_its_variable_and_nothing_else(tmp_path):
                                                                       "git_login": login}, web.headers("full"))
     assert status == 200, data
     assert web.processes.args() == [("local", ["net", "allow", "web", "--git-token-secret=http://localhost:3080=GT",
-                                               "--git-token-in-sandbox"])]
+                                               "--git-token-in-sandbox", "--json"])]
     web = Web()
     status, _, data = web.request("POST", "/api/hosts/local/net/web", {**BODY, "op": "revoke", "git_login": login},
                                   web.headers("full"))
     assert status == 200 and web.processes.args() == [("local", ["net", "revoke", "web",
-                                                                 "--git-token-secret=http://localhost:3080=GT"])]
+                                                                 "--git-token-secret=http://localhost:3080=GT", "--json"])]

@@ -1420,9 +1420,11 @@ def list_runs(out=print, as_json=False):
     if as_json:
         out(json.dumps(runs, indent=2))
         return 0
-    textout().table(["RUN", "STARTED", "STATUS", "CANARIES", "EVENTS", "ALERTS"],
-                    [[shown(r["run"]), shown(r["started"]), shown(r["status"]), str(r["canaries"]), str(r["events"]),
-                      str(r["alerts"])] for r in runs], out, indent=0, empty="no runs with canaries")
+    t = textout()
+    t.grid(["RUN", "STARTED", "STATUS", "CANARIES", "EVENTS", "ALERTS"],
+           [[shown(r["run"]), shown(r["started"] or "-", 16).replace("T", " "), t.state(shown(r["status"])),
+             str(r["canaries"]), str(r["events"]), t.style(str(r["alerts"]), "bad") if r["alerts"] else "0"]
+            for r in runs], right=(3, 4, 5), out=out, indent=0, empty="no runs with canaries")
     return 0
 
 

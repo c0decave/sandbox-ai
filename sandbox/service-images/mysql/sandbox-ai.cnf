@@ -1,0 +1,6 @@
+# sandbox-ai: MySQL as one agent's database, its data in memory (a tmpfs of the service's memory). Two defaults made
+# for a server of many: the Performance Schema's tables (224 MiB of a server that does nothing) and 100 MiB of redo
+# log made at the start. Idle 668 -> ~350 MiB. The schema back: --service mysql:cmd=--port=3306 --performance-schema=ON
+[mysqld]
+performance-schema=OFF
+innodb-redo-log-capacity=32M

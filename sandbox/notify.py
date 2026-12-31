@@ -64,6 +64,17 @@ import urllib.parse
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
+
+
+def textout():
+    """textout.py beside this file (tables, state colours; colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
 LOADING = threading.RLock()
 
 KINDS = ("ntfy", "telegram", "whatsapp", "webhook")
@@ -972,26 +983,40 @@ def main(argv, out=print):
 def run_command(args, out):
     try:
         if args.command == "events":
-            for event, (text, _, _) in EVENTS.items():
-                out(f"{event:<11} {text}{' (default)' if event in DEFAULT_EVENTS else ''}")
+            t = textout()
+            t.table(["EVENT", "DEFAULT", "WHAT"], [[event, t.state("yes" if event in DEFAULT_EVENTS else "-"), text]
+                                                   for event, (text, _, _) in EVENTS.items()], out=out, indent=0)
             return 0
         document = load()
         if args.command == "list":
             if args.json:
                 out(json.dumps(listing(document), indent=2))
                 return 0
+            t, rows, failures = textout(), [], []
             for channel in listing(document)["channels"]:
                 status = channel["status"]
-                said = "" if not status else (" - last sent " if status.get("ok") else " - last failed ") + \
-                    time.strftime("%Y-%m-%d %H:%M", time.localtime(status.get("time") or 0)) + \
-                    ("" if status.get("ok") else f": {status.get('error', '')}")
-                out(f"{channel['name']:<14} {channel['kind']:<9} {channel['where']}")
-                out(f"{'':<14} events {','.join(channel['events'])}; when {channel['when']}; detail "
-                    f"{channel['detail']}; rate {channel['rate']} s" + (f"; quiet {channel['quiet']}"
-                                                                         if channel["quiet"] else "")
-                    + (f"; secrets {', '.join(channel['secrets'])}" if channel["secrets"] else "") + said)
+                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(status.get("time") or 0)) if status else ""
+                last = f"{t.state('ok' if status.get('ok') else 'failed')} {when}" if status else "-"
+                if status and not status.get("ok"):
+                    failures.append(f"{channel['name']}: last failed {when}: {status.get('error', '')}")
+                settings = [f"detail {channel['detail']}", f"rate {channel['rate']} s"] + \
+                    ([f"quiet {channel['quiet']}"] if channel["quiet"] else []) + \
+                    ([f"secrets {', '.join(channel['secrets'])}"] if channel["secrets"] else [])
+                rows.append([channel["name"], channel["kind"], ",".join(channel["events"]), channel["when"], last,
+                             channel["where"], f"({', '.join(settings)})"])
+            headers = ["NAME", "KIND", "EVENTS", "WHEN", "LAST SENT", "WHERE"]
+            # (a long address - an ntfy topic is long and random - cut at its end to the room its column has; its
+            # settings after it, wrapped: never wider than the terminal; --json has it whole)
+            lead = sum(max(t.visible_len(row[index]) for row in [headers, *rows]) + 2 for index in range(5))
+            room = max(20, t.width() - lead - 2)
+            rows = [[*row[:5], f"{t.shortened(row[5], room)} {row[6]}"] for row in rows]
+            if rows:
+                t.table(headers, rows, out=out, indent=0)
+            for line in failures:
+                print(t.style(line, "error", t.colour_enabled(sys.stderr)), file=sys.stderr)
             if not document["channels"]:
-                out("no channels; add one, e.g.: sandbox-ai notify add phone --ntfy https://ntfy.sh/A-LONG-RANDOM-TOPIC")
+                t.prose("no channels; add one, e.g.: sandbox-ai notify add phone --ntfy "
+                        "https://ntfy.sh/A-LONG-RANDOM-TOPIC", out=out)
             if document.get("link"):
                 out(f"link in the messages: {document['link']}")
             return 0
@@ -1000,8 +1025,9 @@ def run_command(args, out):
             kept = [c for c in document["channels"] if c["name"] != channel["name"]]
             replaced = len(kept) != len(document["channels"])
             save({**document, "channels": kept + [channel]})
-            out(f"{channel['name']}: {'replaced' if replaced else 'added'} - {where(channel)}; events "
-                f"{','.join(channel['events'])}; when {channel['when']}; detail {channel['detail']}")
+            textout().prose(f"{channel['name']}: {'replaced' if replaced else 'added'} - {where(channel)}; events "
+                            f"{','.join(channel['events'])}; when {channel['when']}; detail {channel['detail']}",
+                            out=out)
             for name in missing_secrets(channel):  # (asked on a terminal and kept right there - dead-end r9)
                 if not fixes().secret_offered(name, f"for the channel {channel['name']}"):
                     out(f"note: the secret {name} is not kept yet: sandbox-ai secrets set {name}")

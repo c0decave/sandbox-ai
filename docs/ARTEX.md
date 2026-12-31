@@ -210,8 +210,10 @@ together.
   would mix with the backup's (`podman run --rm --network none --user 0 -v VOLUME:/v --entrypoint find
   localhost/sandbox-ai-artex:latest /v -mindepth 1 -delete` empties it). ARTEX's own backup and restore ("Getting its
   findings out") needs none of that. A copy, move or
-  duplicate of the session does not take it along (a live PostgreSQL, often large) and says so with these two
-  commands; `sandbox-ai hosts run HOST -- ...` keeps it on that host. `--artex-data fresh` (and a start that keeps
+  duplicate of the session takes it along (0.2.91: `sandbox-ai artex data send SESSION` here, `... receive SESSION`
+  there): its volume exported while the session is held still (a running one paused - ARTEX runs in its pod), imported
+  into the new session's own volume before its first start, never into one that holds data already; a host too old
+  for it gets its update offered, else the copy says so with these commands. `--artex-data fresh` (and a start that keeps
   nothing, `--no-keep`): a 2 GB tmpfs, new at every start; `--artex-data session` there is refused.
 - **The console**: once the services' answer says ARTEX started, the launcher listens on this computer's
   `127.0.0.1:8787` (or `--artex-port`, or the next free of 20 ports) and hands each connection to its own `podman exec

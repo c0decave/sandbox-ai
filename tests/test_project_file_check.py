@@ -252,7 +252,7 @@ def test_listing_has_the_keys_with_an_example_that_is_valid_json():
 
 def test_listing_has_the_words_of_the_agent_mode_and_canaries_keys():
     data = pf.listing()
-    assert "claude" in data["agents"] and data["modes"] == ["lax", "low", "medium", "high", "paranoid"]
+    assert "claude" in data["agents"] and data["modes"] == ["open", "lax", "low", "medium", "high", "paranoid"]
     assert data["categories"] == ["credentials", "home", "workspace"]
     for mode in data["modes"]:
         assert pf.check(text_of(mode=mode))["ok"]

@@ -153,8 +153,8 @@ class ReleaseTargetDialog(QDialog):
         self.setWindowTitle(tr("Release a target for {name}", name=printable(name)) if host == "local" else
                             tr("Release a target for {name} on {host}", name=printable(name), host=printable(host)))
         form = QFormLayout(self)
-        form.addRow(explanation(tr("The server reaches only what you release (a cloud's metadata service only as an "
-                                   "address and port you name). A running server reaches it within a second, until it "
+        form.addRow(explanation(tr("The server reaches only what you release (a cloud's metadata service only as you "
+                                   "name it, with a warning). A running server reaches it within a second, until it "
                                    "stops; Keep puts it into its definition for every start.")))
         self.kind = QComboBox()
         for kind, label, _example in self.KINDS:
@@ -194,13 +194,18 @@ class ReleaseTargetDialog(QDialog):
         return None
 
     def risk(self):
-        """The warning of a cloud's metadata service named as ADDRESS:PORT (sandbox-ai opens it so, and only so): it
-        hands the server this host's cloud credentials. None for anything else."""
-        if self.kind.currentData() != "tcp" or self.problem():
+        """The warning of a cloud's metadata service named as ADDRESS:PORT or in a network that holds one (sandbox-ai
+        opens it so, as you name it: the user, 2026-12-28): it hands the server this host's cloud credentials. None for
+        anything else."""
+        if self.kind.currentData() not in ("tcp", "network") or self.problem():
             return None
         text = self.value.text().strip()
-        address = text.rpartition(":")[0].strip("[]")
-        if address.lower() not in METADATA_ADDRESSES:
+        if self.kind.currentData() == "network":
+            if not backend.metadata_held(text):
+                return None
+            return tr("Warning: {target} holds a cloud's metadata service: the server can take this host's cloud "
+                      "credentials there (its instance role, tokens).", target=printable(text))
+        if not backend.metadata_target(text):
             return None
         return tr("Warning: {target} is a cloud's metadata service: the server can take this host's cloud "
                   "credentials there (its instance role, tokens).", target=printable(text))
@@ -228,9 +233,6 @@ class ReleaseTargetDialog(QDialog):
         self.accept()
 
 
-# The clouds' metadata services (sandbox-ai's EGRESS_METADATA): released only as ADDRESS:PORT, with the warning
-METADATA_ADDRESSES = ("169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200", "fd00:ec2::254",
-                      "fd00:ec2::23")
 LIMIT_FIELDS = (
     ("memory", N_("Memory"), N_("a whole number with m or g, like 512m or 2g"), "--memory"),
     ("cpus", N_("CPUs"), N_("a number of CPUs from 0.01 to 1024, like 2 or 1.5"), "--cpus"),
@@ -540,8 +542,14 @@ class WorkFolderRow(QWidget):
         self.edit = QLineEdit()
         self.edit.setAccessibleName(tr("Folder for the server's /work"))
         self.edit.setPlaceholderText(tr("a folder on the machine the start runs on"))
+        # (… chooses it from that machine's folders: this one's file dialog, a host's over SSH - remote_chooser)
+        self.host = "local"
+        self.browse_button = QPushButton("…")
+        self.browse_button.setAccessibleName(tr("Choose…"))
+        self.browse_button.setToolTip(tr("Choose a folder on the machine the start runs on"))
+        self.browse_button.clicked.connect(lambda _=False: self.browse())
         self.writable = QCheckBox(tr("writable"))
-        for widget, stretch in ((self.choice, 0), (self.edit, 1), (self.writable, 0)):
+        for widget, stretch in ((self.choice, 0), (self.edit, 1), (self.browse_button, 0), (self.writable, 0)):
             row.addWidget(widget, stretch)
         self.set_value(value)
         self.choice.currentIndexChanged.connect(self.chosen)
@@ -558,10 +566,24 @@ class WorkFolderRow(QWidget):
         self.writable.setChecked(mode == "rw")
         self.show_state()
 
+    def set_host(self, host):
+        """The machine the start runs on: … lists its folders."""
+        self.host = host or "local"
+
+    def browse(self):
+        from . import remote_chooser as RC
+        path = RC.choose_folder(self, self.host, tr("Folder for the server's /work"), "mcp-folder",
+                                start=self.edit.text().strip())
+        if path:
+            self.edit.setText(path)
+            self.committed.emit()
+        return path
+
     def show_state(self):
         key = self.choice.currentData()
         self.edit.setEnabled(key == "folder")
         self.edit.setVisible(key == "folder")
+        self.browse_button.setVisible(key == "folder")
         self.writable.setVisible(key in ("workspace", "folder"))
 
     def chosen(self, _index=0):

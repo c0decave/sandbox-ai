@@ -637,9 +637,6 @@ TEXTS = {
     'Giving the login…': {
         'en': 'Giving the login…',
         'de': 'Der Login wird übergeben…'},
-    'No sandbox runs on this machine now. For one on another host: right click, Give to a sandbox on another host….': {
-        'en': 'No sandbox runs on this machine now. For one on another host: right click, Give to a sandbox on another host….',
-        'de': 'Auf diesem Rechner läuft gerade keine Sandbox. Für eine auf einem anderen Host: Rechtsklick, An Sandbox auf anderem Host übergeben….'},
     'The sandbox that gets the login:': {
         'en': 'The sandbox that gets the login:',
         'de': 'Die Sandbox, die den Login bekommt:'},
@@ -866,9 +863,15 @@ TEXTS = {
     'Switch project': {
         'en': 'Switch project',
         'de': 'Projekt wechseln'},
-    'The README is not installed with this copy of the app: see https://github.com/c0decave/sandbox-ai': {
-        'en': 'The README is not installed with this copy of the app: see https://github.com/c0decave/sandbox-ai',
-        'de': 'Die README ist mit dieser Kopie der App nicht installiert: siehe https://github.com/c0decave/sandbox-ai'},
+    'The README is not installed with this copy of the app.': {
+        'en': 'The README is not installed with this copy of the app.',
+        'de': 'Die README ist mit dieser Kopie der App nicht installiert.'},
+    'Open it on GitHub': {
+        'en': 'Open it on GitHub',
+        'de': 'Auf GitHub öffnen'},
+    '{agent} helps this session only with a restart (its conversation continues): asked first.': {
+        'en': '{agent} helps this session only with a restart (its conversation continues): asked first.',
+        'de': '{agent} hilft dieser Sitzung nur mit einem Neustart (ihr Gespräch geht weiter): wird vorher gefragt.'},
     'The board of {path} has changes that are not applied. Close the tab and drop them?': {
         'en': 'The board of {path} has changes that are not applied. Close the tab and drop them?',
         'de': 'Das Board von {path} hat nicht übernommene Änderungen. Tab schließen und sie verwerfen?'},
@@ -1087,9 +1090,6 @@ TEXTS = {
     "Choose another folder than this project's.": {
         'en': "Choose another folder than this project's.",
         'de': 'Wählen Sie einen anderen Ordner als den dieses Projekts.'},
-    '{path} has a project file already: open it instead (Open project folder…).': {
-        'en': '{path} has a project file already: open it instead (Open project folder…).',
-        'de': '{path} hat schon eine Projektdatei: Öffnen Sie ihn stattdessen (Projektordner öffnen…).'},
     'A clone of {old}: Apply writes .sandbox-ai.json into {new}.': {
         'en': 'A clone of {old}: Apply writes .sandbox-ai.json into {new}.',
         'de': 'Ein Klon von {old}: Übernehmen schreibt .sandbox-ai.json nach {new}.'},

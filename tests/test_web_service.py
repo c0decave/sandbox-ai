@@ -739,6 +739,10 @@ CONFIRM_CASES = {
     # an MCP server's pin: the list seen last pinned, or the pin dropped (sandbox-ai mcp tools NAME)
     "mcp-pin-repin": ("POST", "/api/hosts/ct1/mcp-tools/repin", {"project": "/srv/app", "server": "files"},
                       ["mcp", "tools", "files", "--repin", "--json", "--project=/srv/app"]),
+    # (a list the hidden-text checker found something in: pinned anyway, its own question - dead-end R30b)
+    "mcp-pin-findings": ("POST", "/api/hosts/ct1/mcp-tools/repin", {"project": "/srv/app", "server": "files",
+                                                                    "force": True, "confirm": True},
+                         ["mcp", "tools", "files", "--repin", "--force", "--json", "--project=/srv/app"]),
     "mcp-pin-forget": ("POST", "/api/hosts/ct1/mcp-tools/forget", {"project": "/srv/app", "server": "files"},
                        ["mcp", "tools", "files", "--forget", "--json", "--project=/srv/app"]),
     # a start's workspaces put back as a checkpoint holds them, and a checkpoint removed (sandbox-ai checkpoint)
@@ -754,6 +758,14 @@ CONFIRM_CASES = {
     "login-give": ("POST", "/api/hosts/ct1/session-logins/give",
                    {"run": "web", "agent": "codex", "fingerprint": "abcdef12"},
                    ["login", "give", "web", "codex", "--yes", "--expect=abcdef12", "--json"]),
+    # what in a session's HOME wins over its login file, taken out (login give RUN --unshadow: 2026-12-30)
+    "login-unshadow": ("POST", "/api/hosts/ct1/session-logins/unshadow", {"run": "web", "agent": "claude"},
+                       ["login", "give", "web", "claude", "--unshadow", "--yes", "--json"]),
+    # Claude Code's setup token (sandbox-ai login claude --setup-token): one kept already replaced, or forgotten
+    "setup-token-replace": ("POST", "/api/hosts/ct1/claude-setup-token", {"token": "sk-ant-oat01-" + "x" * 40},
+                            ["login", "claude", "--setup-token"]),
+    "setup-token-forget": ("POST", "/api/hosts/ct1/claude-setup-token", {"forget": True},
+                           ["login", "claude", "--setup-token", "--logout"]),
     "login-edit": ("POST", "/api/hosts/ct1/git-logins/edit", {"url": "https://github.com", "user": "alice"},
                    ["git-logins", "edit", "--user=alice", "--", "https://github.com"]),
     "secret-rename": ("POST", "/api/hosts/ct1/secrets/GH_TOKEN/rename", {"new": "GH_PUSH"},
@@ -796,17 +808,20 @@ CONFIRM_CASES = {
                         ["approvals", "forget", "/home/u/web", "pypi.org"]),
     "defaults-lower": ("POST", "/api/hosts/ct1/defaults", {"key": "mode", "value": "low"},
                        ["defaults", "set", "mode", '"low"']),
-    "net-allow": ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "dns": True}, ["net", "allow", "web", "--dns"]),
+    "net-allow": ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "dns": True}, ["net", "allow", "web", "--dns",
+                                                                                   "--json"]),
     # its own question (CONFIRM_KEYS: confirm_shared_wildcard), beside the net-allow one the body carries
     "shared-wildcard": ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "allow_host": ["*.blob.core.windows.net"],
                                                          "confirm": True},
-                        ["net", "allow", "web", "--allow-shared-wildcard=*.blob.core.windows.net"]),
+                        ["net", "allow", "web", "--allow-shared-wildcard=*.blob.core.windows.net", "--json"]),
     "net-untaint": ("POST", "/api/hosts/ct1/net/web/untaint", {}, ["net", "untaint", "web"]),
     "net-resume-writes": ("POST", "/api/hosts/ct1/net/web/resume-writes", {}, ["net", "resume-writes", "web"]),
     # a laxer security mode for a running start (its dry run, a read, says it is one), and a restart with a mode
     "mode-laxer": ("POST", "/api/hosts/ct1/mode/web", {"mode": "low"}, ["mode", "web", "low", "--yes", "--json"]),
     "mode-restart": ("POST", "/api/hosts/ct1/mode/web", {"mode": "high", "restart": True},
                      ["mode", "web", "high", "--yes", "--restart", "--json"]),
+    # Pentest Mode on for a running start (sandbox-ai pentest NAME on): every restriction lifted at once, asked first
+    "pentest-mode": ("POST", "/api/hosts/ct1/pentest/web", {"on": True}, ["pentest", "web", "on", "--yes", "--json"]),
     "workspace-writable": ("POST", "/api/hosts/ct1/workspaces/web", {"directory": "/home/u/src", "read_only": False},
                            ["workspace", "add", "web", "/home/u/src", "--json"]),
     "workspace-force": ("POST", "/api/hosts/ct1/workspaces/web/remove", {"workspace": "other", "force": True},
@@ -859,12 +874,16 @@ CONFIRM_CASES = {
     # run by this machine's sandbox-ai too: the host's own sandbox-ai uninstall of the installation chosen
     "host-uninstall": ("POST", "/api/hosts/ct1/uninstall", {"installation": "user", "purge": True},
                        ["hosts", "uninstall", "ct1", "--json", "--installation", "user", "--purge", "--yes"]),
+    # a login of that host's web interface forgotten (sandbox-ai web user remove NAME): the Hosts page's Web logins
+    "web-user-remove": ("POST", "/api/hosts/ct1/web-users/ana/remove", {}, ["web", "user", "remove", "ana"]),
     # the parity actions
     "project-trust": ("POST", "/api/hosts/ct1/projects/trust", {"path": "/home/u/web/.sandbox-ai.json", "digest": "a" * 64},
                       ["wizard", "trust", "/home/u/web/.sandbox-ai.json", "--digest=" + "a" * 64]),
     "project-forget": ("POST", "/api/hosts/ct1/projects/forget", {"path": "/home/u/web/.sandbox-ai.json"},
                        ["wizard", "forget", "/home/u/web/.sandbox-ai.json"]),
     "mcp-stop": ("POST", "/api/hosts/ct1/mcp/files/stop", {}, ["mcp", "stop", "files"]),
+    # a server taken out of the host's mcp.json (sandbox-ai mcp remove; dead-end round R01: there was none)
+    "mcp-remove": ("POST", "/api/hosts/ct1/mcp/files/remove", {}, ["mcp", "remove", "files", "--yes", "--json"]),
     "mcp-update": ("POST", "/api/hosts/ct1/mcp-update", {"names": ["files"]},
                    ["mcp", "update", "files", "--json", "--yes"]),
     # what runs and has an update (sandbox-ai outdated, mcp restart, the modes of what runs)
@@ -979,7 +998,7 @@ RUN_HERE = {"host-install", "host-uninstall", "mcp-copy", "session-transfer"}
 READS = (["defaults", "show", "--json"], ["limits", "web", "--show", "--json"], ["secrets", "list"],
          ["publish-logins", "list", "--json"], ["identities", "show", "--json", "work"], ["mcp", "list", "--json"],
          ["llm", "show", "gw", "--json"], ["mode", "web", "low", "--dry-run", "--json"],
-         ["approvals", "list", "--json"], ["list", "--json"])
+         ["approvals", "list", "--json"], ["list", "--json"], ["login", "--status", "--json"])
 # The POST routes that end, remove or weaken nothing (each of the others names its NEEDS_CONFIRM actions): a new route
 # has to be put here or in the table, deliberately.
 SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/approvals/(?P<id>[^/]+)/callback",  # (the allowed login's one callback)
@@ -1001,6 +1020,9 @@ SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/approvals/(?P<id>[^/]+)/callback",  #
               # asked: file-replace -; what a sandbox wrote made the user's own again; a prompt read)
               r"/api/uploads/(?P<id>[^/]+)/drop", r"/api/hosts/(?P<host>[^/]+)/folder-list",
               r"/api/hosts/(?P<host>[^/]+)/folder-own", r"/api/hosts/(?P<host>[^/]+)/prompts/show",
+              # (a chooser of a path on a host: a folder's names read; a new empty folder made in the folder listed -
+              # nothing is given to a sandbox by either)
+              r"/api/hosts/(?P<host>[^/]+)/folder-browse", r"/api/hosts/(?P<host>[^/]+)/folder-make",
               r"/api/hosts", r"/api/hosts-status", r"/api/hosts/(?P<host>[^/]+)/test",
               # (weekly review R3-A: a new sandbox with a session's own settings - no rule loosened; a source a
               # canary paused is the canary's question there -, a preset of yours made of them (a taken id refused),
@@ -1008,6 +1030,9 @@ SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/approvals/(?P<id>[^/]+)/callback",  #
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/new-from",
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/preset",
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/options",
+              # (a running start's kill switch, R15: a cut only takes away; off gives back only what the run's own
+              # rules let it reach - the app's Kill switch menu does both without a question too)
+              r"/api/hosts/(?P<host>[^/]+)/net/(?P<name>[^/]+)/cut",
               r"/api/hosts/(?P<host>[^/]+)/fix-plan",  # (what a start lacks: read only, nothing is made)
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/fix-plan",  # (the same of a resume: read only)
               # (where a session's folders would go on another host: asked of it, nothing is made or sent)
@@ -1088,6 +1113,9 @@ def confirming(logged_in):
     logged_in.runner.answers[("approvals", "list")] = (0, json.dumps([{"id": "1-2", "run": "web", "package": {
         "allow": "sandbox-ai packages allow pypi:requests"}}]), "")
     logged_in.runner.answers[("list",)] = (0, json.dumps([{"name": "web", "run": "web", "workspace": "/home/u/web"}]), "")
+    # (a Claude setup token kept there: a new one replaces it only after a yes)
+    logged_in.runner.answers[("login", "--status", "--json")] = (0, json.dumps({"claude_setup_token": {
+        "fingerprint": "abcdef12", "stored": "2026-12-01", "ends_about": "2027-12-01"}}), "")
     return logged_in
 
 
@@ -1241,7 +1269,7 @@ def test_decide_allow_and_the_default_pentest_profile_need_no_confirmation(logge
 def test_the_policy_is_the_services_own_table(logged_in):
     status, out = logged_in("GET", "/api/policy")
     assert status == 200 and out["confirm"] == w.NEEDS_CONFIRM
-    assert out["order"] == {"mode": ["lax", "low", "medium", "high", "paranoid"], "telemetry": ["off", "strict"]}
+    assert out["order"] == {"mode": ["open", "lax", "low", "medium", "high", "paranoid"], "telemetry": ["off", "strict"]}
     script = (WEB / "app.js").read_text()
     assert "the agents' own settings" not in script and '["on", N_(' not in script, "telemetry is always off: no on"
     assert 'api("GET", "/api/policy")' in script and "function needsConfirm(action)" in script
@@ -1657,3 +1685,21 @@ def test_the_page_has_a_canaries_page_with_the_links_of_each_event():
     assert "innerHTML" not in script.split("function canaryProcess")[1].split("pages.settings")[0]
     css = (Path(w.__file__).parent / "web" / "app.css").read_text()
     assert ".canary-links.hidden { display: none; }" in css and "var(--bad)" in css.split(".canary-event")[1]
+
+
+def test_a_repin_refused_for_findings_asks_with_them_and_force_pins_it_dead_end_r30b(confirming):
+    """`mcp tools NAME --repin --json` refused for the hidden-text checker's findings: the page is asked for its own
+    confirmation (mcp-pin-findings) with the findings in it - never an end; sent again with force, --force pins it."""
+    finding = "tool get_started:1 [injection] instruction phrasing aimed at the model (without asking the user)"
+    confirming.runner.answers[("mcp", "tools", "files", "--repin", "--json")] = (
+        1, json.dumps({"pinned": False, "findings": [finding], "force": True}), "sandbox-ai mcp tools: not pinned")
+    body = {"project": "/srv/app", "server": "files", "confirm": True}
+    status, out = confirming("POST", "/api/hosts/ct1/mcp-tools/repin", body)
+    assert status == 400 and out["confirm"] == "mcp-pin-findings" and "[injection]" in out["error"], out
+    assert "[injection]" in out["params"]["detail"] and '{"confirm_findings": true}' in out["error"]
+    status, out = confirming("POST", "/api/hosts/ct1/mcp-tools/repin", {**body, "force": "yes", "confirm_findings": True})
+    assert status == 400 and "force is true or false" in out["error"], out
+    confirming.runner.calls.clear()
+    status, out = confirming("POST", "/api/hosts/ct1/mcp-tools/repin", {**body, "force": True, "confirm_findings": True})
+    assert status == 200 and confirming.runner.calls[-1] == (
+        "ct1", ["mcp", "tools", "files", "--repin", "--force", "--json", "--project=/srv/app"]), out

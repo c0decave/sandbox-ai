@@ -58,7 +58,7 @@ LIVE = {
     "--allow-host": "net allow", "--allow-domain": "net allow", "--allow": "net allow", "--allow-tcp": "net allow",
     "--allow-udp": "net allow",
     "--allow-host-port": "net allow", "--dns": "net allow", "--nameserver": "net allow",
-    "--memory": "limits", "--cpus": "limits", "--pids": "limits",
+    "--memory": "limits", "--swap": "limits", "--cpus": "limits", "--pids": "limits",
     "--rules": "rules reload",
 }
 RESTART = {

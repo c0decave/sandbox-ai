@@ -716,7 +716,9 @@ SCANS = [
     ("uninstall.py", r"uninstall it as root", ("subprocess.call",), {"copy_kind": "the refusal main offers sudo for"}),
     ("uninstall.py", r"uninstall sandbox-ai-app|: rm ", ("remove",), {"package_how": "copy_kind carries its removal"}),
     ("hosts_02_install_cli.py", r"install them there first", ("TOOL_PACKAGES",), {}),
-    ("hosts_02_install_cli.py", r"fixes it \(|checks it again", ("listed_fixed", "reached_again", "tested("),
+    # (mode_again reads a host's "What fixes it (copy these lines)" and offers it there: next_offered, R23)
+    ("hosts_02_install_cli.py", r"fixes it \(|checks it again", ("listed_fixed", "reached_again", "tested(",
+                                                                 "next_offered("),
      {"unreachable_line": "the line; hosts list tests the host right after it (listed_fixed)"}),
     ("hosts_02_install_cli.py", r"--artex-tunnel -- artex console RUN\)", ("artex_console_tunnel",),
      {"artex_console_hint": "the line; the console's run asks for the tunnel right after it"}),

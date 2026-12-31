@@ -1750,6 +1750,15 @@ def plan_restore(target):
         meta = next(m for m in metas if m["id"] == record["checkpoint"])
     elif starts:
         meta = starts[-1]
+    elif metas:
+        # (none of its start - checkpoint_start off -, but taken by hand or every N minutes: the newest of them, said;
+        # its preview and the restore's own question follow - dead-end round R12: "restore one by its id" to copy)
+        meta = max([m for m in metas if m.get("kind") != "restore"] or metas, key=lambda m: str(m.get("id")))
+        said = (f"{printable(target)} has no checkpoint of its start; its newest is {meta['id']} ({meta.get('kind')}, "
+                f"{meta.get('created')})")
+        if not module("fixes").on_terminal():
+            raise ValueError(f"{said}: restore it by its id")
+        print(f"sandbox-ai checkpoint restore: {said}: that one", file=sys.stderr)
     else:
         raise ValueError(f"{printable(target)} has no checkpoint of its start (sandbox-ai checkpoint list "
                          f"{printable(target)}; restore one by its id)")
@@ -2086,7 +2095,7 @@ def joined(base, rel):
 
 def changes_text(result, out, verb="since"):
     """The changes of RESULT (diff, restore's preview), SHOWN paths per kind and folder."""
-    total = result["counts"]
+    total, t = result["counts"], module("textout")
     for root in result["roots"]:
         base = shown_root(root)
         size = sum(len(root[k]) for k in ("added", "deleted", "changed"))
@@ -2098,7 +2107,8 @@ def changes_text(result, out, verb="since"):
             items = root[key]
             for item in items[:SHOWN]:
                 rel, what = (item if isinstance(item, list) else (item, None))
-                out(f"  {mark} {printable(joined(base, rel))}" + (f"  ({what})" if what and what != "content" else ""))
+                out(f"  {t.style(mark, {'M': 'warn', 'A': 'ok', 'D': 'bad'}[mark])} {printable(joined(base, rel))}"
+                    + (f"  ({what})" if what and what != "content" else ""))
             more = len(items) - SHOWN + (root.get("more") or {}).get(key, 0)
             if more > 0:
                 out(f"  ... and {more} more {key}")
@@ -2115,12 +2125,30 @@ def meta_row(meta):
     return row
 
 
+ROOM_COMMAND = ["sandbox-ai", "gc", "--caches", "--build-output"]  # what makes room for a checkpoint (asked there)
+
+
 def create_main(a, out):
     record, entry = resolve_run(a.run, create=True)
     roots = record["roots"]
-    meta = take(record["project"], roots, kind="manual", label=a.label, run=record.get("run"),
-                start=record.get("start"), name=(entry or {}).get("name") or record.get("name"),
-                agent=record.get("agent"), exclude=record.get("exclude"))
+
+    def taken():
+        return take(record["project"], roots, kind="manual", label=a.label, run=record.get("run"),
+                    start=record.get("start"), name=(entry or {}).get("name") or record.get("name"),
+                    agent=record.get("agent"), exclude=record.get("exclude"))
+    try:
+        meta = taken()
+    except NoSpace as exc:
+        # (the disk of the checkpoints full: room made right here after a yes - what gc removes is shown and asked
+        # there -, then it is taken again; before, "make room" was the end - dead-end round R19)
+        fixes = module("fixes")
+        if a.json or not fixes.on_terminal():
+            raise
+        print(f"sandbox-ai checkpoint create: {printable(exc)}", file=sys.stderr)
+        if fixes.next_offered("make room: the caches and build output in the HOMEs of the stopped kept starts (gc "
+                              "shows them and asks first)", ROOM_COMMAND) != 0:
+            return 1
+        meta = taken()
     if a.json:
         print(json.dumps(meta_row(meta), indent=2))
     else:
@@ -2140,18 +2168,20 @@ def list_main(a, out):
         print(json.dumps(rows, indent=2))
         return 0
     if not rows:
-        out("No checkpoints yet (one is taken when a start begins; sandbox-ai checkpoint RUN takes one now).")
+        module("textout").prose("No checkpoints yet (one is taken when a start begins; sandbox-ai checkpoint RUN "
+                                "takes one now).", out)
         if a.run and not a.project:  # (one of that start now: asked once on a terminal - dead-end round 9, slice 2)
             taken = module("fixes").next_offered(f"take a checkpoint of {printable(a.run)}",
                                                  ["sandbox-ai", "checkpoint", "create", str(a.run)])
             return 0 if taken is None else taken
         return 0
-    out(f"{'ID':<23} {'CREATED':<20} {'KIND':<8} {'START':<24} {'FILES':>7} {'SIZE':>10}  LABEL / FOLDERS")
-    for row in rows:
-        where = ", ".join(printable(r.get("sandbox") or r.get("host")) for r in row["roots"])
-        out(f"{row['id']:<23} {(row['created'] or '')[:19]:<20} {row['kind'] or '':<8} "
-            f"{printable(row.get('name') or row.get('run') or '-')[:24]:<24} {row['files'] or 0:>7} "
-            f"{human(row['bytes']):>10}  {printable(row['label'] or where)[:60]}")
+    t = module("textout")
+    t.grid(["ID", "CREATED", "KIND", "START", "FILES", "SIZE", "WHAT"],
+           [[row["id"], (row["created"] or "-")[:16].replace("T", " "), row["kind"] or "-",
+             printable(row.get("name") or row.get("run") or "-")[:40], str(row["files"] or 0), human(row["bytes"]),
+             printable(row["label"] or ", ".join(t.home_short(printable(r.get("sandbox") or r.get("host")))
+                                                 for r in row["roots"]))] for row in rows],
+           right=(4, 5), out=out, indent=0)
     return 0
 
 
@@ -2168,19 +2198,24 @@ def show_main(a, out):
     if a.json:
         print(json.dumps(row, indent=2))
         return 0
-    out(f"{row['id']}  {row['kind']}  {row['created']}" + (f"  {printable(row['label'])}" if row["label"] else ""))
-    out(f"  start: {printable(row.get('name') or '-')} (run {printable(row.get('run') or '-')}, "
-        f"agent {printable(row.get('agent') or '-')})")
-    out(f"  project: {printable(row['project'])}; {row['files']} files, {human(row['bytes'])} "
-        f"({human(row['new_bytes'])} new), taken in {row['seconds']} s")
+    t = module("textout")
+    t.section(f"{row['id']}  {row['kind']}  {(row['created'] or '-')[:19].replace('T', ' ')}",
+              out, note=printable(row["label"]) if row["label"] else "")
+    t.pairs([("start", f"{printable(row.get('name') or '-')} (run {printable(row.get('run') or '-')}, "
+                       f"agent {printable(row.get('agent') or '-')})"),
+             ("project", t.home_short(printable(row["project"]))),
+             ("taken", f"{row['files']} files, {human(row['bytes'])} ({human(row['new_bytes'])} new) in "
+                       f"{row['seconds']} s")], out)
+    t.grid(["IN THE SANDBOX", "FILES", "FOLDERS", "LINKS", "EXCLUDED", "ON THE HOST"],
+           [[printable(root.get("sandbox") or "-"), str(root.get("files")), str(root.get("dirs")),
+             str(root.get("links")), str(root.get("excluded")), t.home_short(printable(root["host"]))]
+            for root in row["roots"]], right=(1, 2, 3, 4), out=out)
     for root in row["roots"]:
-        out(f"  {printable(root.get('sandbox') or '-')} = {printable(root['host'])}: {root.get('files')} files, "
-            f"{root.get('dirs')} folders, {root.get('links')} links, {root.get('excluded')} excluded")
         for path, why in root.get("skipped") or []:
-            out(f"    skipped {printable(path)}: {printable(why)}")
+            out(f"  skipped {printable(path)}: {printable(why)}")
     for root in row.get("paths") or []:
-        for entry in root["entries"]:
-            out(f"    {entry['type']:<4} {printable(joined(root['root'], entry['path']))}")
+        t.grid(["TYPE", "PATH"], [[entry["type"], printable(joined(root["root"], entry["path"]))]
+                                   for entry in root["entries"]], out=out)
     return 0
 
 

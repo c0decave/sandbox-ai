@@ -182,7 +182,7 @@ Every start works like this; without `--name` it gets a codename such as `brisk-
 (the start prints it, `sandbox-ai list` shows it with its workspace).
 
 ```bash
-./sandbox-ai list                  # NAME  KIND  AGENT  STATE  STARTED  HOME  WORKSPACE
+./sandbox-ai list                  # NAME  KIND  AGENT  STATE  MODE  VERSION  STARTED  HOME  WORKSPACE
 ./sandbox-ai attach demo           # back in
 ./sandbox-ai shell demo            # a shell of yours beside the agent, under its rules
 ./sandbox-ai pause demo            # freeze everything, e.g. to free the CPU
@@ -316,7 +316,7 @@ that the sandbox survives. `sandbox-ai web` serves all of this as a web page
 |---|---|
 | `--workspace DIR` | Project at `/work`; repeat or separate with commas for more |
 | `--name NAME` | Name the start (see step 5); `--no-keep` discards its HOME at the end |
-| `--mode high` | Security mode: `lax`, `low`, `medium` (the default), `high`, `paranoid`; options can only narrow it |
+| `--mode high` | Security mode: `open` (everything allowed), `lax`, `low`, `medium` (the default), `high`, `paranoid`; options can only narrow it |
 | `--dangerously-skip-permissions` | No approval prompts; the sandbox stays in force |
 | `--allow-github`, `--allow-pypi`, `--allow-host HOST` | Open individual HTTPS destinations |
 | `--allow-host-port PORT` | Reach a service on your own host, e.g. a local Git server (during the run: `net allow --allow-host-port`) |

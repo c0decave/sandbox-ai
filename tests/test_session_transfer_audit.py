@@ -311,7 +311,8 @@ def test_a_transfer_whose_connection_drops_midway_thaws_the_source_and_says_it_m
         assert st.transfer(m, "work", "ct1", move=move, run=host.run, run_stream=host.run_stream,
                            out=lines.append) == 1
         assert calls == ["pause", "thaw"], (move, calls)
-        assert "may have kept it as work" in " ".join(lines) and "stop" not in calls
+        # (the host asked whether it kept it: here it does not say - R2 C7)
+        assert "whether it kept work cannot be told yet" in " ".join(lines) and "stop" not in calls
         assert [p.name for p in m.root().iterdir() if p.name.startswith(".transfer-")] == []
 
 

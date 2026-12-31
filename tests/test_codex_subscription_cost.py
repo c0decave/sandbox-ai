@@ -495,9 +495,10 @@ def test_a_codex_plan_run_s_websocket_turns_are_counted_as_a_subscription(tmp_pa
         backend.close()
     shown = places(tmp_path, "codex-plan1")
     assert shown["list"].split()[1] == "3" and shown["list"].endswith("  subscription"), shown["list"]
-    assert shown["run"].startswith("plan: subscription - 3 model requests"), shown["run"]
+    assert shown["run"] == "plan  subscription", shown["run"]  # (its heading: the name, the cost; the counts below)
     assert shown["usage"]["subscription"] == 3 and shown["usage"]["requests"] == 3 and shown["usage"]["usd"] == 0
-    assert "codex-plan1: subscription - 3 requests" in shown["text"], shown["text"]
+    assert next(line for line in shown["text"].splitlines() if line.endswith("  codex-plan1")).split()[:2] == \
+        ["subscription", "3"], shown["text"]
     assert shown["report"] == "subscription" and shown["report_models"] == ["subscription"]
     assert shown["state"]["subscription"] == 3 and shown["state"]["requests"] == 3
     assert "USD" not in shown["list"] + shown["run"] + shown["report"]
@@ -521,7 +522,7 @@ def test_an_api_key_codex_run_s_websocket_turns_are_paid_per_token(tmp_path, pki
         backend.close()
     shown = places(tmp_path, "codex-key1")
     assert shown["list"].endswith("  USD 0.02"), shown["list"]
-    assert shown["run"].startswith("key: USD 0.02 - 3 model requests"), shown["run"]
+    assert shown["run"] == "key  USD 0.02", shown["run"]
     assert shown["usage"]["subscription"] == 0 and shown["usage"]["usd"] == pytest.approx(3 * TURN_USD)
     assert shown["report"] == "USD 0.02" and "subscription" not in shown["text"]
 
@@ -543,7 +544,7 @@ def test_a_mixed_run_says_what_was_paid_and_the_subscription(tmp_path, pki):
         key.close()
     shown = places(tmp_path, "codex-mixed1")
     assert shown["list"].endswith("  USD 0.0067 + subscription"), shown["list"]
-    assert shown["run"].startswith("mixed: USD 0.0067 + subscription - 3 model requests"), shown["run"]
+    assert shown["run"] == "mixed  USD 0.0067 + subscription", shown["run"]
     assert shown["report"] == "USD 0.0067 + subscription"
 
 

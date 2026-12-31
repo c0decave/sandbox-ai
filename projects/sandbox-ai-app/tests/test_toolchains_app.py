@@ -204,15 +204,53 @@ def test_remove_toolchain_takes_one_added_during_the_run_and_asks_before_it_forc
     sai.answers[("toolchain", "detach")] = lambda host, args: (0, "detached node", "") if "--force" in args else busy
     page.update_buttons()
     page.run_named["remove-toolchain"].click()
-    assert picked.seen[0] == ("Remove toolchain from claude-1", ["jdk", "node"])  # the start's stays: not offered
+    assert picked.seen[0] == ("Remove toolchain from claude-1", ["go", "jdk", "node"])  # the start's too (R05)
     assert ui.asked[-1][0] == "toolchain-force" and "still in use" in ui.asked[-1][1]
     assert [call for call in sai.asked if call[1:3] == ("toolchain", "detach")] == [
         ("local", "toolchain", "detach", "claude-1", "node"),
         ("local", "toolchain", "detach", "claude-1", "node", "--force")]
+    sai.answers[("toolchain", "list", "--run")] = (0, "[]", "")
+    page.remove_toolchain()
+    assert "No toolchain is attached to claude-1." in picked.notices[-1][1]
+
+
+START_GIVEN = ("sandbox-ai toolchain: go was given at the start of claude-1 and stays for this run; it is out of the "
+               "session's options now: its next start is without it - restart it now with: sandbox-ai resume api "
+               "--restart")
+
+
+def test_remove_toolchain_of_one_given_at_the_start_offers_the_restart_without_it(ui, sai, picked, monkeypatch):
+    """Dead-end R05: one given at the start was not offered at all ("toolchains given at the start stay"); now it
+    leaves the session's options there and the restart without it is asked, then done on that host."""
+    page = page_on(ui, sai, monkeypatch, running("nas"))
     sai.answers[("toolchain", "list", "--run")] = (0, json.dumps([{"name": "go", "version": "1", "source": "start"}]),
                                                   "")
+    sai.answers[("toolchain", "detach")] = (1, "", START_GIVEN)
+    restarted = []
+    monkeypatch.setattr(page, "restart_agent", lambda host, start, title, options=(): restarted.append((host, start)))
     page.remove_toolchain()
-    assert "toolchains given at the start stay" in picked.notices[-1][1]
+    action, text, _accept = ui.asked[-1]
+    assert action == "start-restart" and "Restart api now without go?" in text
+    assert restarted == [("nas", "api")]
+
+
+def test_remove_toolchain_that_others_require_detaches_them_first_after_one_question(ui, sai, picked, monkeypatch):
+    page = page_on(ui, sai, monkeypatch, running())
+    sai.answers[("toolchain", "list", "--run")] = (0, json.dumps([{"name": "cc", "version": "14", "source": "added"},
+                                                                  {"name": "rust", "version": "1", "source": "added"}]),
+                                                  "")
+    picked.want = "cc"
+    detached = []
+
+    def detach(host, args):
+        if args[-1] == "cc" and "rust" not in detached:
+            return 1, "", "sandbox-ai toolchain: rust requires cc: detach it first"
+        detached.append(args[-1])
+        return 0, f"detached {args[-1]} from claude-1", ""
+    sai.answers[("toolchain", "detach")] = detach
+    page.remove_toolchain()
+    assert ui.asked[-1][0] == "toolchain-detach" and "Detach rust first, then cc?" in ui.asked[-1][1]
+    assert detached == ["rust", "cc"]
 
 
 def test_the_backend_names_only_valid_runs_and_toolchains(sai):
@@ -461,7 +499,7 @@ def test_where_only_a_restart_attaches_it_the_restart_is_offered(ui, sai, picked
     sai.answers[("toolchain", "add")] = (0, "added python 3.14.10", "")
     sai.answers[("toolchain", "attach")] = (1, "", KEPT)
     restarted = []
-    monkeypatch.setattr(page, "restart_agent", lambda host, start, title: restarted.append((host, start)))
+    monkeypatch.setattr(page, "restart_agent", lambda host, start, title, options=(): restarted.append((host, start)))
     page.add_toolchain()
     action, text, accept = ui.asked[-1]
     assert action == "start-restart" and "kept in the session's options" in text and "Restart api now" in text

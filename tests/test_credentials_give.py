@@ -227,10 +227,11 @@ def test_login_give_refuses_naming_the_run_and_changes_nothing(host, tmp_path):
     file.parent.unlink()
     if aside.exists():
         aside.rename(file.parent)
-    # A start that does not run: said by its name, with what brings it the login.
+    # A start that does not run (its HOME kept): it takes the login at its next start (0.2.91).
     assert run.end()[0] == 0
     stopped = host.run("login", "give", name, "--yes")
-    assert stopped.returncode != 0 and f"{name} does not run" in stopped.stderr
+    assert stopped.returncode == 0 and "for its next start" in stopped.stdout, stopped.stderr
+    assert f"sandbox-ai resume {name}" in stopped.stdout
     assert plain.end()[0] == 0
 
 

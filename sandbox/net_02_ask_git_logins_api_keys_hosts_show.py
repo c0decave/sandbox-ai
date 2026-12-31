@@ -115,8 +115,14 @@ def ask_machine(directory, record, request, timeout, fds=(), runner=None):
     try:
         token = (Path(directory) / launcher().RUNTIME.EXEC_TOKEN).read_text(encoding="ascii").strip()
     except (OSError, UnicodeDecodeError):
-        raise ValueError(f"the run has no token for podman exec ({Path(directory) / 'exec.token'}): it was started "
-                         "by an older sandbox-ai; start it again") from None
+        # (the restart that gives it one, asked once on a terminal, code "restart" for the app and the web - dead-end
+        # round R25: before, only "start it again")
+        error = ValueError(f"the run has no token for podman exec ({Path(directory) / 'exec.token'}): it was started "
+                           "by an older sandbox-ai; a restart gives it one (its conversation continues)")
+        start = (record.get("start") or record.get("name")) if isinstance(record, dict) else None
+        if isinstance(start, str) and start:
+            error.restart = ["resume", start, "--restart"]
+        raise error from None
     command = launcher().machine_exec(record, ["--internal-control-client"])
     try:
         done = (runner or subprocess.run)(command, input=json.dumps({**request, "exec_token": token}) + "\n",

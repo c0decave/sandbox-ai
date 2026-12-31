@@ -933,6 +933,37 @@ def image_groups(wanted=(), run=subprocess.run, timeout=PODMAN_SECONDS):
             "unique_sizes": bool(unique)}
 
 
+def podman_asked(wanted=(), run=subprocess.run, timeout=PODMAN_SECONDS):
+    """podman_usage() and image_groups(WANTED) asked now, each in a thread of its own: a callable that waits for both
+    and returns (usage, groups) - groups None when usage is None (or empty), as when they are asked one after the other.
+    gc --usage measures the folders meanwhile: before, its four podman commands (system df -v takes seconds on a big
+    image store) waited for that scan and each for the one before it."""
+    import threading
+    found = {}
+
+    def ask(key, call):
+        try:
+            found[key] = (call(), None)
+        except BaseException as exc:  # noqa: BLE001 - raised again by the caller's wait, as if asked there
+            found[key] = (None, exc)
+    threads = [threading.Thread(target=ask, args=("usage", lambda: podman_usage(run, timeout)), daemon=True,
+                                name="podman-usage"),
+               threading.Thread(target=ask, args=("groups", lambda: image_groups(wanted, run, timeout)), daemon=True,
+                                name="podman-image-groups")]
+    for thread in threads:
+        thread.start()
+
+    def answers():
+        for thread in threads:
+            thread.join()
+        for key in ("usage", "groups"):
+            if found[key][1] is not None:
+                raise found[key][1]
+        usage = found["usage"][0]
+        return usage, (found["groups"][0] if usage else None)
+    return answers
+
+
 def remove_image_refs(refs, run=subprocess.run, timeout=120):
     """`podman image rm` of each image id or name of REFS (never forced: one a container uses stays; a name of an
     image with more names only goes from it): the refs removed and {ref: why} of those that stayed."""

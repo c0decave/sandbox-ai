@@ -90,13 +90,25 @@ class SteadyStream:
         shown = text
         if self._tee and isinstance(text, str):
             if not self._pending:  # (a text that starts a line: on a terminal, a message of the launcher marked)
-                shown = marked(text, self._stream)
+                shown = self.fitted(marked(text, self._stream), self._stream)
             self._said(text)
         try:
             self._stream.write(shown)
             return len(text)
         except OSError:
             return len(text)
+
+    @staticmethod
+    def fitted(text, stream):
+        """TEXT, one of the launcher's messages, wrapped at the width of the terminal STREAM goes to (textout.fitted):
+        a refusal, a note of the start were a line each that went far past the right edge. Unchanged elsewhere."""
+        if not isinstance(text, str) or not getattr(stream, "isatty", lambda: False)():
+            return text
+        try:
+            shown = load_helpstyle().textout()
+            return shown.fitted(text, shown.stream_columns(stream))
+        except (OSError, ImportError, AttributeError, ValueError):
+            return text
 
     def _said(self, text):
         with self._lock:
@@ -270,7 +282,9 @@ def telemetry_guard_files(a, files):
             settings = json.loads(files[path]) if path in files else {}
             settings["env"] = {**settings.get("env", {}), **TELEMETRY_ENV["claude"]["off"],
                                **(TELEMETRY_ENV["claude"]["strict"] if level == "strict" else {}),
-                               **claude_connectors_env(a)}
+                               **claude_connectors_env(a),
+                               # --auth-setup-token: its placeholder, where a value wins over the environment
+                               **(load_claude_token_module().start_env(a) if agent == a.agent else {})}
             found[path] = json.dumps(settings, indent=2) + "\n"
         elif agent == "codex":
             keys = codex_telemetry_keys(level)
@@ -719,7 +733,7 @@ def preset_values_asked(exc, argv):
     typed = list(argv)
     items = preset_value_fixes(exc, typed)
     head = typed[:typed.index("--")] if "--" in typed else typed
-    mode = MODES.NAMES[2]
+    mode = MODES.DEFAULT
     if "--fix-plan" in head or "-fp" in head or "--dry-run" in head or not FIXES.on_terminal():
         rest, rest_mode = plan_beside_values(exc, typed)
         items, mode = items + [item for item in rest if item["id"] not in {i["id"] for i in items}], rest_mode or mode
@@ -796,13 +810,13 @@ def launch(argv, floor_by=None, preset_bridge=None, preset_catalogs=None):
                 try:
                     typed = [w for w in FIXES.without_options(canonical_options(list(argv))) if w != "--dry-run"]
                     own = FIXES.plan_json(FIXES.with_starts(exc.fixes, typed), getattr(a, "mode", None)
-                                          or MODES.NAMES[2], FIXES.QUESTIONS[0])
+                                          or MODES.DEFAULT, FIXES.QUESTIONS[0])
                     print(json.dumps({"refused": str(exc), "fixes": own["fixes"]}))
                 except Exception as failed:  # noqa: BLE001 - the refusal is what is said; its fixes line is extra
                     LOG.debug("fixes", "the dry run's refusal has no fixes line", failed)
                 raise
             message = str(exc)
-            mode = getattr(a, "mode", None) or MODES.NAMES[2]
+            mode = getattr(a, "mode", None) or MODES.DEFAULT
             if internal_start(a):
                 # A session's supervisor, an MCP server's own sandbox: nobody to ask, nothing fixed by itself - the
                 # refusal with its commands (the start that made it relays what it says).
@@ -897,11 +911,20 @@ def missing_ahead(a, known=(), checked=None):
         if not getattr(a, "helper_definitions", None):
             add_helpers(a)
         check_mcp_names(a)
+
+    def browser(_a):
+        # (Tor Browser's check reads the --vpn profile that the start's own check puts on A later: read here)
+        if getattr(a, "browser", None) and getattr(a, "vpn", None) and not getattr(a, "vpn_profile", None):
+            try:
+                a.vpn_profile = load_vpn_module().load_profile(a.vpn)
+            except Exception:  # noqa: BLE001 - a --vpn not there yet: its own check here offers it, and the browser
+                return  # is checked with it at the start (no "a Tor profile" ways beside the fix that makes it)
+        check_browser(a)
     for check in (check_mounts, plan_toolchains, check_identity, check_image_variant, check_kits_there,
                   check_enable_agents, check_cairn, mcp_servers,
                   lambda _a: load_vpn_module().load_profile(a.vpn) if getattr(a, "vpn", None) else None,
                   lambda _a: load_llm_module().selection(a) if getattr(a, "llm", None) else None,
-                  check_services, check_publish):
+                  check_services, check_publish, browser):
         try:
             check(a) if check is not mcp_servers else check()
         except ValueError as exc:
@@ -942,7 +965,9 @@ def late_fixes(a, known=()):
     (services.ready_fixes) - looked at now: listed with the rest, and by --fix-plan, whose dry run gets that far
     never. Before a session is handed to its supervisor, which can ask nobody (dead-end audit r4, Q1)."""
     found = []
-    lacking = [] if getattr(a, "probe", False) or os.geteuid() == 0 else lacking_tools(a)
+    # (Bubblewrap on a Mac: check_platform offers Podman - no Linux tools a Mac cannot have)
+    lacking = [] if getattr(a, "probe", False) or os.geteuid() == 0 or (
+        sys.platform == "darwin" and a.backend == "bwrap") else lacking_tools(a)
     if lacking and FIXES.tool_fix(lacking)["id"] not in known:
         found.append(FIXES.tool_fix(lacking))
     if getattr(a, "services", None) and not getattr(a, "probe", False):
@@ -973,10 +998,7 @@ def late_fixes(a, known=()):
                     not unlocked_here(a, secret):
                 # Locked: the session's supervisor has no terminal to ask on (dead-end audit r4, Q3) - unlocked
                 # where the start was typed (the password asked once, as --api-key asks it), else offered.
-                found.append(FIXES.fix(
-                    "secret", "unlock", "the secrets are locked (encrypted with the primary password)",
-                    "unlock them now: the primary password is asked in this terminal, never shown",
-                    [["sandbox-ai", "secrets", "unlock"]], duration="seconds", terminal=True, ident="secrets:unlock"))
+                found.append(FIXES.unlock_fix())
         if not kept and all(item["id"] != f"secret:{secret}" for item in found):
             found.append(FIXES.secret_fix(secret, f"--secret-env {value}"))
     if getattr(a, "copy_auth", False) and not getattr(a, "probe", False) and a.agent not in NO_LOGIN_AGENTS and \
@@ -1181,14 +1203,122 @@ def optional_fixes(a):
     login left out because its secret is no access token, the plugins its kits declare, their hooks that are
     not approved, the agent's login, a newer image of its MCP servers."""
     found = []
-    for check in (git_login_fixes, plugin_fix, hook_fixes, login_fix, added_login_fixes, device_fixes, llm_fix,
-                  mcp_update_fixes, mcp_switch_fixes):
+    for check in (git_login_fixes, plugin_fix, hook_fixes, plugin_hook_fixes, kit_needs_fixes, login_fix,
+                  added_login_fixes, device_fixes,
+                  llm_fix, mcp_update_fixes, mcp_switch_fixes, machine_size_fix, limits_session_fix):
         try:
             items = check(a)
             found += items if isinstance(items, list) else [items] if items is not None else []
         except Exception as exc:  # noqa: BLE001 - what the start goes on without: never a reason to stop
             LOG.debug("fixes", f"{check.__name__} found nothing: it failed", exc)
     return found
+
+
+def limits_session_fix(a):
+    """The fix of a start A whose --memory, --swap, --cpus or --pids would not hold for want of a systemd user session
+    (enforced_limits: rootless Podman falls back to cgroupfs, Bubblewrap has no scope): a session kept for your user,
+    `loginctl enable-linger` (your own user's: no root on most systems). None where the limits hold, another machine's
+    Podman runs it or this host has no loginctl or systemd does not run it (a container: enable-linger fails there).
+    The start goes on without it (dead-end round R29: the note said "`loginctl enable-linger` or a desktop login
+    provides one" and the start went on without its limits)."""
+    if not resource_limits(a) or not local_engine(a) or user_manager_running() or not shutil.which("loginctl") \
+            or not systemd_booted():
+        return None
+    return FIXES.fix("host", "linger-limits", "no systemd user session here: --memory, --swap, --cpus and --pids "
+                     "are not enforced", "keep a systemd user session for your user (loginctl enable-linger), so "
+                     "that the limits hold", [["loginctl", "enable-linger"]], duration="seconds", needed=False)
+
+
+LIMITS_SESSION_ASKED = "linger-limits-asked"  # in sandbox-ai's state folder: asked once (its note says it after)
+
+
+def offer_limits_session(a, terminal=None, read=None, run=None, wait=5.0):
+    """limits_session_fix offered at the start A: asked once on a terminal (LIMITS_SESSION_ASKED: the next starts say
+    the note only; --fix-only host:linger-limits does it whenever given) and run here, then up to WAIT seconds for the
+    session's bus - the start goes on either way, its limits held when it came (enforced_limits asks again). Not in a
+    dry run, a --fix-plan (optional_fixes lists it), a probe or a start nobody typed. True when the limits hold now."""
+    if a.dry_run or getattr(a, "fix_plan", False) or internal_start(a) or getattr(a, "probe", False):
+        return False
+    item = limits_session_fix(a)
+    if item is None:
+        return False
+    marker = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / \
+        LIMITS_SESSION_ASKED
+    if item["id"] in set(getattr(a, "fix_only", None) or []):
+        status = (run or FIXES.run_one)(item["commands"][0], False)[0]
+    else:
+        if marker.exists() or not (FIXES.on_terminal() if terminal is None else terminal):
+            return False
+        with contextlib.suppress(OSError):
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ\n", time.gmtime()))
+        status = FIXES.step_offered(f"{item['missing']}: {item['title']}", item["commands"][0], read=read,
+                                    terminal=terminal, run_command=run)
+    if status is None:
+        return False
+    deadline = time.monotonic() + wait
+    while status == 0 and not user_manager_running() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if status == 0 and user_manager_running():
+        return True
+    print("agent-sandbox: warning: still no systemd user session (loginctl enable-linger "
+          + ("ended with status " + str(status) if status else "is done, but no session bus came: the package "
+             "dbus-user-session gives it") + "): the limits are not enforced in this start", file=sys.stderr)
+    return False
+
+
+def machine_size_fix(a):
+    """macOS: the fix of podman machine's VM when the start A's --memory is more than it has (machine_room), else
+    None; the start goes on without it (its limit does not hold then)."""
+    if sys.platform != "darwin" or a.podman_url or a.backend != "podman":
+        return None
+    memory = resource_limits(a).get("memory")
+    return machine_room(memory=size_bytes(memory)) if memory else None
+
+
+def offer_machine_room(a, terminal=None, read=None, run=None):
+    """macOS: a start whose --memory is more than podman machine's VM has is said so at once, with the VM's
+    enlargement (machine_size_fix): asked on a terminal (No first - it stops every sandbox there, the question names
+    them), done by --fix-only engine:machine-size, else its commands as a block (the app and the web interface offer
+    them). The start goes on either way. Not in a dry run, a --fix-plan (optional_fixes lists it) or a start nobody
+    typed. True when the machine was enlarged."""
+    global _machine
+    if a.dry_run or getattr(a, "fix_plan", False) or internal_start(a) or getattr(a, "probe", False):
+        return False
+    try:
+        item = machine_size_fix(a)
+    except (OSError, ValueError) as exc:
+        LOG.debug("machine", "podman machine's size was not compared", exc)
+        return False
+    if item is None:
+        return False
+    print(f"agent-sandbox: warning: {printable(item['missing'])}", file=sys.stderr)
+    if item["verdict"] != "offered":
+        print(f"agent-sandbox: note: {printable(item['title'])} - {printable(item['why'])}", file=sys.stderr)
+        return False
+    terminal = FIXES.on_terminal() if terminal is None else terminal
+    if item["id"] in set(getattr(a, "fix_only", None) or []):
+        wanted = True
+    elif terminal:
+        reply = FIXES.answer(f"{item['title'][:1].upper()}{item['title'][1:]} now? It {item['security'][3:]} "
+                             "[y/N]", read)
+        wanted = reply in ("y", "yes", "j", "ja")
+    else:
+        print("agent-sandbox: " + printable(machine_room_block(item, "start it again")), file=sys.stderr)
+        return False
+    if not wanted:
+        print("agent-sandbox: note: podman machine left as it is; --fix-only engine:machine-size enlarges it at the "
+              "next start, a smaller --memory fits it", file=sys.stderr)
+        return False
+    for command in item["commands"]:
+        status, tail = (run or FIXES.run_one)(command)
+        if status != 0:
+            print(f"agent-sandbox: warning: {FIXES.command_text(command)} failed: "
+                  + printable(" ".join(tail)[-300:]), file=sys.stderr)
+            return False
+    _machine = None  # (asked again: its new size)
+    print(f"agent-sandbox: {printable(item['title'].split(' (')[0])}: done", file=sys.stderr)
+    return True
 
 
 GIT_LOGIN_SECRET = RUNTIME.LazyRegex(r"left out: (?:the secret (?P<bad>[A-Za-z0-9_.-]+) is no access token - (?P<why>.*) "
@@ -1333,6 +1463,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     a.redact_activity_default = user_defaults.get("redact_activity")  # redact_activity(): after the options
     a.mcp_auto_update_default = user_defaults.get("mcp_auto_update")  # mcp_auto_update_on(): false keeps the images
     a.budget_default = user_defaults.get("budget")  # run_budget(): after --budget (and the project file's)
+    apply_login(a, user_defaults, document)  # --login NAME (the project file's "login"), else the defaults' "login"
     a.usage_limits_default = user_defaults.get("usage_limits")  # usage_limits_settings(): the limits of the answers
     a.file_reads = user_defaults.get("file_reads") or "folders"  # the file log's reads (runtime.FileReads)
     a.connection_bodies = user_defaults.get("connection_bodies") or "all"  # runtime.binary_answer
@@ -1360,6 +1491,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     check_policy(a, policy)
     # Options may narrow the mode, never widen it; then what it enforces beyond options (approval scope ...).
     MODES.check(launcher_namespace(), a, policy)
+    a.host_loopback_address = (host_loopback(a) or {}).get("address")  # (the mode open: said in its note)
     # --toolchain: what it mounts, and its registries (after the mode's check: in high and paranoid they stay closed
     # instead of being refused as --allow-host would be; before validate(), which checks the hosts as any others).
     toolchain_notes = plan_toolchains(a)
@@ -1404,7 +1536,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     for note in remembered + kept_notes(a) + notes + ask_allow_notes(a) + preset_bridge_notes(a) + \
             ([] if detachable(a) and not a.dry_run else toolchain_notes):
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
-    for level, note in [] if relayed else [*decide_notes(a), *pentest_effective(a)[1], *instructions_notes(a)]:  # (a session's supervisor says them: relayed to its terminal)
+    for level, note in [] if relayed else [*MODES.open_notes(a), *mode_quiet(a, [*decide_notes(a), *pentest_effective(a)[1]]),
+                                           *instructions_notes(a)]:  # (a session's supervisor says them: relayed to its terminal)
         print(f"agent-sandbox: {'warning: ' if level == 'warning' else 'note: '}{printable(note)}", file=sys.stderr)
     a.run_id = getattr(a, "run_id", None) or (a.pod_name[len("agent-"):] if a.pod_name
                                               else f"{a.agent}-{os.urandom(4).hex()}")
@@ -1421,6 +1554,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         tools = [item for item in late if item["kind"] == "tool"]
         raise FIXES.Missing(f"Required tool missing: {tools[0]['name'].split(',')[0]}" if tools else
                             "Not started: " + "; ".join(item["missing"] for item in late), late)
+    offer_machine_room(a)  # (macOS: more memory than podman machine's VM has - said, its enlargement offered)
+    offer_limits_session(a)  # (limits that would not hold without a systemd user session: its linger offered - R29)
     check_login(a)
     hooks_asked(a)  # (the kits' hooks not approved: asked about here, before prepare_kits stages them)
     if getattr(a, "llm", None) and not relayed and not a.probe:
@@ -1442,6 +1577,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     for note in [] if relayed else ([a.image_base["warning"]] if getattr(a, "image_base", None) else []) + \
             (load_services_module().notes(a) if getattr(a, "services", None) else []):
         print(f"agent-sandbox: warning: {printable(note)}", file=sys.stderr)
+    # a ready service's variables for the agent (--service postgres: DATABASE_URL ...), named once
+    for note in [] if relayed or not getattr(a, "services", None) else load_services_module().ready_module().notes(a):
+        print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
     for note in load_browser_module().notes(a) if getattr(a, "browser_container", None) and not relayed else []:
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
     for note in load_cairn_module().notes(a) if getattr(a, "cairn_container", None) and not relayed else []:
@@ -1549,6 +1687,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                           "https_networks": host_networks(allowed_hosts(a)), "offline": a.offline,
                           "dangerously_skip_permissions": a.dangerously_skip_permissions,
                           "egress_all_allow": a.egress_all_allow, "nameservers": nameservers(a),
+                          "host_loopback": host_loopback(a),  # (the mode open: where this host's 127.0.0.1 is)
+                          "host_resolver": host_resolver(a),  # (the mode open: this host's own resolver)
                           "log_dir": str(a.log_dir.expanduser().resolve()) if a.log_dir else None,
                           "gui": gui_config(a), "audio": getattr(a, "audio", None), "gui_wayland": a.gui_wayland,
                           "tmux": a.tmux, "session": a.session,
@@ -1831,6 +1971,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         a.canary_plan = plant_canaries(a, home, cleanup)  # after the auth copies and kits: never over them
         pair = claude_credential_pair(a, home)
         writeback = claude_writeback_state(pair) if pair and not a.probe else None
+        if writeback is None and pair is None:  # (no source to sync: one given while it runs becomes it)
+            pair, writeback = given_claude_watch(a, home) or (None, None)
         stored = [state for state in (store_writeback_state(a, home, agent) for agent in team(a)) if state]
         if a.agent == "claude" and auth_mode(a) != "none" and (home / AUTH_TARGETS["claude"]).exists():
             print(f"agent-sandbox: {claude_token_status(home / AUTH_TARGETS['claude'])}", file=sys.stderr)
@@ -2027,6 +2169,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                                 check_mark=getattr(a, "vpn_check_mark", None),
                                                 lend_mark=getattr(a, "vpn_lend_mark", None),
                                                 machine_host=machine_host() if on_machine(a) else None,
+                                                hidden=host_hidden(a),
+                                                quic_direct=MODES.open_addresses(a), inbound=MODES.open_addresses(a),
+                                                raw_direct=MODES.open_addresses(a),
                                                 gate=syn_gate(a, log_name),
                                                 loopback_refused=load_artex_module().loopback_refused(
                                                     a, launcher_namespace())
@@ -2147,7 +2292,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                                                    a.control_dir / "approvals", watching),
                              kwargs={**sending, "listen": RUNTIME.listen_unix},  # (not a runtime of its own)
                              daemon=True).start()
-        if writeback and writeback["host_login"]:
+        if writeback:  # (a login given while it runs - login give - becomes its source: adopt_given_claude)
+            writeback["given_dir"] = str(a.control_dir) if getattr(a, "control_dir", None) else None
+        if writeback and (writeback["host_login"] or writeback["given_dir"]):
             # Refreshes reach the source (and other sandboxes' refreshes this one) during the run, not at its end.
             login_watch = threading.Thread(target=watch_claude_login, args=(home, pair, writeback, watching),
                                            daemon=True)
@@ -2274,6 +2421,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             except Exception as exc:  # noqa: BLE001 - as below: the agent's exit status survives it
                 print(f"agent-sandbox: could not write back the login of the session it came from: "
                       f"{printable(str(exc))}", file=sys.stderr)
+            with contextlib.suppress(Exception):  # noqa: BLE001 - (a login of the store given while it ran, too)
+                stored += given_store_states(a, stored)
             for state in stored:  # the lead's and the --with agents' logins from the store
                 try:
                     message = store_writeback(home, a, state)

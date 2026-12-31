@@ -31,9 +31,10 @@ def test_add_list_check_and_remove(capsys):
     assert status == 0 and "http://localhost:3080: login alice with the secret GITEA" in text
     assert "sandbox-ai secrets set GITEA" in text  # not kept yet: said
     assert g.path().stat().st_mode & 0o777 == 0o600
-    assert run("check")[0] == 1 and "the secret GITEA is missing" in run("check")[1]
+    assert run("check")[0] == 1 and "sandbox-ai secrets set GITEA" in run("check")[1]
+    assert run("check")[1].splitlines()[1].split()[:3] == ["http://localhost:3080", "GITEA", "missing"]
     g.launcher().load_secret_store_module().store().set("GITEA", TOKEN)
-    assert run("check") == (0, "http://localhost:3080: ok")
+    assert run("check") == (0, "SERVER                 SECRET  STATE\nhttp://localhost:3080  GITEA   ok")
     pairs, notes = g.credentials()
     assert [(c["url"], c["user"], c["loopback"], t) for c, t in pairs] == [("http://localhost:3080", "alice", True, TOKEN)]
     assert notes == [] and TOKEN not in g.path().read_text()  # the list holds the secret's name only
@@ -49,8 +50,9 @@ def test_add_list_check_and_remove(capsys):
 def test_refusals(capsys, home):
     for argv, text in ((["add", "http://git.example.org", "--secret", "X"], "plain http would send the token"),
                        (["add", "https://git.example.org/path", "--secret", "X"], "without a path"),
-                       (["add", "https://git.example.org", "--secret", "bad name"], "--secret is a secret's name"),
-                       (["add", "https://git.example.org", "--secret", "X", "--user", "a b"], "--secret is a secret's name")):
+                       # (why, and its nearest valid name - asked on a terminal: dead-end round R25)
+                       (["add", "https://git.example.org", "--secret", "bad name"], "use bad_name instead"),
+                       (["add", "https://git.example.org", "--secret", "X", "--user", "a b"], "--user is letters")):
         assert run(*argv)[0] == 1, argv
         assert text in capsys.readouterr().err, argv
     g.path().parent.mkdir(parents=True, exist_ok=True)
@@ -100,7 +102,7 @@ def test_check_says_a_secret_that_is_no_access_token_never_its_value():
     run("add", "http://localhost:3080", "--secret", "GITEA")
     g.launcher().load_secret_store_module().store().set("GITEA", url + "\n")
     status, text = run("check")
-    assert status == 1 and "the secret GITEA is no access token" in text and "URL" in text
+    assert status == 1 and "GITEA   invalid  no access token" in text and "URL" in text
     assert TOKEN not in text and "ok" not in text.replace("token", "")
     g.launcher().load_secret_store_module().store().set("GITEA", TOKEN + "\n")  # (a line end around it is no fault)
-    assert run("check") == (0, "http://localhost:3080: ok")
+    assert run("check") == (0, "SERVER                 SECRET  STATE\nhttp://localhost:3080  GITEA   ok")

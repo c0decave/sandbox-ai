@@ -10,10 +10,10 @@
   scripts/release.py X.Y.Z --ci-from-main   X.Y.Z on PyPI, its tag's ci.yml red: a green ci.yml of a snapshot of main
                                             stands in for it (the tag stays; the files are its release.yml's)
   ... --from-branch work/X.Y.Z              the work branch merged into main (default work/X.Y.Z)
-  ... --any-day                             publish on GitHub on a weekday too (the rule: Saturday and Sunday)
+  ... --any-day                             (no longer needed: GitHub and PyPI any day, the user 2026-12-31)
   scripts/release.py X.Y.Z --gitea-only     Gitea any day: up to the Gitea push, then the files built here (all but
                                             the AppImages and disk images, which only GitHub's CI builds), signed,
-                                            as a partial Gitea release, checked; the weekend run completes it
+                                            as a partial Gitea release, checked; the next full run completes it
   ... --config FILE                         default $SANDBOX_AI_RELEASE_CONFIG, else ~/.config/sandbox-ai/release.json
 
 The stages, in order (RELEASING.md): prepare (bump, commit "Release X.Y.Z", gen_skills --check, pin_age --check, the
@@ -29,8 +29,7 @@ publish_release.py, publish_osv.py, bump_version.py, gen_skills.py, pin_age.py.
 Machine-specific values (token file, Gitea credentials file, signing key, videos, identity, URLs) come from the config
 file (JSON) or SANDBOX_AI_RELEASE_<KEY> variables, never from the repository. Secrets are read into the child
 processes' environment only, never printed (anything shaped like a token is masked in all output).
-Exit status: 0 complete; 1 failed (the missing piece is named); 2 refused (a guardrail); 3 waiting (GitHub on a
-weekday, or a --gitea-only run done: what is done and what is left are named); 130 interrupted. Python 3.9+, standard library and the gh command.
+Exit status: 0 complete; 1 failed (the missing piece is named); 2 refused (a guardrail); 3 waiting (a --gitea-only run done: what is done and what is left are named); 130 interrupted. Python 3.9+, standard library and the gh command.
 """
 import argparse
 import base64
@@ -56,7 +55,6 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-WEEKEND = (5, 6)  # Saturday, Sunday
 BAD_CONCLUSIONS = ("failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale")
 SECRET_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SANDBOX_AI_TOKEN")
 VERSION_FILES = ("sandbox/agent_sandbox.py", "projects/sandbox-ai-app/sandbox_ai_app/__init__.py")
@@ -106,7 +104,7 @@ STAGES = [  # (name, writes to GitHub, what it does)
     ("pypi", False, "PyPI has {v}"),
     ("verify", False, "release_check of both sources, the table"),
 ]
-# --gitea-only (Gitea any day; GitHub and PyPI on Saturdays and Sundays): the stages without GitHub, then a release
+# --gitea-only: the stages without GitHub, then a release
 # of the files built here
 GITEA_ONLY = ["prepare", "merge", "tag", "gitea-push", "local-dist", "gitea-osv", "gitea-partial"]
 LOCAL_STAGES = {
@@ -128,7 +126,7 @@ class Refused(Stop):
 
 
 class Waiting(Stop):
-    """Nothing wrong: a stage waits (GitHub on a weekday)."""
+    """Nothing wrong: a stage waits (a --gitea-only run done: GitHub and PyPI later)."""
     code = 3
 
 
@@ -555,13 +553,6 @@ class Driver:
             raise Refused(f"{what}: {free:.1f} GB free under {work.parent}, {need:g} GB needed (min_free_gb; "
                           "temp_root names another place)")
 
-    def weekend(self):
-        return self.clock().weekday() in WEEKEND
-
-    def weekend_gate(self, what):
-        if not self.weekend() and not self.a.any_day:
-            raise Waiting(f"{what}: GitHub and PyPI are published on Saturdays and Sundays only. " + self.progress())
-
     def gitea_state(self):
         """Where Gitea stands: its tag and its release (none, a draft, partial - which files it lacks -, complete)."""
         try:
@@ -577,10 +568,10 @@ class Driver:
         return text + f", release {state}" + (f" (lacks {', '.join(lacking)})" if lacking else "")
 
     def progress(self):
-        """What this run did and what is left: the stop of a weekday names both, never "everything is done"."""
+        """What this run did and what is left: a --gitea-only stop names both, never "everything is done"."""
         left = [name for name, _, _ in STAGES if name not in self.finished]
         return (f"Done: {', '.join(self.finished) or 'nothing'}. {self.gitea_state()}. "
-                f"Left (Saturday/Sunday): {', '.join(left)}.")
+                f"Left: {', '.join(left)}.")
 
     # -- secrets ----------------------------------------------------------------------------------------------------
     def gh_token(self):
@@ -1685,7 +1676,6 @@ class Driver:
             raise Refused(f"PyPI has {self.assets.PYPI_NAME} {self.v} already: a version on PyPI is final, its tag "
                           f"stays. Only ci.yml red: scripts/release.py {self.v} --ci-from-main; else bump: "
                           f"scripts/release.py {major}.{minor}.{patch + 1}")
-        self.weekend_gate("--retag")
         old = self.local_tag()
         if not old:
             raise Refused(f"no tag {self.tag} to move: run release.py {self.v} without --retag")
@@ -1759,8 +1749,6 @@ class Driver:
                         self.out.step(name, "skip", detail)
                         self.finished.append(name)
                         continue
-                if github:
-                    self.weekend_gate(name)
                 self.out.step(name, "run", self.stage_text(text))
                 try:
                     detail = getattr(self, "run_" + name.replace("-", "_"))()
@@ -1772,13 +1760,12 @@ class Driver:
                 self.finished.append(name)
             if self.a.gitea_only:
                 self.finished = [name for name in self.finished if name not in LOCAL_STAGES]
-                raise Waiting("--gitea-only: GitHub and PyPI follow on Saturday or Sunday. " + self.progress())
+                raise Waiting("--gitea-only: GitHub and PyPI follow with the next run. " + self.progress())
             self.out.line(f"sandbox-ai {self.v}: COMPLETE - Gitea, GitHub, PyPI, osv-malicious")
             del lock
         except Waiting as exc:
             code, error = exc.code, str(exc)
-            hint = f"Saturday or Sunday: scripts/release.py {self.v} (--any-day: with the human's go)" + \
-                ("" if self.a.gitea_only else f"; Gitea today: scripts/release.py {self.v} --gitea-only")
+            hint = f"GitHub and PyPI: scripts/release.py {self.v}"
         except Stop as exc:
             code, error = exc.code, str(exc)
             if code == 1 and not self.a.status and not self.a.dry_run and "--retag" not in error \
@@ -1830,8 +1817,7 @@ class Driver:
                     self.out.step(name, "skip", detail)
                     continue
             pending = True
-            later = " (GitHub: Saturday/Sunday only)" if github and not self.weekend() and not self.a.any_day else ""
-            self.out.step(name, "plan", self.stage_text(text) + later)
+            self.out.step(name, "plan", self.stage_text(text))
         self.out.line("dry run: nothing was changed")
         return 0
 
@@ -1884,7 +1870,7 @@ def parse_args(argv):
                         help="X.Y.Z on PyPI, its tag's ci.yml red: a green ci.yml of main's snapshot stands in (the "
                              "tag and its files stay)")
     parser.add_argument("--from-branch", metavar="BRANCH", help="the work branch (default work/X.Y.Z)")
-    parser.add_argument("--any-day", action="store_true", help="publish on GitHub on a weekday too")
+    parser.add_argument("--any-day", action="store_true", help=argparse.SUPPRESS)  # (accepted: GitHub any day now)
     parser.add_argument("--config", metavar="FILE", help=f"default $SANDBOX_AI_RELEASE_CONFIG, else {DEFAULT_CONFIG}")
     args = parser.parse_args(argv)
     if args.retag and args.ci_from_main:

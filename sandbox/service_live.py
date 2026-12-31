@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """sandbox-ai service: a service (--service) for a start while it runs.
 
+  sandbox-ai service list [START] [--json]   (alias catalog: the ready services - postgres, redis ...)
   sandbox-ai service add START NAME[:KEY=VALUE,...] [--keep] [--json]
   sandbox-ai service remove START NAME [--json]
   sandbox-ai service restart START NAME [--json]
@@ -47,6 +48,17 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
+
+
+def textout():
+    """textout.py beside this file (tables, sizes, times; colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
 COMPONENT = "service"
 _live = None
 
@@ -210,16 +222,28 @@ def add(start, spec, keep=False, out=print, run=None, sleep=time.sleep):
     data, option = {**data, "options": options}, ["--service", spec]
     shown, name = printable(entry["name"]), name_of(spec)
     running = {item.get("name"): item for item in record.get("services") or [] if isinstance(item, dict)}
-    if name in running or (name == "browser" and record.get("browser")):
+    if name == "browser" and record.get("browser") and name not in running:
+        # (the sandbox's own browser has that name: "service remove NAME browser first" was a command that fails -
+        # service remove knows no browser; dead-end round R29)
+        raise refused(f"{shown}'s own browser is named browser (sandbox-ai browser): give the service another name")
+    if name in running:
         taken = refused(f"{shown} runs a service named {printable(name)} already: sandbox-ai service remove {shown} "
                         f"{printable(name)} first")
-        if name != "browser":  # (main asks - No first: what it holds ends with it - removes it, adds it anew; r9)
-            taken.replace = ["service", "remove", entry["name"], name]
+        taken.replace = ["service", "remove", entry["name"], name]  # (main asks - No first - removes it, adds it anew)
         raise taken
     a = bl.arguments(entry, record, data, option)
     # files=: its folder in the run's log directory, under the session's key (or the run's id) as at a start
     a.log_dir = record.get("log_dir") if isinstance(record.get("log_dir"), str) else getattr(a, "log_dir", None)
     a.files_owner = entry["id"] if entry.get("kind") == "session" else record.get("run")
+    # (a ready service's ports move past those of the run's services: a second postgres gets 5433 - not past those
+    # of the start's own --service values, which check() makes again here with the ports they have: final review
+    # 0.2.91 - a mongodb of the start met its own 27017 and refused every add, a postgres of it was told the agent at
+    # 5433)
+    rechecked = {name_of(value) for value in getattr(a, "service", None) or []}
+    a.service_ports_taken = {port: f"the service {printable(item.get('name'))}'s"
+                             for item in record.get("services") or [] if isinstance(item, dict)
+                             and item.get("name") not in rechecked for port in item.get("ports") or []
+                             if isinstance(port, int)}
     try:
         found = services().check(a, l.launcher_namespace())
     except ValueError as exc:
@@ -304,8 +328,20 @@ def add(start, spec, keep=False, out=print, run=None, sleep=time.sleep):
             bl.remove(a, record, container, run, name)
             raise refused(f"the service {printable(name)}: the sandbox's hosts file could not be changed "
                           f"({printable(exc)}); it was removed", "failed") from None
+        ready = services().ready_module()
+        if ready.kind_of(service):  # its variables (DATABASE_URL ...) for the agent: /sandbox/session/services.env
+            a.services = [item for item in found if item["name"] != name] + [service]
+            # (the services added live before, which no option makes again: their lines kept, their names taken)
+            added_live = [item.get("name") for item in current.get("services") or [] if isinstance(item, dict)
+                          and item.get("live") and item.get("name") not in {s["name"] for s in a.services}]
+            used = ready.block_names(ready.kept_blocks(session, added_live))
+            variables = next((list(own) for item, own in ready.named(a, False, used=used) if item is service), [])
+            ready.write_env_file(a, session, keep=added_live)
+            a.services = [service]
         entry_record = {**services().record_entries(a, pod)[0], "live": True,
                         "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if ready.kind_of(service):
+            entry_record["variables"] = variables
         others = [item for item in current.get("services") or [] if isinstance(item, dict)]
         added = [item for item in current.get("components_added") or [] if isinstance(item, dict)
                  and not (item.get("component") == COMPONENT and item.get("name") == name)]
@@ -324,7 +360,10 @@ def add(start, spec, keep=False, out=print, run=None, sleep=time.sleep):
             out(f"  not kept for its later starts: {printable(exc)}")
     l.LOG.info("services", f"service add {entry['name']}: {shlex.join(option)}" + (" (kept)" if kept else ""))
     message = (f"{shown} has the service {printable(name)} now ({ports}; also {printable(name)}:PORT; its output: "
-               f"podman logs {container})" + (", kept for its later starts" if kept else "") + ". The agent was "
+               f"podman logs {container})" + (", kept for its later starts" if kept else "")
+               + (f"; its variables ({', '.join(entry_record['variables'])}) are in "
+                  f"/sandbox/session/{services().ready_module().ENV_FILE}" if entry_record.get("variables") else "")
+               + ". The agent was "
                "started without it: $SANDBOX_AI_SERVICES does not name it, " + (
                    f"its intro ({module_intro().PATH}) does" if told else "its intro does not (none in this run)")
                + " - tell it.")
@@ -342,21 +381,39 @@ def module_intro():
     return live().module("intro")
 
 
+def saved_service(data, name):
+    """The value of the --service of the kept start DATA (session.json: its saved options) that makes the service
+    NAME, or None."""
+    options = list((data or {}).get("options") or []) if isinstance(data, dict) else []
+    for index, word in enumerate(options):
+        word = str(word)
+        value = word.partition("=")[2] if word.startswith("--service=") else \
+            str(options[index + 1]) if word == "--service" and index + 1 < len(options) else None
+        if value and value.split(":", 1)[0] == name:
+            return value
+    return None
+
+
 def remove(start, name, out=print, run=None):
     """`sandbox-ai service remove START NAME`: a service added while it runs ended now (its output kept), its name
     out of the sandbox's hosts file and run.json. A service of the start's own is ended with the start."""
     run = run or subprocess.run
     bl = live()
-    entry, record, _ = bl.target(start, ["--service", name], need_live=False, component=COMPONENT, what="a service")
+    entry, record, data = bl.target(start, ["--service", name], need_live=False, component=COMPONENT,
+                                    what="a service")
     shown = printable(entry["name"])
     found = next((item for item in record.get("services") or [] if isinstance(item, dict)
                   and item.get("name") == name), None)
     if found is None:
         raise refused(f"{shown} runs no service named {printable(name)}")
     if not found.get("live"):
-        raise refused(f"the service {printable(name)} is one of {shown}'s start: it ends with the start (to start "
-                      f"without it: sandbox-ai resume {shown} --restart --drop-option service=VALUE, its value as the "
-                      "start's options have it)")
+        value = saved_service(data, name)
+        if value is None:  # (no kept session that names it: nothing to start again without it)
+            raise refused(f"the service {printable(name)} is one of {shown}'s start: it ends with the start")
+        # (dead-end round R08: its restart without it, as words a program and a terminal offer - never "VALUE")
+        restart = ["resume", entry["name"], "--restart", "--drop-option", f"service={value}"]
+        raise refused(f"the service {printable(name)} is one of {shown}'s start: it ends with the start, or with a "
+                      f"restart without it: sandbox-ai {shlex.join(restart)}", "restart", restart)
     container = found.get("container")
     if not isinstance(container, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}-service-[a-z0-9_.-]+",
                                                           container):
@@ -373,6 +430,8 @@ def remove(start, name, out=print, run=None):
                          and item.get("name") != name],
             "components_added": [item for item in current.get("components_added") or [] if isinstance(item, dict)
                                  and not (item.get("component") == COMPONENT and item.get("name") == name)]})
+        if record.get("session_dir"):  # (its variables out of /sandbox/session/services.env: nothing runs there)
+            services().ready_module().drop_env_block(record["session_dir"], name)
     with contextlib.suppress(ValueError):
         bl.mcp().net_module().ask(record["directory"], {"op": "component", "action": "remove", "component": COMPONENT})
     bl.note_event(entry, record, "component-remove", name, COMPONENT)
@@ -459,9 +518,11 @@ def files(start, out=print):
     """`sandbox-ai service files START`: the files of START's services (file_rows)."""
     entry, rows = file_rows(start)
     shown = printable(entry["name"])
-    for row in rows:
-        out(f"{row['modified']}  {row['size']:>12}  {printable(row['name'])}")
-    if not rows:
+    if rows:
+        t = textout()
+        t.grid(["MODIFIED", "SIZE", "FILE"], [[t.local_time(row["modified"]), t.size_text(row["size"]),
+                                                printable(row["name"])] for row in rows], right=(1,), out=out, indent=0)
+    else:
         out(f"{shown}: its services wrote no files (a service with files=, such as --service pcap, writes them)")
     return {"ok": True, "start": entry["name"], "files": rows, "folders": sorted({str(Path(row["path"]).parent)
                                                                                   for row in rows})}
@@ -511,7 +572,15 @@ def get(start, name, to=None, offset=0, as_json=False, out=print, stdout=None):
             with open(path, "xb") as target:
                 shutil.copyfileobj(stream, target, 1 << 20)
         except FileExistsError:
-            raise refused(f"{printable(path)} is there already: give another --to") from None
+            # (a terminal asks - No first - and replaces it; else another --to: dead-end round R10)
+            if path.is_symlink() or not path.is_file() or not launcher().FIXES.choice_asked(
+                    f"{printable(path)} is there already: replace it"):
+                raise refused(f"{printable(path)} is there already: give another --to") from None
+            try:
+                with open(path, "wb") as target:
+                    shutil.copyfileobj(stream, target, 1 << 20)
+            except OSError as exc:
+                raise refused(f"{printable(path)}: {exc.strerror or exc}") from None
         except OSError as exc:
             raise refused(f"{printable(path)}: {exc.strerror or exc}") from None
     out(f"{printable(row['name'])} -> {printable(path)}")
@@ -668,6 +737,50 @@ def restart(start, name, out=print, run=None, sleep=time.sleep):
     return {"ok": True, "start": entry["name"], "name": name, "restarted": True, "message": message}
 
 
+def start_services(start):
+    """(entry, rows) of the services of START: its run's (running), else the --service of its kept options
+    (stopped). Each row {name, kind, ports, variables, state, live}."""
+    entry, record = start_entry(start)
+    ready = services().ready_module()
+    rows = []
+    if record is not None:
+        for item in record.get("services") or []:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                rows.append({"name": item["name"], "kind": item.get("kind") if isinstance(item.get("kind"), str)
+                             else "", "ports": [p for p in item.get("ports") or [] if isinstance(p, int)],
+                             "variables": [v for v in item.get("variables") or [] if isinstance(v, str)],
+                             "state": "running", "live": item.get("live") is True})
+        return entry, rows
+    options = []
+    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+        options = json.loads((Path(entry["directory"]) / "session.json").read_text(encoding="utf-8"))["options"]
+    values = [options[i + 1] for i, word in enumerate(options[:-1]) if word == "--service"] + [
+        word.partition("=")[2] for word in options if isinstance(word, str) and word.startswith("--service=")]
+    for value in values:
+        with contextlib.suppress(ValueError, TypeError):
+            service = services().parse_spec(str(value))
+            kind = service["image"] if service["image"] in ready.kinds() else ""
+            if kind:
+                service = services().parse_spec(services().with_template(str(value), kind))
+            rows.append({"name": service["name"], "kind": kind, "ports": service["ports"],
+                         "variables": list(ready.variables(None, {**service, "ready_kind": kind}, False))
+                         if kind else [], "state": "stopped", "live": False})
+    return entry, rows
+
+
+def list_command(start=None, out=print):
+    """`sandbox-ai service list [START]` (alias catalog): the ready services (name, what, version, ports, built here,
+    the agent's variables), or the services of START."""
+    ready = services().ready_module()
+    if start is None:
+        rows = ready.catalog()
+        ready.show_catalog(rows, out)
+        return {"ok": True, "services": rows}
+    entry, rows = start_services(start)
+    ready.show_running(entry["name"], rows, out, printable)
+    return {"ok": True, "start": entry["name"], "services": rows}
+
+
 def services_state():
     return live().module("service_state")
 
@@ -677,6 +790,10 @@ def parser():
                                 description="A service (--service) for a start while it runs: the same container "
                                             "beside the agent, on its network, as a start gives it.")
     commands = p.add_subparsers(dest="command", required=True)
+    listing = commands.add_parser("list", aliases=["catalog"], help="the ready services (postgres, redis ...); START: "
+                                                                     "that start's services")
+    listing.add_argument("start", metavar="START", nargs="?", help="a start (sandbox-ai list): its services")
+    listing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     adding = commands.add_parser("add", help="start a service beside a running start now")
     adding.add_argument("start", metavar="START", help="the running start (sandbox-ai list)")
     adding.add_argument("spec", metavar="NAME[:KEY=VALUE,...]", help="as --service takes it (image=, port=, ...)")
@@ -711,6 +828,8 @@ def main(argv, out=print):
     args = parser().parse_args(argv)
     talk = (lambda line: print(line, file=sys.stderr)) if args.json else out
     def work():
+        if args.command in ("list", "catalog"):
+            return list_command(args.start, out=(lambda line: None) if args.json else out)
         if args.command == "files":
             return files(args.start, out=talk)
         if args.command == "get":

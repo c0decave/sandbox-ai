@@ -17,6 +17,7 @@
           (name_lookup.py) with that resolver (every other name: the entry "*", else 192.0.2.1).
           FAKE_PODMAN_KEEP=DIR (with FAKE_PODMAN_RUN): the sandbox's session directory is copied to DIR/session (the
           proxy's private directory, /sandbox/proxy, to DIR/proxy; the run's folder, /sandbox/control, to DIR/control).
+          Every folder mounted read-only below /root (the kits' skills ...) is copied to DIR/home/PATH.
           FAKE_PODMAN_KEEP_DELAY=SECONDS: the copy comes that much later (a slow runner: the launcher, done once the
           terminal is attached, does not wait for it). The copy is whole once DIR/kept.done is there: a test that reads
           DIR right after a start that attaches a terminal (not one that waits for the sandbox's end) calls
@@ -42,7 +43,8 @@
           container runs the real vpn_runtime.py with the kernel stood in for (FAKE_VPN, below): a start's lent
           tunnel and its MCP servers' borrowing VPN containers meet through a real Unix socket.
           FAKE_PODMAN_STATS=FILE: `podman stats` prints a row for each pod made (its POD-agent container) from
-          FILE's JSON object, its counters grown at every call (CPUNano, NetInput, NetOutput, BlockInput, BlockOutput).
+          FILE's JSON object, its counters grown by their value per second (CPUNano, NetInput, NetOutput, BlockInput,
+          BlockOutput).
           `pull REF` adds REF when it is in the JSON list FAKE_PODMAN_REGISTRY (else it fails; its `image inspect`
           then names a digest, as Podman does for a pulled image); `save REF` writes a
           small archive of it, `load` takes one in (FAKE_PODMAN_LOAD_DIGEST=lost: under another name, as Podman loses
@@ -53,7 +55,9 @@
           `volume ls --format json`: rows of both; --filter label=KEY[=VALUE] as Podman; FAKE_PODMAN_VOLUME_LS_FAIL:
           exit status 125, a locked store), `volume rm NAME` removes one - except one named in
           FAKE_PODMAN_VOLUME_IN_USE (comma-separated): "volume is being used", exit status 2; `volume exists`,
-          `volume inspect --format json` and `volume create --label K=V NAME` as Podman (its rows).
+          `volume inspect --format json` and `volume create --label K=V NAME` as Podman (its rows); `volume export NAME`
+          writes GraphRoot/fake-volume-data/NAME (its content) to standard output, `volume import NAME -` takes
+          standard input as it.
           FAKE_PODMAN_IMAGES=FILE: a JSON list of image rows as `podman images --format json` gives them (Id,
           ParentId, Names, Labels, Size, Containers; "UniqueSize" for `system df -v`) answers `images` (--filter
           dangling=true: those without a name nobody builds on), `system df [-v] --format json`, and `image rm REF`
@@ -573,6 +577,13 @@ if os.environ.get("FAKE_PODMAN_RUN") is not None and (args[:2] == ["pod", "creat
                                     ignore=lambda directory, names: [n for n in names if os.path.exists(
                                         os.path.join(directory, n)) and stat.S_ISSOCK(os.lstat(
                                             os.path.join(directory, n)).st_mode)])
+            # (and what is mounted read-only into its HOME, a kit's skills folder say, to DIR/home/PATH: what the
+            # agent finds at /root/PATH, over the HOME's own files)
+            if arg.startswith("type=bind,") and ",dst=/root/" in arg and ",ro" in arg:
+                source = arg.split("src=", 1)[1].split(",dst=", 1)[0]
+                dest = arg.split(",dst=/root/", 1)[1].split(",", 1)[0]
+                if os.path.isdir(source):
+                    shutil.copytree(source, Path(keep) / "home" / dest, dirs_exist_ok=True)
         Path(keep).mkdir(parents=True, exist_ok=True)
         (Path(keep) / "kept.done").write_text("")  # (the copy is whole: wait_kept)
     if os.environ.get("FAKE_PODMAN_WIPE_WORK"):  # an agent that deletes everything in /work (its bind source)
@@ -606,14 +617,17 @@ if os.environ.get("FAKE_PODMAN_RUN") is not None and (args[:2] == ["pod", "creat
     sys.exit(int(status or 0))
 if args[:1] == ["stats"] and os.environ.get("FAKE_PODMAN_STATS"):
     # FAKE_PODMAN_STATS=FILE: `podman stats` of every pod made (POD-agent), from FILE's JSON object: each counter
-    # grows by its value at every call (CPUNano, NetInput, ...), the others are as they are (MemUsage, MemLimit, PIDs).
+    # grows by its value per second since the first call (CPUNano, NetInput, ...), the others are as they are
+    # (MemUsage, MemLimit, PIDs). (Per second, not per call: the rate the monitor sees is the same however late a
+    # call comes on a loaded machine - it grew per call, and a late sampler made 0.9 CPUs 1.28.)
     given = Path(os.environ["FAKE_PODMAN_STATS"])
-    counter = given.with_name(given.name + ".calls")
-    calls = int(counter.read_text()) + 1 if counter.exists() else 1
-    counter.write_text(str(calls))
+    first = given.with_name(given.name + ".first")
+    if not first.exists():
+        first.write_text(repr(time.time()))
+    seconds = time.time() - float(first.read_text())
     row = json.loads(given.read_text())
-    grown = {key: value * calls if key in ("CPUNano", "NetInput", "NetOutput", "BlockInput", "BlockOutput") else value
-             for key, value in row.items()}
+    grown = {key: int(value * seconds) if key in ("CPUNano", "NetInput", "NetOutput", "BlockInput", "BlockOutput")
+             else value for key, value in row.items()}
     for name in pods():
         print(json.dumps({**grown, "Name": f"{name}-agent"}))
     sys.exit(0)
@@ -634,6 +648,20 @@ if args[:2] in (["pod", "stop"], ["pod", "kill"]):
     sys.exit(0)
 if args[:2] in (["pod", "pause"], ["pod", "unpause"]):
     failing("FAKE_PODMAN_POD_PAUSE_FAIL")
+    sys.exit(0)
+if args[:2] in (["volume", "export"], ["volume", "import"]):
+    # A volume's content is the file GraphRoot/fake-volume-data/NAME: export writes it to standard output (a volume
+    # that is not there: Podman's error), import NAME - takes standard input as it.
+    listed = json.loads((root / "fake-volumes.json").read_text()) if (root / "fake-volumes.json").exists() else []
+    if not any((v if isinstance(v, str) else v.get("Name")) == args[2] for v in listed):
+        print(f"Error: no such volume {args[2]}", file=sys.stderr)
+        sys.exit(125)
+    content = root / "fake-volume-data" / args[2]
+    if args[1] == "export":
+        sys.stdout.buffer.write(content.read_bytes() if content.exists() else b"")
+        sys.exit(0)
+    content.parent.mkdir(parents=True, exist_ok=True)
+    content.write_bytes(sys.stdin.buffer.read())
     sys.exit(0)
 if args[:2] in (["volume", "ls"], ["volume", "rm"], ["volume", "exists"], ["volume", "inspect"],
                 ["volume", "create"]):
@@ -1418,6 +1446,10 @@ class Host:
                         SANDBOX_AI_MCP_NO_ROOM_CHECK="1",
                         # (the fake Podman has its init binary, whatever this machine has; =none: a host without)
                         SANDBOX_AI_INIT_BINARY="/usr/libexec/podman/catatonit")
+        # (asked once already whether to keep a systemd user session for the limits - R29's question of the first
+        # start on a terminal; a machine with systemd and no session for its user would ask it in every test start)
+        (self.home / ".local/state/sandbox-ai").mkdir(parents=True, exist_ok=True)
+        (self.home / ".local/state/sandbox-ai/linger-limits-asked").write_text("2026-12-30T00:00:00Z\n")
         if self.shimmed:
             self.env["FAKE_PYTHON"] = str(self.bin / "python3")
         else:

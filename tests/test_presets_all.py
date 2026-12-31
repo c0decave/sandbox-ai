@@ -1024,9 +1024,10 @@ def test_the_full_stack_showcase_names_what_it_needs_pinned(host, capsys):
     # (PostgreSQL is sandbox-ai's own Containerfile too: its FROM an exact release, pinned by digest when built)
     assert "images build-image postgres --builtin postgres" in text and "images pull docker.io" not in text
     assert "postgres" in s.load_services_module().builtin_images()
-    assert re.search(r"^FROM docker\.io/library/postgres:\d+\.\d+-bookworm$",
+    # (each an exact release pinned by digest in its FROM since the ready DB services of 0.2.91)
+    assert re.search(r"^FROM docker\.io/library/postgres:\d+\.\d+-bookworm@sha256:[0-9a-f]{64}$",
                      (ROOT / "sandbox/service-images/postgres/Containerfile").read_text(), re.MULTILINE)
-    assert re.search(r"^FROM docker\.io/library/redis:\d+\.\d+\.\d+-alpine$",
+    assert re.search(r"^FROM docker\.io/library/redis:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64}$",
                      (ROOT / "sandbox/service-images/redis/Containerfile").read_text(), re.MULTILINE)
     assert "images build-image showcase-web --builtin showcase-web" in text
     # (2026-11-19: its default is the template's own name - the app's start builds it when it is not built yet)

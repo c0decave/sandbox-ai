@@ -193,6 +193,28 @@ def test_a_server_behind_a_vpn_is_refused_on_a_mac_before_anything_is_made(mac, 
     assert not [call for call in started.calls if "--internal-machine-tether" in call[0]]
 
 
+def test_a_server_with_a_vpn_of_its_own_on_a_mac_is_offered_without_it(mac, monkeypatch):
+    """Dead-end round R01: the refusal said "without it: sandbox-ai mcp set x --vpn none" - which set a VPN profile
+    named "none". It names --no-vpn, and the start, mcp start and mcp check offer it as a fix (the server's own VPN
+    taken from its definition), never for a VPN the start itself puts in front."""
+    write_config({"x": {"image": f"ghcr.io/a/b@{DIGEST}", "network": "full", "vpn": "wg0"}})
+    monkeypatch.setattr(m.subprocess, "Popen", Started())
+    a = s.parse_args(["codex"])
+    fixes = []
+    problems = m.start_problems(a, ["x"], m.definitions(), fixes=fixes)[0]
+    assert not any("--vpn none" in problem for problem in problems), problems
+    assert any("sandbox-ai mcp set x --no-vpn" in problem for problem in problems), problems
+    assert [item["commands"] for item in fixes] == [[["sandbox-ai", "mcp", "set", "x", "--no-vpn"]]]
+    with pytest.raises(ValueError) as refused:
+        m.ensure_running("x", a)
+    assert [item["commands"] for item in refused.value.fixes] == [[["sandbox-ai", "mcp", "set", "x", "--no-vpn"]]]
+    behind = s.parse_args(["codex", "--vpn", "home"])
+    fixes = []
+    m.start_problems(behind, ["x"], m.definitions(), fixes=fixes)
+    assert [item for item in fixes if item["kind"] == "mcp"] == [], \
+        "the start's own VPN is the start's choice: not taken away by a fix"
+
+
 @pytest.mark.parametrize("definition, said", [
     ({"image": "i", "endpoint": "127.0.0.1:9876"}, "reached at its endpoint"),
     ({"image": "i", "service_link": {"service": "s", "port": 80, "run": "r"}}, "linked to a service"),

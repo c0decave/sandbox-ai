@@ -116,7 +116,10 @@ def test_the_agent_s_container_gets_no_capability_of_a_service(config, tmp_path,
     never one of a service's cap= - its run line does not look at the services at all."""
     from launcher_source import launcher_source
     code = re.sub(r"#[^\n]*", "", launcher_source().split("def pod_commands", 1)[1].split("\ndef ", 1)[0])
-    assert re.findall(r"for cap in ([^:]+):", code) == ['CAPS + (["NET_BIND_SERVICE"] if a.log_dir else [])']
+    # (NET_RAW of the start's own mode open - Pentest Mode's restart, the user 2026-12-30 - never of a service)
+    assert [" ".join(found.split()) for found in re.findall(r"for cap in ([^:]+):", code)] == [
+        'CAPS + (["NET_BIND_SERVICE"] if a.log_dir else []) + ( ["NET_RAW"] if isolation_config(a).get("raw_sockets") '
+        'else [])']
     assert "service" not in code.replace("--service", ""), "nothing of a service in the agent's run line"
     assert "NET_RAW" not in s.CAPS, "the agent's supervisor has no packet socket either"
 

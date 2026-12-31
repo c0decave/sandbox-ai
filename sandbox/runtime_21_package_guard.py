@@ -64,10 +64,11 @@ PACKAGE_MIRRORS = {
 PACKAGE_REGISTRY = LazyRegex(r"((?=[^/]{1,253}(?:/|$))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)((?:/[A-Za-z0-9._~@+-]{1,100}){0,8})")
 PACKAGE_REGISTRY_ITEMS = 64         # registries of your own a run names at most (--package-registry)
 PACKAGE_RULESET = "package-guard"  # the "ruleset" of its questions and records; its "rule" is the check
-# A ruleset's "packages" section (and proxy.json's "packages"), each value in rising strictness. malicious: "deny" -
+# A ruleset's "packages" section (and proxy.json's "packages"), each value in rising strictness. malicious: "report" -
+# passes, recorded and said once (the security mode open alone sets it: a ruleset's "deny" stays stricter); "deny" -
 # refused unless the human allows that one download once; "block" - refused, never asked. min_age and new_names:
 # "report" records, "ask" asks, "deny" refuses. min_age_days: 0 turns the age check off.
-PACKAGE_MALICIOUS = ("deny", "block")
+PACKAGE_MALICIOUS = ("report", "deny", "block")
 PACKAGE_DECISIONS = ("report", "ask", "deny")
 PACKAGE_DEFAULTS = {"malicious": "deny", "min_age": "ask", "min_age_days": 14, "new_names": "report"}
 PACKAGE_KEYS = frozenset(PACKAGE_DEFAULTS)
@@ -842,16 +843,18 @@ def package_times(found, status, data, content_type="", modified=None):
             **({"repos": repos} if repos else {}), **({"tarballs": tarballs} if tarballs else {})}
 
 
-def package_settings(value):
+def package_settings(value, report=False):
     """VALUE (a ruleset's "packages" section) checked and as it is kept: only the keys it sets; ValueError says what
-    it takes."""
+    it takes. REPORT: "malicious": "report" is taken - the security mode open's own defaults and what the launcher made
+    of them (proxy.json, a change of the mode), never a ruleset's."""
     days = value.get("min_age_days", 0) if isinstance(value, dict) else None
+    allowed = PACKAGE_MALICIOUS if report else PACKAGE_MALICIOUS[1:]
     if not isinstance(value, dict) or not value or set(value) - PACKAGE_KEYS or \
-            value.get("malicious", "deny") not in PACKAGE_MALICIOUS or \
+            value.get("malicious", "deny") not in allowed or \
             value.get("min_age", "ask") not in PACKAGE_DECISIONS or \
             value.get("new_names", "report") not in PACKAGE_DECISIONS or isinstance(days, bool) or \
             not isinstance(days, int) or not PACKAGE_AGE_RANGE[0] <= days <= PACKAGE_AGE_RANGE[1]:
-        raise ValueError(f'"packages" takes "malicious" ({", ".join(PACKAGE_MALICIOUS)}), "min_age" and "new_names" '
+        raise ValueError(f'"packages" takes "malicious" ({", ".join(allowed)}), "min_age" and "new_names" '
                          f'({", ".join(PACKAGE_DECISIONS)}) and "min_age_days" ({PACKAGE_AGE_RANGE[0]} to '
                          f'{PACKAGE_AGE_RANGE[1]}; 0: no age check)')
     return dict(value)
@@ -979,7 +982,7 @@ class PackageGuard:
         self.settings = dict(PACKAGE_DEFAULTS)
         for key, value in given.items():
             with contextlib.suppress(ValueError):
-                self.settings.update(package_settings({key: value}))
+                self.settings.update(package_settings({key: value}, report=True))
         self.by = config.get("by") if isinstance(config.get("by"), dict) else {}
         # The run's decisions per kind (--decide: young-packages, new-packages), changed live by set_decided.
         self.decided = {}

@@ -216,6 +216,8 @@ def export(name, run=subprocess.run):
             raise ValueError(f"MCP server {name} is a team's board (sandbox-ai team): copy the team, not its server")
         raise ValueError(f"MCP server {name} is not one of yours (not in {m.config_file()}): sandbox-ai mcp list")
     definition = m.validated({name: document[name]}, m.config_file())[name]
+    if m.is_remote(definition):  # (its URL is all there is to it; its login belongs to the host that keeps it)
+        return remote_document(name, definition)
     if "image" in definition or "rootfs" in definition:
         # A catalog server: the entry it was added from ("source"; its catalog since 0.1.78) - re-added from its
         # catalog there, never taken as it is.
@@ -248,6 +250,76 @@ def export(name, run=subprocess.run):
     if "image" in definition:
         result["image"] = image_facts(definition["image"], run)
     return result
+
+
+def remote_document(name, definition):
+    """The export document of the remote server NAME (DEFINITION: its "remote", "endpoint", "network" none): kind
+    "remote" - its URL, transport, OAuth client and scope; its login (a token) never goes along: the host it is copied
+    to logs in for it itself (copy review 2026-12-29 R2, C5: before, the commands to type)."""
+    return {"schema": SCHEMA, "version": VERSION, "name": name, "kind": "remote",
+            "sandbox_ai": getattr(m.launcher(), "__version__", None), "definition": definition, "secrets": [],
+            "paths": [], "network": network_of(definition)}
+
+
+OLD_REMOTE = re.compile(r"MCP server (?P<name>[A-Za-z0-9_-]{1,32}) is a remote server \(hosted at (?P<url>https://"
+                        r"\S+)\): there is nothing to copy but its URL - on the other host: sandbox-ai hosts run HOST "
+                        r"-- mcp add (?P=name)(?: --url (?P=url))?(?P<sse> --sse)?(?P<none> --no-login)?, then log in")
+
+
+def old_remote_document(said):
+    """The export document of a remote server as an older source (before 0.2.91) refused its export: its URL and how
+    to add it, in SAID - None when SAID is no such refusal."""
+    found = OLD_REMOTE.search(str(said or ""))
+    if not found:
+        return None
+    remote = m.remote_module()
+    preset = remote.REMOTE_PRESETS.get(found["name"]) if found["url"] == (remote.REMOTE_PRESETS.get(
+        found["name"]) or {}).get("url") and "--url" not in said else None
+    definition = remote.shaped(found["url"], transport="sse" if found["sse"] else "http",
+                               login="none" if found["none"] else "oauth", scope=(preset or {}).get("scope"),
+                               preset=found["name"] if preset else None, description=(preset or {}).get("description"))
+    return remote_document(found["name"], definition)
+
+
+def export_definition(name, definition, run=None, where="the project's mcp_servers"):
+    """The export document (as export() makes one) of DEFINITION, a server that is in no mcp.json - a trusted project
+    file's own (`"mcp_servers"`): what a session's copy, move or export takes along (transfer_mcp.py) and a Board
+    bundle carries. Its definition validated as a start takes it; a credential in a command server's is refused (a
+    secret's value is never carried), as is a Bubblewrap rootfs of this machine's. RUN: podman's answers for its
+    image's size and processor (image_facts); without it they are not known. ValueError."""
+    if not isinstance(name, str) or not re.fullmatch(m.launcher().MCP_NAME, name):
+        raise ValueError(f"the project's MCP server {shown(name, 40)} has no valid name")
+    definition = m.validated({name: definition}, where)[name]
+    if m.is_remote(definition):  # (its URL is all of it; its login stays on the host that keeps it)
+        raise ValueError(f"MCP server {name} is a remote server (hosted at {definition['remote']['url']}): on the other "
+                         f"machine the project file defines it again; log in there (sandbox-ai mcp login {name})")
+    if "image" in definition or "rootfs" in definition:
+        if "rootfs" in definition and not isinstance(definition.get("source"), str):
+            raise ValueError(f"the project's MCP server {name}: a Bubblewrap rootfs of this machine's cannot go along")
+        kind = "catalog" if isinstance(definition.get("source"), str) else "image"
+        secrets = image_secrets(definition)
+        paths = [{"kind": "mount", "target": mount["target"], "path": mount["host"], "mode": mount.get("mode", "ro")}
+                 for mount in definition.get("mounts", [])]
+    else:
+        kind = "command"
+        reason = credential_in([*definition["command"], *definition.get("options", []),
+                                definition.get("workspace", "")])
+        if reason:
+            raise ValueError(f"the project's MCP server {name}: its definition holds what looks like a credential "
+                             f"({reason})")
+        secrets, paths = command_secrets(definition), command_paths(definition)
+    document = {"schema": SCHEMA, "version": VERSION, "name": name, "kind": kind,
+                "sandbox_ai": getattr(m.launcher(), "__version__", None), "definition": definition,
+                "secrets": secrets, "paths": paths, "network": network_of(definition)}
+    if kind == "catalog":
+        document["catalog"] = {"source": definition["source"], "catalog": definition.get("catalog"),
+                               "signed": None if "signed_by" not in definition else bool(definition["signed_by"]),
+                               "image": definition.get("image"),
+                               "rootfs": (definition.get("rootfs") or {}).get("sha256")}
+    if "image" in definition:
+        document["image"] = image_facts(definition["image"], run) if run is not None else \
+            {"ref": definition["image"], "present": None, "size": None}
+    return document
 
 
 def network_of(definition):
@@ -334,8 +406,9 @@ def read_document(text):
         raise ValueError(f"not an MCP server's export (schema {SCHEMA}, version {VERSION})")
     if not isinstance(document.get("name"), str) or not re.fullmatch(m.launcher().MCP_NAME, document["name"]):
         raise ValueError("the export names no valid server")
-    if document.get("kind") not in ("catalog", "image", "command") or not isinstance(document.get("definition"), dict):
-        raise ValueError("the export says no kind of server it knows (catalog, image, command)")
+    if document.get("kind") not in ("catalog", "image", "command", "remote") or not isinstance(
+            document.get("definition"), dict):
+        raise ValueError("the export says no kind of server it knows (catalog, image, command, remote)")
     for key in ("secrets", "paths"):
         if not isinstance(document.get(key, []), list) or not all(isinstance(i, dict) for i in document.get(key, [])):
             raise ValueError(f"the export's {key} are not a list")
@@ -457,6 +530,8 @@ def plan_import(document, as_name=None, replace=False, paths=None, drop_paths=()
             plan["replace"] = True
             plan["notes"].append(f"replaces the server {name} of {here}")
     source = document["definition"]
+    if document["kind"] == "remote" or m.is_remote(source):
+        return plan_remote(plan, document, name, here)
     # Its kind is its definition's (a command, or an image or rootfs): the document's "kind" is the other host's word,
     # and a "command" export with an image server's definition would have its folders looked for among a command's
     # options (none) and be written as the image server it is, mounts and variables with it.
@@ -579,6 +654,32 @@ def plan_import(document, as_name=None, replace=False, paths=None, drop_paths=()
         network = network_of(definition)
         plan["network"] = network
         plan["copied"].append(network_text(network))
+    plan["ok"] = not plan["problems"]
+    return plan
+
+
+def plan_remote(plan, document, name, here):
+    """The import plan of a remote server's export DOCUMENT as NAME (plan_import's PLAN so far): its definition checked
+    as mcp.json takes one (mcp_remote.checked: an https URL, nothing of a container) - written as it is; its login is
+    HERE's own, made once it is there (plan "login": whether it needs one)."""
+    if document["kind"] != "remote" or not m.is_remote(document["definition"]):
+        problem(plan, "definition", f"the export says its kind is {document['kind']}, but its definition is "
+                                    + ("a remote server's" if m.is_remote(document["definition"]) else "none") +
+                                    ": not an export of sandbox-ai mcp export")
+        return plan
+    try:
+        definition = m.validated({name: document["definition"]}, "the export")[name]
+    except ValueError as exc:
+        problem(plan, "definition", str(exc))
+        return plan
+    remote = m.remote_module()
+    plan.update(how="definition", definition=definition, network=network_of(definition),
+                login=bool(remote.needs_login(definition) or remote.needs_key(definition)))
+    plan["copied"].append(f"its URL: {remote.label(definition)}")
+    if plan["login"]:
+        plan["notes"].append(f"its {'API key' if remote.needs_key(definition) else 'login'} is {here}'s own (never "
+                             "copied): " + ("kept" if remote.needs_key(definition) else "log in") + " for it once it "
+                             "is there")
     plan["ok"] = not plan["problems"]
     return plan
 
@@ -1070,10 +1171,12 @@ def check_version(host):
 
 
 def export_from(host, name):
-    """The export document of server NAME of HOST."""
+    """The export document of server NAME of HOST (a remote server's of an older one: from its refusal)."""
     status, out, err = run_on(host, ["mcp", "export", name, "--json"])
     if too_old(status, err, host):
         raise TooOld(host, "export")
+    if status != 0 and old_remote_document(err) is not None:
+        return old_remote_document(err)
     if status != 0:
         raise ValueError(f"{host_label(host)}: sandbox-ai mcp export {name}: "
                          f"{shown((err or out).strip()[-600:] or f'exit status {status}', 600)}")
@@ -1175,10 +1278,11 @@ def import_on(host, document, a, dry_run, replace_yes=False):
 PINNED_REF = re.compile(r"[a-z0-9][A-Za-z0-9._:/-]{0,254}@sha256:[0-9a-f]{64}")
 
 
-def copy_image(source, target, document, out=print, popen=subprocess.Popen):
+def copy_image(source, target, document, out=print, popen=subprocess.Popen, sender=None):
     """The image of DOCUMENT's server sent from SOURCE to TARGET: `sandbox-ai mcp export NAME --image` there piped
     into `sandbox-ai mcp image-load REF` here, through this machine; ValueError when it did not arrive under its
-    pinned digest."""
+    pinned digest. SENDER: the command that writes the image's archive instead (a project file's server, which no
+    mcp.json of the source names: `podman save` of this machine - transfer_mcp.py)."""
     hosts = hosts_module()
     image = document.get("image") if isinstance(document.get("image"), dict) else {}
     ref = image.get("ref")
@@ -1190,8 +1294,8 @@ def copy_image(source, target, document, out=print, popen=subprocess.Popen):
     # The sender's standard error into a file of its own: a pipe nobody reads while the image flows (64 KiB of
     # podman save's progress and ssh's warnings) would stop the sender half-way, and the copy wait IMAGE_TIMEOUT.
     with tempfile.TemporaryFile() as sender_said:
-        sender = popen(hosts.argv(source, ["mcp", "export", document["name"], "--image"]), stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE, stderr=sender_said)
+        sender = popen(sender or hosts.argv(source, ["mcp", "export", document["name"], "--image"]),
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=sender_said)
         try:
             receiver = popen(hosts.argv(target, ["mcp", "image-load", ref]), stdin=sender.stdout,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1242,7 +1346,15 @@ def copy(a, out=print):
     documents = [export_from(a.source, name) for name in dict.fromkeys(a.names)]
     plans = []
     for document in documents:
-        plan, _status = import_on(a.target, document, a, dry_run=True)
+        try:
+            plan, _status = import_on(a.target, document, a, dry_run=True)
+        except ValueError as exc:
+            # (a sandbox-ai there that takes no remote server yet: its update offered right here, then once more)
+            if document["kind"] != "remote" or "no kind of server it knows" not in str(exc) or not \
+                    hosts.update_offered(a.target, f"{host_label(a.target)}: its sandbox-ai is too old to take the "
+                                         f"remote MCP server {document['name']}", again="copy"):
+                raise
+            plan, _status = import_on(a.target, document, a, dry_run=True)
         if a.copy_image and plan.get("image") and plan["image"].get("action") == "missing":
             plan["problems"] = [p for p in plan["problems"] if p.get("kind") != "image"]
             plan["image"]["action"] = "copy"
@@ -1275,6 +1387,10 @@ def copy(a, out=print):
             raise
         plan.update({"written": True, "definition": done.get("definition"), "said": done.get("said", [])})
         result["written"] = True
+        if plan.get("login"):  # (a remote server's login is the target's own: made from here, its browser here)
+            result.setdefault("logins", []).append({"server": plan["server"], "host": a.target, "command": [
+                "sandbox-ai", "mcp", "login", plan["server"], *(["--host", a.target] if a.target != hosts.LOCAL
+                                                                else [])]})
     if a.attach:
         for plan in plans:
             status, said, err = run_on(a.target, ["mcp", "attach", plan["server"], a.attach, "--live", "--json"],
@@ -1355,6 +1471,11 @@ def copy_main(a, out=print, again=True):
     if blocked and again and secrets_brought(a, result):
         return copy_main(a, out, again=False)  # (what the target lacked is kept there now: the copy once more)
     failed = any(entry.get("error") for entry in result["attached"])
+    for login in [] if a.json else result.get("logins") or []:
+        # (asked once on a terminal and done right here - its browser opens here -, else the line that does it)
+        what = f"log in to {login['server']} for {host_label(login['host'])}"
+        if hosts_module().FIXES().next_offered(what, login["command"]) != 0:
+            out(f"sandbox-ai mcp: {what} once (your browser opens here): {shlex.join(login['command'])}")
     return 1 if blocked or failed else 0
 
 

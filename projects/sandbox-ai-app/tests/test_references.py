@@ -126,6 +126,7 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 "start_log", "start_logs_summary", "start_folders",
                 # sandbox-ai mode RUN MODE [--dry-run] --json and mode RUN --json: a process, also over SSH
                 "mode_plan", "mode_set", "mode_show",
+                "pentest_set",  # sandbox-ai pentest RUN on|off --json: a process, also over SSH (0.2.91)
                 "set_limits", "workspaces", "add_workspace", "remove_workspace",
                 "safeguards",  # sandbox-ai safeguards --json: a process, also over SSH
                 "host_llm_providers",  # sandbox-ai llm providers --json (0.2.72): a process, also over SSH
@@ -160,6 +161,8 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 # servers of every other host it offers (mcp list --json on each)
                 "host_mcp_copy", "host_mcp_copy_check", "host_mcp_elsewhere", "host_mcp_update",
                 "host_mcp_check", "host_mcp_restart", "outdated", "outdated_update", "set_outdated_mode",
+                # (0.2.91: the update that runs in the background there followed, ended by Cancel; its help read)
+                "outdated_follow", "outdated_stop", "knows_outdated_follow",
                 "update_all_plan", "update_all_run", "update_all_restart",
                 # a board or session as one file, and such a file taken in (sandbox-ai board export|import; with
                 # images: minutes)
@@ -173,6 +176,7 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 "supply_chain_check",  # (0.2.71: `sandbox-ai supply-chain check DIR --json` on a project's host)
                 # a start's agent memory and session files, its folder as an archive (sandbox-ai session, also on a host)
                 "session_memory", "session_files", "session_export", "file_view_json", "session_logins",
+                "every_login", "unshadow_session_login",  # (every login of a host or every host; a token taken out)
                 # the storage check and an item of its plan (sandbox-ai gc --check, gc --only ...; also on a host)
                 "storage_check", "storage_report", "storage_apply",
                 "import_session_login",
@@ -279,6 +283,8 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
                     "tor_view": {"read"}, "tor_read": {"read"},
                     # service_tools: `logs --service` and `service get` on a start's host (the Logs/Captures windows)
                     "service_tools": {"logs_look", "fetch"},
+                    # ready_services.add_choices: `images templates --json` on a host (host_start_choices' rows)
+                    "ready_services": {"add_choices"},
                     # usage_read.read: `sandbox-ai llm limits [--poll] --json` and a host's LLM servers (usage_view's feed)
                     "usage_read": {"read"},
                     # artex_open.console_and_tunnel: `artex console` there and the SSH tunnel to it (0.2.87)
@@ -354,6 +360,9 @@ HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "w
                   # (a team's project servers registered on its host, a host question's details: each one function the
                   # Board and the Approvals page hand to background(), BLOCKING_HELPERS)
                   "team_servers.py", "host_context.py",
+                  # (the ready services of a host, 0.2.91: add_choices reads `images templates` there - called by
+                  # backend.host_start_choices, which the pages run in their threads; BLOCKING_HELPERS)
+                  "ready_services.py",
                   # (sandbox-ai why on a start's host: in the pages' threads only, BLOCKING_HELPERS["why_view"])
                   "why_view.py",
                   # (sandbox-ai tor status on a start's host: in the pages' threads only, BLOCKING_HELPERS["tor_read"])
@@ -945,6 +954,7 @@ MUTATIONS = {
     "project-trust": ["trust_project", "host_project_trust"],
     "login-remove": [("identities", "remove"), "save_identity"],
     "login-logout": [("--logout",)],
+    "login-unshadow": ["unshadow_session_login"],
     "kit-hooks-trust": ["trust_hooks_argv"],
     "gc": ["collect_as_shown"],
     "approval-forget": ["forget_remembered"],
@@ -964,6 +974,7 @@ MUTATIONS = {
     "llm-unload": [("llm", "unload")],
     "secret-delete": ["delete_secret"],
     "secret-replace": ["set_secret", "vpn_add"],
+    "setup-token-replace": [("login", "claude", "--setup-token")],
     "canary-tokens": ["canary_run"],
     "canary-resume": ["canary_resume"],
     "dns-lists-allow": ["dns_allow"],
@@ -1014,7 +1025,8 @@ MUTATIONS = {
 # ("file-replace": the web interface's upload into a sandbox's folder; the app's Files page copies there and asks
 # with its own files-replace. "package-allow": `sandbox-ai packages allow`, a button of the web interface's - no page
 # of the app allows a package yet, its help names the command)
-WEB_ONLY = {"approval-keep", "session-transfer", "file-replace", "package-allow"}
+# ("setup-token-forget": the web interface's Logins page forgets Claude's setup token; the app keeps and replaces it)
+WEB_ONLY = {"approval-keep", "session-transfer", "file-replace", "package-allow", "setup-token-forget"}
 
 def string_runs(node):
     """Every run of consecutive string literals among the arguments of a call or the items of a tuple or list."""
@@ -1041,6 +1053,21 @@ def asked_actions(function):
     return found
 
 
+# What only a copy or move that sends a state does: never its --finish (session copy|move ... --finish refuses
+# --replace and --grant-approvals; sessions_03 says so)
+SENDS_ONLY = {"session-replace", "session-grant-approvals"}
+
+
+def finishing(node, parents):
+    """NODE (a SandboxAI method) is called with finish=True: itself (its call's keyword) or bound so in a
+    functools.partial (one of an IfExp's two: `partial(a if moving else b, finish=True)`)."""
+    call = parents.get(node)
+    while isinstance(call, ast.IfExp) and node is not call.test:
+        node, call = call, parents.get(call)
+    return isinstance(call, ast.Call) and any(
+        k.arg == "finish" and isinstance(k.value, ast.Constant) and k.value.value is True for k in call.keywords)
+
+
 def unasked(source):
     """[(line, action)] of the mutating calls in SOURCE whose function (or one it is nested in) does not ask first."""
     tree = ast.parse(source)
@@ -1050,6 +1077,8 @@ def unasked(source):
         for action, markers in MUTATIONS.items():
             if not any(issues(node, marker) for marker in markers):
                 continue
+            if action in SENDS_ONLY and finishing(node, parents):
+                continue  # (--finish starts what is there: the command refuses --replace and --grant-approvals)
             chain, parent = [], parents.get(node)
             while parent is not None:
                 if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1104,6 +1133,19 @@ class Page:
             self.sai.set_limits(run, "16g")
 '''
     assert unasked(source) == [(4, "net-allow"), (5, "limits-raise"), (16, "limits-raise")]
+
+
+def test_the_walk_takes_a_finish_as_neither_a_replacement_nor_a_grant_but_still_a_move():
+    source = '''
+class Dialog:
+    def finish(self):
+        function = functools.partial(self.sai.session_move if self.moving else self.sai.session_copy, finish=True)
+        self.sai.session_copy(name, host, finish=True)
+
+    def send(self):
+        function = functools.partial(self.sai.session_copy, finish=False)
+'''
+    assert sorted(unasked(source)) == [(4, "session-move"), (8, "session-grant-approvals"), (8, "session-replace")]
 
 
 def test_no_event_filter_on_the_whole_application():

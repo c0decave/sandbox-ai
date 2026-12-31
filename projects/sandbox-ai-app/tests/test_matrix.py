@@ -581,7 +581,9 @@ def test_session_lifecycle_and_tab_states(qapp, env, monkeypatch, wait, agent, e
         page.table.selectRow(row)
         assert page.table.item(row, 0).text() == i18n.tr("Session")
         buttons = page.session_buttons
-        assert [a for a, b in buttons.items() if b.isEnabled()] == ["attach", "attach-app", "shell", "pause"]
+        # (Delete of a session that runs: stopped and deleted after one question - its fix, dead-end R26)
+        assert [a for a, b in buttons.items() if b.isEnabled()] == ["attach", "attach-app", "shell", "pause", "delete"]
+        assert widgets.fix_of(buttons["delete"]) is not None
 
         def done(*command):
             assert wait(lambda: sai.run.argv(*command) and not widgets.busy(page), 10), command
@@ -592,7 +594,8 @@ def test_session_lifecycle_and_tab_states(qapp, env, monkeypatch, wait, agent, e
         assert tab("session:work")[0]["state"] == "paused"
         # (Attach, Attach in the app and Shell resume it first, then act - audit r4 P2 -: no action of their own now)
         assert [a for a, b in buttons.items() if b.isEnabled() and widgets.fix_of(b) is None] == ["resume"]
-        assert [a for a, b in buttons.items() if widgets.fix_of(b) is not None] == ["attach", "attach-app", "shell"]
+        assert [a for a, b in buttons.items() if widgets.fix_of(b) is not None] == ["attach", "attach-app", "shell",
+                                                                                   "delete"]
         assert actions()["resume"] and not actions()["pause"] and not actions()["attach-app"] and actions()["stop"]
         assert not actions()["shell"]
         page.session("resume")

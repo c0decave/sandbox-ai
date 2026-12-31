@@ -323,6 +323,25 @@ def record(name, found=None):
     return found[name]
 
 
+def record_or_pulled(name, run=None, out=print, read=None):
+    """The record of your image NAME; one that is not there pulled first after a question on a terminal - its
+    registry reference is the human's to type (empty: nothing pulled) -, as `images pull REFERENCE --as NAME` does.
+    Before, "add it with: sandbox-ai images pull REFERENCE --as NAME" ended it (dead-end round R19)."""
+    found = read_registry()
+    if name in found or not valid_name(name) or not fixes_module().on_terminal():
+        return record(name, found)
+    question = (f"agent-sandbox: no image {name} of yours: the registry image to pull as {name} (e.g. "
+                "docker.io/library/alpine:3.21; empty: none) ")
+    try:  # (as typed: a tag may have capitals - fixes.answer lower-cases)
+        said = (read(question) if read is not None else (print(question, end="", file=sys.stderr, flush=True)
+                                                         or input())).strip()
+    except EOFError:
+        said = ""
+    if not said:
+        return record(name, found)
+    return pull(said, name, run=run, out=out)[1]
+
+
 def run_podman(argv, run=None, capture=True, timeout=600, env=None):
     """ARGV (podman ...) run; its output captured, or with CAPTURE False shown as it goes - on standard error
     (podman_output): standard output is the command's answer, and with --json the JSON alone."""
@@ -496,14 +515,20 @@ def describe_image(data, podman, image, run=None):
 
 
 def name_taken(name, found, replace):
+    """NAME checked as the name of one of your images (FOUND: the record): REPLACE, or True when the image of that
+    name is to be replaced (asked on a terminal); ValueError otherwise."""
     if not valid_name(name) or not images_module().taggable(name):
         raise ValueError(f"{name!r}: a name is {images_module().NAME_RULE}, and not one of "
                          f"{', '.join(sorted(images_module().RESERVED))}")
     if any(variant == name for variant, _ in images_module().variants()):
         raise ValueError(f"{name} is the name of an image variant (sandbox-ai images new); choose another one")
     if name in found and not replace:
-        raise ValueError(f"you have an image {name} already ({found[name].get('ref') or found[name]['image']}); "
-                         "--replace pins it anew, or choose another name with --as NAME")
+        said = f"you have an image {name} already ({found[name].get('ref') or found[name]['image']})"
+        # (replaced after a yes on a terminal - No first: what uses it gets the new one; dead-end round R19)
+        if fixes_module().choice_asked(f"{said}: replace it"):
+            return True
+        raise ValueError(f"{said}; --replace pins it anew, or choose another name with --as NAME")
+    return replace
 
 
 def warning(name, entry):
@@ -520,7 +545,7 @@ def pull(ref, name=None, replace=False, podman=None, run=None, out=print):
         raise ValueError(f"{ref}: a local image is no registry's; build yours with sandbox-ai images build-image")
     found = read_registry()
     name = name or default_name(parsed)
-    name_taken(name, found, replace)
+    replace = name_taken(name, found, replace)
     podman = podman or images_module().podman()
     wanted = f"{repository(parsed)}@{parsed['digest']}" if parsed["digest"] else f"{repository(parsed)}:{parsed['tag']}"
     out(f"sandbox-ai images: pulling {wanted} (once: starts never pull)")
@@ -646,7 +671,8 @@ def builtin_images():
     return found
 
 
-TEMPLATE_KEYS = frozenset({"spec", "build_network", "terms", "arches", "context", "about", "root", "build_disk"})
+TEMPLATE_KEYS = frozenset({"spec", "build_network", "terms", "arches", "context", "about", "root", "build_disk",
+                           "version", "connect"})
 TEMPLATE_LIMIT = 64 << 10
 
 
@@ -684,9 +710,45 @@ def template_info(template):
     disk = re.fullmatch(r"([0-9]{1,4})g", str(info.get("build_disk", "0g")))
     if not disk:
         raise ValueError(f"{path}: build_disk is a size in GiB (20g)")
+    connect = None
+    if info.get("connect") is not None:  # a ready service (service_ready.py): how the agent connects to it
+        try:
+            connect = ready_module().check_connect(info["connect"], parse_spec(f"{template}:{spec}"))
+        except ValueError as exc:
+            raise ValueError(f"{path}: {exc}") from None
+    if not isinstance(info.get("version", ""), str):
+        raise ValueError(f"{path}: version is a text")
     return {"build_disk": int(disk.group(1)) << 30, "spec": spec, "build_network": info.get("build_network") is True, "terms": info.get("terms"),
             "arches": list(arches), "context": list(context), "about": str(info.get("about") or ""),
-            "root": str(info.get("root") or "")}
+            "root": str(info.get("root") or ""), "version": str(info.get("version") or ""),
+            **({"connect": connect} if connect else {})}
+
+
+_ready = None
+
+
+class _Here:
+    """This module's globals as attributes: service_ready.py's services(), bound to this copy of services.py."""
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def ready_module():
+    """service_ready.py (the ready services: postgres, redis ... - their ports, passwords, the agent's variables),
+    loaded once for this copy of services.py."""
+    global _ready
+    if _ready is None:
+        with LOADING:
+            if _ready is None:
+                spec = importlib.util.spec_from_file_location("sandbox_ai_service_ready", HERE / "service_ready.py")
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                loaded._services = _Here()
+                _ready = loaded
+    return _ready
 
 
 _recipes = None
@@ -724,8 +786,16 @@ def with_template(value, template):
     given = {item.partition("=")[0].strip() for item in mine}
     if "port" in given:  # (ports of your own: the template's ready= names one of its ports)
         given |= {"ready", "ready-timeout"}
-    return name + ":" + ",".join([*mine, *(item for item in spec.split(",")
-                                            if item.partition("=")[0].strip() not in given)])
+    # A variable (env=, secret=) replaces the template's of its name alone: env=POSTGRES_DB=app keeps its others.
+    variables = {item.partition("=")[2].partition("=")[0] for item in mine if item.partition("=")[0].strip() in
+                 ("env", "secret")}
+
+    def theirs(item):
+        key = item.partition("=")[0].strip()
+        if key in ("env", "secret"):
+            return item.partition("=")[2].partition("=")[0] not in variables
+        return key not in given
+    return name + ":" + ",".join([*mine, *(item for item in spec.split(",") if theirs(item))])
 
 
 def builtin_containerfile(template):
@@ -757,7 +827,10 @@ def templates(found=None):
                      # build fetches (the network), the license its downloads are under, where it can be built
                      "spec": info.get("spec", ""), "build_network": bool(info.get("build_network")),
                      "terms": {key: terms[key] for key in ("id", "title", "by", "url", "option")} if terms else None,
-                     "arches": info.get("arches", []), "about": info.get("about", "")})
+                     "arches": info.get("arches", []), "about": info.get("about", ""),
+                     # a ready service (--service postgres: service_ready.py): its release and the agent's variables
+                     "version": info.get("version", ""), "ready": bool(info.get("connect")),
+                     "variables": list((info.get("connect") or {}).get("variables") or [])})
     return rows
 
 
@@ -828,7 +901,7 @@ def build(name, file, context=None, replace=False, podman=None, run=None, out=pr
     this one's architecture) is refused. Returns (name, record)."""
     images = images_module()
     found = read_registry()
-    name_taken(name, found, replace)
+    replace = name_taken(name, found, replace)
     info, agreed = {}, None
     if builtin:
         if context:
@@ -868,9 +941,11 @@ def build(name, file, context=None, replace=False, podman=None, run=None, out=pr
             images.check_location(where, what)
         except ValueError as exc:
             if not trust_agent_written:
-                raise ValueError(f"{exc}: an agent could have changed it, and its build runs on this host. Review "
-                                 "it (the Containerfile and every file it copies), then build with "
-                                 "--trust-agent-written - or copy them to a folder of your own") from None
+                error = ValueError(f"{exc}: an agent could have changed it, and its build runs on this host. Review "
+                                   "it (the Containerfile and every file it copies), then build with "
+                                   "--trust-agent-written - or copy them to a folder of your own")
+                error.agent_written = True  # (a terminal is asked: the human's yes alone - main; dead-end R10)
+                raise error from None
             agent_written = True
             out(f"sandbox-ai images: {exc}: trusted as reviewed (--trust-agent-written)")
     if network:
@@ -950,7 +1025,17 @@ def users_of(name):
 
 
 def remove(name, keep_image=False, podman=None, run=None):
-    """Forget your image NAME (and remove its image unless KEEP_IMAGE). Refused while a variant is based on it."""
+    """Forget your image NAME (and remove its image unless KEEP_IMAGE). Refused while a variant is based on it - on a
+    terminal asked first (No first) to put those variants back on their agent's own base (images extend VARIANT
+    --no-base, each), then forgotten (dead-end round R19: "remove them first" to type, then the remove again)."""
+    using = users_of(name)
+    if using and fixes_module().choice_asked(f"{name} is the base of the variant(s) {', '.join(using)}: put them back "
+                                             f"on their agent's own base and forget {name}"):
+        for variant in using:
+            command = ["sandbox-ai", "images", "extend", variant, "--no-base"]
+            status = fixes_module().run_one(command, True)[0]
+            if status != 0:
+                raise ValueError(f"{fixes_module().command_text(command)} ended with status {status}: {name} stays")
     with registry_lock():
         found = read_registry()
         entry = record(name, found)
@@ -1019,20 +1104,23 @@ def listing(podman=None, run=None, check=True, damaged=None):
 
 def show_rows(rows, out):
     if not rows:
-        out("no images of yours; add one: sandbox-ai images pull REFERENCE [--as NAME], or "
-            "sandbox-ai images build-image NAME --file Containerfile (sandbox-ai's own: sandbox-ai images templates)")
+        images_module().textout().prose("no images of yours; add one: sandbox-ai images pull REFERENCE [--as NAME], "
+                                        "or sandbox-ai images build-image NAME --file Containerfile (sandbox-ai's "
+                                        "own: sandbox-ai images templates)", out)
         return
+    t, table = images_module().textout(), []
     for row in rows:
-        state = "" if row["present"] is not False else "  MISSING from Podman: add it again (--replace)"
         source = row.get("ref") or row.get("containerfile") or ""
-        out(f"{row['name']:18} {'UNCHECKED' if row['unchecked'] else 'reviewed':10} {row['kind']:7} {row['image']}"
-            f"{state}")
-        details = [f"from {source}" if source and source != row["image"] else "",
+        details = [t.style("MISSING from Podman: add it again (--replace)", "bad") if row["present"] is False else "",
+                   f"from {source}" if source and source != row["image"] else "",
                    f"user {row['user']}" if row.get("user") else "user unknown (set user= for a service)",
                    f"ports {','.join(map(str, row['ports']))}" if row.get("ports") else "",
                    (row.get("os") or {}).get("PRETTY_NAME", ""), row.get("platform", ""),
                    f"base of {', '.join(row['used_by'])}" if row["used_by"] else ""]
-        out("  " + "; ".join(part for part in details if part))
+        table.append([row["name"], t.style("UNCHECKED", "warn") if row["unchecked"] else t.state("reviewed"),
+                      row["kind"], row["image"]])
+        table.append(["", "", "", t.style("; ".join(part for part in details if part), "muted")])  # (its details)
+    t.grid(["NAME", "REVIEW", "KIND", "IMAGE"], table, out=out, indent=0)
 
 
 # -- services --
@@ -1183,6 +1271,44 @@ def port_number(value, what):
     return int(value)
 
 
+def registry_reference(value):
+    """parse_reference of VALUE when it is a registry's image reference (a name with a registry, a tag or a digest;
+    never a local image), else None."""
+    if not isinstance(value, str) or not ("/" in value or ":" in value or "@" in value):
+        return None
+    try:
+        parsed = parse_reference(value)
+    except ValueError:
+        return None
+    return parsed if parsed["domain"] != "localhost" else None
+
+
+def referenced_record(service, found):
+    """The service SERVICE given image=REFERENCE (parse_spec: "image_ref"): the record of your image pulled from that
+    reference - its name the reference's (default_name), or NAME-2 ... where that name is another image's; SERVICE's
+    "image" set to it. Not pulled yet: fixes.Missing with its pull (asked first, as every start's fix), then the
+    start again."""
+    reference, base = service["image_ref"], service["image"]
+    wanted = registry_reference(reference)
+    target = base
+    for number in range(2, 100):
+        entry = found.get(target)
+        if entry is None or entry.get("kind") == "pulled" and registry_reference(str(entry.get("ref") or "")) == wanted:
+            break
+        target = f"{base[:26].rstrip('._-')}-{number}"
+    service["image"] = target
+    if target in found:
+        return found[target]
+    f = fixes_module()
+    raise f.Missing(f"--service {service['name']}: image={reference} is not pulled on this host yet (sandbox-ai images "
+                    f"pull {reference} --as {target}; a start never pulls)",
+                    [f.fix("service", target, f"the image {reference} of the service {service['name']} is not pulled "
+                           "on this host", f"pull it once as your image {target} (pinned by its digest)",
+                           [["sandbox-ai", "images", "pull", reference, "--as", target]], duration="a download",
+                           network=True, security="a third party's image, not reviewed by sandbox-ai: UNCHECKED, "
+                                                  "like your images")])
+
+
 def image_refusal(name, value):
     """Why image=VALUE of the service NAME is refused: a registry reference is pulled once and named (the command,
     as it is to be typed); anything else is not a name of one of your images (class review R2C-7)."""
@@ -1197,9 +1323,10 @@ def image_refusal(name, value):
     return f"--service {name}: image={value!r} is not the name of one of your images (sandbox-ai images list)"
 
 
-def parse_spec(value):
+def parse_spec(value, whole=True):
     """The service of --service NAME[:KEY=VALUE,...] (see the module's description), its syntax checked; what it
-    names (the image, the secrets) is checked at the start (check)."""
+    names (the image, the secrets) is checked at the start (check). WHOLE False: what the keys of its template may
+    complete (keep=yes without data=, ready= of its ports) is not refused yet."""
     if not isinstance(value, str) or not value or len(value) > 4000:
         raise ValueError("--service expects NAME[:KEY=VALUE,...]")
     name, _, rest = value.partition(":")
@@ -1209,15 +1336,23 @@ def parse_spec(value):
         # (its kept volume would be named as ARTEX's data - sandbox-ai-svc-KEY_artex-0 - and be taken for its findings)
         raise ValueError(f"--service {name}: that name is ARTEX's (--artex); name it otherwise")
     service = default_service(name)
-    for item in rest.split(",") if rest else []:
+    for index, item in enumerate(rest.split(",") if rest else []):
         key, sep, item_value = item.partition("=")
         key = key.strip()
+        if not sep and index == 0 and key and key not in SPEC_KEYS:  # NAME:IMAGE[,...] - db2:postgres (a key alone:
+            # refused below, never an image named port)
+            key, sep, item_value = "image", "=", key
         if not sep or key not in SPEC_KEYS:
             raise ValueError(f"--service {name}: {item!r}: expected KEY=VALUE with KEY one of {', '.join(SPEC_KEYS)}")
         if key == "image":
-            if not valid_name(item_value):
+            reference = None if valid_name(item_value) else registry_reference(item_value)
+            if not valid_name(item_value) and reference is None:
                 raise ValueError(image_refusal(name, item_value))
-            service["image"] = item_value
+            # (a registry reference: your image of its name, pulled once after a question - service_record; before,
+            # "take it once: sandbox-ai images pull REF --as NAME, then image=NAME" to type - dead-end round R29)
+            service["image"] = default_name(reference) if reference else item_value
+            if reference:
+                service["image_ref"] = item_value
         elif key == "port":
             port = port_number(item_value, f"--service {name}: port=")
             if port in service["ports"]:
@@ -1307,9 +1442,9 @@ def parse_spec(value):
         raise ValueError(f"--service {name}: at most {DEVICE_LIMIT} devices")
     if len(service["data"]) > 8 or len(service["ports"]) > 16 or len(service["env"]) + len(service["secrets"]) > 64:
         raise ValueError(f"--service {name}: at most 8 data folders, 16 ports and 64 variables")
-    if isinstance(service["ready"], int) and service["ready"] not in service["ports"]:
+    if isinstance(service["ready"], int) and service["ready"] not in service["ports"] and whole:
         raise ValueError(f"--service {name}: ready={service['ready']} is none of its ports (port=)")
-    if service["keep"] and not service["data"]:
+    if service["keep"] and not service["data"] and whole:
         raise ValueError(f"--service {name}: keep=yes keeps its data folders: name them with data=PATH")
     if service["files"] is not None and service["files"] in service["data"]:
         raise ValueError(f"--service {name}: {service['files']} is named with files= and data= too")
@@ -1395,6 +1530,8 @@ def service_record(value, service, found, damaged=None):
     naming the service, the image it looked for (without image= its name is its image), how to add that image and
     which images there are to name instead. DAMAGED: {name: why} of the records left out (read_registry_parts); one
     of sandbox-ai's own templates (service-images) is named with its build."""
+    if service.get("image_ref"):
+        return referenced_record(service, found)
     if service["image"] in found:
         return found[service["image"]]
     image, name = service["image"], service["name"]
@@ -1517,12 +1654,19 @@ def check(a, l=None, found=None):
     if not values:
         return []
     l = l or launcher()
+
+    def ways(message, other):
+        # (a start's: the start without one of them, asked - the launcher's option_ways; a running start's own
+        # options are not changed by service add: its refusal as it was - dead-end round R29)
+        if getattr(a, "typed_tokens", None) is not None and hasattr(l, "option_ways"):
+            return l.option_ways(a, message, "--service", [other])
+        return ValueError(message)
     if a.backend != "podman":
-        raise ValueError("--service needs the Podman backend: a service is a container in the sandbox's Podman pod, "
-                         "behind its firewall; Bubblewrap has no pod and no container engine to run it there")
+        raise ways("--service needs the Podman backend: a service is a container in the sandbox's Podman pod, behind "
+                   "its firewall; Bubblewrap has no pod and no container engine to run it there", "--backend")
     if a.podman_url:
-        raise ValueError("--service with --podman-url: your images are recorded and pinned in this machine's Podman, "
-                         "not in that one's; start it on that machine (sandbox-ai hosts run HOST -- ...)")
+        raise ways("--service with --podman-url: your images are recorded and pinned in this machine's Podman, not in "
+                   "that one's; start it on that machine (sandbox-ai hosts run HOST -- ...)", "--podman-url")
     if getattr(a, "mcp_socket_dir", None) or getattr(a, "helper_of", None):
         raise ValueError("--service is for an agent's start; an MCP server's or helper's sandbox has none")
     if l.tor_run(a):
@@ -1537,7 +1681,7 @@ def check(a, l=None, found=None):
         found, damaged = read_registry_parts()
     uids, ports, services, seen, lacking = reserved_uids(l), reserved_ports(l, a), [], {}, []
     for value in values:
-        service = parse_spec(value)
+        service = parse_spec(value, whole=False)  # (whole once its template's keys are there: below)
         if service["name"] in {s["name"] for s in services}:
             raise ValueError(f"--service {service['name']} is given twice")
         try:
@@ -1546,7 +1690,14 @@ def check(a, l=None, found=None):
             lacking.append(exc)  # (every service's missing image is asked about at once, not one per start)
             continue
         if entry.get("builtin"):  # the keys sandbox-ai's own Containerfile brings for its service (service.json)
-            service = parse_spec(with_template(value, entry["builtin"]))
+            own, service = service, parse_spec(with_template(value, entry["builtin"]))
+            # a ready service (service_ready.py): its ports moved when an earlier one has them, set for its server
+            taken = {**{port: f"{whose}'s" for port, whose in ports.items()},
+                     **{port: f"the service {whose}'s" for port, whose in seen.items()},
+                     **(getattr(a, "service_ports_taken", None) or {})}
+            service = ready_module().adjust(service, entry["builtin"], own, taken)
+        else:
+            service = parse_spec(value)
         if service["filter"] is not None and entry.get("builtin") != PCAP_TEMPLATE:
             raise ValueError(f"--service {service['name']}: filter= is the pcap service's (an image of sandbox-ai's "
                              f"own Containerfile {PCAP_TEMPLATE}: --service {PCAP_TEMPLATE}:filter=...); give it there")
@@ -1802,6 +1953,9 @@ def create_command(a, pod, service, session, l=None, limits=None):
     for item in service.get("secrets", []):
         argv += ["--env", item["name"]]
         env[item["name"]] = item.get("value", "")
+    for name, value in ready_module().made_environment(a, service).items():  # (a ready service's made password)
+        argv += ["--env", name]
+        env[name] = value
     for item in pcap_environment(service):
         argv += ["--env", item]
     if bench:  # its port, its keys (from the environment), the run's CA, the agent's workspaces
@@ -1830,6 +1984,9 @@ def plan(a, l=None):
                       "data": [{"path": path, "kind": kind, **({"volume": volume} if volume else {})}
                                for path, kind, volume in data_mounts(a, service)],
                       "env": [item["name"] for item in service["env"]],
+                      **({"kind": ready_module().kind_of(service),
+                          "variables": list(ready_module().variables(a, service, False))}
+                         if ready_module().kind_of(service) else {}),
                       "devices": [item["path"] for item in service.get("device_entries") or []],
                       "secrets": [item["secret"] for item in service["secrets"]],
                       # (none: --cap-drop=ALL, no-new-privileges; cap= adds these for it alone)
@@ -1894,6 +2051,18 @@ OWN_INIT = {
                 "process it forked and ends on SIGTERM/SIGINT/SIGQUIT, as PostgreSQL's official image runs it",
     "redis": "redis-server runs as PID 1 (the image's entry point execs it): it forks only its own persistence child, "
              "which it waits for itself, and ends on SIGTERM, as Redis's official image runs it",
+    "valkey": "valkey-server runs as PID 1 (the image's entry point execs it): Redis's server, it forks only its own "
+              "persistence child, which it waits for itself, and ends on SIGTERM",
+    "mariadb": "mariadbd runs as PID 1 (the image's entry point execs it): one process with threads, no child to "
+               "reap; it ends on SIGTERM, as MariaDB's official image runs it",
+    "mysql": "mysqld runs as PID 1 (the image's entry point execs it): one process with threads, no child to reap; "
+             "it ends on SIGTERM, as MySQL's official image runs it",
+    "mongodb": "mongod runs as PID 1 (the image's entry point execs it): one process with threads, no child to reap; "
+               "it ends on SIGTERM, as MongoDB's official image runs it",
+    "clickhouse": "clickhouse-server runs as PID 1 (the entry point execs it; CLICKHOUSE_WATCHDOG_ENABLE=0: no "
+                  "watchdog parent): one process with threads; it ends on SIGTERM, as ClickHouse's image runs it",
+    "opensearch": "the JVM of OpenSearch runs as PID 1 (the entry point execs it): one process with threads, its "
+                  "performance analyzer - which started a second - taken out at the build; it ends on SIGTERM",
 }
 
 
@@ -2094,6 +2263,9 @@ def record_entries(a, pod):
              "caps": list(service.get("caps") or []), "ready": ready_port(service),
              "ready_timeout": service.get("ready_timeout") or DEFAULTS["ready_timeout"],
              **({"bench": True} if bench_module().is_bench(service) else {}),
+             **({"kind": ready_module().kind_of(service), "variables": [
+                 name for item, own in ready_module().named(a, False) if item is service for name in own]}
+                if ready_module().kind_of(service) else {}),
              **({"files": str(files_dir(a, service))} if service.get("files") else {})}
             for service in getattr(a, "services", None) or []]
 
@@ -2385,6 +2557,7 @@ def launch(a, pod, session, alive, l=None, run=None, sleep=time.sleep, out=None,
             out(f"service {service['name']} started ({container_name(pod, service)}; logs: podman logs "
                 f"{container_name(pod, service)})")
         answer = {"ok": True, "services": started}
+        ready_module().write_env_file(a, session)  # (/sandbox/session/services.env: the ready services' variables)
     except Exception as exc:  # noqa: BLE001 - whatever went wrong, the supervisor gets an answer (never waits on)
         name = failing[0] if failing else next((s["name"] for s in members(a) if s["name"] not in started), "?")
         answer = {"ok": False, "error": l.printable(f"the service {name} did not start: {exc}")[:600]}
@@ -2683,14 +2856,17 @@ def main(argv, out=print, run=None):
         rows = templates()
         if args.json:
             out(json.dumps(rows, indent=2))
-        for row in [] if args.json else rows:
-            built = f"; built as: {', '.join(row['built'])}" if row["built"] else ""
-            out(f"{row['template']:18} {row['description']}{built}")
-            out(f"  build: sandbox-ai images build-image {row['image']} --builtin {row['template']}"
-                + (f"  (asks you to accept the {row['terms']['title']}, {row['terms']['url']}; "
-                   f"{row['terms']['option']} for a script)" if row["terms"] else ""))
-            if row["spec"]:
-                out(f"  as a service: --service {row['image']}  (it brings: {row['spec']})")
+        if not args.json:  # (one row a template: what it is, what it brings as a service, a license it asks about)
+            t = images_module().textout()
+            t.grid(["TEMPLATE", "WHAT IT IS"],
+                    [[row["template"] + ("" if row["image"] == row["template"] else f" (as {row['image']})"),
+                      row["description"] + (f"; as --service {row['image']} it brings: "
+                                            f"{row['spec'].replace(',', ', ')}" if row["spec"] else "")
+                      + (f"; asks you to accept the {row['terms']['title']}, {row['terms']['url']} "
+                         f"({row['terms']['option']} for a script)" if row["terms"] else "")
+                      + (f"; built as: {', '.join(row['built'])}" if row["built"] else "")] for row in rows],
+                    out=out, indent=0)
+            t.prose("build one: sandbox-ai images build-image NAME --builtin TEMPLATE", out, "muted")
         return 0
     if args.command == "pull":
         name, entry = pull(args.reference, args.name, args.replace, run=run,
@@ -2699,11 +2875,23 @@ def main(argv, out=print, run=None):
             out(json.dumps({"name": name, **entry}, indent=2))
         return 0
     if args.command == "build-image":
-        name, entry = build(args.name, args.file, args.context, args.replace, run=run,
-                            out=(lambda text: print(text, file=sys.stderr)) if args.json else out,
-                            trust_agent_written=args.trust_agent_written, network=args.build_network,
-                            builtin=args.builtin, accepted=args.accept_android_sdk_license,
-                            mode=build_mode() if args.builtin else None)
+        def built(trusted):
+            return build(args.name, args.file, args.context, args.replace, run=run,
+                         out=(lambda text: print(text, file=sys.stderr)) if args.json else out,
+                         trust_agent_written=trusted, network=args.build_network,
+                         builtin=args.builtin, accepted=args.accept_android_sdk_license,
+                         mode=build_mode() if args.builtin else None)
+        try:
+            name, entry = built(args.trust_agent_written)
+        except ValueError as exc:
+            # A Containerfile an agent could have written: on a terminal the human's own yes - No first, never by
+            # --fix - that it was reviewed, then built (dead-end round R10: the option was to type again).
+            if not getattr(exc, "agent_written", False) or args.json:
+                raise
+            print(f"sandbox-ai images: {exc}", file=sys.stderr)
+            if not fixes_module().choice_asked("you reviewed it and every file it copies: build it all the same"):
+                return 1
+            name, entry = built(True)
         if args.json:
             out(json.dumps({"name": name, **entry}, indent=2))
         return 0

@@ -200,7 +200,7 @@ def test_8_a_name_of_several_starts_is_refused_naming_them_never_a_list_or_the_f
         assert "r1" in err and "r2" in err and "pw-" not in err, err
     assert shown == []
     assert artex.console_command(["console", "r2"], out=shown.append, runs=runs) == 0
-    assert "pw-r2" in shown[-1]
+    assert "pw-r2" in "\n".join(shown)
 
 
 def test_8_its_help_states_the_shapes(capsys):
@@ -479,7 +479,7 @@ def test_r4_2_no_run_while_another_start_is_still_starting_names_the_runs(config
     assert "r1" in err and "r2" in err and "name one" in err and "pw-" not in err, err
     assert shown == []
     assert artex.console_command(["console", "lab"], out=shown.append, runs=runs) == 0
-    assert "pw-r1" in shown[-1]
+    assert "pw-r1" in "\n".join(shown)
 
 
 def test_r4_8_on_macos_a_machine_too_small_for_the_agent_and_artex_is_warned_at_the_start(config, monkeypatch):

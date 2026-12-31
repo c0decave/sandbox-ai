@@ -42,7 +42,7 @@ def validated(servers, source):
     for name, definition in servers.items():
         if not re.fullmatch(launcher().MCP_NAME, name):
             raise ValueError(f"{source}: invalid MCP server name {name!r}")
-        if isinstance(definition, dict) and ("image" in definition or "rootfs" in definition):
+        if isinstance(definition, dict) and image_kind(definition):
             if "service_link" in definition:  # (a start's own, for its run: never a definition's)
                 raise ValueError(f"{source}: {name}: service_link is set by a start (--mcp-service), not a definition")
             if "session" in definition:  # (a start's own: with_start_session)
@@ -82,7 +82,9 @@ def validated_image(definition, where):
     """A container definition with every value checked (it becomes a podman command line)."""
     if set(definition) - IMAGE_KEYS:
         raise ValueError(f"{where}: allowed keys of an image server are {sorted(IMAGE_KEYS)}")
-    if "image" not in definition and "rootfs" not in definition:
+    if "remote" in definition:  # (hosted on the internet, reached by the relay: no image, nothing of a container)
+        return remote_module().checked(definition, where)
+    if not image_kind(definition):
         raise ValueError(f"{where}: an image server needs its image (Podman) or its rootfs (Bubblewrap)")
     image = definition.get("image")
     if "image" in definition and (not isinstance(image, str) or not IMAGE_REF.fullmatch(image)):
@@ -286,13 +288,11 @@ def checked_allowed(key, values, where):
     rt = egress_module().runtime()
     for value in values:
         try:
-            if key == "allow_tcp":
-                address = rt.egress_endpoint(value)[0]
-                if rt.egress_metadata(address):  # (opened only as you name it: its plain address - metadata_said)
-                    rt.metadata_exact(address)
+            if key == "allow_tcp":  # (a metadata service too, in any notation: said with a warning - metadata_said)
+                rt.egress_endpoint(value)
             elif key == "allow_hosts":
                 rt.egress_host(value)
-            elif ipaddress.ip_network(value, strict=False).prefixlen == 0:
+            elif rt.egress_network(value).prefixlen == 0:  # (::ffff:0:0/96 is every IPv4 address)
                 raise ValueError(f"{value} is every address: give --network lan instead")
         except ValueError as exc:
             raise ValueError(f"{where}: {key}: {exc}") from None
@@ -332,9 +332,38 @@ class ListAppend(argparse._AppendAction):
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest, None) or []), *items])
 
 
+def image_kind(definition):
+    """Whether DEFINITION is served by the relay beside the agent, not by a command in a launcher's sandbox: an image
+    server (Podman), a rootfs one (Bubblewrap) or a remote one (hosted on the internet: mcp_remote.py)."""
+    return isinstance(definition, dict) and ("image" in definition or "rootfs" in definition or "remote" in definition)
+
+
+def is_remote(definition):
+    """Whether DEFINITION is a remote MCP server hosted on the internet (mcp_remote.py)."""
+    return isinstance(definition, dict) and isinstance(definition.get("remote"), dict)
+
+
+_remote = None
+
+
+def remote_module():
+    """mcp_remote.py (remote MCP servers: their definitions, logins, the relay's command), loaded once."""
+    global _remote
+    if _remote is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_mcp_remote", HERE / "mcp_remote.py")
+        with LOADING:
+            if _remote is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _remote = loaded
+    return _remote
+
+
 def endpoint_network_text(definition):
     """The network of a server reached at its endpoint (Burp's host mode, an endpoint entry's machine of yours): none
     of its own - no container of it runs here; the relay reaches exactly that address and port."""
+    if is_remote(definition):
+        return remote_module().network_text(definition)
     where = re.sub(r"^[a-z]+://", "", str(definition.get("endpoint") or "")).split("/", 1)[0]
     return f"none of its own (the relay reaches exactly {where}, that address and port)"
 
@@ -893,7 +922,7 @@ def default_limits(definition):
     (--tmp-size; "none": no limit). None for a helper."""
     if "helper" in definition:
         return None
-    if "image" in definition or "rootfs" in definition:
+    if image_kind(definition):
         return {"memory": str(definition.get("memory", IMAGE_DEFAULTS["memory"])).lower(),
                 "cpus": checked_cpus(definition["cpus"]) if "cpus" in definition else host_cpus_default(),
                 "pids": definition.get("pids", IMAGE_DEFAULTS["pids"]),
@@ -955,7 +984,7 @@ def with_limits(name, definition, limits):
     if "helper" in definition or name.startswith("team-"):
         raise ValueError(f"MCP server {name}: a helper's or a team's server takes no limits of its own "
                          "(--mcp-limits); it runs with its lead's start")
-    if "image" in definition or "rootfs" in definition:
+    if image_kind(definition):
         return {**definition, **limits}
     return {**definition, "options": [*definition.get("options", []),
                                       *[token for key in LIMIT_KEYS if key in limits
@@ -1089,7 +1118,7 @@ def wildcard_mounts(a, wild, servers=None):
     for name in dict.fromkeys(str(n) for n in getattr(a, "mcp", None) or []):
         definition = servers.get(name)
         if not isinstance(definition, dict) or not separable(name, definition) or \
-                ("image" not in definition and "rootfs" not in definition):
+                (not image_kind(definition)):
             continue
         own = {m["target"]: m for m in definition.get("mounts", []) if isinstance(m, dict) and "target" in m}
         for target, given in wild.items():
@@ -1130,7 +1159,7 @@ def with_mounts(name, definition, mounts):
     if "helper" in definition or name.startswith("team-"):
         raise ValueError(f"MCP server {name}: a helper's or a team's server takes no folders of its own "
                          "(--mcp-mount); it works on its lead's workspace")
-    if "image" not in definition and "rootfs" not in definition:
+    if not image_kind(definition):
         raise ValueError(f"MCP server {name} is defined with a command: its folders are the --mount options of its "
                          "definition (sandbox-ai mcp list), not --mcp-mount")
     own = {m["target"]: m for m in definition.get("mounts", [])}
@@ -1623,7 +1652,7 @@ def with_start_env(name, definition, env):
     if "helper" in definition or name.startswith("team-"):
         raise ValueError(f"MCP server {name}: a helper's or a team's server takes no variables of its own "
                          "(--mcp-env); it runs with its lead's start")
-    if "image" not in definition and "rootfs" not in definition:
+    if not image_kind(definition):
         raise ValueError(f"MCP server {name} is defined with a command: its variables are the --env options of its "
                          "definition (sandbox-ai mcp list), not --mcp-env")
     # As mcp add -e NAME=VALUE: never a plain value for a variable the server takes from a secret (its definition's
@@ -1809,7 +1838,7 @@ def link_problems(a, names, servers):
             continue  # (unknown: said by the start's own check)
         elif "helper" in definition or name.startswith("team-"):
             problems.append(f"{where}: a helper's or a team's server takes no link; it runs with its lead's start")
-        elif "image" not in definition and "rootfs" not in definition:
+        elif not image_kind(definition):
             problems.append(f"{where}: MCP server {name} is defined with a command, whose sandbox has a firewall of "
                             "its own; a link is for an image server's containers")
         elif "endpoint" in definition:

@@ -175,7 +175,7 @@ class StorageDialog(QDialog):
             "The storage of this start: its HOME by kind, the logs and checkpoints of its project, its growth since "
             "the last check, and what can be done with it - each with the expected saving and the exact command.")))
         self.summary = plain_label("", role="secondary", selectable=True)
-        layout.addWidget(self.summary)
+        layout.addWidget(widgets.bounded(self.summary, lines=10))  # (a long list of lines scrolls)
         self.tree = QTreeWidget()
         self.tree.setAccessibleName(tr("What could be freed"))
         self.tree.setHeaderLabels([tr(title) for title in COLUMNS])

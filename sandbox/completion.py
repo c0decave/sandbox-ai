@@ -600,6 +600,16 @@ def git_login_urls():
     return quietly(lambda: sorted({entry["url"] for entry in module("git_logins").load() if entry.get("url")}))
 
 
+def login_names():
+    """The named logins kept (sandbox-ai login AGENT --name NAME: folders below auth/named/AGENT), "default" first."""
+    def found():
+        Path = path_class()
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "sandbox-ai" / "auth" / "named"
+        return ["default", *sorted({path.name for agent in base.iterdir() if agent.is_dir() and not agent.is_symlink()
+                                    for path in agent.iterdir() if path.is_dir() and not path.is_symlink()})]
+    return quietly(found)
+
+
 def ssh_key_names():
     """The names of your SSH keys (sandbox-ai ssh-keys list): names only, never a key (nor its secret)."""
     return quietly(lambda: [entry["name"] for entry in module("ssh_keys").load()])
@@ -684,7 +694,9 @@ NAMED = {
     ("safeguards", None, "run"): run_names, ("report", None, "name"): start_names_all,
     ("hosts", "*", "name"): host_names, ("mcp", "*", "name"): mcp_names, ("llm", "*", "name"): llm_names,
     ("llm", "traffic", "run"): run_names, ("llm", "clone", "source"): llm_names, ("artex", "console", "run"): run_names,
+    ("artex", "send", "session"): start_names, ("artex", "receive", "session"): start_names,
     ("artex", "delete", "volume"): artex_kept_volumes, ("llm", "tunnel", "host"): host_names,
+    ("artex", "send", "session"): start_names, ("artex", "receive", "session"): start_names,
     ("spend", "run", "name"): run_names, ("spend", "raise", "name"): run_names,
     ("spend", "remove", "model"): own_price_models,
     ("vpn", "*", "name"): vpn_names, ("kits", "*", "name"): kit_names,
@@ -711,6 +723,7 @@ NAMED = {
     ("tor", "*", "start"): start_names,  # the Tor of a running start (tor_live.py)
     ("browser", "size", "size"): lambda: browser_sizes(),
     ("service", "*", "start"): start_names,  # a service for a running start (service_live.py)
+    ("service", "add", "spec"): lambda: service_images(),  # a ready service (postgres ...) or one of your images
     ("team", "remove-member", "member"): lambda: list(AGENTS),
     ("approvals", "ask-again", "id"): answered_ids, ("approvals", "blocked", "run"): run_names,
     ("approvals", "relay", "id"): answered_ids, ("approvals", "callback", "id"): answered_ids,
@@ -790,6 +803,9 @@ POSITIONS = {
     # sandbox-ai mode [RUN] [MODE]: a running sandbox first (it may be left out), then the security mode
     ("mode", None): lambda index, given: [*(run_names() if not given else []),
                                           *(module("modes").NAMES if len(given) < 2 else ())],
+    # sandbox-ai pentest [RUN] [on|off|status]: a running sandbox first (it may be left out), then the word
+    ("pentest", None): lambda index, given: [*(run_names() if not given else []),
+                                             *(("on", "off", "status") if len(given) < 2 else ())],
     ("workspace", "add"): lambda index, given: [*(run_names() if index == 0 else []), FILES],
     ("workspace", "remove"): lambda index, given: [*(run_names() if index == 0 else []), FILES],
     ("devices", "add"): lambda index, given: [*(run_names() if index == 0 else []), FILES],
@@ -872,7 +888,7 @@ FREE_TEXT = {
     # a search in a start's session files: a pattern and a text you type (session files --search, --text)
     **dict.fromkeys(("--search", "--text"), "a pattern or a text of yours"),
     # sizes, counts, times and numbers you choose
-    **dict.fromkeys(("--memory", "--cpus", "--pids", "--tmp-size", "--tmp", "--llm-traffic-limit", "--tail", "--limit",
+    **dict.fromkeys(("--memory", "--swap", "--cpus", "--pids", "--tmp-size", "--tmp", "--llm-traffic-limit", "--tail", "--limit",
                      "--jobs", "--top", "--interval", "--wait", "--timeout", "--tool-timeout", "--context", "--ttl",
                      "--lines",
                      "--older-than", "--logs-older-than", "--transcripts", "--compact-transcripts", "--since",
@@ -893,8 +909,14 @@ FREE_TEXT = {
     # addresses, hosts, domains, URLs and networks: anything on the network
     **dict.fromkeys(("--subnet", "--subnet6", "--network", "--ip", "--ip6", "--allow-private",
                      "--podman-url", "--url", "--burp-url", "--endpoint", "--address", "--listen", "--hostname", "--check-url", "--login-server",
-                     "--exit-node", "--dns", "--tailnet-allow", "--source", "--ntfy", "--webhook", "--api"),
+                     "--exit-node", "--dns", "--tailnet-allow", "--source", "--ntfy", "--webhook", "--api",
+                     "--oauth-client-document"),
                     "an address you name"),
+    # a remote MCP server's OAuth client id at its provider and the scopes asked for (mcp add --url, mcp login)
+    **dict.fromkeys(("--oauth-client-id", "--client-id", "--oauth-scope"),
+                    "your OAuth client id at the provider, or OAuth scopes it lists"),
+    # the header a remote MCP server's API key goes in (mcp add --url --api-key)
+    "--api-key-header": "an HTTP header name (X-API-Key)",
     # texts and names of your own: a description, a new name, a task, a search
     **dict.fromkeys(("--description", "--email", "--user", "--cairn-goal", "--cairn-hint", "--cairn-origin", "--grep",
                      "--project-name", "--as", "--matcher", "--event", "--location", "--exit-country", "--provider",
@@ -940,7 +962,7 @@ FREE_TEXT = {
     # secrets: never listed - reading their names may ask the keyring to unlock, which a Tab must never do
     **dict.fromkeys(("--secret", "--api-key-secret", "--header-secret", "--account-secret", "--auth-secret",
                      "--auth-key-secret", "--bridge-secret", "--token-secret", "--bot-token-secret",
-                     "--webhook-secret", "--endpoint-token"), "a secret's name (not listed: the keyring)"),
+                     "--webhook-secret", "--endpoint-token", "--from-secret"), "a secret's name (not listed: the keyring)"),
     ("secrets", "*", "name"): "a secret's name (not listed: the keyring)",
     # an SSH key: its name is yours; its targets, host keys and size are text (the key itself is a secret, never listed)
     ("ssh-keys", "add", "name"): "the new key's name (lower case letters, digits, - and _)",
@@ -960,7 +982,7 @@ FREE_TEXT = {
     ("identities", "login", "url"): "a Git host's URL", ("identities", "logout", "url"): "a Git host's URL",
     ("mcp", "copy", "names"): "servers of the source host (asked over SSH: not on a Tab)",
     ("mcp", "image-load", "ref"): "the server's pinned image (mcp copy gives it)",
-    ("hosts", "add", "ssh"): "USER@HOST of a new host", ("hosts", "run", "args"): "a sandbox-ai command on that host",
+    ("hosts", "add", "ssh"): "USER@HOST of a new host", "--ssh": "USER@HOST where a host is reached", ("hosts", "run", "args"): "a sandbox-ai command on that host",
     "--value": "NAME=VALUE: a value the bundle withholds", "--rename": "KIND:OLD=NEW: a name of your own",
     "--replace": "KIND:NAME of a part the bundle brings",
     ("team", "post", "task"): "the task, in your words", ("web", "add", "name"): "the new user's name",
@@ -1008,6 +1030,7 @@ VALUES = {"--groups": lambda: ["images", "mcp", "toolchains", "data"],  # instal
           "--instructions": lambda: prompt_names("instructions"), "--prompt": lambda: prompt_names("task"),  # a start's prompts
           "--pentest-profile": profile_names, "--from-run": run_names,  # a start's profile; profiles save --from-run
           "--ssh-key": lambda: ssh_key_names(),
+          "--login": lambda: login_names(),  # a start's named login (sandbox-ai login AGENT --name NAME)
           # --mcp-mount: the server (or * for every one that has the target) and its colon; the rest is yours
           "--mcp-mount": lambda: ["*:", *(f"{name}:" for name in mcp_names() or [])],
           "--kit": kit_names, "--skip-kit": default_kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
@@ -1126,19 +1149,22 @@ def variant_names():
 
 
 INTERNAL_COMMANDS = {"bridge-stub"}  # run by sandbox-ai itself (over SSH), not typed: never offered
-# sandbox-ai's own options, before the command; --no-color and --color after any command too (main.colour_options)
-GLOBAL_OPTIONS = ("-h", "--help", "-V", "--version", "--color", "--no-color", "-nc")
+# sandbox-ai's own options, before the command; --no-color, --color and --debug after any command too
+# (main.colour_options, main.debug_option)
+GLOBAL_OPTIONS = ("-h", "--help", "-V", "--version", "--color", "--no-color", "-nc", "--debug")
 COLOUR_OPTIONS = ("--color", "--no-color")
+ANY_COMMAND_OPTIONS = (*COLOUR_OPTIONS, "--debug")
 COLOUR_CHOICES = ("auto", "always", "never")
 
 
 def without_colour_options(done):
-    """DONE (the words before the one completed) without sandbox-ai's own colour options before "--"."""
+    """DONE (the words before the one completed) without sandbox-ai's own colour options (and --debug) before
+    "--"."""
     kept, index = [], 0
     stop = done.index("--") if "--" in done else len(done)
     while index < len(done):
         word = done[index]
-        if index < stop and (word in ("--no-color", "-nc") and not kept or word == "--no-color"
+        if index < stop and (word in ("--no-color", "-nc") and not kept or word in ("--no-color", "--debug")
                              or word.startswith("--color=")):
             index += 1
             continue
@@ -1183,7 +1209,7 @@ def complete(words):
         return ["mode"] if len(done) == 1 and "mode".startswith(current) else []
     if command == "completion":
         if current.startswith("-"):
-            return [o for o in ("--no-rc", "--help", *COLOUR_OPTIONS) if o.startswith(current)]
+            return [o for o in ("--no-rc", "--help", *ANY_COMMAND_OPTIONS) if o.startswith(current)]
         if len(done) == 1:
             return [c for c in ("bash", "zsh", "fish", "install") if c.startswith(current)]
         given = [word for word in done[2:] if not word.startswith("-")]
@@ -1234,7 +1260,7 @@ def complete(words):
             action = options(parser).get(option)
             return [f"{option}={c}" for c in (value_candidates(action, option) if action else [])
                     if c not in (FILES, DIRS) and c.startswith(partial)]
-        return sorted(o for o in {*options(parser), *COLOUR_OPTIONS} if o.startswith(current))
+        return sorted(o for o in {*options(parser), *ANY_COMMAND_OPTIONS} if o.startswith(current))
     children = subparsers(parser)
     if children:
         return sorted(c for c in children if c.startswith(current))
@@ -1337,7 +1363,7 @@ def install(shells=None, out=print):
             raise ValueError(f"{path} is a symlink; remove it first")
         path.write_text(SCRIPTS[shell])
         written.append(path)
-        out(f"{shell}: {path}")
+        out(f"{shell + ':':<5} {short(path)}")  # (~ for your HOME and the paths in one column, as below: review R4)
     return written
 
 
@@ -1439,8 +1465,9 @@ def main(argv=None):
             return 1
         for path in added:
             print(f"{short(path)}: a marked block loads it in every new shell")
-        if written:
-            print(running_shell_line(written))
+        if written:  # (on a terminal within its width: completion's stdout is not main's FittedOut, it prints scripts)
+            line = running_shell_line(written)
+            print("\n".join(module("textout").fit(line)) if sys.stdout.isatty() else line)
         return 0
     sys.stdout.write(SCRIPTS[a.shell])
     return 0

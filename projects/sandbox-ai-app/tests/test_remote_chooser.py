@@ -271,7 +271,7 @@ def test_a_new_folder_is_made_in_the_folder_listed_selected_and_taken_by_choose(
         assert wait(lambda: dialog.current() is not None and dialog.current().text() == "build/", 20), \
             dialog.status.text()
         assert (host / "build").is_dir(), "made on the host, in the folder listed"
-        assert "build" in dialog.status.text() and "created" in dialog.status.text()
+        assert dialog.status.text() == "", "quiet when it worked (0.2.90): the new folder is selected, nothing said"
         dialog.take()  # Choose (OK)
         return dialog.chosen()
     driven(monkeypatch, wait, answer)

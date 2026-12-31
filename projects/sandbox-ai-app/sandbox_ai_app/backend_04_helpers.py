@@ -2,6 +2,24 @@
 constants after the class: options, settings files, logs, network failures, remote questions, update logic."""
 from __future__ import annotations
 
+# The first words of a fix that is root's (fixes.tool_fix, the udev rule): run only in a terminal on its host, where
+# sudo asks for the password - never in the background, never anything else a host's answer names.
+ROOT_FIX_WORDS = ("sudo", "brew")
+
+
+def root_fix_commands(item):
+    """The commands of the fix ITEM (checked_fix_plan's, "manual") when each is one of root's a terminal may run (its
+    first word in ROOT_FIX_WORDS, every word printable, no line break), else None."""
+    commands = [list(command) for command in item.get("commands") or []]
+    if not commands or len(commands) > 8:
+        return None
+    for command in commands:
+        if not command or command[0] not in ROOT_FIX_WORDS or len(command) < 2 or any(
+                not isinstance(word, str) or "\n" in word or "\0" in word or word != printable(word)
+                or len(word) > 2000 for word in command):
+            return None
+    return commands
+
 
     # == end of the start/host agent's section ==
 
@@ -93,6 +111,15 @@ def marketplaces_document(document):
 class WrittenNotTrusted(ValueError):
     """The project file is written (write_project) but could not be trusted: it is there, the launcher refuses it
     until it is trusted."""
+
+
+class PinFindings(ValueError):
+    """A re-pin a host's sandbox-ai refused for the hidden-text checker's FINDINGS (mcp tools NAME --repin --json:
+    {"pinned": false, "findings"}): the page shows them and asks whether to pin it anyway (--force; dead-end R30b)."""
+
+    def __init__(self, findings):
+        self.findings = [printable(str(line))[:300] for line in findings[:20]]
+        super().__init__("the list seen last holds text that may hide instructions:\n  " + "\n  ".join(self.findings))
 
 
 class HostUnreachable(ValueError):
@@ -389,7 +416,7 @@ CUT_WAIT = 90
 
 # The security modes, laxest first (sandbox/modes.py NAMES; a test keeps both the same), and how long `sandbox-ai
 # mode` may take: two dry runs of the start and the supervisor's answer; with --restart the stop and the new start.
-MODE_NAMES = ("lax", "low", "medium", "high", "paranoid")
+MODE_NAMES = ("open", "lax", "low", "medium", "high", "paranoid")
 MODE_WAIT = 120
 MODE_RESTART_WAIT = 600
 MODE_OLD = "no-mode-command"  # mode_answer's ValueError for a sandbox-ai without `sandbox-ai mode`
@@ -569,8 +596,12 @@ def toolchains_lacking(text):
 # A host where a running sandbox takes no toolchain (a Mac: podman machine's VM) keeps it for the next start and says
 # so (toolchains.refuse_live): "--toolchain go is kept in the session's options: its next start has it - restart it
 # now with: sandbox-ai resume NAME --restart".
-KEPT_TOOLCHAIN = re.compile(r"is kept in the session's options: its next start has it - restart it now with: "
+KEPT_TOOLCHAIN = re.compile(r"(?:is kept in the session's options: its next start has it|is out of the session's "
+                            r"options now: its next start is without it) - restart it now with: "
                             r"sandbox-ai resume (\S{1,200}) --restart")
+# The toolchains a detach of another needs taken out first (toolchains.detach: "rust requires cc: detach it first").
+TOOLCHAIN_NEEDED_BY = re.compile(r"([a-z][a-z0-9-]{0,31}(?:, [a-z][a-z0-9-]{0,31})*) requires [a-z][a-z0-9-]{0,31}: "
+                                 r"detach it first")
 
 
 def toolchain_restart(text):
@@ -578,6 +609,13 @@ def toolchain_restart(text):
     --restart`), or None."""
     match = KEPT_TOOLCHAIN.search(str(text or ""))
     return match[1] if match and valid_run(match[1]) else None
+
+
+def toolchains_needing(text):
+    """The toolchains a host's answer TEXT to `toolchain detach` says require the one detached (to be detached
+    first), or []."""
+    match = TOOLCHAIN_NEEDED_BY.search(str(text or ""))
+    return match[1].split(", ") if match else []
 
 
 def toolchain_version_key(version):
@@ -688,9 +726,9 @@ NEEDS_CONFIRM = {
     "service-add": "a service beside a running start: a container of its own on the agent's network, which the agent "
                    "reaches by its name",
     "mcp-allow": "the MCP server reaches that target now, until it stops (keep: at every start too); a cloud's "
-                 "metadata service only as the address and port you name - it hands the server this host's cloud "
-                 "credentials - never as a network or a name; refused while a start it serves runs in the modes high "
-                 "or paranoid",
+                 "metadata service only as you name it - an address and port or a network that holds it, said with a "
+                 "warning: it hands the server this host's cloud credentials - never by a name; refused while a start "
+                 "it serves runs in the modes high or paranoid",
     "team-from-session": "the running start leads a team: its task board is attached to it now and kept for its "
                          "later starts",
     "team-member-add": "a new member gets a sandbox of its own on the team's workspace, its login and the board",
@@ -723,6 +761,8 @@ NEEDS_CONFIRM = {
     "net-resume-writes": "the run's writes are checked again at once, before the pause that repeated refusals set has "
                          "ended",
     "mode-laxer": "a laxer security mode widens what the running sandbox may reach and do, at once",
+    "pentest-mode": "Pentest Mode lifts every restriction of the running sandbox at once: every host, net and port, TLS "
+                    "with any certificate (logins too), no questions, no request filtering",
     "mode-restart": "the restart ends what runs in the sandbox (the agent continues its conversation) and starts it "
                     "again with that security mode kept in its options",
     "workspace-writable": "a writable workspace lets the agent change the directory on that host",
@@ -750,13 +790,24 @@ NEEDS_CONFIRM = {
                  "service's commands run",
     "host-uninstall": "uninstalling sandbox-ai on a host removes that installation there (with --purge also the "
                       "SSH user's data, with --secrets its secrets and logins, which cannot be recovered)",
+    # (the web interface's Web logins on its Hosts page: dead-end R09)
+    "web-user-remove": "removing a login of a web interface ends its sessions there at their next request; it logs "
+                       "in no more until it is added again",
     "host-install": "installing sandbox-ai on a host puts this machine's copy (or the signed release) there, for the "
                     "SSH user or for every user, as root or with sudo",
     "secret-delete": "deleting a secret takes it from every start, VPN profile and Git login that names it",
     "secret-replace": "a secret of that name exists: its value is replaced",
+    # (Claude's setup token, kept by login claude --setup-token: the web interface's Logins page; the app's
+    # Credentials page and Login… replace it - forgetting it is the web interface's alone for now)
+    "setup-token-replace": "a Claude setup token is kept already: it is replaced (sessions that use it take the new "
+                           "one only when it is given to them)",
+    "setup-token-forget": "forgetting the Claude setup token stops the starts with --auth-setup-token from starting "
+                          "until one is kept again",
     'project-trust': 'a trusted project configuration gives every later start of that project its options',
     'project-forget': 'a project configuration no longer trusted stops the starts of that project from starting until it is trusted again',
     'mcp-stop': 'stopping an MCP server ends it for every start that uses it now',
+    "mcp-remove": "removing an MCP server takes it from your servers: its instances stop, the starts that use it "
+                  "go without it",
     "mcp-update": "the server's image is replaced by the newer one its catalog pins (its signature checked again; its "
                   "folders, variables, limits and network stay): every later start runs that image",
     'mcp-unsigned': 'an MCP server from a catalog no trusted key signed is taken without that check',
@@ -785,6 +836,8 @@ NEEDS_CONFIRM = {
                     "replaced (with replace: also one of another account); the session keeps its own copy",
     "login-give": "an agent login given to a running sandbox lets its agent work as that account from now on; the "
                   "two then share the login",
+    "login-unshadow": "the token taken out of the session's HOME is gone from that file; its agent is started again "
+                      "and then uses its login file",
     "login-edit": "a changed login is what every later start that uses it logs in with (a sandbox that runs keeps "
                   "the login it was started with)",
     "secret-rename": "a renamed secret gets its new name in every login, VPN profile, trusted project file and kept "
@@ -857,6 +910,8 @@ NEEDS_CONFIRM = {
                          "is replaced (a file it added is removed)",
     "mcp-pin-repin": "re-pinning makes the list the server gave last the one its later lists are compared with: "
                      "what changed in it is no longer asked about",
+    "mcp-pin-findings": "pinning a list the hidden-text checker found something in makes what may hide instructions "
+                        "for the model the one its later lists are compared with: it is no longer asked about",
     "mcp-pin-forget": "forgetting the pin lets the server's next list be pinned without a question (trust on first "
                       "use again)",
     # sandbox-ai dns-lists allow (the web interface's /dns-lists/allow asks the same): a name a ticked DNS blocklist
@@ -871,6 +926,12 @@ NEEDS_CONFIRM = {
     "browser-stop": "stopping the browser ends its open pages, and with a fresh profile its cookies and history go",
 }
 APP_NEEDS_CONFIRM = {
+    # Settings › Preset folders: one sandboxes can write, refused by the host without --writable (the web asks its
+    # own question on that refusal: preset_dir_add's confirm_writable)
+    "preset-dir-writable": "a preset folder sandboxes can write: an agent there could change what a preset of it "
+                           "starts with",
+    # Remove toolchain… of one others require: those detached first (their commands leave the running sandbox)
+    "toolchain-detach": "detaching takes the toolchains' commands away from the running sandbox",
     # Settings › Updates: sandbox-ai update --apply and --rollback (the web interface has neither)
     "update-apply": "installing the downloaded release changes the sandbox-ai every later start, command and app uses "
                     "(what runs now goes on with its version)",
@@ -935,14 +996,13 @@ APP_NEEDS_CONFIRM = {
     "start-options": "other options at a start's rebirth change what it may reach or do, from now on at every start",
     "home-restore": "restoring the HOME overwrites its changed start files with the text they had at the last start",
     "rules-reload": "reloading the rules makes what you loosened in your rulesets apply to the running sandbox at once",
-    # the web interface of a host (sandbox-ai web there): what no web route does
-    "web-user-remove": "removing a login of the web interface ends its sessions at their next request",
+    # the web interface of a host (sandbox-ai web there): what no web route does (its login's removal has one: above)
     "web-user-reset": "a new password and TOTP secret replace the login's: the old ones stop working",
     "web-cert-renew": "a new certificate has another fingerprint: every browser that trusted the old one asks again",
     "web-listen": "the web interface listening beyond the loopback can be reached from other machines (a password and "
                   "a TOTP code are still asked)",
 }
-MODE_ORDER = ("lax", "low", "medium", "high", "paranoid")  # the order of protection, weakest first (webui.MODE_ORDER)
+MODE_ORDER = ("open", "lax", "low", "medium", "high", "paranoid")  # the order of protection, weakest first (webui.MODE_ORDER)
 # The agents' telemetry, the least private first (webui.TELEMETRY_ORDER): always off - there is no on since
 # sandbox-ai 0.1.95 (an old "on" counts as off, as the launcher reads it).
 TELEMETRY_ORDER = ("off", "strict")
@@ -994,7 +1054,7 @@ def needs_confirm(action, detail=None):
 def limit_number(key, value):
     """VALUE of limit KEY ("8g", "1.5", "4096") as a number (bytes, CPUs, processes); None: not a number."""
     text = str(value).strip().lower()
-    if key == "memory":
+    if key in ("memory", "swap"):
         match = LIMIT_SIZE.fullmatch(text)
         if not match:
             return None
@@ -1006,11 +1066,11 @@ def limit_number(key, value):
 
 
 def raised_limits(current, values):
-    """The keys of VALUES ({"memory", "cpus", "pids": text}, "" left as it is) that let the sandbox use more than now:
-    "none" (no limit), above CURRENT (limits_shown(); a missing one is no limit), or every one given when CURRENT is
-    not known (it cannot be told)."""
+    """The keys of VALUES ({"memory", "swap", "cpus", "pids": text}, "" left as it is) that let the sandbox use more
+    than now: "none" (no limit), above CURRENT (limits_shown(); a missing one is no limit; swap 0: none allowed), or
+    every one given when CURRENT is not known (it cannot be told)."""
     found = []
-    for key in ("memory", "cpus", "pids"):
+    for key in ("memory", "swap", "cpus", "pids"):
         value = values.get(key)
         if value in (None, ""):
             continue

@@ -1961,6 +1961,38 @@ def gate_record_less(text):
     return "".join(keep) if len(keep) != len(lines) else None
 
 
+# A raw socket's packets (nmap -sS --send-ip, hping3, scapy's send: a start in the mode open keeps NET_RAW) are not
+# redirected to the connection proxy (Pentest Mode review P4-B2): the proxy's handshake answered every port of a SYN
+# scan "open" (or none, the reply went to the loopback). A raw socket is bound to no address of its own (wildcard), a
+# kernel TCP socket that connects always is (tcp_v4_connect sets it): nft's socket expression on the packet's own
+# socket tells the two apart in the nat chain's output hook (live: Linux 7.2, nft 1.0.6). Packet sockets (nmap's
+# --send-eth) never pass netfilter: they reach pasta or slirp4netns, which answer a SYN as the target does.
+RAW_DIRECT = "meta l4proto tcp socket wildcard 1 return"
+RAW_DIRECT_WARNING = ("agent-sandbox: this nft or kernel refused the socket expression (a raw socket's SYN past the "
+                      "connection proxy); the firewall was loaded without it - a raw SYN scan meets the proxy")
+
+
+def raw_direct_less(text):
+    """TEXT (an nft script) without the line of RAW_DIRECT (an nft or kernel without the socket expression in the
+    output hook: the rest decides as before, a raw socket's SYN is redirected), or None when TEXT has none."""
+    lines = text.splitlines(keepends=True)
+    keep = [line for line in lines if line.strip() != RAW_DIRECT]
+    return "".join(keep) if len(keep) != len(lines) else None
+
+
+def optional_less(text):
+    """(TEXT without the lines that give no verdict of their own an nft may refuse - gate_record_less - and RAW_DIRECT
+    - raw_direct_less: an nft or kernel without the socket expression in the output hook -, [the warning of each taken
+    out]), or (None, []) when TEXT has neither: what the sandbox's start loads once more when nft refused TEXT."""
+    less, said = None, []
+    for strip, warning in ((gate_record_less, GATE_RECORD_WARNING), (raw_direct_less, RAW_DIRECT_WARNING)):
+        stripped = strip(text if less is None else less)
+        if stripped is not None:
+            less = stripped
+            said.append(warning)
+    return less, said
+
+
 def gate_matches(sources, allow_all=False, ports=(), version=None, kinds=None):
     """The matches (of ct original: the destination the agent meant) of the connections the sets of SOURCES
     [(prefix, with_dns)] let through (original_matches; KINDS: of those kinds of sets only), and the host's PORTS

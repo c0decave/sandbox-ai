@@ -1212,37 +1212,49 @@ def flags(part):
     return words
 
 
+def textout():
+    """textout.py beside this file (aligned tables, colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
+
+
 def render(data, out):
     where = f" on {data['host']}" if data.get("host") not in (None, "local") else ""
     by_agent = {}
     for part in data["parts"]:
         by_agent.setdefault(part["agent"], []).append(part)
-    out(f"What the agents{where} have set up themselves (read only; import with: sandbox-ai kits host-import "
-        "--kit KIT ID...):")
+    t = textout()
+    t.prose(f"What the agents{where} have set up themselves (read only; import with: sandbox-ai kits host-import "
+            "--kit KIT ID...):", out)
     for agent in data["agents"]:
         parts = by_agent.get(agent["agent"], [])
         if not parts and not agent["notes"]:
             continue
         out("")
-        out(f"{agent['title']} ({printable(agent['path'])})")
+        t.section(f"{agent['title']} ({printable(agent['path'])})", out)
         for kind in KIND_ORDER:
             chosen = [p for p in parts if p["kind"] == kind]
             if not chosen:
                 continue
-            out(f"  {KIND_TITLES[kind]}:" + (f" (shown only: {SHOWN_ONLY[kind]})" if kind in SHOWN_ONLY else ""))
+            out(f"  {t.style(KIND_TITLES[kind], 'bold')}" + (f"  {t.style('shown only: ' + SHOWN_ONLY[kind], 'muted')}"
+                                                             if kind in SHOWN_ONLY else ""))
+            rows = []  # (one row a part: its id, what to know of it, what it is - its details under it)
             for part in chosen:
-                words = flags(part)
-                out(f"    {printable(part['id'])}" + (f"  ({'; '.join(words)})" if words else ""))
-                if part["description"]:
-                    out(f"      {printable(part['description'])}")
-                for line in part["detail"][:5]:
-                    out(f"      {printable(line)}")
+                rows.append([printable(part["id"]), printable("; ".join(flags(part))) or "-",
+                             printable(part["description"] or "")])
+                rows += [["", "", printable(line)] for line in part["detail"][:5]]
                 if not part["importable"] and part["why"] and kind not in SHOWN_ONLY:
-                    out(f"      {printable(part['why'])}")
+                    rows.append(["", "", t.style(printable(part["why"]), "warn")])
+            t.grid(["ID", "NOTE", "WHAT IT IS"], rows, out=out, indent=4)
         for note in agent["notes"]:
-            out(f"  note: {printable(note)}")
+            out(t.style(f"  note: {printable(note)}", "muted"))
     if not data["parts"]:
-        out("No agent on this machine has skills, commands, subagents, memory or other parts of its own.")
+        t.prose("No agent on this machine has skills, commands, subagents, memory or other parts of its own.", out)
     elif any(p["private"] for p in data["parts"]):
         out("")
         out(f"note: {PRIVATE_NOTE}")

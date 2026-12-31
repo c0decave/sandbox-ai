@@ -5,8 +5,10 @@
                                                          or NAME's pinned tools with their definitions
   sandbox-ai mcp tools --all [--json]                      the pins of every project, each with its folder
   sandbox-ai mcp tools NAME --forget [--project DIR]       drop NAME's pin: its next list is pinned anew
-  sandbox-ai mcp tools NAME --repin [--project DIR]        pin the list NAME's relay saw last instead (refused
-                                                         when the hidden-text checker finds something in it)
+  sandbox-ai mcp tools NAME --repin [--force] [--project DIR]
+                                                         pin the list NAME's relay saw last instead (where the
+                                                         hidden-text checker finds something in it: shown, then
+                                                         asked on a terminal, No first; --force pins it anyway)
 
 A run's MCP relay (runtime.McpGateway.vet_tools) compares every tools/list answer with the pin: a new or changed tool
 (name, title, description, input or output schema, annotations) is asked about as an approval of kind "mcp-tools",
@@ -352,10 +354,24 @@ LABELS = {"tools": "tool", "prompts": "prompt", "resources": "resource", "resour
           "instructions": "server instructions"}
 
 
-def repin(project, server):
+class HiddenText(ValueError):
+    """A re-pin refused for the hidden-text checker's FINDINGS in the list seen last (the human may pin it anyway:
+    repin(force=True) - mcp tools NAME --repin asks on a terminal, --force for scripts, the app's and web's confirm)."""
+
+    def __init__(self, server, findings):
+        self.findings = [printable(line) for line in findings[:20]]
+        super().__init__(f"MCP server {printable(server)}: the list seen last {FINDINGS_SAID} - not pinned (--force pins it "
+                         "anyway):\n  " + "\n  ".join(self.findings))
+
+
+FINDINGS_SAID = "holds text that may hide instructions"
+
+
+def repin(project, server, force=False):
     """The lists SERVER's relay saw last pinned for PROJECT (the human's choice: sandbox-ai mcp tools NAME --repin, the
     app's and the web's Re-pin): the tools' and, where one was seen, the prompts', resources' and resource templates'.
-    ValueError: no tools were seen, or the hidden-text checker finds something in a list."""
+    ValueError: no tools were seen; HiddenText: the hidden-text checker finds something in a list (FORCE: pinned all
+    the same - what is trusted is the human's choice, dead-end R30b)."""
     seen = load_seen(project, server)
     if seen is None or not seen["tools"]:
         raise ValueError(f"MCP server {server}: no list was seen for {project} yet (a run of it keeps the last one)")
@@ -363,13 +379,36 @@ def repin(project, server):
     findings = lint_findings(seen["tools"])
     for kind, found in others.items():
         findings += lint_findings(found["tools"], LABELS[kind])
-    if findings:
-        raise ValueError(f"MCP server {server}: the list seen last holds text that may hide instructions - not "
-                         "pinned; allow it in its question (Allow always) if you trust it:\n  "
-                         + "\n  ".join(printable(line) for line in findings[:20]))
+    if findings and not force:
+        raise HiddenText(server, findings)
+    how = "re-pinned by you" + (" with its findings" if findings else "")
     for kind, found in others.items():
-        save(project, server, found["tools"], f"re-pinned by you (the list seen {found['seen'][:40]})", kind)
-    return save(project, server, seen["tools"], f"re-pinned by you (the list seen {seen['seen'][:40]})")
+        save(project, server, found["tools"], f"{how} (the list seen {found['seen'][:40]})", kind)
+    return save(project, server, seen["tools"], f"{how} (the list seen {seen['seen'][:40]})")
+
+
+def repin_asked(project, server, force=False, asked=True, out=print):
+    """repin, and where the list holds findings (not FORCE): they are shown first (OUT), then one question, No first
+    (ASKED, on a terminal only - fixes.choice_asked); yes pins it anyway. HiddenText: declined (its "shown": True)
+    or no terminal."""
+    try:
+        return repin(project, server, force)
+    except HiddenText as exc:
+        if not asked or not fixes_module().on_terminal():
+            raise
+        out(str(exc).replace(" (--force pins it anyway)", "", 1))
+        exc.shown = True
+        if not fixes_module().choice_asked(f"pin it anyway, with what was found in it (it is what is trusted from "
+                                           f"then on for {server})"):
+            raise
+        return repin(project, server, force=True)
+
+
+def refused_for_findings(exc):
+    """mcp tools' end of a re-pin HiddenText EXC refused: its lines (each made printable already) unless they were
+    shown with the question; 1."""
+    print(f"sandbox-ai mcp tools: {'not pinned' if getattr(exc, 'shown', False) else exc}", file=sys.stderr)
+    return 1
 
 
 def forget(project, server):
@@ -450,8 +489,11 @@ def main(argv, out=print):
     p.add_argument("name", nargs="?", metavar="NAME", help="one server: its pinned tools with their definitions")
     p.add_argument("--project", metavar="DIR", default=".", help="the project (its main workspace; default: here)")
     p.add_argument("--forget", action="store_true", help="drop NAME's pin: its next list is pinned anew")
-    p.add_argument("--repin", action="store_true", help="pin the list NAME's relay saw last instead (refused when "
-                                                        "the hidden-text checker finds something in it)")
+    p.add_argument("--repin", action="store_true", help="pin the list NAME's relay saw last instead (where the "
+                                                        "hidden-text checker finds something in it: shown, and "
+                                                        "asked on a terminal)")
+    p.add_argument("--force", action="store_true", help="with --repin: pin it even with findings of the hidden-text "
+                                                        "checker (for scripts)")
     p.add_argument("--all", action="store_true", help="the pins of every project, each with its folder")
     p.add_argument("--json", action="store_true", help="as JSON (for programs)")
     a = p.parse_args(argv)
@@ -468,7 +510,12 @@ def main(argv, out=print):
         if a.repin:
             if not a.name or a.forget:
                 raise ValueError("--repin needs NAME (and no --forget)")
-            repin(project, a.name)
+            try:
+                repin_asked(project, a.name, a.force, asked=not a.json, out=out)
+            except HiddenText as exc:
+                if a.json:  # (the app and the web interface ask the human then, and send it again with --force)
+                    out(json.dumps({"pinned": False, "findings": exc.findings, "force": True}))
+                return refused_for_findings(exc)
             pinned = load(project, a.name)
             out(json.dumps({"pinned": True, "tools": len(pinned["tools"])}) if a.json else
                 f"MCP server {a.name}: the list seen last ({len(pinned['tools'])} tool(s)) pinned for {project}")
@@ -476,6 +523,8 @@ def main(argv, out=print):
         if a.name:
             pinned = load(project, a.name)
             seen = load_seen(project, a.name)
+            if a.force:
+                raise ValueError("--force goes with --repin")
             if a.json:
                 out(json.dumps(None if pinned is None and seen is None else {
                     **(pinned or {"server": a.name, "pinned": None, "how": None, "tools": {}}), "seen": seen,
@@ -498,7 +547,10 @@ def main(argv, out=print):
                 # (the re-pin asked right here - No first: what is trusted is the human's choice - dead-end r9)
                 if fixes_module().choice_asked(f"pin the list seen last for {a.name} now (it is what is trusted "
                                                "from then on)"):
-                    repin(project, a.name)
+                    try:
+                        repin_asked(project, a.name, out=out)
+                    except HiddenText as exc:
+                        return refused_for_findings(exc)
                     out(f"MCP server {a.name}: the list seen last ({len(load(project, a.name)['tools'])} tool(s)) "
                         f"pinned for {project}")
             for kind in LIST_KINDS:  # what else the server lists, pinned the same way
@@ -524,26 +576,44 @@ def main(argv, out=print):
                 return 0
             if not found:
                 out("No MCP tool definitions pinned for any project yet.")
-            for entry in found:
-                out(f"{printable(entry['project'] or '(a project before 0.1.133)')}: {entry['server']}: "
-                    f"{entry['tools']} tool(s), pinned {entry['pinned']} ({printable(entry['how'])})")
+            else:
+                textout().table(["PROJECT", "SERVER", "TOOLS", "PINNED", "HOW"], [
+                    [textout().home_short(printable(entry["project"] or "(a project before 0.1.133)")),
+                     printable(entry["server"]), entry["tools"], printable(entry["pinned"]), printable(entry["how"])]
+                    for entry in found], out=out, indent=0)
             return 0
         found = listing(project)
         if a.json:
             out(json.dumps(found))
             return 0
         if not found:
-            out(f"No MCP tool definitions pinned for {project} yet (a server's first list is pinned after its run).")
+            out(f"No MCP tool definitions pinned for {textout().home_short(printable(project))} yet")
+            out("  (a server's first list is pinned after its run)")
+        rows = []
         for entry in found:
-            seen = (f"; last seen {entry['seen']}: {entry['differs']} differ" if entry["differs"] else
-                    f"; last seen {entry['seen']}: as pinned") if entry["seen"] else ""
+            seen = (f"{entry['seen']}: {entry['differs']} differ" if entry["differs"] else
+                    f"{entry['seen']}: as pinned") if entry["seen"] else "-"
             more = "".join(f", {count} {LABELS[kind]}(s)" for kind, count in (entry.get("lists") or {}).items())
-            out(f"{entry['server']}: {entry['tools']} tool(s){more}, pinned {entry['pinned']} "
-                f"({printable(entry['how'])})" + seen)
+            rows.append([printable(entry["server"]), f"{entry['tools']}{more}", printable(entry["pinned"]),
+                         printable(entry["how"]), seen])
+        if rows:
+            textout().table(["SERVER", "TOOLS", "PINNED", "HOW", "LAST SEEN"], rows, out=out, indent=0)
         return 0
     except (OSError, ValueError) as exc:
         print(f"sandbox-ai mcp tools: {printable(exc)}", file=sys.stderr)
         return 1
+
+
+def textout():
+    """textout.py beside this file (tables; colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", Path(__file__).resolve().parent / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
 
 
 if __name__ == "__main__":

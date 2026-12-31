@@ -292,7 +292,7 @@ def start_there(hosts, host, name, run, there, shown=str):
 
 def mcp_folder_given(s, host, there, command, said, run, fix=False):
     """The host's refusal of a state (SAID: its last lines) because an MCP server's own definition there mounts a
-    folder that is not there (session_state.remote_advice): that server given the project of the start that uses it
+    folder that is not there (transfer_parts.advice): that server given the project of the start that uses it
     there (mcp set NAME --mount TARGET=workspace, over RUN) - asked once on a terminal, without asking with --fix.
     True: given, the check runs again; False: no such refusal; ValueError: declined or nobody to ask - the refusal
     with the command for here (r8 C8-11)."""
@@ -315,17 +315,19 @@ def mcp_folder_given(s, host, there, command, said, run, fix=False):
                             again=f"{command} it again", run_command=over_the_connection, about=there))
 
 
-def source_after_move(s, shown, there, delete_source, source_ask, out, delete, command, where="here", lacking=0):
+def source_after_move(s, shown, there, delete_source, source_ask, out, delete, command, where="here", lacking=0,
+                      behind=None):
     """The session a move left behind, stopped, once it runs on the other host (its state arrived complete: the
     import there checks every file against the manifest): deleted with its HOME when DELETE_SOURCE, or after a yes
     on a terminal (asked once, No first: the logins and caches that were not copied go with it); else it stays, with
     the command that deletes it. LACKING: how many entries of its HOME did not go along (home_lacking: named by the
     move before this) - their only copy is this HOME, so DELETE_SOURCE alone does not delete it: it is asked on a
-    terminal with that said, and stays without one."""
-    behind = f"{lacking} {'entry' if lacking == 1 else 'entries'} of its HOME did not go along" if lacking else ""
+    terminal with that said, and stays without one. BEHIND: what LACKING is, in words (else "N entries ...")."""
+    behind = (behind or f"{lacking} {'entry' if lacking == 1 else 'entries'} of its HOME did not go along (named "
+              "above)") if lacking else ""
     on_terminal = source_ask is not None or s.launcher().FIXES.on_terminal()
     if lacking and delete_source and not on_terminal:
-        out(f"sandbox-ai session move: {shown} stopped {where}, not deleted: {behind} (named above) and would be "
+        out(f"sandbox-ai session move: {shown} stopped {where}, not deleted: {behind} and would be "
             f"gone with it; once you have them or do not need them: {command}")
         return False
     if (not delete_source or lacking) and on_terminal:
@@ -397,3 +399,38 @@ def newer_offered(s, exc, a, argv):
     if updated is None:
         return None
     return updated or fixes.run_one(["sandbox-ai", "session", *argv], True)[0]
+
+
+def newer_refused(said):
+    """Whether a host's refusal SAID (its last lines) is its import's of an archive made by a newer sandbox-ai - one
+    that carries what it does not know yet: a canary's mark, the project's MCP servers or ruleset. That host's
+    sandbox-ai is older: its update is what helps, never "update this one (sandbox-ai update)" - the host's own
+    words for itself, read here as this machine's (copy review 2026-12-29, C2)."""
+    return "made by a newer sandbox-ai" in str(said or "")
+
+
+def newer_message(command, shown, there, marked=False):
+    """The refusal said first when the update of THERE is offered for a state it refused as newer (newer_refused);
+    MARKED: the archive carries a canary's mark."""
+    if marked:
+        return (f"sandbox-ai session {command}: a canary had paused {shown}, and the sandbox-ai on {there} is too old "
+                "to keep that mark: nothing was sent")
+    return (f"sandbox-ai session {command}: the sandbox-ai on {there} is older and cannot take a session's state as "
+            "this one sends it: nothing was sent")
+
+
+def advice(there, said):
+    """The lines after a host's refusal of a state (SAID: its last lines): where an MCP server's own definition there
+    stopped it (its folder is not on that host: nothing of the session's --map changes that), how to give it a folder
+    that every start there has; else the --map hint for the session's own folders - not after a refusal that names
+    --map itself, a damaged archive, or one that its update answers (newer_refused): no folder stopped those."""
+    found = re.search(r"MCP server ([A-Za-z0-9_-]{1,32}): --mount (/[^=\s]*)=", said)
+    if not found:
+        quiet = "--map" in said or " is damaged" in said or newer_refused(said)
+        return [] if quiet else ["  (folders of this machine that lie elsewhere there: --map LOCAL=REMOTE)"]
+    server, target = found.groups()
+    return [f"  {server} is an MCP server with its own definition on {there}, which mounts a folder that is not on "
+            f"{there}: give it a folder that is there: sandbox-ai hosts run {there} -- mcp set {server} --mount "
+            f"{target}=workspace (the project of the start that uses it; exchange: a folder of the session), or add "
+            f"it there again (a sandbox-ai there that does not know workspace or exchange as a folder is older: "
+            f"sandbox-ai hosts update {there})"]

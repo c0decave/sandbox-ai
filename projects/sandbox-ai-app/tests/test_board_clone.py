@@ -39,9 +39,26 @@ def test_clone_refuses_this_folder_and_a_folder_with_a_project_file(page, tmp_pa
     (taken / ".sandbox-ai.json").write_text("{}")
     page.open_project(str(here), quiet=True)
     assert not page.clone_to_project(str(here))
+    widgets.AUTO_ANSWER = False  # (declined: nothing changes)
     assert not page.clone_to_project(str(taken))
     assert any("has a project file already" in str(text) for _title, text, _d in widgets.SHOWN)
     assert page.key_of(page.directory) == page.key_of(here)
+    assert (taken / ".sandbox-ai.json").read_text() == "{}", "never overwritten"
+
+
+def test_a_clone_into_a_folder_with_a_project_file_opens_that_project(page, tmp_path):
+    """Dead-end round R26: "{path} has a project file already: open it instead (Open project folder…)" - the menu
+    to go to and the folder to find again. Now its one question opens that project (it is never overwritten)."""
+    here, taken = tmp_path / "here", tmp_path / "taken"
+    here.mkdir()
+    taken.mkdir()
+    (taken / ".sandbox-ai.json").write_text('{"version": 1}')
+    page.open_project(str(here), quiet=True)
+    widgets.AUTO_ANSWER = True
+    assert not page.clone_to_project(str(taken))
+    assert page.key_of(page.directory) == page.key_of(taken), "that project is opened"
+    assert (taken / ".sandbox-ai.json").read_text() == '{"version": 1}', "never overwritten"
+    assert not any("Open project folder" in str(text) for _title, text, _d in widgets.SHOWN)
 
 
 def test_a_clone_of_an_untrusted_board_is_not_trusted_either(page, tmp_path, monkeypatch):

@@ -4,7 +4,7 @@
   sandbox-ai kits [list] [--json] [--agent A]                    every kit and what it brings per agent
   sandbox-ai kits show NAME [--json]                             one kit
   sandbox-ai kits new NAME [--agent A]...                        a new kit (default: for all three agents)
-  sandbox-ai kits add-skill NAME PATH [--agent A]... [--as SKILL] [--allow-findings]
+  sandbox-ai kits add-skill NAME PATH [--agent A]... [--as SKILL] [--allow-findings] [--replace]
                                                                  copy the skill folder PATH into the kit
   sandbox-ai kits new-skill NAME SKILL [--agent A]... [--description TEXT]   a skill from a template
   sandbox-ai kits remove-skill NAME SKILL [--agent A]...
@@ -16,24 +16,25 @@
   sandbox-ai kits remove-marketplace NAME MARKETPLACE [--with-plugins]
   sandbox-ai kits import-marketplace NAME MARKETPLACE [--from claude|codex] [--with-plugins]
                                                                  one Claude (or Codex) already knows on this machine
-  sandbox-ai kits add-hook NAME FILE [--agent A]... [--event E] [--matcher M] [--timeout S]
+  sandbox-ai kits add-hook NAME FILE [--agent A]... [--event E] [--matcher M] [--timeout S] [--replace]
                                                                  a hook script, a hooks.json, or an OpenCode plugin
   sandbox-ai kits remove-hook NAME FILE [--agent A]...
   sandbox-ai kits trust-hooks KIT [--agent A]... [--yes|--revoke]  review a kit's hooks and approve (or revoke) them
   sandbox-ai kits delete NAME --yes
-  sandbox-ai kits pack NAME --json | sandbox-ai kits receive [--json]   a kit of yours as data, kept on another machine
+  sandbox-ai kits pack NAME --json | sandbox-ai kits receive [--json]
+                                                                 a kit of yours as data, kept on another machine
                                                                  (session copy|move sends kits so)
   sandbox-ai kits attach START (KIT | --skill DIR | --command FILE | --agent-file FILE) [--keep] [--restart]
                                                                  into a sandbox while it runs, read-only (kits_live.py)
   sandbox-ai kits detach START NAME [--kind KIND] [--restart]    what kits attach gave it, out again
   sandbox-ai kits restart-agent START                            its agent started again inside the running sandbox
-  sandbox-ai kits connectors START on|off [--restart]           Claude Code's claude.ai connectors (off by default)
+  sandbox-ai kits connectors START on|off [--restart]            Claude Code's claude.ai connectors (off by default)
                                                                  (the conversation continues)
   sandbox-ai kits host-list [--host HOST] [--agent A] [--json]   what the agents here (or on HOST) have set up
                                                                  themselves: skills, commands, subagents, memory, ...
   sandbox-ai kits host-show ID [--host HOST] [--json]            one of them: files, scripts, secret-looking lines
-  sandbox-ai kits host-import ID... --kit KIT [--new] | --project DIR  [--agent A]... [--host HOST] [--allow-secrets]
-                                                                 [--allow-findings]
+  sandbox-ai kits host-import ID... --kit KIT [--new] | --project DIR [--agent A]... [--host HOST]
+                              [--allow-secrets] [--allow-findings]
                                                                  copy the chosen ones into a kit or a project's memory
 
 NAME is a kit of yours in ~/.local/share/sandbox-ai/kits; `show` also finds sandbox-ai's built-in kits
@@ -59,6 +60,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import sys
 import tempfile
@@ -174,7 +176,7 @@ def agent_info(agent, label, directory):
         shared = k.shared_skills(directory)
         if shared is not None and info["skills"]:
             info["shared_skills"] = {name: str(path) for name, (_, path) in plan["entries"]["skills"].items()
-                                     if Path(path).parent == shared}
+                                     if path.parent == shared}  # (scan's paths: Path objects)
         info["memory"] = k.MEMORY_FILE[agent][0] if plan["memory"] else None
         info["notes"] += plan["notes"]
         info["hooks"] = hooks_object(agent, label, Path(directory))
@@ -223,17 +225,22 @@ def kit_object(kind, name, path, label):
         description = ("sandbox-ai's built-in skill, part of every sandbox: how to work in it; an entry of the "
                        "same name in a kit replaces it")
     replaced = [a for a in agents if (kits().kits_dir() / name / a).is_dir()] if kind == "builtin" else []
-    return {"name": name, "kind": kind, "path": str(path), "editable": kind == "user" and not path.is_symlink(),
-            "replaced": replaced, "description": description, "agents": agents}
+    result = {"name": name, "kind": kind, "path": str(path), "editable": kind == "user" and not path.is_symlink(),
+              "replaced": replaced, "description": description, "agents": agents}
+    needs = kits().kit_needs(name)["api_keys"] if kind == "builtin" else []
+    if needs:  # what the kit's skills need from a start (kit.json "needs"): `--api-key HOST=VARIABLE` each
+        result["needs"] = {"api_keys": [f"{host}={variable}" for host, variable in needs]}
+    return result
 
 
 def all_kits():
     k = kits()
-    found = [kit_object("always", k.BUILTIN_LABEL, k.BUILTIN, k.BUILTIN_LABEL),
-             kit_object("default", "default", default_root(), "home")]
-    found += [kit_object("builtin", name, builtin_kits_root() / name, f"built-in kit {name}")
-              for name in names_in(builtin_kits_root())]
-    found += [kit_object("user", name, k.kits_dir() / name, f"kit {name}") for name in names_in(k.kits_dir())]
+    with k.listings():  # (a built-in kit's shared skills folder listed once for all of its agents)
+        found = [kit_object("always", k.BUILTIN_LABEL, k.BUILTIN, k.BUILTIN_LABEL),
+                 kit_object("default", "default", default_root(), "home")]
+        found += [kit_object("builtin", name, builtin_kits_root() / name, f"built-in kit {name}")
+                  for name in names_in(builtin_kits_root())]
+        found += [kit_object("user", name, k.kits_dir() / name, f"kit {name}") for name in names_in(k.kits_dir())]
     return found
 
 
@@ -291,7 +298,9 @@ def inventory(agent=None):
 # --- text output -----------------------------------------------------------------------------------
 
 def agent_summary(agent, info, installed, detail):
-    parts = [f"{kind}: {', '.join(info[kind])}" for kind in KINDS if info[kind]]
+    def listed(items):  # (the listing: a long list's first ones and how many more - kits show NAME has them all)
+        return ", ".join(items) if detail or len(items) <= 12 else f"{', '.join(items[:8])} and {len(items) - 8} more"
+    parts = [f"{kind}: {listed(info[kind])}" for kind in KINDS if info[kind]]
     parts += [info["memory"]] if info["memory"] else []
     hooks = info.get("hooks")
     if hooks:
@@ -338,46 +347,74 @@ def install_hint(kit, installed):
 
 
 def render(kit, data, out, detail=False):
+    t = module("textout")
     name, kind, installed = printable(kit["name"]), kit["kind"], set(data["installed"]["plugins"])
     first = next(iter(kit["agents"]), "claude")
-    path = printable(kit["path"])
+    path = t.home_short(printable(kit["path"]))
+
+    def said(text):  # (a line of the kit, wrapped at the terminal's width under itself)
+        for index, part in enumerate(t.wrap(text, t.width() - 4)):
+            out(("    " if index else "  ") + part)
     head = {"always": f"{name}: sandbox-ai's built-in skill, part of every sandbox; read-only ({path})",
             "default": f"{name}: the default kit, part of every sandbox unless --no-default-kit; its plugins and "
                        f"marketplaces change with sandbox-ai kits add-plugin default ..., the rest by hand in {path}",
             "builtin": f"{name}: built-in kit of sandbox-ai, read-only ({path}); use: sandbox-ai {first} --kit {name}",
             "user": f"{name}: your kit ({path}); use: sandbox-ai {first} --kit {name}"}[kind]
-    out(head)
+    for index, line in enumerate(t.wrap(head, t.width() - 2)):
+        out(("  " if index else "") + t.style(line, "accent"))
     if kit["description"]:
-        out(f"  {printable(kit['description'])}")
+        for line in t.wrap(printable(kit["description"]), t.width() - 2):
+            out(f"  {line}")
     if kind == "user" and not kit["editable"]:
-        out(f"  a symlink to {printable(os.readlink(kit['path']))}: sandbox-ai kits does not change it; change it "
+        said(f"a symlink to {printable(os.readlink(kit['path']))}: sandbox-ai kits does not change it; change it "
             "where it lives")
     if kit["replaced"]:
-        out(f"  replaced by your kit {name} for: {', '.join(kit['replaced'])}")
+        said(f"replaced by your kit {name} for: {', '.join(kit['replaced'])}")
+    for value in (kit.get("needs") or {}).get("api_keys", []):
+        host, _, variable = value.partition("=")
+        said(f"needs: --api-key {printable(value)} (its skills call {printable(host)} with {printable(variable)}; "
+            f"keep it with: sandbox-ai secrets set {printable(variable)})")
     if kind == "user" and kit["name"] in names_in(builtin_kits_root()):
         shipped = agents_of(builtin_kits_root() / kit["name"])
         mine = [a for a in shipped if a in kit["agents"]]
-        out(f"  replaces sandbox-ai's built-in kit {name} for: {', '.join(mine) or 'none'}"
+        said(f"replaces sandbox-ai's built-in kit {name} for: {', '.join(mine) or 'none'}"
             + "".join(f"; for {a}, --kit {name} still uses the built-in one" for a in shipped if a not in mine))
     if not kit["agents"]:
-        out("  no agent directory yet" + (" (created on an agent's first start)" if kind == "default" else ""))
+        said("no agent directory yet" + (" (created on an agent's first start)" if kind == "default" else ""))
+    # One row an agent (AGENT, what the kit brings it); in the listing the agents a kit brings the same are one row
+    # (the built-in skill: every agent - fifteen equal rows were no overview, cli tables 2026-12-30).
+    rows, seen = [], {}
     for agent, info in kit["agents"].items():
-        out(f"  {agent:9} {printable(agent_summary(agent, info, installed, detail))}")
+        summary = printable(agent_summary(agent, info, installed, detail))
+        more = []
         if detail:
-            for line in hook_lines(info.get("hooks")):
-                out(f"            {printable(line)}")
+            more += [printable(line) for line in hook_lines(info.get("hooks"))]
             hooks = info.get("hooks")
             if hooks and not hooks["trusted"] and not hooks["errors"]:
-                out(f"            approve after a review: sandbox-ai kits trust-hooks {name} --agent {agent}")
-            for note in info["notes"]:
-                out(f"            note: {printable(note)}")
+                more.append(f"approve after a review: sandbox-ai kits trust-hooks {name} --agent {agent}")
+            more += [f"note: {printable(note)}" for note in info["notes"]]
         elif info["notes"]:
-            out(f"            {len(info['notes'])} note(s): sandbox-ai kits show {name}")
+            more.append(f"{len(info['notes'])} note(s): sandbox-ai kits show {name}")
         if info["error"]:
-            out(f"            error: {printable(info['error'])}")
+            more.append(t.style(f"error: {printable(info['error'])}", "bad"))
+        if not detail and not more and summary in seen:
+            seen[summary][0].append(agent)
+            continue
+        rows.append([[agent], summary])
+        rows += [[[], line] for line in more]
+        if not detail and not more:
+            seen[summary] = rows[-1]
+    every, table = len(kits().AGENT_NAMES), []
+    for agents, summary in rows:  # (more than three agents: their count, and which ones under it)
+        table.append(["every agent" if len(agents) == every > 3 else f"{len(agents)} agents" if len(agents) > 3 else
+                      ", ".join(agents), summary])
+        if 3 < len(agents) < every:
+            table.append(["", t.style("for " + ", ".join(agents), "muted")])
+    if table:
+        t.grid(["AGENT", "BRINGS"], table, out=out)
     hint = install_hint(kit, installed)
     if hint:
-        out(f"  {hint}")
+        said(hint)
 
 
 def hook_lines(hooks):
@@ -398,7 +435,9 @@ def hook_lines(hooks):
 
 
 def render_list(data, out):
-    out(f"Kits of yours: {printable(data['kits_dir'])}; Claude plugin store: {printable(data['store'])}")
+    t = module("textout")
+    t.pairs([("kits of yours", t.home_short(printable(data["kits_dir"]))),
+             ("Claude plugin store", t.home_short(printable(data["store"])))], out, indent=0)
     for kit in data["kits"]:
         out("")
         render(kit, data, out)
@@ -408,13 +447,14 @@ def render_list(data, out):
     market = data["marketplace"]
     if market["plugins"]:
         out("")
-        out(f"sandbox-ai's marketplace ({MARKETPLACE_NAME}, {market['target']} in a Claude sandbox):")
-        for plugin in market["plugins"]:
-            users = ", ".join(plugin["kits"]) or "no kit"
-            installed = "" if plugin["id"] in data["installed"]["plugins"] else ", not installed"
-            out(f"  {plugin['id']} ({plugin['source']}; listed by {printable(users)}{installed}): "
-                f"{printable(plugin['description'])}")
-        out(f"  add one to a kit of yours with: sandbox-ai kits add-plugin NAME PLUGIN@{MARKETPLACE_NAME}")
+        t.section(f"sandbox-ai's marketplace ({MARKETPLACE_NAME}, {market['target']} in a Claude sandbox)", out)
+        t.grid(["PLUGIN", "STATE", "WHAT IT DOES"],  # (its source and kits with what it does: the longest, wrapped)
+               [[plugin["id"], t.state("installed" if plugin["id"] in data["installed"]["plugins"] else "not installed"),
+                 # (its source last, without a mark after it: a long one is one word, it fits beside at 80 columns)
+                 f"{printable(plugin['description'])} - listed by {printable(', '.join(plugin['kits']) or 'no kit')}; "
+                 f"{printable(plugin['source'])}"] for plugin in market["plugins"]], out=out)
+        t.prose(f"add one to a kit of yours with: sandbox-ai kits add-plugin NAME PLUGIN@{MARKETPLACE_NAME}", out,
+                "muted", indent=2)
 
 
 # --- resolving and opening kits --------------------------------------------------------------------
@@ -445,8 +485,8 @@ def read_only_reason(name):
     """Why NAME (not a kit of yours) cannot be changed here."""
     k = kits()
     if name in names_in(builtin_kits_root()):
-        return (f"{name} is a built-in kit of sandbox-ai ({builtin_kits_root() / name}) and read-only; a kit of yours "
-                f"of that name replaces it for its agents: sandbox-ai kits new {name}")
+        return (f"{name} is a built-in kit of sandbox-ai ({builtin_kits_root() / name}) and read-only; a copy of yours "
+                f"of that name replaces it for its agents: sandbox-ai kits new {name} --from {name}")
     if name == "default":
         return (f"sandbox-ai kits changes only the default kit's plugins and marketplaces (add-plugin, "
                 f"add-marketplace, import-marketplace, ...); edit it by hand in {default_root()}/AGENT "
@@ -466,12 +506,19 @@ def kits_root(create=False):
 
 
 def user_kit(name):
-    """(kits root, kit path) of your kit NAME, which must be a real directory; ValueError otherwise."""
+    """(kits root, kit path) of your kit NAME, which must be a real directory; ValueError otherwise - one that is not
+    there with its "kit_lacking": (NAME, "builtin" - a built-in kit, its copy of yours offered - or "new" - a kit
+    of that name offered; main asks)."""
     check_kit_name(name)
     root = kits_root()
     path = (root or kits().kits_dir()) / name
     if root is None or not os.path.lexists(path):
-        raise ValueError(read_only_reason(name))
+        error = ValueError(read_only_reason(name))
+        if name in names_in(builtin_kits_root()):
+            error.kit_lacking = (name, "builtin")
+        elif name not in ("default", kits().BUILTIN_LABEL):
+            error.kit_lacking = (name, "new")
+        raise error
     if path.is_symlink():
         raise ValueError(f"kit {name} is a symlink to {printable(os.readlink(path))}; sandbox-ai kits changes no "
                          "kit through a symlink: change it where it lives")
@@ -528,9 +575,43 @@ def chosen_agents(values, default):
 
 # --- new, delete -----------------------------------------------------------------------------------
 
+def copy_kit(source, kit, agents):
+    """The kit folder SOURCE's AGENTS into KIT (a new kit of yours): each agent folder as it is, a built-in kit's
+    shared skills/ into each agent folder that uses it (kits.shared_skills), its top files (kit.json, licenses) beside;
+    no link is followed or copied. The agents copied."""
+    k = kits()
+    source, kit = Path(source), Path(kit)
+
+    def copy_tree(origin, target):
+        target.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for item in sorted(os.scandir(origin), key=lambda e: e.name):
+            if item.is_symlink() or item.name == getattr(k, "SHARED_SKILLS_MARKER", ".shared-skills"):
+                continue
+            if item.is_dir(follow_symlinks=False):
+                copy_tree(Path(item.path), target / item.name)
+            elif item.is_file(follow_symlinks=False):
+                shutil.copyfile(item.path, target / item.name, follow_symlinks=False)
+    copied = []
+    for agent in agents:
+        folder = source / agent
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        copy_tree(folder, kit / agent)
+        shared = k.shared_skills(folder)
+        if shared is not None and not (folder / "skills").exists():
+            copy_tree(shared, kit / agent / "skills")
+        copied.append(agent)
+    for item in sorted(os.scandir(source), key=lambda e: e.name):
+        if item.is_file(follow_symlinks=False) and not (kit / item.name).exists():
+            shutil.copyfile(item.path, kit / item.name, follow_symlinks=False)
+    return copied
+
+
 def cmd_new(a, out):
     check_kit_name(a.name)
     k = kits()
+    if getattr(a, "copy_of", None):
+        return cmd_new_copy(a, out)
     if a.name in ("default", k.BUILTIN_LABEL):
         raise ValueError(f"{a.name} is how sandbox-ai kits names the "
                          f"{'default kit' if a.name == 'default' else 'built-in skill'}; choose another name")
@@ -549,15 +630,52 @@ def cmd_new(a, out):
             created.append(agent)
     if not created:
         raise ValueError(f"kit {a.name} already has {', '.join(existing)} ({kit})")
-    out(f"kit {a.name}: created {', '.join(f'{agent}/skills' for agent in created)} in {printable(kit)}"
-        + (f" ({', '.join(existing)} existed)" if existing else ""))
+    t = module("textout")
+    where = t.home_short(printable(kit))
+    if existing:  # (quiet on success: the folders by name only where some were there already)
+        t.prose(f"kit {a.name}: created {', '.join(f'{agent}/skills' for agent in created)} in {where} "
+                f"({', '.join(existing)} existed)", out)
+    else:
+        out(f"kit {a.name}: created in {where}")
     shipped = [agent for agent in agents_of(builtin_kits_root() / a.name) if agent in created]
     if shipped:
         out(f"note: your kit {a.name} replaces sandbox-ai's built-in kit {a.name} for {', '.join(shipped)}; "
             "what the built-in one declares (see: sandbox-ai kits show --json) is no longer used there, so add "
             "what you need from it to your kit")
-    out(f"add skills with: sandbox-ai kits add-skill {a.name} FOLDER, or: sandbox-ai kits new-skill {a.name} SKILL")
-    out(f"use it with: sandbox-ai {created[0]} --kit {a.name}")
+    # (what comes next: notes of what worked - launcher.log, said in debug mode only; quiet on success)
+    noted = module("launchlog").load().noter(out)
+    noted(f"add skills with: sandbox-ai kits add-skill {a.name} FOLDER, or: sandbox-ai kits new-skill {a.name} SKILL")
+    noted(f"use it with: sandbox-ai {created[0]} --kit {a.name}")
+    return 0
+
+
+def cmd_new_copy(a, out):
+    """`kits new NAME --from KIT`: a kit of yours that starts as a copy of the built-in kit KIT (or of a kit of
+    yours) - of that name it replaces the built-in one for its agents, so that it can be changed."""
+    found = find_kit(a.copy_of)
+    if found["kind"] not in ("builtin", "user"):
+        raise ValueError(f"--from takes a built-in kit or one of yours, not {printable(a.copy_of)}")
+    # (of the built-in kit when NAME is its own name: the kit of yours that is made is what find_kit would find)
+    path = builtin_kits_root() / a.copy_of if found["kind"] == "builtin" else Path(found["path"])
+    label = f"{'the built-in kit' if found['kind'] == 'builtin' else 'kit'} {a.copy_of}"
+    if a.name in ("default", kits().BUILTIN_LABEL):
+        raise ValueError(f"{a.name} is how sandbox-ai kits names the "
+                         f"{'default kit' if a.name == 'default' else 'built-in skill'}; choose another name")
+    root = kits_root(create=True)
+    kit = root / a.name
+    if os.path.lexists(kit):
+        raise ValueError(f"kit {a.name} exists already ({printable(kit)})")
+    agents = chosen_agents(a.agent, agents_of(path))
+    staging = Path(tempfile.mkdtemp(prefix=f".{a.name}-", dir=root))
+    try:
+        copied = copy_kit(path, staging, agents)
+        if not copied:
+            raise ValueError(f"{label} has nothing for {', '.join(agents)}")
+        os.rename(staging, kit)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    out(f"kit {a.name}: a copy of {label} for {', '.join(copied)} ({printable(kit)})")
     return 0
 
 
@@ -747,25 +865,37 @@ def cmd_add_skill(a, out):
             raise ValueError(f"skill name {printable(skill)!r}: 1-64 letters, digits, '_', '.', '-' (not starting "
                              "with '.' or '-'); choose one with --as SKILL")
         agents = skill_agents(kit, a.agent)
+        there = []
         for agent in agents:
             with opened(root, (a.name, agent, "skills")) as fd:
                 if fd is not None and lstat_at(fd, skill) is not None:
-                    raise ValueError(f"kit {a.name} already has the skill {skill} for {agent}; remove it first: "
-                                     f"sandbox-ai kits remove-skill {a.name} {skill} --agent {agent}")
+                    there.append(agent)
+        replace = bool(getattr(a, "replace", False))
+        if there and not replace:
+            # (asked on a terminal; else the option that does it - dead-end round R17: before, "remove it first:
+            # sandbox-ai kits remove-skill ..." to copy, and the app's Add skill ended there)
+            replace = replace_asked(f"kit {a.name} already has the skill {skill} for {', '.join(there)}: replace it "
+                                    f"with the copy of {printable(os.path.abspath(path))}")
+            if not replace:
+                raise ValueError(f"kit {a.name} already has the skill {skill} for {', '.join(there)}; give --replace "
+                                 "to put this copy in its place")
         done, copy = [], None
         try:
             for agent in agents:
-                copy = copy_skill(root, a.name, agent, skill, source_fd, path, a.allow_findings)
+                copy = copy_skill(root, a.name, agent, skill, source_fd, path, a.allow_findings,
+                                  **({"replace": True} if agent in there else {}))
                 done.append(agent)
         except BaseException:
             for agent in done:
+                if agent in there:
+                    continue  # (replaced already: the new copy stays where the old was, as asked)
                 with contextlib.suppress(OSError, ValueError), opened(root, (a.name, agent, "skills")) as fd:
                     kits().remove_tree_at(fd, skill)
             raise
     finally:
         os.close(source_fd)
-    out(f"kit {a.name}: skill {skill} copied for {', '.join(agents)} from {printable(os.path.abspath(path))} "
-        f"({copy.files} file(s), {copy.bytes} bytes)")
+    out(f"kit {a.name}: skill {skill} {'replaced' if there else 'copied'} for {', '.join(agents)} from "
+        f"{printable(os.path.abspath(path))} ({copy.files} file(s), {copy.bytes} bytes)")
     for note in copy.notes:
         out(f"note: {note}")
     if copy.findings:
@@ -781,9 +911,15 @@ def cmd_add_skill(a, out):
     return 0
 
 
-def copy_skill(root, name, agent, skill, source_fd, path, allow_findings=False):
+def replace_asked(question):
+    """A yes on a terminal to QUESTION (a skill of the kit replaced by a new copy); False without one."""
+    return module("fixes").choice_asked(question)
+
+
+def copy_skill(root, name, agent, skill, source_fd, path, allow_findings=False, replace=False):
     """Copy the skill folder into NAME/AGENT/skills/SKILL through a temporary directory renamed when complete; with
-    findings of the hidden-text checker in what was copied, nothing is added unless ALLOW_FINDINGS."""
+    findings of the hidden-text checker in what was copied, nothing is added unless ALLOW_FINDINGS. REPLACE: a SKILL
+    there already is put aside only once the new copy is complete and checked, then removed."""
     copy = Copy(printable(path))
     with opened(root, (name, agent, "skills"), create=True) as skills:
         temporary = f".add-{skill[:40]}-{os.getpid()}-{os.urandom(4).hex()}"
@@ -800,9 +936,21 @@ def copy_skill(root, name, agent, skill, source_fd, path, allow_findings=False):
                 os.close(target)
             if copy.findings and not allow_findings:
                 raise ValueError(lint().refusal(f"{printable(path)}", copy.findings))
+            aside = None
             if lstat_at(skills, skill) is not None:
-                raise ValueError(f"kit {name} already has the skill {skill} for {agent}")
-            os.rename(temporary, skill, src_dir_fd=skills, dst_dir_fd=skills)
+                if not replace:
+                    raise ValueError(f"kit {name} already has the skill {skill} for {agent}")
+                aside = f".old-{skill[:40]}-{os.getpid()}-{os.urandom(4).hex()}"
+                os.rename(skill, aside, src_dir_fd=skills, dst_dir_fd=skills)
+            try:
+                os.rename(temporary, skill, src_dir_fd=skills, dst_dir_fd=skills)
+            except BaseException:
+                if aside is not None:
+                    with contextlib.suppress(OSError):
+                        os.rename(aside, skill, src_dir_fd=skills, dst_dir_fd=skills)
+                raise
+            if aside is not None:
+                kits().remove_tree_at(skills, aside)
         except BaseException:
             with contextlib.suppress(OSError):
                 kits().remove_tree_at(skills, temporary)
@@ -1971,10 +2119,11 @@ def hooks_file_before(directory_fd):
     return None if why else (data,)
 
 
-def take_back_hook(root, name, agent, written, hooks_before):
+def take_back_hook(root, name, agent, written, hooks_before, replaced=None):
     """Undo what cmd_add_hook did for AGENT in the kit NAME: delete the WRITTEN file again and, when hooks.json was
     changed (HOOKS_BEFORE: a one-item tuple of its earlier bytes, or of None when it was not there), put it back as it
-    was. Best effort: what cannot be undone stays, for `kits remove-hook`."""
+    was; a hook it replaced (REPLACED: (file name, bytes, mode)) is written back. Best effort: what cannot be undone
+    stays, for `kits remove-hook`."""
     k = kits()
     try:
         with opened(root, (name, agent, k.HOOKS_DIR)) as fd:
@@ -1982,6 +2131,8 @@ def take_back_hook(root, name, agent, written, hooks_before):
                 return
             if written is not None and lstat_at(fd, written) is not None:
                 os.unlink(written, dir_fd=fd)
+            if replaced is not None and lstat_at(fd, replaced[0]) is None:
+                write_hook_file(fd, replaced[0], replaced[1], replaced[2])
             if hooks_before is not None:
                 if hooks_before[0] is None:
                     if lstat_at(fd, k.HOOKS_FILE) is not None:
@@ -2004,6 +2155,16 @@ def cmd_add_hook(a, out):
     plugin, definitions = name.endswith(k.PLUGIN_SUFFIXES), name.endswith(".json")
     if definitions and (a.event or a.matcher or a.timeout):
         raise ValueError("--event, --matcher and --timeout are for a hook script; a .json file brings its own")
+    there = [] if definitions else hooks_there(root, a.name, agents, name)
+    replace = bool(getattr(a, "replace", False))
+    if there and not replace:
+        # (asked on a terminal; else the option that does it - dead-end round R18: before, "remove it first:
+        # sandbox-ai kits remove-hook" to copy, and the app's and the web's Add hook ended there)
+        replace = replace_asked(f"kit {a.name} already has the hook {name} for {', '.join(there)}: replace it with "
+                                f"{printable(os.path.abspath(a.file))}")
+        if not replace:
+            raise ValueError(f"kit {a.name} already has the hook {name} for {', '.join(there)}; give --replace to "
+                             "put this one in its place")
     done, notes, undo = [], [], []
     for agent in agents:
         style = k.HOOK_STYLES.get(agent)
@@ -2018,16 +2179,29 @@ def cmd_add_hook(a, out):
             notes.append(f"{agent}: skipped: a plugin module is for OpenCode, OpenCode 2, Pi or oh-my-pi; give a script or a "
                          "hooks.json")
             continue
-        record = [agent, None, None]  # what to take back if a later step or agent fails: the file, hooks.json
-        undo.append(record)
+        record = [agent, None, None, None]  # what to take back if a later step or agent fails: the file, hooks.json,
+        undo.append(record)                 # the hook it replaced
         try:
             with opened(root, (a.name, agent, k.HOOKS_DIR), create=True) as fd:
+                if agent in there and lstat_at(fd, name) is not None:
+                    # (the hook of that name out first - its definitions in hooks.json too -, kept until the new one
+                    # is in place: a failure puts it back)
+                    data_before, why = k.read_at(fd, name, k.HOOK_BYTES)
+                    if why:
+                        raise ValueError(f"the kit's hook {printable(name)} is {why}: not replaced")
+                    mode = lstat_at(fd, name).st_mode & 0o777
+                    if style == "json" and lstat_at(fd, k.HOOKS_FILE) is not None:
+                        record[2] = hooks_file_before(fd)
+                        change_hooks_file(fd, agent, hook_dropped(name, []))
+                    os.unlink(name, dir_fd=fd)
+                    record[3] = (name, data_before, mode)
                 if style == "modules":
                     write_hook_file(fd, name, data, 0o644)
                     record[1] = name
                 elif definitions:
                     added = k.hook_groups(agent, hooks_document(data, name))[0]
-                    record[2] = hooks_file_before(fd)
+                    if record[2] is None:
+                        record[2] = hooks_file_before(fd)
                     change_hooks_file(fd, agent, lambda groups: {**groups, **{
                         event: groups.get(event, []) + entries for event, entries in added.items()}})
                 else:
@@ -2040,7 +2214,8 @@ def cmd_add_hook(a, out):
                     k.hook_groups(agent, {event: [entry]})  # checked before anything is written
                     write_hook_file(fd, name, data, 0o755)
                     record[1] = name
-                    record[2] = hooks_file_before(fd)
+                    if record[3] is None or record[2] is None:
+                        record[2] = hooks_file_before(fd)
                     change_hooks_file(fd, agent, lambda groups: {**groups, event: groups.get(event, []) + [entry]})
                     if not data.startswith(b"#!"):
                         notes.append(f"{agent}: {name} has no #! line; the agent runs it as a program")
@@ -2048,17 +2223,45 @@ def cmd_add_hook(a, out):
             # All or nothing: a step or a later agent failed (hooks.json unreadable, the name there already): what the
             # command wrote for the agents before is taken back (review r3 of 0.2.54: a script was left without its
             # definition, and the next try said "remove it first").
-            for done_agent, written, before in reversed(undo):
-                take_back_hook(root, a.name, done_agent, written, before)
+            for done_agent, written, before, replaced in reversed(undo):
+                take_back_hook(root, a.name, done_agent, written, before, replaced)
             raise
         done.append(agent)
     if not done:
         raise ValueError("nothing added: " + "; ".join(notes))
-    out(f"kit {a.name}: hook {name} added for {', '.join(done)}")
+    out(f"kit {a.name}: hook {name} {'replaced' if there else 'added'} for {', '.join(done)}")
     for note in notes:
         out(f"note: {printable(note)}")
     out(f"note: the kit's hooks run only once approved: review them with sandbox-ai kits trust-hooks {a.name}")
     return 0
+
+
+def hooks_there(root, name, agents, hook):
+    """The AGENTS of the kit NAME whose hooks have a file HOOK already."""
+    k = kits()
+    found = []
+    for agent in agents:
+        with opened(root, (name, agent, k.HOOKS_DIR)) as fd:
+            if fd is not None and lstat_at(fd, hook) is not None:
+                found.append(agent)
+    return found
+
+
+def hook_dropped(file, dropped):
+    """A change of hooks.json's groups (change_hooks_file) without the handlers that run the kit's FILE (its
+    ${HOOK_DIR}/FILE as a whole word: not FILE.bak or FILEx); what it takes out is added to DROPPED."""
+    runs = re.compile(re.escape(f"{kits().HOOK_DIR_VARIABLE}/{file}") + r"(?![A-Za-z0-9_./-])")
+
+    def without(groups):
+        kept = {}
+        for event, entries in groups.items():
+            for entry in entries:
+                handlers = [h for h in entry["hooks"] if not runs.search(h["command"])]
+                dropped.extend(h for h in entry["hooks"] if runs.search(h["command"]))
+                if handlers:
+                    kept.setdefault(event, []).append({**entry, "hooks": handlers})
+        return kept
+    return without
 
 
 def cmd_remove_hook(a, out):
@@ -2075,20 +2278,8 @@ def cmd_remove_hook(a, out):
             # (hooks.json first: one the kit cannot change, invalid JSON say, left the script gone and its definition
             # there - the mirror of what add-hook takes back; review r3 of 0.2.54)
             if k.HOOK_STYLES.get(agent) == "json" and lstat_at(fd, k.HOOKS_FILE) is not None:
-                # ${HOOK_DIR}/FILE as a whole word: not ${HOOK_DIR}/FILE.bak or ${HOOK_DIR}/FILEx.
-                runs = re.compile(re.escape(f"{k.HOOK_DIR_VARIABLE}/{a.file}") + r"(?![A-Za-z0-9_./-])")
                 dropped = []
-
-                def without(groups):
-                    kept = {}
-                    for event, entries in groups.items():
-                        for entry in entries:
-                            handlers = [h for h in entry["hooks"] if not runs.search(h["command"])]
-                            dropped.extend(h for h in entry["hooks"] if runs.search(h["command"]))
-                            if handlers:
-                                kept.setdefault(event, []).append({**entry, "hooks": handlers})
-                    return kept
-                change_hooks_file(fd, agent, without)
+                change_hooks_file(fd, agent, hook_dropped(a.file, dropped))
                 found = found or bool(dropped)
             if file_found:
                 os.unlink(a.file, dir_fd=fd)
@@ -2117,8 +2308,10 @@ def cmd_show(a, out):
     k = kits()
     known, installed = k.installed()
     render(kit, {"installed": {"plugins": sorted(installed), "marketplaces": sorted(known)}}, out, detail=True)
-    for agent, info in kit["agents"].items():
-        out(f"  {agent} path: {printable(info['path'])}")
+    t = module("textout")
+    if kit["agents"]:
+        t.grid(["AGENT", "PATH"], [[agent, t.home_short(printable(info["path"]))]
+                                    for agent, info in kit["agents"].items()], out=out)
     return 0
 
 
@@ -2153,11 +2346,17 @@ def parser():
     new = commands.add_parser("new", help="create a kit of yours")
     new.add_argument("name")
     agent_option(new)
+    new.add_argument("--from", dest="copy_of", metavar="KIT",
+                     help="start it as a copy of the built-in kit KIT (or a kit of yours): of a built-in kit's name it "
+                          "replaces that kit for its agents, and can be changed")
     add_skill = commands.add_parser("add-skill", help="copy a skill folder into a kit")
     add_skill.add_argument("name")
     add_skill.add_argument("path", help="the skill folder (with SKILL.md at its top)")
     agent_option(add_skill)
     add_skill.add_argument("--as", dest="skill", metavar="SKILL", help="the skill's name in the kit")
+    add_skill.add_argument("--replace", action="store_true",
+                           help="a skill of that name in the kit is replaced by this copy (asked on a terminal "
+                                "without it); the old one goes only once the new copy is complete")
     add_skill.add_argument("--allow-findings", action="store_true",
                            help="copy it even with findings of the hidden-text checker (invisible or bidi characters, "
                                 "instruction phrasing aimed at the model): by default such a skill is refused")
@@ -2223,6 +2422,8 @@ def parser():
     add_hook.add_argument("-m", "--matcher", help="which tools (a hook script): Bash, Write|Edit, ... in the agent's "
                                                   "own tool names (default: all)")
     add_hook.add_argument("-t", "--timeout", type=int, metavar="SECONDS", help="the hook's timeout in seconds")
+    add_hook.add_argument("--replace", action="store_true", help="a hook of that name in the kit: put this one in its "
+                                                                 "place (on a terminal it is asked)")
     remove_hook = commands.add_parser("remove-hook", help="remove a hook file (and what runs it) from a kit")
     remove_hook.add_argument("name")
     remove_hook.add_argument("file")
@@ -2357,9 +2558,20 @@ def live():
 
 
 def cmd_attach(a, out):
-    return live().run_cli(lambda say: live().attach(a.start, a.kit, a.skill, a.command_file, a.agent_file, a.agent,
-                                                    a.keep, a.restart, out=say, allow_findings=a.allow_findings),
-                          a.json)
+    def work(say):
+        attach = lambda keep: live().attach(a.start, a.kit, a.skill, a.command_file, a.agent_file,  # noqa: E731
+                                            a.agent, keep, a.restart, out=say, allow_findings=a.allow_findings)
+        try:
+            return attach(a.keep)
+        except ValueError as exc:
+            # (a start without a folder for it: kept for its later starts when asked, then its restart offered by
+            # run_cli - dead-end R14; it named a kit to make and the restart)
+            if getattr(exc, "code", None) != "keep" or a.json or not module("fixes").step_asked(
+                    "keep it for its later starts", (getattr(exc, "fixes", None) or [{}])[0].get("commands", [[]])[0]
+                    or ["sandbox-ai", "kits", "attach", a.start, "--keep"]):
+                raise
+            return attach(True)
+    return live().run_cli(work, a.json)
 
 
 def cmd_detach(a, out):
@@ -2430,7 +2642,31 @@ def main(argv, out=print, err=None):
         return status
     except (OSError, ValueError) as exc:
         (err or (lambda line: print(line, file=sys.stderr)))(f"sandbox-ai kits: {printable(exc)}")
+        made = kit_offered(a, exc, out, err)
+        if made is not None:
+            return made if made != 0 else main(argv, out=out, err=err)
         return 1
+
+
+def kit_offered(a, exc, out=print, err=None):
+    """A change of a kit that is not yours (EXC's "kit_lacking"): on a terminal asked once - the built-in kit of that
+    name copied as a kit of yours (it replaces that one for its agents), or the kit created - and made here; then the
+    change is done again (main). The exit status of the making; None when nothing was asked or it was declined
+    (dead-end R05: it ended in "sandbox-ai kits new NAME" to type - and that one, of a built-in kit's name, made an
+    empty kit that replaced the built-in one)."""
+    lacking = getattr(exc, "kit_lacking", None)
+    if not lacking or a.command in ("new", "delete") or getattr(a, "json", False):
+        return None
+    name, how = lacking
+    agent = getattr(a, "agent", None)
+    agents = agent if isinstance(agent, list) else [agent] if agent else []
+    words = ["kits", "new", name, *(f"--agent={agent}" for agent in agents), *(["--from", name] if how == "builtin"
+                                                                               else [])]
+    what = (f"make a kit of yours from the built-in kit {name} (a copy: it replaces that one for its agents)"
+            if how == "builtin" else f"create the kit {name}")
+    if not module("fixes").step_asked(what, ["sandbox-ai", *words]):
+        return None
+    return main(words[1:], out=out, err=err)
 
 
 if __name__ == "__main__":

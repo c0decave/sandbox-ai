@@ -212,7 +212,7 @@ def test_start_loggers(scenario, tmp_path, monkeypatch):
                                   "secret_names": ["API_KEY", "MISSING"] if scenario == "happy" else []}))
     who = object()  # the supervisor's Attribution, handed to the loggers that name a process
     stop = s.start_loggers(None, (), who)
-    assert not stop.is_set() and stop.seen == set() and len(stop.threads) == 5
+    assert not stop.is_set() and stop.seen == set() and len(stop.threads) == 6  # (the DNS stub over TCP: P3)
     # Each logger runs kept (logger_kept restarts one that died): its thread's target, the logger and its args.
     assert {target for target, _ in started} == {s.RUNTIME.logger_kept} and all(a[2] is stop for _, a in started)
     targets = {args[0].__name__: args[1] for _, args in started}
@@ -220,7 +220,10 @@ def test_start_loggers(scenario, tmp_path, monkeypatch):
     assert targets["dns_logger"][:8] == ({"api.openai.com"} if scenario == "happy" else set(), 53, stop, None, (), who,
                                          None, None)
     # The host wildcards (none here): the start's from config.json, with those added during the run.
-    upstream_port, wildcards, pins, pending, blocklists, hints, follow = targets["dns_logger"][8:]
+    upstream_port, wildcards, pins, pending, blocklists, hints, follow, opened = targets["dns_logger"][8:]
+    assert opened is None  # (no supervisor's mode here: the stub never forwards what it cannot read - mode open only)
+    tcp = targets["dns_tcp_front"]  # (the stub over TCP: its forward, opened, canaries and blocklists the UDP stub's)
+    assert tcp[:3] == (53, stop, targets["dns_logger"][7]) and tcp[3] is opened and tcp[6] is who
     assert isinstance(hints, s.RUNTIME.DnsHints)  # (what the SYN gate's questions name as a hint)
     assert follow is None  # (no network here: no NameFollow, the names follow no addresses - test_name_follow.py)
     assert blocklists is None  # (no "dns_lists" in config.json: no DNS blocklists)

@@ -268,8 +268,26 @@ def valid_host(host):
             and all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part) for part in host.split(".")))
 
 
+# The launcher's host sets (agent_sandbox.PRESETS, --allow-SET) and --frontier's hosts (agent_sandbox.FRONTIER), which
+# the suggestions name: copies (a test keeps them the same) - every summary with a refused name loaded the launcher and
+# runtime.py for them (~60 ms and ~15 MiB of `sandbox-ai logs`).
+HOST_SETS = {
+    "pypi": ("pypi.org", "files.pythonhosted.org"),
+    "github": ("github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com",
+               "objects.githubusercontent.com", "release-assets.githubusercontent.com"),
+    "gitlab": ("gitlab.com", "registry.gitlab.com"),
+    "kernel-org": ("kernel.org", "www.kernel.org", "git.kernel.org", "cdn.kernel.org", "mirrors.kernel.org",
+                   "lore.kernel.org"),
+    "duckduckgo": ("duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com", "links.duckduckgo.com",
+                   "api.duckduckgo.com"),
+    "npm": ("registry.npmjs.org",),
+}
+FRONTIER_HOSTS = ("api.openai.com", "chatgpt.com", "auth.openai.com", "api.anthropic.com", "console.anthropic.com",
+                  "claude.ai", "claude.com", "platform.claude.com")
+
+
 def preset_for(host):
-    for name, hosts in launcher().PRESETS.items():
+    for name, hosts in HOST_SETS.items():
         if host in hosts:
             return name
     return None
@@ -287,7 +305,7 @@ def suggestion(record):
         preset = preset_for(host)
         if preset:
             return f"--allow-{preset}", f"--allow-{preset}", f"{host} belongs to that host set"
-        if host in launcher().FRONTIER:
+        if host in FRONTIER_HOSTS:
             return "--frontier", "--profile frontier", f"{host} is an OpenAI/Anthropic host"
         return f"--allow-host {host}", f"--allow-host {host}", "name lookup was refused (allows TCP/443)"
     address, protocol, port = record.get("address"), record.get("protocol"), record.get("port")
@@ -563,39 +581,40 @@ def mcp_refused(state_root=None, limit=20):
 
 
 def report(summary, out=print):
-    p = safe
-    out(f"Logs in {p(summary['directory'])}")
+    """The summary of a log directory for a human: each part a heading, its counts a table (the count right-aligned,
+    last: the names before it come from the agent - never wrapped, so none starts a line of its own)."""
+    p, t = safe, textout()
+    t.section(f"Logs in {p(summary['directory'])}", out)
     if summary["older_lines_skipped"]:
-        out(f"(only the newest entries; about {summary['older_lines_skipped']} older lines not read)")
+        out(t.style(f"(only the newest entries; about {summary['older_lines_skipped']} older lines not read)", "muted"))
     out("")
     if summary["denied"]:
-        out(f"Blocked egress: {summary['denied']} event(s)")
-        for target, count in summary["targets"][:20]:
-            out(f"  {count:5}  {p(target)}")
+        t.section(f"Blocked egress: {summary['denied']} event(s)", out)
+        t.grid(["TARGET", "COUNT"], [[p(target), str(count)] for target, count in summary["targets"][:20]],
+               right=(1,), out=out)
         out("")
-        out("To allow them (each widens the sandbox; review first):")
-        for entry in summary["suggestions"]:
-            option = p(entry["option"]) if entry["option"] else "(none)"
-            out(f"  {option:40}  {p(entry['why'])} ({entry['count']}x)")
+        t.section("To allow them (each widens the sandbox; review first):", out)
+        t.grid(["OPTION", "WHY", "COUNT"], [[p(entry["option"]) if entry["option"] else "(none)", p(entry["why"]),
+                                            f"{entry['count']}x"] for entry in summary["suggestions"]],
+               right=(2,), out=out)
     else:
-        out("Blocked egress: none")
+        t.section("Blocked egress: none", out)
     out("")
     if summary["file_events"]:
         actions = ", ".join(f"{count} {action}" for action, count in sorted(summary["actions"].items()))
-        out(f"File access: {actions}")
-        for directory, count in summary["busiest_directories"]:
-            out(f"  {count:5}  {p(directory)}")
+        t.section(f"File access: {actions}", out)
+        t.grid(["FOLDER", "COUNT"], [[p(directory), str(count)] for directory, count in summary["busiest_directories"]],
+               right=(1,), out=out)
     else:
-        out("File access: none recorded")
+        t.section("File access: none recorded", out)
     for error in summary["file_errors"]:
-        out(f"  note: {p(error)}")
+        out(t.style(f"  note: {p(error)}", "muted"))
     seen = summary.get("telemetry") or {}
     if seen.get("requests") or seen.get("processes") or seen.get("failed"):
         out("")
         out(f"Connections: {seen['requests']} HTTP request(s); pushes {seen['pushes']['ok']} checked, "
             f"{seen['pushes']['refused']} refused")
-        for host, count in seen["hosts"][:10]:
-            out(f"  {count:5}  {p(host)}")
+        t.grid(["HOST", "COUNT"], [[p(host), str(count)] for host, count in seen["hosts"][:10]], right=(1,), out=out)
         if seen["model_calls"]:
             calls = ", ".join(f"{count}x {p(model)}" for model, count in seen["model_calls"].items())
             words = spend_module().TOKEN_WORDS
@@ -646,6 +665,22 @@ def report(summary, out=print):
             out(f"  {p(record['time'])}  {p(record['address'])}:{p(record['port'])}/{p(record['protocol'])}: "
                 f"{p(record['why'])}" + (f"; release it: {p(record['release'])}" if record.get("release") else ""))
     return 0
+
+
+_textout = None
+
+
+def textout():
+    """sandbox/textout.py, loaded once: the tables and headings of the report."""
+    global _textout
+    if _textout is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_logs", HERE / "textout.py")
+        with LOADING:
+            if _textout is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _textout = loaded
+    return _textout
 
 
 _activity = None
@@ -753,7 +788,15 @@ def entry_log_dir(entry):
             record = None
         found = record.get("log_dir") if isinstance(record, dict) else None
         return Path(found) if isinstance(found, str) and found else None
-    return start_log_dir(str(entry.get("id") or entry.get("name")))
+    ident = entry.get("id")
+    if isinstance(ident, str) and ident:
+        # A start's own: its id is known here - start_log_dir looked it up again among every start (a second listing
+        # of all of them, with its podman pod ps, for each `logs NAME --supervisor|--list|--mcp-calls`).
+        try:
+            return Path(activity_module().session_log_dir(ident))
+        except Exception:  # noqa: BLE001 - as start_log_dir: no log directory known for it
+            return None
+    return start_log_dir(str(entry.get("name")))
 
 
 def start_logs(entry):
@@ -801,6 +844,11 @@ def mcp_row(record):
                                        cell("arguments", 600)) if part != "")
 
 
+# What tail() reads and decodes at a time: a look at the newest 8 MiB of a log held the bytes, a copy of them, their text
+# and every line of it at once (~35 MiB) for the 200 lines it shows; read in pieces, only the lines kept are held.
+TAIL_PIECE = 1 << 20
+
+
 def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode=None):
     """The end of the log PATH, as one look shows it: {"path", "size", "start", "end", "skipped_bytes", "restarted",
     "inode", "lines", "skipped_lines", "gap_bytes"} - its newest LINES lines (0: all that was read) of at most its last LIMIT bytes, secrets masked
@@ -815,6 +863,8 @@ def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode
     if not stat.S_ISREG(info.st_mode):
         os.close(fd)
         raise OSError(f"not a regular file: {path}")
+    keep = deque(maxlen=lines) if lines and lines > 0 else []
+    count, carry, read = 0, b"", 0
     with os.fdopen(fd, "rb") as stream:
         size = info.st_size
         restarted = since is not None and (since > size or (inode is not None and inode != info.st_ino))
@@ -823,17 +873,40 @@ def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode
         else:
             start = max(0, size - limit)
         stream.seek(start)
-        data = stream.read(size - start)
-    end = start + len(data)
-    if start and (since is None or restarted or start != since):
-        cut = data.find(b"\n")  # read from the middle of a line: from the next one
-        data = data[cut + 1:] if cut >= 0 else b""
-    if since is not None:
-        last = data.rfind(b"\n")  # a line still being written waits for the next look
-        held = len(data) - (last + 1)
-        data, end = data[:last + 1], end - held
-    text = data.decode("utf-8", "replace")
-    found = text.splitlines()
+        # read from the middle of a line: from the next one
+        skipping = bool(start) and (since is None or restarted or start != since)
+        # Each piece is decoded up to its last newline, the rest goes with the next: a newline is never part of a UTF-8
+        # sequence and always ends a line, so the lines are those of the whole text decoded at once (splitlines' other
+        # line ends included).
+        while read < size - start:
+            piece = stream.read(min(TAIL_PIECE, size - start - read))
+            if not piece:
+                break
+            read += len(piece)
+            if skipping:
+                cut = piece.find(b"\n")
+                if cut < 0:
+                    continue
+                piece, skipping = piece[cut + 1:], False
+            piece = carry + piece if carry else piece
+            last = piece.rfind(b"\n")
+            carry = piece[last + 1:]
+            if last >= 0:
+                found = piece[:last + 1].decode("utf-8", "replace").splitlines()
+                count += len(found)
+                keep.extend(found)
+    end = start + read
+    if since is not None:  # a line still being written waits for the next look
+        end -= len(carry)
+    elif carry:
+        found = carry.decode("utf-8", "replace").splitlines()
+        count += len(found)
+        keep.extend(found)
+    found = list(keep)
+    dropped = 0
+    if lines:
+        dropped = max(0, count - lines)
+        found = found[-lines:]
     if rows:
         shown = []
         for line in found:
@@ -843,10 +916,6 @@ def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode
                 record = None
             shown.append(mcp_row(record) if isinstance(record, dict) else redacted(line))
         found = shown
-    dropped = 0
-    if lines:
-        dropped = max(0, len(found) - lines)
-        found = found[-lines:]
     # What a follow look (SINCE) did not show: the lines past --lines, and the bytes before the newest LIMIT of what
     # was written since (never read). Said by the viewers (skipped_bytes is where this look began).
     gap = start - since if since is not None and not restarted and start > since else 0

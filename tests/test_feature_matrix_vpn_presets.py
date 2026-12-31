@@ -53,7 +53,9 @@ def vpn_start_sends_everything_through_the_tunnel(m):
     for host in s.allowed_hosts(a):
         assert f"{vpn_address(host)} {host}" in run.files["hosts"] and address(host) not in run.files["hosts"]
     # The tunnel's own packets pass the agent's firewall, unredirected; nothing else changes there.
-    assert "  meta mark 0xca6c accept\n  jump runtime" in run.firewall and "  meta mark 0xca6c return" in run.firewall
+    # (between them only the jump that keeps this host's own addresses hidden: launcher.host_hidden)
+    assert re.search(r"  meta mark 0xca6c accept\n(  ip daddr \{ [0-9., ]+ \} jump hidden\n)?  jump runtime",
+                     run.firewall) and "  meta mark 0xca6c return" in run.firewall
     # Bypass: the agent reading the VPN's files. Neither the profile, the state, the runtime nor a key reach it.
     for text in (run.joined, json.dumps(run.config), *run.files.values()):
         assert key not in text and "sandbox-ai/vpn" not in text and "vpn_runtime" not in text

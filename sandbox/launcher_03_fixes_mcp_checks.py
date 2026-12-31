@@ -186,8 +186,9 @@ def check_llm_for(a):
     if not chosen:
         return chosen
     if not getattr(a, "llm", None):
-        raise ValueError("--llm-for chooses where another agent's model runs in a run with --llm; this start has no "
-                         "--llm (each agent uses its own provider here): drop --llm-for, or add --llm NAME")
+        raise llm_option_ways(a, "--llm-for chooses where another agent's model runs in a run with --llm; this start "
+                                 "has no --llm (each agent uses its own provider here): drop --llm-for, or add --llm "
+                                 "NAME", "--llm-for")
     others = {*companions(a), *(getattr(a, "helper", None) or [])}
     for agent in chosen:
         if agent not in others:
@@ -338,8 +339,8 @@ def other_agent_llm(a, agent, role, commands=None):
         text = (f"{title} would use {model} on {name} (LM Studio), which holds {lead_model} for {a.agent}: LM Studio "
                 f"unloads {lead_model} when {model} loads, and loads it again at the lead's next request - each waits "
                 "for the other's loading, and nothing is loaded or unloaded before one of them asks")
-        if getattr(a, "yes", False):
-            warner()(text + " (--yes)")
+        if getattr(a, "yes", False):  # (the models take turns: a problem of the run, said always)
+            warner()(Problem(text + " (--yes)"))
         elif getattr(a, "dry_run", False):  # (a dry run never asks: it ends as the run without an answer)
             raise ValueError(f"{text}. A start asks this first on a terminal; a dry run asks nothing. The answer as an "
                              f"option: the run's model {lead_model} ({commands(agent)}), or {model} anyway with --yes")
@@ -348,7 +349,7 @@ def other_agent_llm(a, agent, role, commands=None):
             if answer == "s":
                 model = lead_model
             elif answer == "y":
-                warner()(text + " (you chose it)")
+                warner()(Problem(text + " (you chose it)"))
             else:
                 raise ValueError(text + (". Cancelled" if answer == "c" else
                                          f". Not done without your word: the run's model {lead_model} "
@@ -497,7 +498,32 @@ def add_ssh_keys(a):
         a.ssh_key_servers[name] = server
         if server not in a.mcp:
             a.mcp.append(server)
+    ssh_key_ways(a)
     a.rulesets = None  # (read again: the servers' own rules, server_own_rules, are among them now)
+
+
+def ssh_key_ways(a):
+    """A key of mode proxy or agent of --ssh-key in a start that cannot have it - --offline (no network to its
+    targets), a proxy's with Bubblewrap (no pod) or --podman-url (its folders are this computer's): the ways on as
+    fixes of the plan, one question (the start without the option, with Podman, or without --ssh-key). Before, the
+    refusal named them as text ("drop --offline", "give the key the mode mcp"), mode agent's only once the run had
+    begun (dead-end round R13)."""
+    keys = [*a.ssh_proxy_key_names, *a.ssh_agent_names]
+    if not keys:
+        return
+    if a.offline:
+        raise option_ways(a, f"--ssh-key {keys[0]} needs the network to its targets; drop --offline", "--ssh-key",
+                          ["--offline"], lacking=f"--ssh-key {keys[0]} needs the network to its targets")
+    if not a.ssh_proxy_key_names:
+        return
+    first = a.ssh_proxy_key_names[0]
+    if a.backend != "podman":
+        raise backend_ways(a, f"--ssh-key {first}: the SSH proxy is a container in the sandbox's Podman pod, beside "
+                              "the agent; Bubblewrap has no pod (or give the key the mode mcp)", "--ssh-key")
+    if getattr(a, "podman_url", None):
+        raise option_ways(a, f"--ssh-key {first}: the SSH proxy's recordings and control socket are folders of this "
+                             "computer, not of the Podman of --podman-url", "--ssh-key", ["--podman-url"],
+                          lacking=f"--ssh-key {first} beside --podman-url")
 
 
 def add_helpers(a):
@@ -512,9 +538,10 @@ def add_helpers(a):
     if a.mcp_socket_dir or a.probe:
         raise ValueError("--helper is for an agent's start, not for MCP servers or probes")
     if a.offline:
-        raise ValueError(f"--helper {a.helper[0]}: this run is --offline - no network at all, so no model for another "
-                         "agent (neither an LLM server nor a provider). Start without --offline (with --llm NAME the "
-                         "helper uses that server)")
+        # (the ways on as fixes of the plan, one question: without --offline, or without the helper - R11)
+        raise option_ways(a, f"--helper {a.helper[0]}: this run is --offline - no network at all, so no model for "
+                             "another agent (neither an LLM server nor a provider). Start without --offline (with --llm "
+                             "NAME the helper uses that server)", "--offline", ["--helper"])
     check_llm_for(a)
     a.other_agents_llm = getattr(a, "other_agents_llm", None) or {}
     document = getattr(a, "project_document", None) or {}
@@ -954,6 +981,14 @@ def start_image_checks(a):
         checked.fixes = [] if os.environ.get(AUTO_BUILD_OFF) == "1" else \
             [image_fix_item(a, agent, image) for image, agent in wanted.items()
              if answers.get(image) is False and image not in build_failed]
+        for item in list(checked.fixes):
+            # (an --image of your own that is not here - yours to build: the start with the agent's own image is the
+            # other way on, one question - dead-end round R11)
+            if item["kind"] == "image" and item["verdict"] == "manual" and item["name"] == getattr(a, "image", None) \
+                    and not getattr(a, "podman_url", None) and typed_count(a, "--image"):
+                item["choice"] = f"image:{item['name']}"
+                checked.fixes.append(without_options_fix(a, {"--image": 1}, item["missing"], item["choice"],
+                                                         title="start with the agent's own image (without --image)"))
         engine = machine_fix(a) if failed else None  # (Podman did not answer: its machine stopped, on a Mac)
         if engine is not None:
             checked.fixes.append(engine)
@@ -966,10 +1001,12 @@ def start_image_checks(a):
 
 def refresh_check(a):
     """image_refresh.start_check of the start A's own image (an agent's or a variant), begun now; None where a start
-    says nothing of it: a dry run, another Podman (--podman-url), an MCP server's or a helper's sandbox, or with
-    SANDBOX_AI_NO_AUTO_BUILD=1."""
+    says nothing of it and begins no build: a dry run, another Podman (--podman-url), an MCP server's or a helper's
+    sandbox, an image named with --image, an --offline start, or with SANDBOX_AI_NO_AUTO_BUILD=1 (user report
+    2026-12-28: a test copy's start rebuilt and replaced the user's image)."""
     image = getattr(a, "image", None)
     if not image or a.dry_run or a.podman_url or getattr(a, "mcp_socket_dir", None) or getattr(a, "helper_of", None) \
+            or getattr(a, "image_given", False) or getattr(a, "offline", False) \
             or os.environ.get(AUTO_BUILD_OFF) == "1" or not str(image).startswith(f"localhost/{a.agent}-sandbox"):
         return None
     try:
@@ -1262,7 +1299,7 @@ def offer_fixes(error, mode=None, about="this command", again="run it again", te
             began.append(text)
         FIXES.say(text)
     try:
-        return FIXES.resolve(str(error), fixes, mode=mode or MODES.NAMES[2], questions=fix_questions_default(),
+        return FIXES.resolve(str(error), fixes, mode=mode or MODES.DEFAULT, questions=fix_questions_default(),
                              fix_all=bool(yes), terminal=terminal, read=read, printable=printable, about=about,
                              again=again, flag=flag, out=out)
     except ValueError as exc:
@@ -1294,7 +1331,7 @@ def live_refusal(error, mode=None, restart=None, resume=None):
         resume = getattr(error, "resume", None)
     if code not in LIVE_CODES:
         code = "fixes" if fixes else "restart" if words else "refused"
-    plan = FIXES.plan_json(fixes, mode or getattr(error, "mode", None) or MODES.NAMES[2],
+    plan = FIXES.plan_json(fixes, mode or getattr(error, "mode", None) or MODES.DEFAULT,
                            fix_questions_default())["fixes"] if fixes else []
     text = printable(str(getattr(error, "refused", None) or error))
     return {"ok": False, "error": text, "refused": text, "code": code,
@@ -1353,17 +1390,30 @@ def mcp_fixes(a, mcp, missing, catalogs=None):
     folder of the session, any other a folder of its own - said), the variables its entry requires declared (--env NAME), and
     refused where the security mode would not take the server. One `mcp add` would refuse otherwise is shown with
     its command and why, not done; one in several catalogs or in none likewise. [] when the catalogs cannot be read, or with a
-    remote Podman (--podman-url)."""
+    remote Podman (--podman-url). A remote server's preset (mcp_remote.REMOTE_PRESETS: elevenlabs) is added as its
+    preset - no catalog lists it, nothing is pulled (dead-end round R20: "define it yourself")."""
+    found = []
+    with contextlib.suppress(Exception):  # (only for the offer)
+        presets = mcp.remote_module().REMOTE_PRESETS
+        for name in [name for name in missing if name in presets]:
+            preset = presets[name]
+            found.append(FIXES.fix("mcp", name, f"the MCP server {name} is not added on this host",
+                                   f"add the remote server {name} ({preset['url']}; its relay reaches it from this "
+                                   "host, nothing is pulled)" + (", then log in to it in your browser"
+                                                                 if preset.get("login") == "oauth" else ""),
+                                   [["sandbox-ai", "mcp", "add", name]], duration="seconds"))
+        missing = [name for name in missing if name not in presets]
+    if not missing:
+        return found
     if getattr(a, "podman_url", None):
-        return []
+        return found
     try:
         entries, _problems = (catalogs or mcp.catalog_entries)()
         builder = mcp.build_module()
         mounts = mcp.start_mounts(a) if getattr(a, "mcp_mount", None) else {}
     except Exception as exc:  # noqa: BLE001 - only for the offer: the refusal stands as it is without it
         LOG.debug("mcp", "the MCP catalogs could not be read for what adds the missing servers", exc)
-        return []
-    found = []
+        return found
     for name in missing:
         lacking = f"the MCP server {name} is not added on this host"
         matches = [(prefix, entry) for prefix, entry in entries if entry.get("name") == name]
@@ -1567,10 +1617,34 @@ def check_workspace_creatable(workspace):
                          f"{gone}{printable(str(parent))} is a file, not a folder")
     if not (parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)):
         nearest = " (the nearest folder that is there)" if gone else ""
-        raise ValueError(f"Workspace {printable(str(workspace))} does not exist and cannot be created on {machine}: "
-                         f"{gone}{printable(str(parent))}{nearest} is not writable for you. Choose a folder you can "
-                         f"write on {machine} - a start on another host takes a folder of that host - or create it "
-                         "first")
+        message = (f"Workspace {printable(str(workspace))} does not exist and cannot be created on {machine}: "
+                   f"{gone}{printable(str(parent))}{nearest} is not writable for you. Choose a folder you can "
+                   f"write on {machine} - a start on another host takes a folder of that host - or create it first")
+        # Made with sudo, yours (the folder you chose: you decide): asked on a terminal and run there (with_root),
+        # run in a terminal of the app and the web - not only "or create it first" (dead-end round R02). Never on a
+        # file system that is read-only (a Mac's sealed system volume: root cannot make it there either).
+        try:
+            sealed = bool(os.statvfs(parent).f_flag & os.ST_RDONLY)
+        except (OSError, AttributeError):
+            sealed = False
+        raise FIXES.Missing(message, [] if sealed else [workspace_root_fix(workspace, parent)])
+
+
+def workspace_root_fix(workspace, parent):
+    """The fix that makes the workspace WORKSPACE below PARENT, which is not writable for you: `sudo install -d -o YOU
+    -g YOUR-GROUP WORKSPACE` (the folders above it root's, as they were missing; the workspace yours)."""
+    def named(lookup, number):
+        try:
+            return lookup(number)[0]
+        except (KeyError, OSError):
+            return str(number)
+    import grp
+    import pwd
+    user, group = named(pwd.getpwuid, os.geteuid()), named(grp.getgrgid, os.getegid())
+    return FIXES.fix("folder", str(workspace), f"the workspace {printable(str(workspace))} is not there, and "
+                     f"{printable(str(parent))} is not writable for you", "make it with sudo, as your folder",
+                     [["sudo", "install", "-d", "-o", user, "-g", group, str(workspace)]], duration="seconds",
+                     manual=FIXES.ROOT_WHY)
 
 
 def mcp_instance(a, name):
@@ -1701,6 +1775,8 @@ def nameservers(a):
         return list(dict.fromkeys(a.nameserver))
     if getattr(a, "vpn_dns", None) and (a.dns or a.egress_all_allow):
         return list(a.vpn_dns)  # the VPN's resolvers, reached through the tunnel (vpn.py)
+    if (a.dns or a.egress_all_allow) and host_resolver(a):
+        return [host_resolver(a)]  # the mode open: this host's own resolver (LAN names resolve as on the host)
     return list(DEFAULT_NAMESERVERS) if a.dns or a.egress_all_allow else []
 
 
@@ -1931,6 +2007,18 @@ def nvidia_cdi_fixes(which=None):
                           "yours to add; then run the line shown")]
     return [FIXES.fix("tool", "nvidia-cdi", missing, "generate it with nvidia-ctk", [generate],
                       duration="seconds", manual=FIXES.ROOT_WHY)]
+
+
+def gpu_ways(a, error):
+    """The refusal ERROR of --gpu (no driver's nodes here - no /dev/dri, /dev/nvidia0, /dev/kfd -, or no CDI
+    specification) as a FIXES.Missing whose fixes are the ways on, one question: what makes the GPU (the CDI
+    specification, its toolkit: ERROR's own fixes) or the start without --gpu. Before, a driver that is not loaded was
+    "is the NVIDIA driver loaded?" and nothing else (dead-end round R19)."""
+    said = str(error)
+    lacking = said.split(";")[0].split("? ")[0]
+    choice = "gpu"
+    found = [{**item, "choice": choice} for item in getattr(error, "fixes", None) or []]
+    return FIXES.Missing(said, [*found, without_options_fix(a, {"--gpu": None}, lacking, choice)])
 
 
 def gpu_devices(a):
@@ -2250,6 +2338,144 @@ def option_origin(a, option):
 def given_from(a, *options):
     """"--probe (from the project file X)" for each of OPTIONS (long forms) that the start A gives, joined."""
     return ", ".join(f"{option} (from {option_origin(a, option)})" for option in options)
+
+
+def typed_count(a, option):
+    """How often the start A's own options (what was typed, or the app's and the web's form passed) give OPTION (its
+    long form), before a "--"."""
+    tokens = list(getattr(a, "typed_tokens", None) or [])[1:]
+    if "--" in tokens:
+        tokens = tokens[:tokens.index("--")]
+    with contextlib.suppress(Exception):  # (an odd token: counted as it is)
+        tokens = canonical_options(tokens)
+    return sum(1 for token in tokens if token == option or str(token).startswith(option + "="))
+
+
+def without_options_fix(a, wanted, lacking, choice, title=None):
+    """The way "the start without WANTED" ({long option: how many of it the refusal means, None: each one}) of the start
+    A, for a refusal of LACKING (fixes.py, one answer of the question CHOICE): offered when the start's own options
+    give each of them (the command line, the app's and the web's form: taken out there, the start goes on); manual
+    - naming where one comes from (the project file, a preset, the security mode, your defaults) - otherwise, or
+    where the start gives more of one than the refusal means (one more --device stays yours to keep or not)."""
+    actions = option_actions()
+    names = list(wanted)
+    flags, remove, elsewhere = [], [], []
+    for option in names:
+        given, count = typed_count(a, option), wanted[option]
+        origin = option_origin(a, option)
+        if not given or origin != "the start's own options":
+            # (not typed: the project file, a preset, the mode - or your defaults, which option_origin cannot name)
+            elsewhere.append(f"{option} out of " + (origin if origin != "the start's own options" else
+                                                     "where it is set (the project file, a preset, your defaults)"))
+        elif count is not None and given != count:
+            elsewhere.append(f"the {option} meant out of the start's options")
+        action = actions.get(option)
+        (flags if action is not None and action.nargs == 0 else remove).append(option)
+    title = title or f"start without {' '.join(names)}"
+    ident = "without-" + "+".join(names)
+    if elsewhere:
+        return FIXES.fix("option", ident, lacking, title, manual="take " + "; ".join(elsewhere), choice=choice)
+    return FIXES.fix("option", ident, lacking, title, options={"remove": remove, "flags": flags}, choice=choice)
+
+
+def option_ways(a, message, option, others, lacking=None, add=None, title=None, security="", ident=None):
+    """MESSAGE (a refusal of the start A: OPTION does not go with OTHERS, a list of long options of the start - or
+    with what ADD changes) as a FIXES.Missing whose fixes are the ways on, one question: the start with ADD ({"add",
+    "remove", "flags"}: the change that lets OPTION be, said as TITLE), without each of OTHERS, or without OPTION.
+    Before, the refusal named them as text ("drop --no-proxy", "use --gui"), to retype - in the app and the web too."""
+    lacking = lacking or message.split(";")[0].split(" (")[0]
+    choice = f"with:{option}"
+    found = []
+    if add:
+        name = ident or "-".join(word.lstrip("-") for word in add.get("add") or []) or "change"
+        # (a flag the change takes out that the start's own options do not give - the project file's --gui-wayland -
+        # stays where it is: that way is yours to take there)
+        kept = [flag for flag in add.get("flags") or [] if not typed_count(a, flag)]
+        found.append(FIXES.fix("option", name, lacking, title or f"start with {' '.join(add.get('add') or [])}",
+                               manual="take " + "; ".join(f"{flag} out of {option_origin(a, flag)}" for flag in kept)
+                               if kept else "", options=None if kept else add, choice=choice, security=security))
+    found += [without_options_fix(a, {other: None}, lacking, choice) for other in others]
+    if option:
+        found.append(without_options_fix(a, {option: None}, lacking, choice))
+    return FIXES.Missing(message, found)
+
+
+def proxy_ways(a, message, option):
+    """MESSAGE (OPTION needs the connection proxy, which --no-proxy or --offline switches off) with the ways on: the
+    start with its proxy, or without OPTION (option_ways)."""
+    others = [name for name, value in (("--no-proxy", a.no_proxy), ("--offline", a.offline)) if value]
+    return option_ways(a, message, option, others, lacking=f"{option} needs the connection proxy")
+
+
+def backend_ways(a, message, option, backend="podman"):
+    """MESSAGE (OPTION needs the backend BACKEND) with the ways on: the start with BACKEND (Bubblewrap only on Linux),
+    or without OPTION (option_ways)."""
+    add = {"add": ["--backend", backend], "remove": ["--backend"]} if backend != "bwrap" or \
+        sys.platform.startswith("linux") else None
+    title = "Podman" if backend == "podman" else "Bubblewrap"
+    return option_ways(a, message, option, [], lacking=f"{option} needs the {title} backend", add=add,
+                       title=f"start it with {title}")
+
+
+def unset_variable_ways(a, name):
+    """The ways on of `--env NAME` whose NAME this host's environment lacks (the app started from the desktop has
+    not the variables of a shell's rc file): its value kept as a secret of yours and handed in as --secret-env NAME
+    (the start asks for the value next, once - secrets set), or the start without it. Before: "Host variable is not
+    set" and nothing else (dead-end round R02)."""
+    lacking = f"--env {name}: this host's environment has no variable {name}"
+    choice = f"env:{name}"
+    secret = FIXES.fix("option", f"secret-env-{name}", lacking, "hand it in as a secret of yours instead "
+                       f"(--secret-env {name}: its value asked once, kept in your secrets)",
+                       options={"add": ["--secret-env", name], "remove": ["--env"]}, choice=choice)
+    if typed_count(a, "--env") != 1 or option_origin(a, "--env") != "the start's own options":
+        # (more --env than this one, or one of the project file's: what to change is yours to say there)
+        secret = FIXES.fix("option", f"secret-env-{name}", lacking, secret["title"], choice=choice,
+                           manual=f"take --env {name} out of {option_origin(a, '--env')} and give --secret-env {name} "
+                                  f"(sandbox-ai secrets set {name} keeps its value)")
+    return [secret, without_options_fix(a, {"--env": 1}, lacking, choice, title=f"start without --env {name}")]
+
+
+def conflict_ways(a, message, given, lacking=None):
+    """MESSAGE (a refusal of the start A for its options GIVEN, long forms, that do not go together - two logins - or
+    one that this start does not take - OpenCode's --import-codex-auth for Claude Code) as a FIXES.Missing whose
+    fixes are the ways on, one question: the start without each of GIVEN (option_ways). Before: "Choose one of ..."
+    or "supported only for OpenCode" alone, to retype (dead-end round R21)."""
+    given = list(dict.fromkeys(given))
+    return option_ways(a, message, given[-1], given[:-1], lacking=lacking)
+
+
+def defaults_unset_fix(key, lacking):
+    """The fix (fixes.py) of a refusal that your defaults' KEY causes (LACKING: what is wrong, in words): KEY taken out
+    of ~/.config/sandbox-ai/defaults.json (`sandbox-ai defaults unset KEY`), then the start again - offered, never only
+    the command to type (dead-end round R21)."""
+    return FIXES.fix("defaults", key, lacking, f"take {key} out of your defaults", [["sandbox-ai", "defaults", "unset",
+                                                                                    key]], duration="seconds")
+
+
+def llm_option_ways(a, message, option):
+    """MESSAGE (OPTION, a long option that works on --llm's server or model, in a start without --llm) as a
+    FIXES.Missing with the ways on, one question: the start with --llm NAME for each LLM server added on this host
+    (sandbox-ai llm list; none when its file cannot be read), or without OPTION. Before: "add --llm NAME[:MODEL]" to
+    retype (dead-end round R21)."""
+    error = option_ways(a, message, option, [], lacking=f"{option} without --llm")
+    try:
+        servers = sorted(load_llm_module().load_store()["endpoints"])
+    except Exception as exc:  # noqa: BLE001 - only for the offer: the start without OPTION stays
+        LOG.debug("fixes", "the LLM servers were not read for the ways on", exc)
+        servers = []
+    item = error.fixes[0]
+    error.fixes[:0] = [FIXES.fix("option", f"llm-{name}", item["missing"], f"start with the LLM server {name} (--llm "
+                                 f"{name})", options={"add": ["--llm", name], "remove": ["--llm"]},
+                                 choice=item["choice"]) for name in servers]
+    return error
+
+
+def virtual_display_ways(a, message):
+    """MESSAGE (--gui-wayland, but no Wayland session here) with the ways on: the sandbox's own virtual display (--gui:
+    seen in the app's display view or over VNC), or the start without a display."""
+    return option_ways(a, message, "--gui-wayland", [], lacking="--gui-wayland: no Wayland session on this host",
+                       add={"add": ["--gui"], "remove": [], "flags": ["--gui-wayland"]},
+                       title="start with the sandbox's own virtual display instead (--gui)", ident="gui-virtual")
 
 
 def wildcard_needs_questions(a, given, domain):

@@ -62,7 +62,7 @@ def sandbox_args(command):
     """(host, target, sandbox-ai arguments) of a command line hosts.argv made: this machine's sandbox-ai, or ssh
     to a host of `sandbox-ai hosts` with its remote command (each argument quoted; both branches the same)."""
     if command[0] != "ssh":
-        assert command[:3] == [sys.executable, "-I", str(ROOT / "sandbox" / "main.py")], command
+        assert command[:3] == [sys.executable, "-I", str(ROOT / "sandbox" / "launcher" / "main.py")], command
         return "local", None, list(command[3:])
     assert command[1] in ("-T", "-tt") and "BatchMode=yes" in command and "StrictHostKeyChecking=accept-new" in command
     index = command.index("--")
@@ -223,6 +223,11 @@ ACTIONS = [
      [["folder", "list", "--root", "/home/u/proj", "--json", "--", "src"]]),
     ("POST", "/folder-own", {"root": "/home/u/proj", "names": ["src/a.txt"]},
      [["folder", "own", "--root", "/home/u/proj", "--json", "--", "src/a.txt"]]),
+    # a chooser of a path on that host (sandbox-ai folder browse): a folder's names; a new folder in it (folder create)
+    ("POST", "/folder-browse", {"path": "/home/u", "files": True}, [["folder", "browse", "--json", "--files", "--",
+                                                                     "/home/u"]]),
+    ("POST", "/folder-make", {"parent": "/home/u", "name": "new"}, [["folder", "create", "--", "/home/u/new"],
+                                                                    ["folder", "browse", "--json", "--", "/home/u"]]),
     # that host's prompt library (sandbox-ai prompts): listed, one shown, one kept (its text on standard input), deleted
     ("GET", "/prompts", None, [["prompts", "list", "--json"]]),
     ("POST", "/prompts/show", {"name": "mine"}, [["prompts", "show", "mine", "--json"]]),
@@ -306,22 +311,23 @@ ACTIONS = [
                           "dns": False, "git_login": {"url": "https://github.com", "kind": "secret", "ref": "GH_PUSH"},
                           "confirm": True},
      [["net", "allow", "web", "--allow-host=pypi.org", "--allow-host-port=3000",
-       "--git-token-secret=https://github.com=GH_PUSH"]]),
+       "--git-token-secret=https://github.com=GH_PUSH", "--json"]]),
     ("POST", "/net/web", {"op": "revoke", "allow_host": ["pypi.org"], "allow_tcp": [], "host_ports": [], "dns": False},
-     [["net", "revoke", "web", "--allow-host=pypi.org"]]),
+     [["net", "revoke", "web", "--allow-host=pypi.org", "--json"]]),
     # remote parity: a secret of that host as an API key of its start, and what the start was refused (blocked)
     ("POST", "/net/web", {"op": "allow", "allow_host": [], "allow_tcp": [], "host_ports": [], "dns": False,
                           "api_key": {"host": "api.github.com", "name": "GH_TOKEN", "secret": "GH_PUSH"},
                           "confirm": True},
-     [["net", "allow", "web", "--api-key=api.github.com=GH_TOKEN=GH_PUSH"]]),
+     [["net", "allow", "web", "--api-key=api.github.com=GH_TOKEN=GH_PUSH", "--json"]]),
     # a wildcard below a shared service: after its own confirmation, passed as that confirmation (user 2026-11-20);
     # taken back without one
     ("POST", "/net/web", {"op": "allow", "allow_host": ["*.blob.core.windows.net", "*.example.org"], "allow_tcp": [],
                           "host_ports": [], "dns": False, "confirm": True, "confirm_shared_wildcard": True},
-     [["net", "allow", "web", "--allow-shared-wildcard=*.blob.core.windows.net", "--allow-host=*.example.org"]]),
+     [["net", "allow", "web", "--allow-shared-wildcard=*.blob.core.windows.net", "--allow-host=*.example.org",
+       "--json"]]),
     ("POST", "/net/web", {"op": "revoke", "allow_host": ["*.blob.core.windows.net"], "allow_tcp": [], "host_ports": [],
                           "dns": False},
-     [["net", "revoke", "web", "--allow-host=*.blob.core.windows.net"]]),
+     [["net", "revoke", "web", "--allow-host=*.blob.core.windows.net", "--json"]]),
     ("GET", "/blocked/web", None, [["approvals", "blocked", "web", "--json"]]),
     ("GET", "/workspaces/web", None, [["workspace", "list", "web", "--json"]]),
     ("POST", "/workspaces/web", {"directory": "/home/u/src/lib", "read_only": True},
@@ -382,6 +388,8 @@ ACTIONS = [
     # the browser in the way of a new one stopped from the page (r8 W8-5: "Stop it and start this one")
     ("DELETE", "/starts/web/browser", {"confirm": True}, [["browser", "stop", "--json", "--", "web"]]),
     # a service beside the running start now, and out again (service_live.py)
+    # (the ready services of the host - --service postgres ... - for the start dialog: ready DB services of 0.2.91)
+    ("GET", "/services/ready", None, [["images", "templates", "--json"]]),
     ("POST", "/starts/web/services", {"spec": "db:image=postgres,port=5432", "confirm": True},
      [["service", "add", "--json", "--", "web", "db:image=postgres,port=5432"]]),
     ("POST", "/starts/web/services/remove", {"name": "db"}, [["service", "remove", "--json", "--", "web", "db"]]),
@@ -409,6 +417,7 @@ ACTIONS = [
                                                            ["limits", "web", "--memory=4g", "--cpus=2"]]),
     ("POST", "/limits/web", {"memory": "64g", "confirm": True}, [["limits", "web", "--memory=64g"]]),
     ("POST", "/limits/web", {"pids": "none", "confirm": True}, [["limits", "web", "--pids=none"]]),
+    ("POST", "/limits/web", {"swap": "0", "confirm": True}, [["limits", "web", "--swap=0"]]),  # (0.2.90)
     ("GET", "/limits/web", None, [["limits", "web", "--show", "--json"]]),
     ("GET", "/presets", None, [["presets", "list", "--json"]]),
     # each agent's cloud models with their effort levels (the start form's Model and Effort choices)
@@ -600,6 +609,22 @@ ACTIONS = [
     ("POST", "/session-logins/give", {"run": "web", "from_session": "other", "fingerprint": "abcdef12",
                                       "restart": True, "confirm": True},
      [["login", "give", "web", "--from-session=other", "--yes", "--expect=abcdef12", "--restart", "--json"]]),
+    # Claude Code's setup token: given to a session (Login... on its row), kept from a secret, forgotten (asked first)
+    ("POST", "/session-logins/give", {"run": "web", "agent": "claude", "setup_token": True, "fingerprint": "abcdef12",
+                                      "confirm": True},
+     [["login", "give", "web", "claude", "--setup-token", "--yes", "--expect=abcdef12", "--json"]]),
+    # a named login (sandbox-ai login claude --name work) given by its name
+    ("POST", "/session-logins/give", {"run": "web", "agent": "claude", "login": "work", "fingerprint": "abcdef12",
+                                      "confirm": True},
+     [["login", "give", "web", "claude", "--name=work", "--yes", "--expect=abcdef12", "--json"]]),
+    # what wins over a session's login file (a token in its ~/.claude/settings.json) taken out, its agent restarted
+    ("POST", "/session-logins/unshadow", {"run": "web", "agent": "claude", "restart": True, "confirm": True},
+     [["login", "give", "web", "claude", "--unshadow", "--yes", "--restart", "--json"]]),
+    ("GET", "/login-overview", None, [["login", "--status", "--json"]]),
+    ("POST", "/claude-setup-token", {"from_secret": "MY_SETUP_TOKEN", "confirm": True},
+     [["login", "claude", "--setup-token", "--from-secret=MY_SETUP_TOKEN"]]),
+    ("POST", "/claude-setup-token", {"forget": True, "confirm": True},
+     [["login", "claude", "--setup-token", "--logout"]]),
     ("POST", "/session-logins/import", {"agent": "codex", "name": "web", "fingerprint": "abcdef12", "confirm": True},
      [["login", "codex", "--from-session", "web", "--yes", "--expect=abcdef12", "--json"]]),
     ("POST", "/session-logins/import", {"agent": "claude", "name": "web", "fingerprint": "0123abcd", "replace": True,
@@ -637,6 +662,12 @@ ACTIONS = [
      [["mode", "web", "high", "--yes", "--restart", "--again-only=host:a.example", "--json"]]),
     ("POST", "/mode/web", {"mode": "high", "restart": True, "again": False, "confirm": True},
      [["mode", "web", "high", "--yes", "--restart", "--no-again", "--json"]]),
+    # Pentest Mode of a running start (sandbox-ai pentest): shown, on after its confirmation (with a restart too), off
+    ("GET", "/pentest/web", None, [["pentest", "web", "status", "--json"]]),
+    ("POST", "/pentest/web", {"on": True, "confirm": True}, [["pentest", "web", "on", "--yes", "--json"]]),
+    ("POST", "/pentest/web", {"on": True, "restart": True, "confirm": True},
+     [["pentest", "web", "on", "--yes", "--restart", "--json"]]),
+    ("POST", "/pentest/web", {"on": False}, [["pentest", "web", "off", "--json"]]),
     ("GET", "/approvals-history", None, [["approvals", "history"]]),
     ("GET", "/remembered", None, [["approvals", "remembered", "--json"]]),
     ("POST", "/remembered/forget", {"project": "/srv/project", "entry": "pypi.org", "confirm": True},
@@ -665,12 +696,20 @@ ACTIONS = [
      [["wizard", "forget", "/srv/project/.sandbox-ai.json"]]),
     ("GET", "/mcp", None, [["mcp", "list", "--json"]]),
     ("POST", "/mcp", {"entry": "hub:capa", "unsigned": True, "confirm": True}, [["mcp", "add", "--unsigned", "hub:capa"]]),
+    # a remote MCP server hosted on the internet (mcp add NAME --url URL; a name it has replaced only when confirmed:
+    # tests/test_web_deadend_r20.py)
+    ("POST", "/mcp-remote", {"name": "hosted", "url": "https://mcp.example.org/mcp", "confirm": True},
+     [["mcp", "add", "--url=https://mcp.example.org/mcp", "hosted"]]),
     ("POST", "/mcp-catalog", {"catalogs": []}, [["mcp", "catalog", "--json"]]),
-    ("POST", "/mcp/files/start", {"vpn": "mv"}, [["mcp", "start", "--vpn=mv", "files"]]),
+    ("POST", "/mcp/files/start", {"vpn": "mv"}, [["mcp", "start", "--vpn=mv", "--json", "files"]]),
     ("POST", "/mcp/files/start", {"for": "web", "confirm": True}, [["mcp", "start", "--for=web", "--json", "files"]]),
     ("POST", "/mcp/files/start", {"for": "web", "restart": True, "again": True, "confirm": True},
      [["mcp", "start", "--for=web", "--json", "--restart", "--again", "files"]]),
     ("POST", "/mcp/files/stop", {"confirm": True}, [["mcp", "stop", "files"]]),
+    ("POST", "/mcp/files/remove", {"confirm": True}, [["mcp", "remove", "files", "--yes", "--json"]]),
+    # a server of yours changed for every later start (sandbox-ai mcp set: dead-end round R30)
+    ("POST", "/mcp/files/set", {"memory": "2g", "network": "targets", "allow_tcp": ["10.0.0.5:22"], "confirm": True},
+     [["mcp", "set", "files", "--memory=2g", "--network=targets", "--allow-tcp=10.0.0.5:22", "--json"]]),
     ("GET", "/git-logins", None, [["git-logins", "list", "--json"]]),
     ("POST", "/git-logins", {"url": "https://github.com", "secret": "GH_TOKEN", "confirm": True},
      [["git-logins", "add", "--secret=GH_TOKEN", "https://github.com"]]),
@@ -712,6 +751,9 @@ ACTIONS = [
      [["notify", "add", "--webhook-secret=HOOK_URL", "--events=questions,alarms", "--when=away", "--detail=normal",
        "--rate=60", "--", "hook"]]),
     ("POST", "/notify/phone/remove", {"confirm": True}, [["notify", "remove", "phone"]]),
+    # the logins of that host's web interface (Hosts › Web logins…; dead-end R09): listed, one removed (asked first)
+    ("GET", "/web-users", None, [["web", "user", "list"]]),
+    ("POST", "/web-users/web/remove", {"confirm": True}, [["web", "user", "remove", "web"]]),
     ("POST", "/notify/phone/test", {}, [["notify", "test", "phone"]]),
     ("POST", "/notify-link", {"url": "https://web.example.org:8443"},
      [["notify", "link", "https://web.example.org:8443"]]),
@@ -817,7 +859,7 @@ ACTIONS = [
     ("POST", "/vpn", {"name": "mv", "kind": "mullvad", "secret": "MULLVAD", "force": True, "confirm": True},
      [["vpn", "add", "mv", "--mullvad", "--account-secret=MULLVAD", "--force"]]),
     ("POST", "/net/web", {"op": "allow", "dns": True, "keep": True, "confirm": True},
-     [["net", "allow", "web", "--dns", "--keep"]]),
+     [["net", "allow", "web", "--dns", "--keep", "--json"]]),
 ]
 
 
@@ -845,6 +887,8 @@ def test_every_action_in_every_login_state_on_every_host(web, state, host, metho
     # privacy-check names each repository it was asked for, checked or not (an echo would be no answer)
     web.processes.answers[("privacy-check",)] = (0, json.dumps([{"repository": "/srv/project", "checked": True,
                                                                  "refused": None, "scanned": 2, "findings": []}]), "")
+    # folder browse answers with a listing (anything else is no answer for the page's chooser)
+    web.processes.answers[("folder", "browse")] = (0, json.dumps({"path": "/home/u", "entries": []}), "")
     status, out_headers, data = web.request(method, f"/api/hosts/{host}{path}", body, headers)
     assert status == expected_status(state, method), data
     assert out_headers["Content-Type"] == "application/json" and out_headers["Cache-Control"] == "no-store"
@@ -1128,6 +1172,9 @@ TOOL_TERMINALS = [
      ["kits", "trust-hooks", "--agent=claude", "--", "team"]),
     ({"kind": "trust-hooks", "kit": "team", "revoke": "1"}, ["kits", "trust-hooks", "--revoke", "--", "team"]),
     ({"kind": "demo-device", "port": "5555"}, ["demo-device", "start", "--port=5555"]),
+    # a login of that host's web interface added or given a new password there (Hosts › Web logins…; dead-end R09)
+    ({"kind": "web-user", "action": "add", "name": "carol"}, ["web", "user", "add", "carol"]),
+    ({"kind": "web-user", "action": "reset", "name": "carol"}, ["web", "user", "reset", "carol"]),
     # an SSH session of a running sandbox watched live, or watched and typed into (weekly review R3-A, B13)
     ({"kind": "ssh-watch", "run": "web-1", "session": "s0001", "type": "1"},
      ["ssh-keys", "watch", "--type", "web-1", "s0001"]),
@@ -1383,7 +1430,7 @@ def test_a_start_its_question_answered_and_its_stop(web, host, agent):
         ["approvals", "allow", "1700000000-7-1", "--scope", "once"],
         ["approvals", "allow", "1700000000-7-1", "--scope", "run"],
         ["approvals", "allow", "1700000000-7-1", "--scope", "always"],
-        ["net", "allow", name, "--allow-tcp=192.0.2.9:5432", "--dns"],
+        ["net", "allow", name, "--allow-tcp=192.0.2.9:5432", "--dns", "--json"],
         ["stop", name], ["delete", name, "--yes"])]
     timeouts = [entry["timeout"] for entry in web.processes.log]
     within = lambda found, limit: limit - 1 < found <= limit  # what is left of each call's deadline (hosts.run)
@@ -1508,6 +1555,8 @@ def test_every_call_of_the_page_is_in_the_matrix():
     covered |= {("POST", "/api/hosts/X/starts/X/artex/open"), ("POST", "/api/vendor")}
     # tests/test_web_direct_fix.py: a guard's question allowed in every run of its project (its own command, asked)
     covered |= {("POST", "/api/hosts/X/approvals/X/keep")}
+    # tests/test_deadend_r15.py: a running start's kill switch cut and lifted (net cut NAME MODE --json on the host)
+    covered |= {("POST", "/api/hosts/X/net/X/cut")}
     assert calls and calls <= covered, sorted(calls - covered)
     assert "new WebSocket(`wss://${location.host}/api/terminal?" in script
 

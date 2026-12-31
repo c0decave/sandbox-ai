@@ -190,7 +190,7 @@ def test_a_host_install_runs_once_at_a_time_and_says_how_it_ended(home):
     query = {"host": "ct1", "kind": "install", "mode": "system", "prefix": "/opt/sai", "sudo": "1", "source": "here",
              "confirm": "1"}
     host, argv = w.terminal_command(query)
-    assert host == "ct1" and argv[:3] == [sys.executable, "-I", str(ROOT / "sandbox" / "main.py")]
+    assert host == "ct1" and argv[:3] == [sys.executable, "-I", str(ROOT / "sandbox" / "launcher" / "main.py")]
     assert argv[3:] == ["hosts", "install", "ct1", "--system", "--prefix=/opt/sai", "--sudo", "--from-here"]
     assert w.terminal_command({**query, "source": "download", "version": "0.1.80", "sudo": "0"})[1][3:] == [
         "hosts", "install", "ct1", "--system", "--prefix=/opt/sai", "--no-sudo", "--download", "--version=0.1.80"]
@@ -1772,7 +1772,7 @@ def test_a_git_login_and_an_api_key_are_given_to_a_running_sandbox_on_the_logins
     running sandbox); a start's Network card leads there with that start chosen. The same request as before (net
     allow RUN --git-token-* / --api-key), asked first; an MCP server is not offered."""
     result = run_driver(tmp_path, GIVE_DRIVER, "give")
-    assert result["runs"] == [["web", "api"], "api", None]
+    assert result["runs"] == [["api", "web"], "api", None]  # (running A-Z: session-dropdown-order; R09)
     for part in ("a Git login for https://git.example.org", "the secret EXAMPLE_KEY as the API key EXAMPLE_KEY",
                  "api on ct1", "at once"):
         assert part in result["ask"], (part, result["ask"])
@@ -1794,14 +1794,16 @@ def test_the_page_splits_options_confirms_in_place_and_keeps_the_starts_table(tm
     assert result["cancelled"] == [True, 0], "Cancel puts back what was there, nothing is sent"
     assert result["yes"] == [[["POST", "/api/x", '{"confirm":true}']], True]
     assert result["buttons"] == [["Attach", "Shell", "Pause", "Stop", "Network…", "Resources…", "Security mode…",
-                                  "Rename…", "Export",
+                                  # (Delete of a running kept session: one Delete, stopped first after one question - R28)
+                                  "Pentest Mode", "Login…", "Delete", "Rename…", "Export",
                                   "Duplicate…", "New from…", "Saved options…", "More…", "History", "Parts…", "Logs…",
                                   "Checkpoints…", "Memory…", "Session files…", "Storage…"],
                                  ["Stop", "Attach to…", "History", "Logs…"],
                                  ["Resume", "Delete", "Rename…", "Export", "Duplicate…", "New from…", "Saved options…",
                                   "More…", "History", "Why…", "Logs…", "Checkpoints…", "Memory…", "Session files…",
                                   "Storage…"]], \
-        "an MCP server has no Pause, Network, Resources, Rename, New from or Saved options (1a37dff0c)"
+        "an MCP server has no Pause, Network, Resources, Rename, New from or Saved options (1a37dff0c); a running " \
+        "Claude start has Login… (5ce97eea6: which login it uses, another given)"
     assert "Stop web on ct1?" in result["stopAsk"] and "its HOME is kept" in result["stopAsk"]
     same, asking, names, polled = result["refreshed"]
     assert same and asking, "an unchanged row stays, its Stop still asked"
@@ -1920,7 +1922,7 @@ BRIDGES_DRIVER = FAKE_DOM + r"""
 (async () => {
   const result = {};
   vm.runInContext('state.me = { user: "admin", csrf: "c", terminals: true }; state.page = "bridges"; state.host = "ct1"; state.hosts = [{ name: "local", kind: "local" }, { name: "ct1", kind: "ssh" }, { name: "ct2", kind: "ssh" }];', context);
-  const bridges = [{ id: "aaaa0005", host: null, state: "active", a: "ct1:x", b: "ct2:y", a_to_b: "message", b_to_a: "-", relay: true },
+  const bridges = [{ id: "aaaa0005", host: null, state: "active", a: "ct1:x", b: "ct2:y", a_to_b: "message", b_to_a: "-", relay: true, pentest: true },
     { id: "bbbb0002", host: "ct1", state: "suspended", a: "ct1:p", b: "ct1:q", a_to_b: "watch", b_to_a: "message" }];
   const fleet = { starts: [{ host: "local", name: "alpha", agent: "claude", kind: "session", state: "running" },
     { host: "ct1", name: "web", agent: "codex", kind: "session", state: "running" },
@@ -1975,7 +1977,8 @@ BRIDGES_DRIVER = FAKE_DOM + r"""
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_the_bridges_page_lists_makes_resumes_and_revokes_bridges_of_every_host(tmp_path):
     result = run_driver(tmp_path, BRIDGES_DRIVER, "bridges")
-    assert result["rows"] == [["aaaa0005", "ct1:x → ct2:y", "message", "-", "active"],
+    # (both sessions in Pentest Mode - bridge list's "pentest" - is one short mark: 0.2.91, review P4 E3)
+    assert result["rows"] == [["aaaa0005", "ct1:x → ct2:y", "message", "-", "active · Pentest Mode"],
                               ["ct1:bbbb0002", "ct1:p ⇄ ct1:q", "watch", "message", "suspended"]]
     assert result["resumeOffered"] == [False, True], "Resume only for a suspended bridge"
     assert result["sessions"] == ["alpha", "ct1:web", "ct2:docs"], \

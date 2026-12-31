@@ -93,9 +93,15 @@ def instructions_given(a, user_defaults=None):
     try:
         return prompts.resolve_instructions(value)
     except ValueError as exc:
-        origin = "" if getattr(a, "instructions", None) else " (your default instructions names it: sandbox-ai defaults " \
-                                                            "unset instructions)"
-        raise ValueError(f"--instructions: {exc}{origin}") from None
+        # (the ways on as fixes of the plan - the start without it, or your default taken out -, never only the command
+        # to type: dead-end round R21)
+        if getattr(a, "instructions", None):
+            raise conflict_ways(a, f"--instructions: {exc}", ["--instructions"],
+                                lacking=f"--instructions {printable(value)}: no such prompt or file") from None
+        raise FIXES.Missing(f"--instructions: {exc} (your default instructions names it: sandbox-ai defaults unset "
+                            "instructions)", [defaults_unset_fix("instructions", f"your default instructions "
+                                                                 f"{printable(value)} names no prompt or file")]) \
+            from None
 
 
 def instructions_on(a):
@@ -386,7 +392,11 @@ def pentest_profile_given(a, user_defaults=None):
     your defaults' "pentest_profile" - with --pentest-scope, --pentest-rate and --pentest-window laid over it: the checked
     document, or None where none was named. ValueError says what is wrong (an unknown name, an option without a profile)."""
     name = getattr(a, "pentest_profile", None) or (user_defaults or {}).get("pentest_profile")
-    if getattr(a, "pentest_all", False):  # (--pentest-all: the profile "everything", or one named beside it that has "all")
+    by_mode = "--pentest-all" in (getattr(a, "mode_options", None) or []) and \
+        "pentest_all" not in (getattr(a, "mode_given", None) or [])
+    if getattr(a, "pentest_all", False) and by_mode and getattr(a, "pentest_profile", None):
+        pass  # (the security mode open's --pentest-all: a profile you name narrows it - yours is taken)
+    elif getattr(a, "pentest_all", False):  # (--pentest-all: the profile "everything", or one named beside it that has "all")
         named = getattr(a, "pentest_profile", None)
         if named and not load_pentest_profiles_module().find(named)["profile"].get("all"):
             raise ValueError(f"--pentest-all is --pentest-profile pentest-everything: not with --pentest-profile {named}, "
@@ -407,9 +417,12 @@ def pentest_profile_given(a, user_defaults=None):
     except ValueError as exc:
         if getattr(a, "pentest_profile", None):
             raise
-        # (named by no option: the start says where the name comes from, and how to end it)
-        raise ValueError(f"{exc} - your default pentest_profile names it (sandbox-ai defaults unset pentest_profile, "
-                         "or --pentest-profile NAME)") from None
+        # (named by no option: the start says where the name comes from, and offers to take it out there - dead-end
+        # round R21)
+        raise FIXES.Missing(f"{exc} - your default pentest_profile names it (sandbox-ai defaults unset "
+                            "pentest_profile, or --pentest-profile NAME)",
+                            [defaults_unset_fix("pentest_profile", f"your default pentest_profile {printable(name)} "
+                                                "cannot be applied")]) from None
 
 
 def pentest_effective(a):
@@ -440,7 +453,7 @@ def pentest_effective(a):
                 notes.append(("warning", f"--pentest-profile {name}: --pentest-all is not applied: the administrator's "
                                          "policy approves at most once (max_approval_scope), so the proxy's restrictions "
                                          "stay"))
-                profile = {key: value for key, value in profile.items() if key != "all"}
+                profile = {key: value for key, value in profile.items() if key not in ("all", "logins")}
             mode = getattr(a, "mode", None)
             if mode in MODES.STRICT and any(RUNTIME.decide_lax(kind, value) for kind, value in decide.items()):
                 notes.append(("warning", f"--pentest-profile {name} in the security mode {mode}: this run passes what that "
@@ -489,10 +502,13 @@ def decide_given(a, user_defaults=None):
         for category, setting in base.items():
             if RUNTIME.decide_known(category) and RUNTIME.decide_value_ok(RUNTIME.decide_split(category)[0], setting):
                 settings[category], origins[category] = setting, "your defaults (decide)"
-    for item in getattr(a, "decide", None) or []:
+    # (the security mode's own come first - modes.defaults puts them before the start's options: open's)
+    by_mode = sum(1 for token in getattr(a, "mode_options", None) or [] if str(token).startswith("--decide="))
+    for index, item in enumerate(getattr(a, "decide", None) or []):
         category, _, setting = str(item).partition("=")
         if RUNTIME.decide_known(category) and RUNTIME.decide_value_ok(RUNTIME.decide_split(category)[0], setting):
-            settings[category], origins[category] = setting, "--decide"
+            settings[category] = setting
+            origins[category] = f"the security mode {a.mode}" if index < by_mode else "--decide"
     return settings, origins
 
 
@@ -628,6 +644,17 @@ def decide_notes(a):
                               + ": the privacy check's blocking findings, the secret guard and the logins hold as "
                                 "before"))
     return notes
+
+
+def mode_quiet(a, notes):
+    """NOTES ([(level, text)] of decide_notes and pentest_effective) without the notes of what the security mode open
+    set itself (its decisions, its pentest profile): its own note says all of it at once (modes.open_notes); warnings
+    stay."""
+    if getattr(a, "mode", None) != "open":
+        return list(notes)
+    own = f"(the security mode {a.mode})"
+    return [(level, text) for level, text in notes
+            if level != "note" or not (own in text or (text.startswith("--pentest-profile ") and "(--pentest-all" in text))]
 
 
 def decide_config(a):
@@ -910,6 +937,8 @@ def proxy_allow(a, hosts):
             "https": sorted({str(ipaddress.ip_network(n, strict=False)) for n in addresses}),
             "tcp": [[addr, port] for addr, port in tcp_targets(a)] + [[ns, 53] for ns in nameservers(a)],
             "loopback": host_ports(a),
+            # This host's own addresses (host_hidden): "all" and "nets" do not reach them, only "tcp" (allowed_destination)
+            **({"hidden": host_hidden(a)} if host_hidden(a) else {}),
             # --allow-udp: each pair on the UDP relay's loopback port the firewall redirects it to (firewall_rules)
             **({"udp": RUNTIME.udp_relay_entries(RUNTIME.udp_relay_map(udp_targets(a)))} if udp_targets(a) else {})}
 
@@ -1214,7 +1243,7 @@ def kind_entries():
     try:
         return guard_list("kinds")
     except ValueError as exc:
-        warner()(f"the labels of hosts are not used, the run goes on without them: {exc}")
+        warner()(Problem(f"the labels of hosts are not used, the run goes on without them: {exc}"))
         return []
 
 
@@ -1292,6 +1321,8 @@ def proxy_config(a, hosts, log_name):
             **({"artex": load_artex_module().proxy_config(a)} if getattr(a, "artex_container", None) else {}),
             # --api-key: the keys, added on the wire in place of the agent's placeholder.
             "api_keys": (api_key_entries(a) if a.api_key else [])
+            # --auth-setup-token: Claude Code's setup token, for api.anthropic.com (claude_token.py)
+            + load_claude_token_module().start_keys(a)
             + (load_publish_logins_module().proxy_entries(publish_kinds(a), load_secret_store_module().get,
                                                           publish_logins_of(a))
                if getattr(a, "publish", None) else []),
@@ -1370,7 +1401,7 @@ def package_allowed(a):
             inside = check_host_source(a, packages.allow_file(), "The packages allow-list (XDG_CONFIG_HOME)",
                                        warn=lambda _text: None)
         except ValueError as exc:
-            warner()(f"{exc}; not read")
+            warner()(Problem(f"{exc}; not read"))
             return list(dict.fromkeys(given))
         if inside:
             warner()(f"{inside} (the agent could have allowed its own packages there for its next start)")
@@ -1491,6 +1522,19 @@ def secret_guard_values(a, read=True):
             servers = mcp.start_servers(a)
             for name in dict.fromkeys(a.mcp):
                 definition = mcp.start_definition(name, a, servers)[1]
+                if isinstance(definition.get("remote"), dict):  # (a remote server's login: the relay sends its
+                    # tokens to that server alone - one that turns up in the sandbox is a leak, held as any secret)
+                    record = mcp.remote_module().oauth_module().load(name) if read and \
+                        mcp.remote_module().needs_login(definition) else None
+                    for kind in ("access_token", "refresh_token"):
+                        if (record and record.get(kind)) or (not read and mcp.remote_module().needs_login(definition)):
+                            add(f"mcp:{name}:{kind}", f"the OAuth {kind.replace('_', ' ')} of MCP server {name}",
+                                record[kind] if record else None)
+                    if mcp.remote_module().needs_key(definition):  # (its API key, held the same way)
+                        key = mcp.remote_module().key_value(name) if read else None
+                        if key or not read:
+                            add(f"mcp:{name}:api_key", f"the API key of MCP server {name}", key)
+                    continue
                 if "image" not in definition and "rootfs" not in definition:
                     continue
                 secret = set(definition.get("env_secrets") or {}) | {
@@ -1530,7 +1574,7 @@ def secret_guard_allowed(a):
             inside = check_host_source(a, guard.allow_file(), "The secret guard's allow-list (XDG_CONFIG_HOME)",
                                        warn=lambda _text: None)
         except ValueError as exc:
-            warner()(f"{exc}; not read")
+            warner()(Problem(f"{exc}; not read"))
             return list(dict.fromkeys(given))
         if inside:
             warner()(f"{inside} (the agent could have allowed a secret's way out there for its next start)")
@@ -1660,7 +1704,8 @@ def package_guard_copy(a, out=None):
     inside = check_host_source(a, packages.data_dir(), "The copy of the known malicious packages (XDG_DATA_HOME)",
                                warn=lambda _text: None)
     if inside:
-        warner()(f"{inside} (the agent could change what the package guard looks up for its next start)")
+        # (always said: a guard the agent can weaken is a problem, not a risk you chose by name - quiet-on-success)
+        warner()(Problem(f"{inside} (the agent could change what the package guard looks up for its next start)"))
 
     def ask(text):
         if PACKAGE_COPY_QUESTION is not None:
@@ -1772,7 +1817,7 @@ def dns_lists_plan(a):
                 # (an MCP server's sandbox: the exceptions its start handed on - the workspace here is its own)
                 kept += [name for name in map(lists.clean_name, getattr(a, "dns_lists_allow", None) or []) if name]
             except ValueError as exc:
-                warner()(f"{exc}; no DNS blocklist exceptions are read")
+                warner()(Problem(f"{exc}; no DNS blocklist exceptions are read"))
             # --allow-host (and --allow-domain, which adds its name) lets that very name pass, not the names below
             # it: only `dns-lists allow` entries match below (review 2026-12-02 r4-4)
             named = [host.lower() for host in getattr(a, "allow_host", []) if not host.startswith("*.")]
@@ -1793,7 +1838,7 @@ def dns_lists_plan(a):
         # Not "nothing ticked": the start enforces no list, said loudly here, and refused in the strict modes
         # (check_dns_lists; review 2026-12-02 r4-3).
         plan["error"] = printable(str(exc))[:600]
-        warner()(f"the DNS blocklists are NOT enforced in this start (not used): {plan['error']}")
+        warner()(Problem(f"the DNS blocklists are NOT enforced in this start (not used): {plan['error']}"))
     a._dns_lists_plan = plan
     return plan
 
@@ -1917,7 +1962,8 @@ def killswitch_config(a, hosts):
     config = {"host_ports": host_ports(a), "api": {"https": https, "tcp": tcp, "loopback": loopback, "names": names},
               "tor": tor, "bypass": [[addr, port] for addr, port in bypass], "tor_socks": socks,
               "tor_browser_socks": browser_socks,
-              "machine_host": machine_host() if on_machine(a) else None, "vpn_mark": getattr(a, "vpn_mark", None),
+              "machine_host": machine_host() if on_machine(a) else (host_loopback(a) or {}).get("address"),  # (open: the host's loopback is the host part)
+              "vpn_mark": getattr(a, "vpn_mark", None),
               # A start that lends its tunnel to its own MCP servers: the mark of those connections, which the cut
               # holds as the agent's own and whose TCP it ends with a reset (runtime.cut_rules).
               "lend_mark": getattr(a, "vpn_lend_mark", None)}
@@ -2457,8 +2503,8 @@ def check_budget(a):
     """--budget (also the project file's "budget") needs the connection proxy: it prices each model request and
     refuses the one past the budget - with --no-proxy nothing would hold it. (--offline: nothing is spent.)"""
     if getattr(a, "budget", None) is not None and a.no_proxy and not a.offline:
-        raise ValueError("--budget needs the connection proxy (it prices every model request and refuses the one past "
-                         "the budget); drop " + given_from(a, "--no-proxy"))
+        raise proxy_ways(a, "--budget needs the connection proxy (it prices every model request and refuses the one "
+                            "past the budget); drop " + given_from(a, "--no-proxy"), "--budget")
 
 
 def run_budget(a):
@@ -2475,6 +2521,24 @@ _spend_module = None
 
 
 _session_login_module = None
+
+
+_claude_token_module = None
+
+
+def load_claude_token_module():
+    """claude_token.py (Claude Code's setup token: kept, given to a start through the proxy), loaded once and given
+    this launcher."""
+    global _claude_token_module
+    if _claude_token_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_claude_token", HERE / "claude_token.py")
+        with LOADING:
+            if _claude_token_module is None:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                module._launcher = RunningLauncher()
+                _claude_token_module = module
+    return _claude_token_module
 
 
 def load_session_login_module():
@@ -2500,6 +2564,8 @@ def load_spend_module():
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         module._modules["runtime"] = RUNTIME
+        if run_net_module() is not None:  # (the run's net.py, not one of its own: 0.75 MiB)
+            module._modules.setdefault("net", run_net_module())
         _spend_module = module
     return _spend_module
 

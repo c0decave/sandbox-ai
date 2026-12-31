@@ -117,6 +117,39 @@ def debugging():
     return os.environ.get(DEBUG_VARIABLE, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+NOTES_VARIABLE = "SANDBOX_AI_NOTES"
+
+
+def notes_shown(environ=None):
+    """Whether a note of an action that worked is shown (note()): in debug mode only - `sandbox-ai --debug`,
+    SANDBOX_AI_DEBUG on - or when a front end asks for them in its own debug mode (SANDBOX_AI_NOTES on: the app's
+    debug setting, the web page's Debug mode)."""
+    environ = os.environ if environ is None else environ
+    return any(str(environ.get(name, "")).strip().lower() in ("1", "true", "yes", "on")
+               for name in (DEBUG_VARIABLE, NOTES_VARIABLE))
+
+
+def note(text, say=None, level="INFO", area="note"):
+    """A note of an action that worked (user 2026-12-28: "nur noch wenn es fehler oder probleme gibt"): a risk you
+    chose and what it means ("the agent can change...", "read-only is the safer choice"), where to look ("the agent's
+    intro lists..."), a side remark of what was kept or taken. Always written to launcher.log (LEVEL, AREA); said -
+    SAY(text), default: standard error - only when notes_shown(). Errors, refusals, problems that need you, questions
+    and the one result line of the action are never notes: they are said as before. True when it was said."""
+    log(level, area, str(text).strip())
+    if not notes_shown():
+        return False
+    if say is None:
+        print(text, file=sys.stderr)
+    else:
+        say(text)
+    return True
+
+
+def noter(say=None, level="INFO", area="note"):
+    """note() as a function of the text alone, with SAY, LEVEL and AREA given now."""
+    return lambda text: note(text, say, level, area)
+
+
 def to_stderr(on=True):
     """With SANDBOX_AI_DEBUG on, every line is said on standard error as well ("agent-sandbox: debug: ..."): the
     launcher turns this on, so its terminal and a session's supervisor.log carry them."""

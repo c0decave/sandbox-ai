@@ -803,3 +803,145 @@ def remove_pods(names, url=None):
             removed.append(name)
     _cache.pop(url or "", None)
     return removed
+
+
+# --- a supervisor's own systemd unit (0.2.91) -----------------------------------------------------------------------
+#
+# Orphaned sessions "by chance" (user, 2026-12-28): a supervisor started with setsid stays in the cgroup - the systemd
+# unit - of what started it (the desktop app's, a terminal window's scope, an SSH login's session-N.scope, the web
+# service). When that unit ends (the app closed, the window closed, systemd-oomd, a restart of the web service),
+# systemd kills every process in it, the supervisor too, while the pod (conmon, in Podman's own scope) runs on. So
+# each supervisor runs in a transient scope of its own where a systemd manager answers: a scope, not a service -
+# systemd-run --scope runs the command in place (the same PID, a child of the start: reaped and watched as before; its
+# environment, working folder and log unchanged), and it is no part of the unit it was started from. It ends only
+# when it is stopped itself (systemctl stop/kill of it) or its manager ends (a logout without linger: said at the
+# start, endcause.logout_ends_sandboxes). Everywhere else (macOS: launchd; a container; no manager) as before.
+
+SUPERVISOR_UNIT = LazyRegex(r"sandbox-ai-supervisor-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\.scope")
+SCOPE_ENV = "SANDBOX_AI_SUPERVISOR_SCOPE"  # "0": no unit of its own (the tests' default: conftest.py)
+UNIT_ENV = "SANDBOX_AI_SUPERVISOR_UNIT"  # the unit the supervisor was started in (endcause.start_facts)
+STARTER_ENV = "SANDBOX_AI_STARTER_CGROUP"  # the cgroup of what started it (endcause.start_facts)
+SYSTEM_MANAGER = Path("/run/systemd/private")  # the system manager's socket (root's supervisors)
+# What systemd-run says when it made no scope (the supervisor never ran): then it is started as before.
+SCOPE_REFUSED = LazyRegex(r"^(?:Failed to (?:start transient scope unit|connect to (?:the )?bus|create bus "
+                          r"connection|find executable)|Unit \S+ (?:already exists|was already loaded))", re.M)
+SCOPE_CHECK_TIMEOUT = 5  # seconds the check whether a scope can be made may take (scope_works)
+SCOPE_EXEC_WAIT = 10  # seconds systemd-run may take to run the supervisor in its scope (scope_started)
+UNIT_TIMEOUT = 15  # seconds systemctl may take to kill what is left in a unit (kill_unit)
+UNIT_RUNNER = subprocess.run
+_scope_checked = {}
+
+
+def host_platform():
+    return sys.platform
+
+
+def supervisor_unit(run):
+    """The name of the run RUN's own unit (sandbox-ai-supervisor-RUN.scope), or None for a run id that is not one."""
+    if not isinstance(run, str) or not RUN_ID.fullmatch(run):
+        return None
+    unit = f"sandbox-ai-supervisor-{run}.scope"
+    return unit if SUPERVISOR_UNIT.fullmatch(unit) else None
+
+
+def unit_manager(environ=None, platform=None, uid=None, which=shutil.which, system=SYSTEM_MANAGER):
+    """The systemd manager a supervisor's unit is asked of: "user" (your user manager: its socket and its bus in
+    XDG_RUNTIME_DIR), "system" (root: the system manager), or None - not Linux (macOS: launchd), no systemd-run, no
+    manager's socket (a container without systemd, a login without one), or SANDBOX_AI_SUPERVISOR_SCOPE=0. Only
+    looks: whether it answers is scope_works'. (A container that runs systemd - an LXC host - has one: used.)"""
+    environ = os.environ if environ is None else environ
+    platform = host_platform() if platform is None else platform
+    uid = os.geteuid() if uid is None else uid
+    if not str(platform).startswith("linux") or environ.get(SCOPE_ENV) == "0" or not which("systemd-run"):
+        return None
+    if uid == 0:
+        return "system" if Path(system).exists() else None
+    runtime = environ.get("XDG_RUNTIME_DIR")
+    if not runtime or not (Path(runtime) / "systemd" / "private").exists():
+        return None
+    return "user" if (Path(runtime) / "bus").exists() or environ.get("DBUS_SESSION_BUS_ADDRESS") else None
+
+
+def manager_flags(manager):
+    return ["--user"] if manager == "user" else []
+
+
+def scope_works(manager, runner=None):
+    """Whether MANAGER ("user", "system") makes a scope now: `systemd-run --scope -- true`, asked once per manager
+    and process (a manager that does not answer within SCOPE_CHECK_TIMEOUT seconds: no)."""
+    if manager not in ("user", "system"):
+        return False
+    if manager not in _scope_checked:
+        try:
+            done = LOG.run("liveness", "check that a systemd scope can be made",
+                           ["systemd-run", *manager_flags(manager), "--scope", "--quiet", "--collect", "--", "true"],
+                           runner=runner or UNIT_RUNNER, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           timeout=SCOPE_CHECK_TIMEOUT, check=False)
+            _scope_checked[manager] = done.returncode == 0
+        except (OSError, subprocess.SubprocessError, ValueError):
+            _scope_checked[manager] = False
+    return _scope_checked[manager]
+
+
+def scope_prefix(run, manager, description=None):
+    """The command prefix that runs a supervisor of the run RUN in its own scope of MANAGER ("user", "system")."""
+    unit = supervisor_unit(run)
+    if unit is None or manager not in ("user", "system"):
+        raise ValueError(f"no supervisor unit for run {run!r} of manager {manager!r}")
+    return ["systemd-run", *manager_flags(manager), "--scope", "--quiet", "--collect", f"--unit={unit}",
+            f"--description={description or f'sandbox-ai supervisor of run {run}'}", "--"]
+
+
+def scope_started(process, argv, log_path, offset, proc=Path("/proc"), wait=SCOPE_EXEC_WAIT, cmdline=None):
+    """Whether systemd-run (PROCESS, started with ARGV: its own words, "--", the supervisor's) runs the supervisor in
+    its scope: True once that PID's arguments are no longer systemd-run's (it ran the supervisor in place); False when
+    systemd-run ended saying it made no scope (SCOPE_REFUSED in LOG_PATH after OFFSET: the supervisor never ran) or
+    did not get that far within WAIT seconds (killed, still systemd-run) - then the supervisor is started as before.
+    A supervisor that ran and ended at once is True: its start says why."""
+    own = [os.fsencode(str(arg)) for arg in argv[1:]]  # (argv[0]: as the system ran it - a script's interpreter)
+    read = cmdline or (lambda pid: _cmdline(pid, proc))
+    deadline = time.monotonic() + wait
+    delay = 0.005
+    while True:
+        found = read(process.pid)
+        found = [arg for arg in found or ()]
+        found = found[:-1] if found and found[-1] == b"" else found
+        if found and found[-len(own):] != own:  # (empty: in its exec, or ended - a zombie)
+            return True
+        if process.poll() is not None:
+            try:
+                with open(log_path, "rb") as stream:
+                    stream.seek(offset)
+                    said = stream.read(8192).decode(errors="replace")
+            except OSError:
+                said = ""
+            return not SCOPE_REFUSED.search(said)
+        if time.monotonic() >= deadline:
+            process.kill()
+            process.wait()
+            return False
+        time.sleep(delay)
+        delay = min(delay * 2, 0.1)
+
+
+def _cmdline(pid, proc=Path("/proc")):
+    try:
+        return (Path(proc) / str(int(pid)) / "cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def kill_unit(unit, manager, run, runner=None):
+    """Kill what is left in the run RUN's own unit UNIT of MANAGER (a stop whose supervisor had to be killed: what it
+    started in its scope): `systemctl [--user] kill --signal=SIGKILL UNIT` - only when UNIT is that run's own
+    (supervisor_unit), never another. True if systemctl did it (False: not its unit, gone, no answer)."""
+    if manager not in ("user", "system") or not isinstance(unit, str) or unit != supervisor_unit(run):
+        return False
+    try:
+        done = LOG.run("liveness", f"kill what is left in the unit {unit}",
+                       ["systemctl", *manager_flags(manager), "kill", "--signal=SIGKILL", "--", unit],
+                       runner=runner or UNIT_RUNNER, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       timeout=UNIT_TIMEOUT, check=False, ok=(0, 1, 5))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return done.returncode == 0

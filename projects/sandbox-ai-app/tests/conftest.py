@@ -128,8 +128,8 @@ def agents_logged_in(monkeypatch):
     if not _REAL_HOST_LOGGED_IN:
         _REAL_HOST_LOGGED_IN.extend([backend.SandboxAI.host_logged_in, backend.SandboxAI.logged_in_here])
     monkeypatch.setattr(backend.SandboxAI, "host_logged_in",
-                        lambda self, host, agents, session=None: set(agents))
-    monkeypatch.setattr(backend.SandboxAI, "logged_in_here", lambda self, agents, session=None: set(agents))
+                        lambda self, host, agents, session=None, named=None: set(agents))
+    monkeypatch.setattr(backend.SandboxAI, "logged_in_here", lambda self, agents, session=None, named=None: set(agents))
 
 
 @pytest.fixture

@@ -1,0 +1,18 @@
+<!-- sandbox-ai: ClickHouse as one agent's database. Its data and logs are in a tmpfs (the service's memory): the
+     system tables that the server fills every second while nothing happens (metrics, profiler samples, its own log
+     lines and the like) and its server log at trace level grew it by ~10 MB a minute until the service ran out of
+     memory. They are off; system.query_log, part_log and the other tables of what you do stay, and the server log
+     says information and above. -->
+<clickhouse>
+    <logger>
+        <level>information</level>
+    </logger>
+    <metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+    <trace_log remove="1"/>
+    <text_log remove="1"/>
+    <latency_log remove="1"/>
+    <error_log remove="1"/>
+    <query_metric_log remove="1"/>
+    <background_schedule_pool_log remove="1"/>
+</clickhouse>

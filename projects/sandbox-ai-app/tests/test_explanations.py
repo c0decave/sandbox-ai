@@ -289,6 +289,10 @@ def test_an_empty_form_label_goes_with_its_explanation(qapp):
 # English text (its beginning) -> why it stays shown with the setting off. A secondary-role label with a fixed text,
 # or a longer label without a role, is an explanation (widgets.explanation) or listed here.
 KEPT = {
+    # the heading of the Add workspace dialog's list of the folders the run has already (data, not an explanation)
+    "Already added": "the heading of the list of folders the run has already",
+    # the limits dialog's value of the swap the sandbox uses now (a measured value, not an explanation)
+    "Swap in use now: {size}.": "a measured value the limits dialog shows",
     # a resume's question about what the last run released for the run (stop_keep.ask_again): what is asked, and why
     # an item is not offered - the question itself, not an explanation
     "What their last run released for the run, not saved at the stop.": "what the resume's question asks about, and "

@@ -196,6 +196,7 @@ def start_locked(a, argv, key=None):
             terminal = terminal_state(name, data) if state == "running" else (None, "")
         if state != "stopped":
             raise ValueError(busy_text(name, data, state, a.agent, terminal))
+        transfer_refused(name, data, "started")  # (its copy or move reads its state: R3-1)
         if data["agent"] != a.agent:
             raise ValueError(f"Session {shown} belongs to {data['agent']}, not {a.agent}")
         options, agent_args = split_argv(argv)
@@ -262,7 +263,7 @@ def seen_text(name, data, state, terminal=None):
     fore = foreground(data)
     who = "launcher" if fore else "supervisor"
     pid = data.get("pid") if isinstance(data.get("pid"), int) else None
-    parts = [f"a session of {launcher().printable(str(data.get('agent')))}",
+    parts = [f"a session of {printable(str(data.get('agent')))}",
              "in the foreground of its own terminal or script (no tmux)" if fore else "in tmux"]
     if state in ("running", "paused"):
         parts.append(f"its {who} (PID {pid}) runs" + (", paused" if state == "paused" else ""))
@@ -329,7 +330,7 @@ def details(name, data=None, probe=True):
         with contextlib.suppress(Exception):  # (Podman's own trouble is no answer: None)
             pod_live = liveness().pod_live(pod, url)
     login = False
-    target = launcher().AUTH_TARGETS.get(data.get("agent"))
+    target = auth_target(data.get("agent"))
     if target and keeps_home(data):
         with contextlib.suppress(OSError):
             path = home_dir(name, data) / target
@@ -338,7 +339,12 @@ def details(name, data=None, probe=True):
              "attachable": state in ("running", "orphaned") and not fore and terminal[0] not in ("missing", "ended"),
              **({"terminal": terminal[0]} if state == "running" else {})}
     started = data.get("started")
+    at_limit = []  # what it keeps working at the limit of (load_watch.py through the monitor's live record)
+    if state in ("running", "paused") and isinstance(data.get("run"), str):
+        with contextlib.suppress(Exception):  # (no monitor record read: its status says no warning)
+            at_limit = starts().module("monitor").load_of(data["run"])
     return {"name": display(name, data), "id": name, "agent": data.get("agent"), "state": state, "foreground": fore,
+            "load": at_limit,
             "supervisor": {"pid": data.get("pid") if isinstance(data.get("pid"), int) else None,
                            "alive": state in ("running", "paused")},
             "terminal": terminal[0],
@@ -358,21 +364,44 @@ def show_status(name, as_json=False, out=print):
     if as_json:
         out(json.dumps(found, indent=2))
         return 0
-    l = launcher()
-    out(f"{l.printable(found['name'])}: {found['state']} - {l.printable(found['seen'])}")
+    t = textout()
+    # (its name and state as the heading, its facts as aligned fields - before: "NAME: STATE - SEEN" and prose lines;
+    # printable: this module's, the launcher's own - tests/test_performance_cli.py keeps both the same)
+    out(t.style(printable(found["name"]), "accent") + "  " + t.state(str(found["state"])))
+    fields = [("seen", printable(found["seen"])),
+              ("attach", "sandbox-ai attach " + printable(found["name"]) if found["attachable"] else
+               t.style(f"no ({found['attach_why']})", "muted"))]
     if found["relay"] is False and found["terminal"] == "ready":
-        out("  its terminal relay does not answer a connection")
+        fields.append(("terminal", t.style("its relay does not answer a connection", "warn")))
     if found["pod_live"] is False and found["state"] in ("running", "paused"):
-        out(f"  Podman lists no running container of its pod {l.printable(str(found['pod']))}")
+        fields.append(("pod", t.style(f"Podman lists no running container of {printable(str(found['pod']))}",
+                                      "warn")))
     if found["ended"]:
-        out(f"  {found['ended']}")
-    out("  attach: " + ("sandbox-ai attach " + l.printable(found["name"]) if found["attachable"] else
-                        f"no ({found['attach_why']})"))
+        fields.append(("ended", found["ended"]))
+    words = {"memory": "memory", "swap": "swap", "cpu": "CPU"}
+    for item in found.get("load") or []:  # (80 % or more of a limit for most of the last 10 minutes; 95 %: red)
+        argv = item.get("argv") if isinstance(item.get("argv"), list) and len(item["argv"]) == 4 else None
+        fields.append(("at limit", t.style(f"{words.get(item.get('resource'), '?')} {item.get('percent') or 0:.0f} %",
+                                           "bad" if item.get("level") == "critical" else "warn")
+                       + (f"; raise it: sandbox-ai limits {printable(found['name'])} {printable(argv[2])} "
+                          f"{printable(argv[3])}" if argv else "; run fewer things at once in it")))
+    t.fields(fields, out=out)
     for key in ("terminal_log", "terminal_step"):
         if found.get(key):
-            out(f"  {'the end of its log' if key == 'terminal_log' else 'at'}:\n    "
-                + found[key].replace("\n", "\n    "))
+            out(t.style(f"  {'the end of its log' if key == 'terminal_log' else 'at'}:", "bold"))
+            out("    " + found[key].replace("\n", "\n    "))
     return 0
+
+
+def textout():
+    """textout.py, loaded once (the layout of every command's tables)."""
+    loaded = globals().get("_textout_of_sessions")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_of_sessions", HERE / "textout.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        globals()["_textout_of_sessions"] = loaded
+    return loaded
 
 
 def session_options(name, drop=(), dry_run=False, as_json=False, out=print):
@@ -397,15 +426,52 @@ def session_options(name, drop=(), dry_run=False, as_json=False, out=print):
     if as_json:
         out(json.dumps(found, indent=2))
         return 0
-    out(f"{l.printable(shown)} ({state}): saved options: "
-        + (l.printable(" ".join(options)) if options else "none"))
+    t = textout()
+    # (its name and state as the heading, its saved options one per line - before: all of them in one line)
+    out(t.style(l.printable(shown), "accent") + "  " + t.state(str(state)) + "  " + t.style("saved options", "muted"))
+    for option in grouped_options(options) or [t.style("none", "muted")]:
+        out(f"  {l.printable(option)}")
     for line in changes:
         out(f"  {l.printable(line)}" + ("" if dry_run else ", kept for its later starts"))
     if drop and dry_run:
-        out("  nothing was saved (--dry-run)")
+        out(t.style("  nothing was saved (--dry-run)", "muted"))
     elif written and state in ("running", "paused"):
-        out(f"  {l.printable(shown)} is {state}: it runs on with what it has; its next start has the changed options")
+        t.paragraph(f"{l.printable(shown)} is {state}: it runs on with what it has; its next start has the changed "
+                    "options", out=out, indent=2)
+    shadowed_warning(key, shown)
     return 0
+
+
+def shadowed_warning(key, shown):
+    """On standard error: what in the Claude session KEY's HOME, workspace or new shells wins over its login file - no
+    option of its own, so its options alone would not show it (user 2026-12-30, l4mp3; auth review R5) -, with the
+    command that takes it out. Nothing when nothing wins (or it is not read)."""
+    found = []
+    with contextlib.suppress(Exception):  # noqa: BLE001 - its login not read: its options are what was asked
+        spec = importlib.util.spec_from_file_location("sandbox_ai_session_login_of_sessions", HERE / "session_login.py")
+        sl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sl)
+        sl._modules["launcher"] = launcher()
+        located = sl.inspect().locate(key)
+        if located.get("agent") == "claude":
+            found = sl.all_shadows(located, "claude")
+    if found:
+        what = ", ".join(dict.fromkeys(launcher().printable(sl.shadow_text(shadow)) for shadow in found[:4]))
+        name = launcher().printable(shown)
+        print(textout().message(f"warning: {what} wins over its login (no option of its): sandbox-ai login give {name} "
+                                "--unshadow"), file=sys.stderr)
+
+
+def grouped_options(options):
+    """OPTIONS (long forms) as a person reads them: each option with its value on one line ("--allow-host x")."""
+    found = []
+    for value in options:
+        if found and not str(value).startswith("-") and found[-1].startswith("--") and " " not in found[-1] and \
+                "=" not in found[-1]:
+            found[-1] += f" {value}"
+        else:
+            found.append(str(value))
+    return found
 
 
 def resume_asked(said, then, read=None, terminal=None, directory=None):
@@ -539,6 +605,18 @@ def agentless_asked(name, data, ended, then, said=None):
     return status(name, load(name)) == "stopped"
 
 
+SHELL_AGAIN = object()  # relay_gone's word to shell(): the session was started again - its shell is opened anew
+
+
+def started_for_shell(name):
+    """The session NAME started again for a shell (its relay had gone; the human said yes): resumed without attaching
+    - the shell is what was asked for -, as shell() resumes a stopped one. SHELL_AGAIN, or the resume's failed exit
+    status (dead-end round R12)."""
+    with session_lock(name):
+        result, _ = resume_locked(name, canary=True)
+    return result or SHELL_AGAIN
+
+
 def relay_gone(name, data, shown, wait=None, clock=time.monotonic, sleep=time.sleep, kind="attach"):
     """The terminal relay of the running session NAME (DATA) refused the attach: its sandbox has ended - also right
     after its start (its guard failed once the relay's socket was published) - and its supervisor still cleans up
@@ -562,6 +640,10 @@ def relay_gone(name, data, shown, wait=None, clock=time.monotonic, sleep=time.sl
             if kind == "attach" and agentless_asked(name, data, None, "attach", said=f"{shown} has no terminal ("
                                                     "its sandbox has ended or hangs, its supervisor still runs)"):
                 return resume(name, canary=True)
+            if kind == "shell" and agentless_asked(name, data, None, "open the shell", said=f"{shown} has no "
+                                                   "terminal (its sandbox has ended or hangs, its supervisor still "
+                                                   "runs)"):
+                return started_for_shell(name)
             raise ValueError(f"{shown} has no terminal: its sandbox has ended or hangs, its supervisor still runs"
                              + (f". Its last words:\n{tail}\n" if tail else ". ")
                              + f"End it: sandbox-ai stop {shown}; then: sandbox-ai resume {shown}")
@@ -581,6 +663,9 @@ def relay_gone(name, data, shown, wait=None, clock=time.monotonic, sleep=time.sl
     if kind == "attach" and resume_asked(f"{shown} has ended" + (f" ({why})" if why else ""), "attach",
                                          directory=session_dir(name)):
         return resume(name, canary=True)
+    if kind == "shell" and keeps_home(data) and resume_asked(f"{shown} has ended" + (f" ({why})" if why else ""),
+                                                             "open the shell", directory=session_dir(name)):
+        return started_for_shell(name)
     raise ValueError(f"{shown} has ended" + (f" ({why})" if why else "")
                      + (f". Its last words:\n{tail}\n" if tail else ". ")
                      + f"Start it again: sandbox-ai resume {shown}")
@@ -805,7 +890,11 @@ def shell(name, command=(), tty=None):
             except RuntimeError as exc:  # its relay refused (the sandbox ended): said as attach says it, no errno
                 if getattr(exc, "relay_errno", None) not in (errno.ECONNREFUSED, errno.ENOENT) or again:
                     raise
-                relay_gone(name, data, shown, kind="shell")
+                gone = relay_gone(name, data, shown, kind="shell")
+                if gone is SHELL_AGAIN:  # (started again after one question: its new relay)
+                    return shell(name, command, tty)
+                if gone is not None:
+                    return gone
     finally:
         activity_event(name, "shell-end", status=result)
     if result == l.RUNTIME.SHELL_NO_STATUS and not machine:
@@ -1147,7 +1236,7 @@ def read_plan(name, data, last_config=False):
         first = max((index for index, line in enumerate(said) if line.startswith("agent-sandbox: ")), default=0)
         item = overlap_fix(name, data, said[first:])
         if item is not None:  # (a folder kept for this start that lies in another: dropped after a yes - r4, Q9)
-            return launcher().FIXES.plan_json([item], launcher().MODES.NAMES[2], launcher().FIXES.QUESTIONS[0])
+            return launcher().FIXES.plan_json([item], launcher().MODES.DEFAULT, launcher().FIXES.QUESTIONS[0])
         raise ValueError("\n  ".join(launcher().printable(line) for line in said[first:][-12:])
                          or f"the launcher ended with exit status {result.returncode}")
     try:
@@ -1200,7 +1289,7 @@ def resume_fix_plan(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=
     it (the app shows it; the human changes the options)."""
     data = load(name)
     if status(name, data) in ("paused", "running") and not restart:
-        return {"fixes": [], "questions": launcher().FIXES.QUESTIONS[0], "mode": launcher().MODES.NAMES[2]}
+        return {"fixes": [], "questions": launcher().FIXES.QUESTIONS[0], "mode": launcher().MODES.DEFAULT}
     if not keeps_home(data):
         raise ValueError(f"{launcher().printable(display(name, data))} has ended and its HOME was discarded (it was "
                          "started with --no-keep); start anew")
@@ -1212,12 +1301,39 @@ def resume_fix_plan(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=
         item = fixes.fix("folder", folder, f"{shown} was started in {launcher().printable(folder)}, which is not "
                          "there any more (moved or deleted?)", f"make {launcher().printable(folder)} again, empty",
                          [["sandbox-ai", "folder", "create", "--", folder]])
-        return fixes.plan_json([item], launcher().MODES.NAMES[2], fixes.QUESTIONS[0])
+        return fixes.plan_json([item], launcher().MODES.DEFAULT, fixes.QUESTIONS[0])
     if workspaces or mounts or mcp:
         data["options"] = added_options(data, workspaces, mounts, mcp)
     if options or dropped:
         data["options"], _ = changed_options({**data, "name": display(name, data)}, options, dropped)
-    return read_plan(name, data, last_config)
+    return without_servers(name, data, read_plan(name, data, last_config))
+
+
+def without_servers(name, data, plan):
+    """PLAN of the session NAME, each MCP server it lacks that no catalog adds ("define it yourself, or start without
+    it": a manual fix) with its other way, where its saved options DATA name it: resumed without it - taken out of them
+    (`session options NAME --drop-option mcp=SERVER`), an answer the human chooses (No first in the web's plan), as a
+    resume on a terminal asks it (check_servers). Before, the app and the web had only the line to read; the resume
+    then refused with --drop-option to type (dead-end round R22)."""
+    fixes, shown = launcher().FIXES, display(name, data)
+    added = []
+    for item in plan.get("fixes") or []:
+        if not (isinstance(item, dict) and item.get("kind") == "mcp" and item.get("verdict") == "manual"
+                and isinstance(item.get("name"), str) and re.fullmatch(launcher().MCP_NAME, item["name"])):
+            continue
+        server = item["name"]
+        try:  # (only one the saved options name: what the project file names is the file's to change)
+            changed_options({**data, "name": shown}, (), [f"mcp={server}"])
+        except ValueError:
+            continue
+        item["choice"] = f"mcp:{server}"
+        added.append(fixes.fix("mcp", server, item.get("missing") or f"the MCP server {server} is not added here",
+                               f"resume it without {server} (dropped from its saved options)",
+                               [["sandbox-ai", "session", "options", shown, "--drop-option", f"mcp={server}"]],
+                               choice=f"mcp:{server}", ident=f"mcp-drop:{server}"))
+    if added:
+        plan["fixes"] = [*plan["fixes"], *added]
+    return plan
 
 
 def fix_first(name, data, terminal=None, read=None, run_command=None, again=False):
@@ -1376,13 +1492,33 @@ def restart_paths(name, data):
     return paths
 
 
+class NoRoom(ValueError):
+    """space_problem_for_restart's refusal: a file system a new start writes in is full."""
+
+
+def room_freed(name, data, problem):
+    """PROBLEM (NoRoom) before a restart: on a terminal sandbox-ai gc --check asked once and run right here (it asks
+    which of its plan to free), then the room looked at again - True when there is room now (dead-end round R12: "Free
+    space - sandbox-ai gc --check shows what can go - then restart it")."""
+    if not isinstance(problem, NoRoom):
+        return False
+    print(f"agent-sandbox: {launcher().printable(str(problem))}", file=sys.stderr)
+    if launcher().FIXES.next_offered("free space", ["sandbox-ai", "gc", "--check"]) is None:
+        return False
+    try:
+        space_problem_for_restart(name, data)
+    except NoRoom:
+        return False
+    return True
+
+
 def space_problem_for_restart(name, data):
     """A ValueError when a file system a new start of the session NAME writes in (restart_paths) has less than
     RESTART_RESERVE bytes or RESTART_FILES inodes left: the start would fail there (Podman: "no space left on
     device") after the running one was stopped. Each such file system with its path, type, free bytes and inodes."""
     short = starts().module("statedirs").space_short(restart_paths(name, data), RESTART_RESERVE, RESTART_FILES)
     if short:
-        raise ValueError("a new start would not find room: " + "; ".join(text for _, text in short) + " (a start "
+        raise NoRoom("a new start would not find room: " + "; ".join(text for _, text in short) + " (a start "
                          f"needs {RESTART_RESERVE >> 20} MiB and {RESTART_FILES} inodes on each). Free space - "
                          "sandbox-ai gc --check shows what can go - then restart it")
 
@@ -1445,7 +1581,7 @@ def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
         finally:
             finished = later()  # (joined also when the servers are refused: nothing is left running)
         for problem in finished:
-            if problem is not None:
+            if problem is not None and not room_freed(name, data, problem):
                 raise problem
         build_before_restart(name, changed, plan)
     except ValueError as exc:
@@ -1573,6 +1709,8 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
     data = load(name)
     state = podman_settled(name, data, status(name, data))  # (Podman silent a moment: not taken for "stopped")
     shown = launcher().printable(display(name, data))
+    if state != "running":
+        transfer_refused(name, data, "resumed")  # (its copy or move reads its state: R3-1)
     if (workspaces or mounts or mcp or options or dropped) and state in ("paused", "running"):
         raise ValueError(f"{shown} is {state}: a workspace, mount, MCP server or other option is added at a start; "
                          "add --restart (the agent continues its conversation)")
@@ -1591,6 +1729,7 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
             answered_canary = False
     if state == "paused":
         thaw(name, data, canary=canary)
+        hold_released(name)  # (a relayed move's hold given back: its relay's, or the human's answer - R3-2)
         activity_event(name, "resume")
         starts().record(display(name, data), "resume", name, current_run(name, data))
         print(f"agent-sandbox: session {shown} resumed", file=sys.stderr)

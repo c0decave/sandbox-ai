@@ -53,6 +53,25 @@ def once_per_run(name, load):
         return RUN_MODULES[key]
 
 
+def run_module(name):
+    """The helper module NAME once_per_run loaded for this run, or None - not loaded yet, or not run as the program
+    (called by a test or another program: every load a new instance there, as before). Handed to a module that would
+    load one of its own (sessions' starts.py, keep's, checkpoints' and spend's net.py): the run holds one of each - a
+    start held four net.py, three sessions.py and three starts.py, about 6 MiB while its sandbox ran."""
+    if RUN_MODULES is None:
+        return None
+    with LOADING:
+        return RUN_MODULES.get((name, str(HERE)))
+
+
+def run_net_module():
+    """net.py as this run's starts.py loaded it (with this launcher), or None: not loaded (yet), not run as the
+    program. Never loads one itself."""
+    starts = run_module("starts")
+    found = getattr(starts, "_modules", None) if starts is not None else None
+    return found.get("net") if isinstance(found, dict) else None
+
+
 def load_runtime():
     """The in-sandbox runtime (runtime.py): loaded by path, because launchers run with python -I."""
     spec = importlib.util.spec_from_file_location("sandbox_ai_runtime", HERE / "runtime.py")
@@ -187,7 +206,8 @@ BROWSER_SHIMS = ("xdg-open", "sensible-browser", "x-www-browser", "www-browser",
 host_matches = RUNTIME.host_matches
 # Environment variables that point TLS libraries and tools at the bundle with the session CA.
 CA_BUNDLE_VARIABLES = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT",
-                       "CARGO_HTTP_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT", "NIX_SSL_CERT_FILE", "CODEX_CA_CERTIFICATE")
+                       "CARGO_HTTP_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT", "NIX_SSL_CERT_FILE", "CODEX_CA_CERTIFICATE",
+                       "HEX_CACERTS_PATH")
 PROXY_BODY_LIMIT = 64 << 10
 CONNECTION_LOGS_LIMIT = 1 << 30   # bytes of connections-*.jsonl kept per log directory
 CAPTURE_FILES_LIMIT = 1 << 30    # bytes of capture-*.bin (the bytes of connections that are no HTTP) kept per log directory
@@ -643,14 +663,14 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.90"
+__version__ = "0.2.91"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
 SESSION_LABEL = "sandbox-ai.session"
 RUN_LABEL = "sandbox-ai.run"  # every pod a launcher creates: its run (liveness.RUN_LABEL)
 CONFIG_KEYS = {"version", "agent", "options", "agent_args", "workspaces", "description", "mcp_servers", "rules",
-               "log_debug", "mode", "canaries", "name", "keep", "budget"}
+               "log_debug", "mode", "canaries", "name", "keep", "budget", "login"}
 MCP_NAME = r"[A-Za-z0-9_-]{1,32}"
 VPN_PROFILE_NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}"  # sandbox-ai vpn (vpn.py)
 MCP_AGENT_DIR = "/run/sandbox-mcp"    # agent side: the supervisor's relay of each server, for this run
@@ -796,7 +816,7 @@ SHORT_OPTIONS = {
     "--ip6": "-i6", "--image": "-i", "--podman-url": "-pu", "--binary": "-B", "--runtime": "-rt",
     "--toolchain": "-tc", "--toolchain-offline": "-to",
     "--copy-auth": "-ca", "--no-auth": "-na", "--auth-file": "-af", "--import-codex-auth": "-ic",
-    "--auth-from-session": "-as", "--claude-connectors": "-cc",
+    "--auth-from-session": "-as", "--auth-setup-token": "-st", "--login": "-lg", "--claude-connectors": "-cc",
     "--image-variant": "-iv", "--nested-containers": "-ct", "--service": "-sv",
     "--copy": "-cp", "--state-dir": "-S", "--kit": "-k", "--kit-dir": "-K", "--skip-kit": "-ks", "--no-default-kit": "-nk",
     "--no-memory": "-nm", "--no-plugins": "-np", "--intro": "-in", "--no-intro": "-ni", "--instructions": "-ii", "--prompt": "-pt","--redact-activity": "-ra", "--no-redact-activity": "-nr", "--env": "-e", "--log-dir": "-l", "--gui": "-gu",
@@ -809,7 +829,7 @@ SHORT_OPTIONS = {
     "--no-keep": "-nkp", "--config": "-c", "--no-config": "-nc", "--take-kept": "-tk", "--no-take-kept": "-nj",
     "--dry-run": "-n",
     "--fix": "-fx", "--fix-only": "-fo", "--fix-plan": "-fp",
-    "--probe": "-pb", "--memory": "-me", "--cpus": "-cu", "--pids": "-pi", "--tmp-size": "-ts", "--ask": "-Q", "--ask-timeout": "-at",
+    "--probe": "-pb", "--memory": "-me", "--swap": "-sp", "--cpus": "-cu", "--pids": "-pi", "--tmp-size": "-ts", "--ask": "-Q", "--ask-timeout": "-at",
     "--secret-env": "-se", "--api-key": "-ky", "--model": "-mm", "--effort": "-ef", "--show-thinking": "-sk", "--publish": "-pl", "--git-token-secret": "-gk", "--token-proxy": "-tp", "--git-logins": "-gn", "--rules": "-ru",
     "--log-debug": "-ld", "--llm": "-lm", "--llm-param": "-lp", "--no-llm-profile": "-nl", "--use-case": "-uc", "--llm-models": "-lo", "--llm-via": "-lv", "--llm-tools": "-lw", "--llm-translate": "-lz", "--llm-for": "-lf", "--vpn": "-vp", "--vpn-check": "-vc",
     "--vpn-bypass-host-ports": "-vb", "--vpn-bypass-tcp": "-vt", "--mode": "-mo",
@@ -850,11 +870,11 @@ Hardware for the agent, safest first:
      trade-off as --device.
 
 Examples (more in QUICKSTART.md):
-  sandbox-ai AGENT                                this directory as /work; detach: Ctrl-b d
-  sandbox-ai AGENT -w ~/src/app -p development -D PyPI, GitHub, both APIs; no prompts
-  sandbox-ai AGENT -n                             show the plan, start nothing
-  sandbox-ai AGENT -N web                         named web: sandbox-ai attach|stop|resume web
-  sandbox-ai AGENT --no-keep -- -p "task"         a task whose HOME goes when it ends
+  sandbox-ai AGENT                                 this directory as /work; detach: Ctrl-b d
+  sandbox-ai AGENT -w ~/src/app -p development -D  PyPI, GitHub, both APIs; no prompts
+  sandbox-ai AGENT -n                              show the plan, start nothing
+  sandbox-ai AGENT -N web                          named web: sandbox-ai attach|stop|resume web
+  sandbox-ai AGENT --no-keep -- -p "task"          a task whose HOME goes when it ends
 """
 
 # The agents by the names their --help gives them (sandbox-ai --help lists them alike: tests/test_main_help.py).
@@ -898,7 +918,8 @@ HELP_GROUPS = [  # --help: options by topic, in this order
     ("Model server (LLM)", ["--llm", "--use-case", "--llm-models", "--llm-via", "--llm-param", "--llm-tools",
                             "--llm-translate",
                             "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"]),
-    ("Login and secrets", ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--import-codex-auth",
+    ("Login and secrets", ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--auth-setup-token",
+                           "--login", "--import-codex-auth",
                            "--claude-connectors", "--env", "--secret-env",
                            "--api-key", "--publish"]),
     ("MCP servers and helpers", ["--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--helper",
@@ -911,7 +932,7 @@ HELP_GROUPS = [  # --help: options by topic, in this order
     ("Cairn (task board)", ["--cairn", "--cairn-workers", "--cairn-origin", "--cairn-goal", "--cairn-hint",
                             "--cairn-board"]),
     ("ARTEX (pentest platform)", ["--artex", "--artex-data", "--artex-port"]),
-    ("Hardware and limits", ["--device", "--gpu", "--memory", "--cpus", "--pids", "--tmp-size"]),
+    ("Hardware and limits", ["--device", "--gpu", "--memory", "--swap", "--cpus", "--pids", "--tmp-size"]),
     ("Engine", ["--backend", "--image", "--image-variant", "--service", "--nested-containers", "--podman-url", "--binary",
                 "--runtime"]),
     ("Toolchains", ["--toolchain", "--toolchain-offline"]),
@@ -970,5 +991,6 @@ if __name__ == "__main__":
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         shown = full_text(exc) or explain_os_error(exc) or exc
         note_start_error(printable(str(shown)))
-        print(marked(f"agent-sandbox: {shown}", sys.stderr, error=True), file=sys.stderr)
+        print(SteadyStream.fitted(marked(f"agent-sandbox: {shown}", sys.stderr, error=True), sys.stderr),
+              file=sys.stderr)
         sys.exit(1)

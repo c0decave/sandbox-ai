@@ -20,6 +20,10 @@ KIND_TITLES = {"run": N_("Run"), "session": N_("Session"), "mcp": N_("MCP server
 # refused while the sandbox is paused.
 ASKS_SUPERVISOR = ("allow", "revoke", "allowed", "allowances", "add-workspace", "remove-workspace", "test-actions",
                    "certificates")
+# Why what asks a start's supervisor cannot reach an orphaned one (its supervisor gone, its pod on), with its fix: the
+# one restart question (dead-end round R16).
+ORPHANED_WHY = N_("Its supervisor is gone (its pod runs on): what it is asked does not reach it. A restart starts it "
+                  "again with one; the agent continues its conversation.")
 STATE_TITLES = {"running": N_("running"), "paused": N_("paused"), "stopped": N_("stopped"), "damaged": N_("damaged"),
                 "starting": N_("starting"), "failed": N_("failed"), "orphaned": N_("orphaned")}
 # Why a stopped start ended, in a few words (sandbox-ai list --json "ended_by": endcause.CAUSES; its "ended_evidence"

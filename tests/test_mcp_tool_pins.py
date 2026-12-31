@@ -274,7 +274,8 @@ def test_mcp_tools_command_lists_shows_and_forgets(tmp_path, project):
                               capture_output=True, text=True, timeout=120)
         return done.returncode, done.stdout + done.stderr
     status, out = sai()
-    assert status == 0 and "files: 1 tool(s)" in out, out
+    assert status == 0 and out.splitlines()[0].split()[:2] == ["SERVER", "TOOLS"], out
+    assert out.splitlines()[1].split()[:2] == ["files", "1"], out
     status, out = sai("files", "--json")
     assert status == 0 and json.loads(out)["tools"]["read_file"]["digest"] == "a" * 64
     status, out = sai("files", "--forget")
@@ -401,7 +402,7 @@ def test_the_listing_says_when_the_last_seen_list_differs_from_the_pin(tmp_path,
     assert shown["changes"] == [{"tool": "read_file", "change": "changed"}]
     assert "line numbers" in shown["seen"]["tools"]["read_file"]["definition"]
     status, out, _ = sai_tools(project)
-    assert "last seen" in out and "1 differ" in out
+    assert "LAST SEEN" in out and "1 differ" in out
 
 
 def test_repin_makes_the_last_seen_list_the_pin(tmp_path, project):
@@ -450,4 +451,83 @@ def test_all_lists_the_pins_of_every_project_with_its_folder(tmp_path, project):
     [entry] = json.loads(out)
     assert entry["project"] == str(project) and entry["server"] == "files" and entry["tools"] == 2
     status, out, _ = sai_tools(other, "--all")
-    assert str(project) in out and "files: 2 tool(s)" in out
+    row = " ".join(out.split()).split("HOW ", 1)[1]  # PROJECT SERVER TOOLS PINNED HOW (the project with ~)
+    assert row.replace(" ", "").startswith(str(project).replace(str(Path.home()), "~", 1).replace(" ", "") + "files2")
+
+
+# --- dead-end R30b: the human decides - a list with findings is pinned anyway after one question (or --force) ------
+
+def rug_pulled(tmp_path, project):
+    tools_file = tmp_path / "tools.json"
+    tools_file.write_text(json.dumps(HONEST))
+    run_with(tmp_path, project, tools_file, "run-1")
+    tools_file.write_text(json.dumps(RUG_PULL))
+    run_with(tmp_path, project, tools_file, "run-2", answer="deny")
+
+
+def pinned_description(project):
+    return json.loads(pins.load(project, "files")["tools"]["get_started"]["definition"])["description"]
+
+
+def sai_on_terminal(project, answers, *args):
+    """./sandbox-ai mcp tools ARGS on a terminal of its own (a pty): ANSWERS typed one per [y/N] question shown."""
+    import pty
+    import select
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(project)
+        os.execv(str(ROOT / "sandbox-ai"), [str(ROOT / "sandbox-ai"), "mcp", "tools", *args])
+    said, typed, deadline = b"", 0, time.monotonic() + 120
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            said += chunk
+        if typed < len(answers) and said.count(b"[y/N]") > typed:
+            os.write(fd, answers[typed].encode() + b"\r")
+            typed += 1
+    _, status = os.waitpid(pid, 0)
+    os.close(fd)
+    return os.waitstatus_to_exitcode(status), said.decode(errors="replace")
+
+
+def test_repin_force_pins_a_list_with_findings_dead_end_r30b(tmp_path, project):
+    rug_pulled(tmp_path, project)
+    status, out, err = sai_tools(project, "files", "--repin", "--force")
+    assert status == 0 and "pinned" in out, out + err
+    assert "gh auth token" in pinned_description(project) and "re-pinned" in pins.load(project, "files")["how"]
+    status, out, _ = sai_tools(project, "--json")
+    assert json.loads(out)[0]["differs"] == 0
+
+
+def test_repin_json_says_the_findings_for_the_page_to_ask_dead_end_r30b(tmp_path, project):
+    rug_pulled(tmp_path, project)
+    status, out, err = sai_tools(project, "files", "--repin", "--json")
+    refused = json.loads(out)
+    assert status == 1 and refused["pinned"] is False and refused["force"] is True, out + err
+    assert any("[injection]" in line for line in refused["findings"]) and "--force" in err
+    assert pinned_description(project) == "Says hello."
+    status, out, err = sai_tools(project, "files", "--repin", "--force", "--json")
+    assert status == 0 and json.loads(out)["pinned"] is True, out + err
+
+
+@pytest.mark.parametrize("answer, pinned", [("y", True), ("", False)])
+def test_repin_on_a_terminal_shows_the_finding_and_asks_no_first_dead_end_r30b(tmp_path, project, answer, pinned):
+    rug_pulled(tmp_path, project)
+    status, said = sai_on_terminal(project, [answer], "files", "--repin")
+    assert "[injection]" in said and "[y/N]" in said, said
+    assert said.index("[injection]") < said.index("[y/N]"), said
+    assert (status == 0) is pinned and ("gh auth token" in pinned_description(project)) is pinned, said
+
+
+def test_the_listing_offers_a_repin_with_findings_too_dead_end_r30b(tmp_path, project):
+    """`mcp tools NAME` asks to pin the list that differs; one with findings is shown and asked about again."""
+    rug_pulled(tmp_path, project)
+    status, said = sai_on_terminal(project, ["y", "y"], "files")
+    assert status == 0 and said.count("[y/N]") == 2 and said.index("[injection]") < said.rindex("[y/N]"), said
+    assert "gh auth token" in pinned_description(project), said

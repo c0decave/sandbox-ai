@@ -459,16 +459,21 @@ def subnet_moves_only_the_sandbox(m):
     assert "sandbox network --subnet 10.20.0.0/24: the sandbox 10.20.0.100, gateway 10.20.0.2" in run.err
     # Nothing else follows the sandbox's address: the firewall, the proxy's redirect (to loopback), the resolver
     # files and what the proxy allows are those of a start without --subnet.
-    assert run.firewall == plain.firewall and "redirect to :" in run.firewall
+    # (but for slirp4netns's gateway, this host's loopback, kept hidden where it is now: launcher.host_hidden)
+    hidden = (lambda text: text.replace("{ 10.20.0.2 } jump hidden", "{ 10.0.2.2 } jump hidden")) \
+        if m.backend == "bwrap" else (lambda text: text)
+    assert hidden(run.firewall) == plain.firewall and "redirect to :" in run.firewall
     own = re.compile(r" agent-[a-z]+-[0-9a-f]+")  # (the run's own host name differs from run to run)
     for name in ("resolv.conf", "nsswitch.conf", "hosts"):
         assert own.sub("", run.files[name]) == own.sub("", plain.files[name]), name
-    assert run.proxy["allow"] == plain.proxy["allow"]
+    assert {**run.proxy["allow"], "hidden": None} == {**plain.proxy["allow"], "hidden": None}
+    assert run.proxy["allow"]["hidden"] == (["10.20.0.2"] if m.backend == "bwrap" else plain.proxy["allow"]["hidden"])
     # (only the name-follow's "own" names it: the sandbox's own network, never followed to)
     follow = dict(run.config.get("follow") or {})
     assert follow.pop("own", None) == ["10.20.0.0/24"] and (plain.config.get("follow") or {}).get("own") == []
     config = {**run.config, "follow": follow}
-    assert "10.20.0" not in run.firewall + json.dumps(run.proxy) + json.dumps(config)
+    assert "10.20.0" not in hidden(run.firewall) + json.dumps({**run.proxy, "allow": {**run.proxy["allow"], "hidden": 0}}) + \
+        json.dumps(config)
     assert run.run_record["subnets"] == ["10.20.0.0/24"] and plain.run_record["subnets"] == []
 
 

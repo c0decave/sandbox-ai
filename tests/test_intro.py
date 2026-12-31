@@ -351,7 +351,8 @@ def with_intro(record, state=None):
     return target
 
 
-def test_toolchain_attach_and_detach_write_the_intro_again(running):
+def test_toolchain_attach_and_detach_write_the_intro_again(running, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (where to look: a note of what worked, said in debug mode)
     r = running
     target = with_intro(r.record)
     assert "## Toolchains" not in target.read_text()
@@ -416,6 +417,7 @@ def test_devices_folders_and_mcp_servers_added_while_it_runs_are_listed(tmp_path
 
 
 def test_devices_add_and_remove_write_the_intro_again(world, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (where to look: a note of what worked, said in debug mode)
     proc, record = world
     target = with_intro(record)
     monkeypatch.setattr(td.d, "checked_device", td.plain_device)
@@ -431,6 +433,7 @@ def test_devices_add_and_remove_write_the_intro_again(world, monkeypatch):
 
 
 def test_workspace_add_and_remove_write_the_intro_again(workspace_run, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (where to look: a note of what worked, said in debug mode)
     record, tmp = workspace_run
     monkeypatch.setattr(tw.w, "watch_file_log", lambda record, path, out=print: False)
     monkeypatch.setattr(tw.w, "copies", lambda found, path, proc=None, group=None: [])
@@ -448,9 +451,10 @@ def test_workspace_add_and_remove_write_the_intro_again(workspace_run, monkeypat
     assert sandbox not in target.read_text()
 
 
-def test_mcp_attach_and_detach_live_write_the_intro_again(tmp_path):
+def test_mcp_attach_and_detach_live_write_the_intro_again(tmp_path, monkeypatch):
     """`mcp attach NAME START --live` and `mcp detach --live` end with mcp.intro_refreshed(record, out): the servers
     are run.json's, which they change first (record_server)."""
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (where to look: a note of what worked, said in debug mode)
     mcp = load("mcp_intro_test", "mcp.py")
     run, session = tmp_path / "run", tmp_path / "session"
     run.mkdir()

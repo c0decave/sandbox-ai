@@ -1036,9 +1036,9 @@ TEXTS = {
     '{path}  (skipped: {why})': {
         'en': '{path}  (skipped: {why})',
         'de': '{path}  (übergangen: {why})'},
-    'Presets are read from your folder {yours} first, then from these in their order, then the built-in ones. A folder sandboxes can write is refused.': {
-        'en': 'Presets are read from your folder {yours} first, then from these in their order, then the built-in ones. A folder sandboxes can write is refused.',
-        'de': 'Vorlagen werden zuerst aus Ihrem Ordner {yours} gelesen, dann aus diesen in ihrer Reihenfolge, dann die eingebauten. Ein Ordner, in den Sandboxen schreiben können, wird abgelehnt.'},
+    'Presets are read from your folder {yours} first, then from these in their order, then the built-in ones. A folder sandboxes can write is read only when you choose it.': {
+        'en': 'Presets are read from your folder {yours} first, then from these in their order, then the built-in ones. A folder sandboxes can write is read only when you choose it.',
+        'de': 'Vorlagen werden zuerst aus Ihrem Ordner {yours} gelesen, dann aus diesen in ihrer Reihenfolge, dann die eingebauten. Ein Ordner, in den Sandboxen schreiben können, wird nur gelesen, wenn Sie es wählen.'},
     'Folder with presets (*.json)': {
         'en': 'Folder with presets (*.json)',
         'de': 'Ordner mit Vorlagen (*.json)'},
@@ -2038,9 +2038,6 @@ TEXTS = {
     'Secret': {
         'en': 'Secret',
         'de': 'Geheimnis'},
-    'A name is letters, digits and _ (up to 64), not starting with a digit.': {
-        'en': 'A name is letters, digits and _ (up to 64), not starting with a digit.',
-        'de': 'Ein Name besteht aus Buchstaben, Ziffern und _ (bis zu 64), beginnt aber nicht mit einer Ziffer.'},
     'Enter the value first.': {
         'en': 'Enter the value first.',
         'de': 'Geben Sie zuerst den Wert ein.'},
@@ -2467,9 +2464,6 @@ TEXTS = {
     'Project configuration': {
         'en': 'Project configuration',
         'de': 'Projektkonfiguration'},
-    'Choose a workspace first: the file is written there.': {
-        'en': 'Choose a workspace first: the file is written there.',
-        'de': 'Wählen Sie zuerst einen Arbeitsordner: Die Datei wird dort geschrieben.'},
     'Written and trusted: {path}': {
         'en': 'Written and trusted: {path}',
         'de': 'Geschrieben und vertraut: {path}'},
@@ -2548,9 +2542,6 @@ TEXTS = {
     '{title} ({shown} of {count})': {
         'en': '{title} ({shown} of {count})',
         'de': '{title} ({shown} von {count})'},
-    'The security mode {mode} of this sandbox refuses it: a running sandbox opens nothing its mode refuses. Answer its questions instead (Blocked), or start it again with a laxer mode.': {
-        'en': 'The security mode {mode} of this sandbox refuses it: a running sandbox opens nothing its mode refuses. Answer its questions instead (Blocked), or start it again with a laxer mode.',
-        'de': 'Der Sicherheitsmodus {mode} dieser Sandbox lehnt es ab: Eine laufende Sandbox öffnet nichts, was ihr Modus ablehnt. Beantworten Sie stattdessen ihre Fragen (Gesperrt) oder starten Sie sie mit einem lockereren Modus neu.'},
     'It may reach every address already (Revoke takes it back).': {
         'en': 'It may reach every address already (Revoke takes it back).',
         'de': 'Sie darf schon jede Adresse erreichen (Zurücknehmen nimmt es zurück).'},

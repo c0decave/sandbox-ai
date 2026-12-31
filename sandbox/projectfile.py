@@ -45,11 +45,12 @@ KEYS = {
     "mcp_servers": ("MCP servers this project defines, by name", '{"docs": {"command": ["mcp-docs"]}}', False),
     "rules": ("the project's own ruleset (rules for requests and tools)", '{"rules": []}', False),
     "log_debug": ("true: a start keeps a debug log", "true", False),
-    "mode": ("the security mode: lax, low, medium, high or paranoid", '"high"', False),
+    "mode": ("the security mode: open, lax, low, medium, high or paranoid", '"high"', False),
     "canaries": ("false, or the categories of decoy files: credentials, home, workspace", '["credentials", "workspace"]', False),
     "name": ("the PROJECT part of the automatic names of its starts", '"billing"', False),
     "keep": ("true: a start keeps its HOME when it ends (resume brings it back)", "true", False),
     "budget": ("the most the model requests of a run may cost, in USD", "5", False),
+    "login": ("the named login its starts use (sandbox-ai login AGENT --name NAME), or {AGENT: NAME}", '"work"', False),
 }
 
 # What a project file may not set, with what to use instead.
@@ -87,7 +88,7 @@ EXAMPLES = {
     "--skip-kit": "default-skills", "--name-style": "project", "--gui-screen": "1280x800x24", "--gui-vnc": "~/vnc",
     "--browser": "chromium", "--browser-profile": "fresh", "--cairn-workers": "claude,codex", "--cairn-origin": "an issue",
     "--cairn-goal": "fix the failing tests", "--cairn-hint": "start with the parser", "--artex-port": "8765",
-    "--device": "usb:1234:5678", "--memory": "4g", "--cpus": "2", "--pids": "2048", "--tmp-size": "2g",
+    "--device": "usb:1234:5678", "--memory": "4g", "--swap": "2g", "--cpus": "2", "--pids": "2048", "--tmp-size": "2g",
     "--image": "my-image", "--image-variant": "node", "--service": "postgres", "--podman-url": "unix:///run/user/1000/podman/podman.sock",
     "--binary": "/usr/bin/podman", "--runtime": "~/runtime", "--toolchain": "node@22", "--log-dir": "~/logs",
     "--hermes-enable": "web", "--qwen-enable": "web", "--goose-enable": "web", "--openhands-enable": "web",
@@ -349,6 +350,8 @@ def check(text, remote=False):
             guarded(problems, pairs, "canaries", lambda value: launcher_.load_canary_module().parse_categories(value, "canaries"),
                     launcher_)
     guarded(problems, pairs, "budget", lambda value: launcher_.budget_usd(value, "budget"), launcher_)
+    if "login" in pairs and launcher_.login_setting_problem(document["login"]):
+        problems.node(pairs["login"], launcher_.login_setting_problem(document["login"]), path="login")
     if "name" in pairs and not (isinstance(document["name"], str) and re.fullmatch(launcher_.SESSION_NAME, document["name"])):
         problems.node(pairs["name"], "the name is 1-40 letters, digits, '_', '.' or '-', starting with a letter or digit",
                       path="name")
@@ -657,10 +660,17 @@ def options_command(prefix="", values=None, as_json=False, out=None):
     if as_json:
         print(json.dumps(data, indent=2), file=out)
         return 0
+    t = module("textout")
+    say = lambda line: print(line, file=out)  # noqa: E731
+    colour = t.colour_enabled(out)
+    # (each option's name bold, its help wrapped at the terminal's width under it, its example dimmed - before: one
+    # line of up to 400 characters each)
     for entry in data["options"]:
-        print(f"{entry['name']}{' ' + entry['value'] if entry['value'] else ''}", file=out)
-        print(f"    {entry['help']}", file=out)
-        print(f"    e.g. {json.dumps(entry['tokens'])}", file=out)
+        say(t.style(f"{entry['name']}{' ' + entry['value'] if entry['value'] else ''}", "bold", colour))
+        t.paragraph(entry["help"], out=say, indent=4, colour=colour)
+        t.paragraph(f"e.g. {json.dumps(entry['tokens'])}", "muted", say, indent=4, colour=colour)
     for entry in data["keys"]:
-        print(f"{entry['name']}\n    {entry['help']}\n    e.g. \"{entry['name']}\": {entry['example']}", file=out)
+        say(t.style(entry["name"], "bold", colour))
+        t.paragraph(entry["help"], out=say, indent=4, colour=colour)
+        t.paragraph(f"e.g. \"{entry['name']}\": {entry['example']}", "muted", say, indent=4, colour=colour)
     return 0

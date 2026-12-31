@@ -10,7 +10,13 @@
   sandbox-ai outdated --update [--yes] [--restart] [--json]
                                          take it now: mcp update, toolchain update, the Burp jar, and each image
                                          named built again (sandbox-ai build; --no-images: not those); then the
-                                         list is read again
+                                         list is read again; one at a time: a second --update follows
+                                         the one that runs (its lines, its result), then takes what is left
+  sandbox-ai outdated --update --background ...
+                                         the same as a process of its own, followed here: a closed terminal,
+                                         window or page ends the following, never the update
+  sandbox-ai outdated --follow [--json]  the update that runs here now: what it says, then its result
+  sandbox-ai outdated --stop             end the update that runs here now
 
 What counts:
   MCP server      its signed catalog pins a newer image (or rootfs) than your definition runs: sandbox-ai mcp update
@@ -44,6 +50,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -129,7 +136,10 @@ def load_state():
 
 
 def save_state(state):
-    path = state_path()
+    write_private(state_path(), state)
+
+
+def write_private(path, state):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -358,7 +368,11 @@ def collect(with_images=True, run=subprocess.run, chosen=None, quiet_off=False):
     for entry in items:
         if entry["auto"] is None:
             entry["auto"] = auto_verdict(entry, chosen)
-    return {"items": items, "count": len(items), "read": state.get("read"),
+    try:
+        running = running_update()  # (the update that runs here now: the app and the web page show and follow it)
+    except OSError:
+        running = None
+    return {"items": items, "count": len(items), "read": state.get("read"), "running": running,
             "read_problems": state.get("read_problems") or [], "modes": {k: chosen[k] for k in KEYS},
             "set": chosen["set"], "window": chosen["window"], "security_mode": chosen["security_mode"]}
 
@@ -534,6 +548,229 @@ def build_images(entries, yes=False, ask=None, out=print, machine=None, restart=
     return done
 
 
+# -- one update at a time ---------------------------------------------------------------------------------------------
+# --update holds outdated-update.lock while it takes what is listed, and keeps what it says in outdated-run.json: a
+# second --update follows that run instead of starting one beside it (the app's window closed and opened again, the
+# web page's terminal, another terminal, the app before a restart), --follow shows it, a listing names it
+# ("running"); --background runs it as a process of its own (its own session) that a closed terminal, window or page
+# does not end - only the following ends then (live bug 2026-12-29: closing Update what runs there… ended it).
+
+RUN_LINES = 400       # the last lines of a run kept for the ones that follow it
+FOLLOW_EVERY = 0.5    # seconds between two looks of one that follows
+
+
+def run_path():
+    return state_path().with_name("outdated-run.json")
+
+
+def run_lock():
+    return load_module("schedule").Lock(state_path().with_name("outdated-update.lock"))
+
+
+def read_run():
+    try:
+        document = json.loads(run_path().read_text())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return document if isinstance(document, dict) else {}
+
+
+def running_update():
+    """The update that runs here now (its lock held): {"pid", "started", "only", "line" (the last it said), "text"
+    (running_text)}, or None."""
+    lock = run_lock()
+    try:
+        if lock.got:
+            return None
+    finally:
+        lock.release()
+    run = read_run()
+    lines = [line for line in run.get("lines") or [] if isinstance(line, str)]
+    progress = [line for line in lines if " of " in line and line.startswith("sandbox-ai outdated: image ")]
+    found = {"pid": run.get("pid") if isinstance(run.get("pid"), int) else None,
+             "started": run.get("started") if isinstance(run.get("started"), (int, float)) else None,
+             "only": run.get("only") if isinstance(run.get("only"), list) else None,
+             "line": printable((progress or lines or [""])[-1], 300)}
+    found["text"] = running_text(found)
+    return found
+
+
+def running_text(running):
+    """What RUNNING (running_update) does now, short: "image 3 of 14: building codex" (no prefix, no command)."""
+    line = str((running or {}).get("line") or "")
+    line = line[len("sandbox-ai outdated: "):] if line.startswith("sandbox-ai outdated: ") else line
+    return printable(re.sub(r" \(sandbox-ai build [^()]*\)$", "", line), 200)
+
+
+class UpdateRun:
+    """This process's update, if no other runs (GOT): what it says (SAY) goes to OUT and into the run file, END
+    keeps its result there and lets the next one go."""
+
+    def __init__(self, only=None, out=print, log=None):
+        self.out, self.lock = out, run_lock()
+        self.got = self.lock.got
+        if self.got:
+            self.run = {"pid": os.getpid(), "started": int(time.time()), "only": sorted(only) if only else None,
+                        "lines": [], "said": 0, **({"log": str(log)} if log else {})}
+            self.keep()
+
+    def keep(self):
+        with contextlib.suppress(OSError):
+            write_private(run_path(), self.run)
+
+    def say(self, text):
+        self.out(text)
+        flushed()
+        if self.got:
+            self.run["lines"] = [*self.run["lines"], printable(text, 600)][-RUN_LINES:]
+            self.run["said"] += 1
+            self.keep()
+
+    def end(self, done):
+        if self.got:
+            flushed()  # (all it said is in its log before the ones that follow it read the last of it)
+            self.run.update(ended=int(time.time()), done=done)
+            self.keep()
+            self.lock.release()
+            self.got = False
+
+
+def flushed():
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            stream.flush()
+
+
+def follow(say, sleep=time.sleep, told=True, log=None, process=None, since=None):
+    """The update that runs here followed until it ends: what it says to SAY as it comes (the lines of its log when
+    it has one - LOG, or the run's own: a build's output too), then its result ("done", or None when it ended
+    without one). TOLD: say first that it is followed. PROCESS: the one --background started (followed until it
+    ended too; its result only of a run that began at SINCE or later)."""
+    run, said, offset, rest = read_run(), 0, 0, b""
+    if told:
+        started = run.get("started")
+        say("sandbox-ai outdated: an update runs here already" + (f" (since {shown_time(started)})" if started
+                                                                  else "") + ": following it, no second one")
+    pid = run.get("pid")
+    while True:
+        ended = running_update() is None and (process is None or process.poll() is not None)
+        run = read_run()
+        path = log or run.get("log")
+        if path:
+            with contextlib.suppress(OSError):
+                with open(path, "rb") as stream:
+                    stream.seek(offset)
+                    chunk = stream.read()
+                offset += len(chunk)
+                *lines, rest = (rest + chunk).split(b"\n")
+                for line in lines + ([rest] if ended and rest else []):
+                    say(printable(line.decode("utf-8", "replace").rstrip("\r").rsplit("\r", 1)[-1], 2000))
+        else:
+            if run.get("pid") != pid:  # (another one took over meanwhile: its lines from the start)
+                pid, said = run.get("pid"), 0
+            lines, total = run.get("lines") or [], run.get("said") or 0
+            for line in lines[max(0, len(lines) - (total - said)):]:
+                say(printable(line, 600))
+            said = total
+        if ended:
+            ours = run.get("pid") == pid if since is None else (run.get("started") or 0) >= since
+            return run.get("done") if isinstance(run.get("done"), dict) and ours else None
+        sleep(FOLLOW_EVERY)
+
+
+def background(argv, spawn=subprocess.Popen, sleep=time.sleep):
+    """`sandbox-ai outdated ARGV` (the update without --background) started as a process of its own session, its
+    output into outdated-run.log: (process, log path). Waited for until it holds the lock or ended."""
+    log = state_path().with_name("outdated-run.log")
+    log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        process = spawn([*load_module("update_all").Machine().command(), "outdated", *argv], stdin=subprocess.DEVNULL,
+                        stdout=fd, stderr=fd, start_new_session=True,
+                        env={**os.environ, "SANDBOX_AI_OUTDATED_LOG": str(log)})
+    finally:
+        os.close(fd)
+    for _ in range(200):
+        if process.poll() is not None or running_update() is not None:
+            break
+        sleep(0.05)
+    return process, log
+
+
+def restart_asked(done, ask=None, machine=None, out=print):
+    """After a followed update, on a terminal: the starts still on the image from before restarted, asked once (the
+    run itself had no terminal to ask in)."""
+    can = [entry for entry in (done or {}).get("running") or [] if entry.get("restartable")]
+    if not can:
+        return []
+    names = ", ".join(printable(entry["name"], 60) for entry in can)
+    ask = ask or (lambda text: input(f"{text} [y/N] ").strip().lower() in ("y", "yes", "j", "ja"))
+    if not ask(f"Still on the image from before: {names}. Restart {'them' if len(can) > 1 else 'it'} now (the agent "
+               "continues its conversation)?"):
+        return []
+    machine, restarted = machine or load_module("update_all").Machine(), []
+    for entry in can:
+        status, said = machine.restart(entry["name"])
+        if status == 0:
+            out(f"sandbox-ai outdated: restarted {printable(entry['name'], 60)}")
+            restarted.append(entry["name"])
+        else:
+            out(f"sandbox-ai outdated: {entry['name']}: not restarted: {printable(said, 300) or status}")
+    return restarted
+
+
+def stopped(say, out, as_json, kill=os.kill, killpg=os.killpg, sleep=time.sleep):
+    """outdated --stop: the update that runs here ended (its own session's processes - its builds too - when it runs
+    in the background), waited for until its lock is free; none runs: said, nothing done."""
+    import signal
+    run = running_update()
+    pid = (run or {}).get("pid")
+    if not isinstance(pid, int) or pid <= 1:
+        say("sandbox-ai outdated: no update runs here now")
+        stopped_now = False
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if os.getpgid(pid) == pid:
+                killpg(pid, signal.SIGTERM)
+            else:
+                kill(pid, signal.SIGTERM)
+        for _ in range(100):
+            if running_update() is None:
+                break
+            sleep(0.1)
+        stopped_now = running_update() is None
+        say("sandbox-ai outdated: the update was ended" if stopped_now else
+            f"sandbox-ai outdated: the update (process {pid}) did not end yet")
+    if as_json:
+        out(json.dumps({"stopped": stopped_now}))
+    return 0 if stopped_now or run is None else 1
+
+
+def followed(a, say, out, with_images):
+    """outdated --follow: the update that runs here followed to its end, then what it did and the list read again;
+    none runs: said, and the list."""
+    terminal = sys.stdin.isatty() and sys.stdout.isatty()
+    done = None
+    if running_update() is None:
+        say("sandbox-ai outdated: no update runs here now")
+    else:
+        done = follow(say, told=False)
+    found = only(collect(with_images=with_images), a.only)
+    found["done"] = done
+    if done is not None and terminal and not a.json:
+        done["restarted"] = [*(done.get("restarted") or []), *restart_asked(done, out=say)]
+    if a.json:
+        out(json.dumps(found, indent=2, default=str))
+    else:
+        for line in done_lines(found) if done is not None else text_lines(found):
+            out(line)
+    if (done or {}).get("errors"):
+        for error in done["errors"]:
+            print(f"sandbox-ai outdated: {printable(error, 600)}", file=sys.stderr)
+        return 1
+    return 0
+
+
 # -- other hosts (--hosts) ---------------------------------------------------------------------------------------------
 
 def host_names(value):
@@ -705,9 +942,16 @@ def auto_run(items, out, mcp_fetch, toolchain_fetch, toolchain_keys, mode, runs)
             if entry["kind"] == "mcp-instance":
                 continue  # (it stopped meanwhile: nothing runs the older image any more)
         chosen.append(entry)
-    if chosen:
-        done = apply(chosen, yes=True, out=out, mcp_fetch=mcp_fetch, toolchain_fetch=toolchain_fetch,
-                     toolchain_keys=toolchain_keys, mode=mode, runs=runs)
+    run = UpdateRun(out=out) if chosen else None
+    if chosen and not run.got:  # (an update runs already: taken at the next run, never beside it)
+        waiting += [f"{entry['name']}: an update runs now; taken at the next run" for entry in chosen]
+    elif chosen:
+        done = None
+        try:
+            done = apply(chosen, yes=True, out=run.say, mcp_fetch=mcp_fetch, toolchain_fetch=toolchain_fetch,
+                         toolchain_keys=toolchain_keys, mode=mode, runs=runs)
+        finally:
+            run.end(done)
         taken += taken_names(done)
         waiting += [str(error) for error in done["errors"]]
         waiting += [f"{name}: mounted in a running sandbox" for name in
@@ -750,11 +994,6 @@ def shown_time(seconds):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds)) if isinstance(seconds, (int, float)) else "never"
 
 
-def table(rows):
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
-    return ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
-
-
 def text_lines(found):
     lines = []
     read = f"as the catalogs were read {shown_time(found.get('read'))}" if found.get("read") else \
@@ -763,18 +1002,39 @@ def text_lines(found):
         lines.append(f"Nothing outdated; {read}.")
     else:
         lines.append(f"{found['count']} outdated; {read}:")
-        lines += ["  " + line for line in table([["KIND", "NAME", "WHAT", "TAKE IT WITH"]] + [
-            [KIND_TITLES[entry["kind"]], printable(entry["name"], 40), printable(entry["what"], 90),
-             printable(entry["command"], 80)] for entry in found["items"]])]
+        # (textout's table: a bold header, WHAT last - wrapped at the terminal's width, the command whole to copy;
+        # before: hand-padded, as wide as the longest of each)
+        textout().table(["KIND", "NAME", "TAKE IT WITH", "WHAT"], [
+            [KIND_TITLES[entry["kind"]], printable(entry["name"], 40), printable(entry["command"], 80),
+             printable(entry["what"], 90)] for entry in found["items"]], lines.append)
     for problem in found.get("read_problems") or []:
-        lines.append(f"not read: {printable(problem, 300)}")
+        lines.append(textout().style(f"not read: {printable(problem, 300)}", "warn"))
+    if found.get("running"):
+        lines.append("Updating now" + (f" (since {shown_time(found['running']['started'])})"
+                                       if found["running"].get("started") else "")
+                     + (f": {running_text(found['running'])}" if found["running"].get("line") else ""))
     modes = found["modes"]
-    lines.append(f"Modes: MCP servers {modes['mcp']}, toolchains {modes['toolchain']}"
+    lines.append(f"Modes: MCP servers {modes['mcp']}, toolchains {modes['toolchain']} (off, notify, ask or auto)"
                  + (f" (window {found['window']})" if "auto" in modes.values() else "")
                  + (f"; the security mode {found['security_mode']} takes nothing by itself"
-                    if found["security_mode"] in STRICT and "auto" in modes.values() else "")
-                 + " - sandbox-ai defaults set mcp_update_mode|toolchain_update_mode off|notify|ask|auto")
+                    if found["security_mode"] in STRICT and "auto" in modes.values() else ""))
+    lines.append(textout().style("  change: sandbox-ai defaults set mcp_update_mode|toolchain_update_mode MODE",
+                                 "muted"))
     return lines
+
+
+_textout = []
+
+
+def textout():
+    """textout.py (the tables), loaded once."""
+    if not _textout:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_outdated",
+                                                      Path(__file__).resolve().parent / "textout.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _textout.append(loaded)
+    return _textout[0]
 
 
 def done_lines(found):
@@ -828,7 +1088,15 @@ def parser():
     what.add_argument("-u", "--update", action="store_true",
                       help="take it now (mcp update, toolchain update, the Burp jar, each image named built again); "
                            "asked first; then the list is read again")
+    what.add_argument("--follow", action="store_true",
+                      help="the update that runs here now (another terminal's, the app's, the web page's): what it "
+                           "says, then its result")
+    what.add_argument("--stop", action="store_true",
+                      help="end the update that runs here now (the app's Cancel of one in the background)")
     p.add_argument("-y", "--yes", action="store_true", help="with --update: without the question (scripts)")
+    p.add_argument("--background", action="store_true",
+                   help="with --update: run it as a process of its own and follow it here - a closed terminal, "
+                        "window or page ends the following, never the update (--follow finds it again)")
     p.add_argument("--restart", action="store_true",
                    help="with --update: restart the updated MCP servers' running instances (their open connections "
                         "end; the starts reach the new image at their next connection) and the sessions on an image "
@@ -848,12 +1116,19 @@ def main(argv, out=print):
     a = parser().parse_args(words_as_options(argv))
     say = (lambda text: print(text, file=sys.stderr)) if a.json else out
     try:
-        if (a.yes or a.restart) and not a.update:
-            raise ValueError("--yes and --restart go with --update")
+        if (a.yes or a.restart or a.background) and not a.update:
+            raise ValueError("--yes, --restart and --background go with --update")
+        if a.follow and a.hosts is not None:
+            raise ValueError("--follow is this machine's update: on a host, sandbox-ai hosts run HOST -- outdated "
+                             "--follow")
         if a.check and (a.hosts is not None or a.only):
             raise ValueError("--check is this machine's background run: it goes without --hosts and --only")
         names = host_names(a.hosts)
         with_images = not a.no_images and (not a.only or "image" in a.only)
+        if a.follow:
+            return followed(a, say, out, with_images)
+        if a.stop:
+            return stopped(say, out, a.json)
         if a.check:
             found = scheduled(interactive=None if not a.json else False, out=say)
             if not a.json:
@@ -881,38 +1156,81 @@ def main(argv, out=print):
                 for line in text_lines(found) + host_lines(rows, False):
                     out(line)
             anything = bool(found["items"]) or any(row["result"] and row["result"]["items"] for row in rows)
-            if not a.update and not a.json:
+            if not a.update and not a.json and terminal and found.get("running") and not names:
+                if input("Follow it now? [Y/n] ").strip().lower() in ("", "y", "yes", "j", "ja"):
+                    return followed(a, say, out, with_images)
+            elif not a.update and not a.json:
                 if anything and terminal:  # asked right here, and done: never only a command to copy
                     answer = input("Take them now (the images are built again: it takes a while)? [y/N] ")
                     a.update = a.yes = answer.strip().lower() in ("y", "yes", "j", "ja")
                 elif anything:
                     out("Take them: sandbox-ai outdated --update --yes" + (f" --hosts {a.hosts}" if names else ""))
-            elif a.update and not a.yes and names:  # one question for this machine and the hosts, the plan above
+            elif a.update and not a.yes and (names or a.background):
+                # one question for this machine and the hosts, the plan above - and for a run in the background, which
+                # takes them with --yes (final review 0.2.91: --update --background on a terminal took all unasked)
                 if not terminal:
                     raise ValueError("nothing updated: asked first on a terminal; give --yes to update without the "
                                      "question")
-                answer = input("Take them now, here and on " + ", ".join(names) +
+                answer = input("Take them now" + (", here and on " + ", ".join(names) if names else "") +
                                " (the images are built again: it takes a while)? [y/N] ") if anything else "n"
                 a.yes = answer.strip().lower() in ("y", "yes", "j", "ja")
                 a.update = a.yes
             if not a.update:
                 found["hosts"] = rows
             if a.update:
+                # one update at a time: one that runs already is followed first (never a second beside it), then
+                # what is still listed is taken
+                run, done, told = None, None, True
+                while not a.background:
+                    run = UpdateRun(a.only, out=say, log=os.environ.get("SANDBOX_AI_OUTDATED_LOG"))
+                    if run.got:
+                        break
+                    done, told = follow(say, told=told) or done, False
+                    found = only(collect(with_images=with_images), a.only)
+                if a.background and running_update() is not None:
+                    done = follow(say)
+                    found = only(collect(with_images=with_images), a.only)
                 takeable = [entry for entry in found["items"]]
                 if not takeable:
-                    say("sandbox-ai outdated: nothing to take" + (" here" if names else ""))
-                    found["done"] = None
+                    if run is not None:
+                        run.lock.release()
+                    if done is None:
+                        say("sandbox-ai outdated: nothing to take" + (" here" if names else ""))
+                    found["done"] = done
+                    if done is not None and not a.json:
+                        for line in done_lines(found):
+                            out(line)
                 else:
                     if not a.yes and not sys.stdin.isatty():
+                        if run is not None:
+                            run.lock.release()
                         raise ValueError("nothing updated: asked first on a terminal; give --yes to update without "
                                          "the question")
                     before = takeable
-                    done = apply(takeable, yes=a.yes, restart=a.restart, out=say, interactive=not a.json and None)
+                    if a.background:
+                        since = int(time.time())
+                        process, log = background(["--update", "--yes", *([f"--only={','.join(a.only)}"] if a.only
+                                                                          else []),
+                                                   *(["--restart"] if a.restart else []),
+                                                   *(["--no-images"] if a.no_images else [])])
+                        done = follow(say, told=False, log=log, process=process, since=since)
+                        if done is None:
+                            done = {"images": [], "running": [], "restarted": [], "errors": [
+                                f"the update in the background ended with {process.poll()} before it said what it "
+                                "did (said above)"]}
+                    else:
+                        try:
+                            done = apply(takeable, yes=a.yes, restart=a.restart, out=run.say,
+                                         interactive=not a.json and None)
+                        finally:
+                            run.end(done)
                     # the list read again: what is left is what could not be taken (said as an error below)
                     found = only(collect(with_images=with_images), a.only)
                     if not a.only:
                         remember_listing(found)
                     found["done"], found["before"] = done, before
+                    if a.background and terminal and not a.json:
+                        done["restarted"] = [*(done.get("restarted") or []), *restart_asked(done, out=say)]
                     if not a.json:
                         for line in done_lines(found):
                             out(line)

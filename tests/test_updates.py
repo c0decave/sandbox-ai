@@ -6,6 +6,7 @@ real one against a fake release server, end to end through ./sandbox-ai."""
 from datetime import datetime
 import importlib.util
 import json
+import re
 import os
 from pathlib import Path
 import plistlib
@@ -862,7 +863,7 @@ def test_the_command_line(home):
     assert shown.returncode == 0 and "Usage:  sandbox-ai update mode [MODE] [OPTIONS]" in shown.stdout
     assert "--rollback" in run("update", "--apply", "--help").stdout
     said = run("update", "mode")
-    assert said.returncode == 0 and "mode: notify (the default)" in said.stdout
+    assert said.returncode == 0 and re.search(r"^mode +notify \(the default\)$", said.stdout, re.M), said.stdout
     made = run("update", "mode", "notify", "--json")
     data = json.loads(made.stdout)
     assert made.returncode == 0 and data["mode"] == "notify" and data["chosen"] is True

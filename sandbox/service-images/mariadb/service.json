@@ -1,0 +1,22 @@
+{
+  "spec": "port=3306,user=999:999,env=MARIADB_USER=dev,env=MARIADB_DATABASE=dev,data=/var/lib/mysql,data=/run/mysqld,memory=1g",
+  "about": "MySQL-compatible SQL database",
+  "version": "11.8.9",
+  "connect": {
+    "passwords": [
+      "MARIADB_PASSWORD",
+      "MARIADB_ROOT_PASSWORD"
+    ],
+    "listen": {
+      "cmd": "--port={port}"
+    },
+    "variables": {
+      "DATABASE_URL": "mysql://{MARIADB_USER}:{pw}@127.0.0.1:{port}/{MARIADB_DATABASE}",
+      "MYSQL_HOST": "127.0.0.1",
+      "MYSQL_TCP_PORT": "{port}",
+      "MYSQL_USER": "{MARIADB_USER}",
+      "MYSQL_PWD": "{pw}",
+      "MYSQL_DATABASE": "{MARIADB_DATABASE}"
+    }
+  }
+}

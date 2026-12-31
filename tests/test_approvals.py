@@ -1,6 +1,7 @@
 """sandbox-ai approvals: the host side of the questions running sandboxes ask."""
 import importlib.util
 import json
+import re
 import os
 from pathlib import Path
 import threading
@@ -484,8 +485,11 @@ def test_remembered_and_forget(run, tmp_path):
     assert set(known["details"]) == {"hosts:pypi.org", "tcp:192.0.2.9:5432"}  # each with the time it was added
     lines = []
     assert ap.main(["remembered"], out=lines.append) == 0 and lines[0] == project
-    assert [line.split("  ")[1] for line in lines[1:]] == ["allow pypi.org", "allow 192.0.2.9:5432"]
-    assert lines[1].split("  ")[2].startswith("name; added 20") and lines[2].split("  ")[2].startswith("address; added")
+    # (a heading per project, a table of its entries: cli tables 2026-12-30)
+    assert lines[1].split() == ["ACTION", "ENTRY", "WHAT", "IT", "IS,", "WHERE", "IT", "CAME", "FROM"]
+    rows = [re.split(r" {2,}", line.strip()) for line in lines[2:] if not line.startswith("    ")]
+    assert [row[:2] for row in rows] == [["allow", "pypi.org"], ["allow", "192.0.2.9:5432"]]
+    assert rows[0][2].startswith("name; added 20") and rows[1][2].startswith("address; added")
     assert ap.main(["forget", project, "pypi.org"], out=lines.append) == 0
     assert ap.approved_for(tmp_path / "app") == {"hosts": [], "tcp": ["192.0.2.9:5432"]}
     assert ap.main(["forget", project, "pypi.org"], out=lines.append) == 1  # not there any more
@@ -511,9 +515,9 @@ def test_block_always_is_remembered_and_refused_without_a_question(run, tmp_path
     assert ap.remembered()[project]["blocked_tcp"] == ["192.0.2.9:5432"]
     lines = []
     ap.main(["remembered"], out=lines.append)
-    assert any(line.startswith("  block 192.0.2.9:5432  address; added ") and "from question 1-1-1" in line
-               for line in lines)
-    assert any(line.startswith("  allow tracker.example  name; added ") for line in lines)
+    text = " ".join("\n".join(lines).split())
+    assert re.search(r"block 192\.0\.2\.9:5432 address; added \S+ from question 1-1-1", text), lines
+    assert any(re.match(r"  allow +tracker\.example +name; added ", line) for line in lines), lines
     assert ap.forget(project, "192.0.2.9:5432") and ap.blocked_for(tmp_path / "app")["tcp"] == []
 
 

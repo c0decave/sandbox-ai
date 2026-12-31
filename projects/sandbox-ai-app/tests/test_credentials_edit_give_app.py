@@ -521,10 +521,17 @@ def test_the_give_dialog_leads_to_a_sandbox_on_another_host(world, wait, monkeyp
     given = ran(wait, world, "secrets", "give")
     assert given[0][0] == "ct1" and len(seen) == 2
     said(wait, page.message, "has the key")
-    # no sandbox runs here at all: the message names the way to one on another host
+    # no sandbox runs here at all: a start, and the way to one on another host, offered as buttons (dead-end R27)
     world.sai.runs["local"] = []
+    offered = []
+    monkeypatch.setattr(widgets, "choose", lambda parent, title, text, choices, **k: offered.append(choices))
+    from sandbox_ai_app import start_offer  # (the page alone here: a window with a Board, as in the app)
+    board = types.SimpleNamespace(start=lambda: None, host=lambda: "local")
+    monkeypatch.setattr(start_offer, "window_of", lambda page: types.SimpleNamespace(
+        built=lambda key: board if key == "board" else None, show_page=lambda key: None))
     page.give_key_button.click()
-    said(wait, page.message, "For one on another host: right click, Give to a sandbox on another host…")
+    wait(lambda: offered)
+    assert [key for key, _label in offered[0]] == ["start", "far"] and offered[0][1][1] == "A sandbox on another host…"
 
 
 def test_the_other_host_button_is_there_for_a_hosts_credentials_too(world, wait):

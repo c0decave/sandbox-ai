@@ -194,11 +194,15 @@ def test_an_older_host_is_told_to_update(qapp, sai, monkeypatch):
 
 
 def test_no_running_start_on_the_host_is_said_with_its_name(qapp, sai, monkeypatch):
+    from sandbox_ai_app import widgets
     page, offered, _titles = credentials(sai, monkeypatch, lambda dialog: None)
+    said = []
+    # (dead-end R27: said with the Board's start offered - start_offer; a page without its window says it in a box)
+    monkeypatch.setattr(widgets, "warn", lambda parent, title, text, *a, **k: said.append(text))
     answer(sai, ["list", "--json"], [{**SESSION, "state": "stopped"}])
     page.secrets.selectRow(0)
     page.give_secret()
-    assert offered == [] and page.message.text() == "No sandbox runs on ct1 now."
+    assert offered == [] and said == ["No sandbox runs on ct1 now."]
 
 
 # -- 4, 10-13: the Sessions page with a start of ct1 selected --
@@ -226,7 +230,9 @@ def test_secrets_and_logins_of_the_selected_starts_host(sandboxes):
     button = page.credentials_button
     assert button.isEnabled() and widgets.button_text(button) == "Secrets and logins on ct1…"  # (an icon: its name)
     assert "ct1" in button.toolTip()
-    assert button in page.table.menu_entries(), "on the start's right click too"
+    entries = page.table.menu_entries()  # (in its submenu Limits and secrets: the top level within 24)
+    assert button in [e for entry in entries for e in (entry.entries if isinstance(entry, widgets.MenuGroup) else
+                                                        [entry])], "on the start's right click too"
     button.click()
     assert opened == ["ct1"]
 

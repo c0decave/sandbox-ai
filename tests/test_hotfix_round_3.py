@@ -15,6 +15,7 @@ def host(tmp_path):
     host = Host(tmp_path)
     (host.home / ".config/sandbox-ai").mkdir(parents=True, exist_ok=True)
     (host.home / ".config/sandbox-ai/defaults.json").write_text('{"version": 1}')
+    host.env["SANDBOX_AI_DEBUG"] = "1"  # (the risk notes these tests read are said in debug mode: quiet on success)
     return host
 
 

@@ -282,9 +282,12 @@ SENT_WORDS = {"resume", "--restart", "restart-agent"}
 # (canary_pause.instead / first / resume before it is sent, widgets.warn or live_fixes.handled for its refusal) and
 # is added here with its forcing test.
 REVIEWED = {
-    "backend_01_core.py": 3,  # builders of --restart commands the pages send after restart_question; a bridge's resume
-    "backend_02_projects_hosts.py": 4,  # resume --review-home / --restore-home; the fix plan's own words (checked)
-    "backend_03_features.py": 13,  # builders for restart_question's terminal; canary_resume itself; update_all_restart
+    "backend_01_core.py": 5,  # builders of --restart commands the pages send after restart_question; a bridge's resume;
+    #                           pentest_set's --restart (security_mode.pentest_change: canary_pause.instead first, a
+    #                           canary's refusal its question - tests/test_pentest_mode_ui.py forces both);
+    #                           outdated_update's --restart (moved from backend_03, R23: asked as before)
+    "backend_02_projects_hosts.py": 3,  # resume --review-home / --restore-home; the fix plan's own words
+    "backend_03_features.py": 10,  # builders for restart_question's terminal; canary_resume itself; update_all_restart
     #                                (sent only by update_restart.restart: canary_pause.first before and after)
     "backend_05_arguments.py": 6,  # the argument builders
     "browser_start.py": 2,  # restart with --browser: restart_question (instead)
@@ -299,6 +302,10 @@ REVIEWED = {
     "restart_question.py": 4,  # the one restart question: canary_pause.instead
     "safeguards_view.py": 2,  # restart_question.offer_restart
     "schedules_view.py": 1,  # a schedule's resume (sandbox-ai schedule resume): no start is resumed
+    "session_login_switch.py": 4,  # Login…: an orphaned start's resume through the Sessions page's session(); the
+    #                                give's --restart (canary_pause.instead first, its refusal the canary's question,
+    #                                then the give again); the restart question's words (offer_restart) -
+    #                                tests/test_session_login_switch_app.py forces both
     "ui_sessions_actions.py": 1,  # session(): canary_pause.resume for a start a canary paused
     "ui_sessions_live.py": 3,  # remote_action: canary_pause.resume; its refusal: the dialog. And session("resume")
     #                            again after the canary's yes for a stopped marked start (canary_marked, twice: the
@@ -312,8 +319,12 @@ def senders(tree):
     """How often TREE puts one of SENT_WORDS into a command: an element of a list of words, or an argument of a
     call that sends one (CALLS)."""
     count = 0
+    # (a list only compared with - `list(words) == ["resume", NAME, "--restart", ...]`, reading what a refusal said
+    # to run - sends nothing)
+    compared = {id(side) for node in ast.walk(tree) if isinstance(node, ast.Compare)
+                for side in (node.left, *node.comparators)}
     for node in ast.walk(tree):
-        if isinstance(node, ast.List):
+        if isinstance(node, ast.List) and id(node) not in compared:
             parts = node.elts
         elif isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) in CALLS:
             parts = node.args

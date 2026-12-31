@@ -247,14 +247,18 @@ def test_fit_asks_for_the_views_size_in_its_pixels_within_the_bounds(qapp, tmp_p
     panel.close()
 
 
-def test_a_display_that_cannot_change_says_why(qapp, tmp_path):
+def test_a_display_that_cannot_change_says_why(qapp, tmp_path, monkeypatch):
     older = tmp_path / "older"
     older.mkdir(mode=0o700)
     panel = connected(V.BrowserPanel("Browser: api", older / "vnc.sock", kind="chromium", name="api"))
     _key, _text, enabled, _checked, why, _call = panel.size_commands()[0]
-    assert not enabled and "started by an older sandbox-ai" in why and "stop and start" in why
+    # (dead-end round R07: offered - a click starts its browser again, asked first, then the size is taken)
+    assert enabled and "started by an older sandbox-ai" in why and widgets.FIX_HINT() in why
+    started = []
+    monkeypatch.setattr(panel, "start_again", lambda asked=False: started.append(asked))
     panel.choose_size((1600, 1000))
     assert not (older / V.SIZE_REQUEST).exists(), "nothing asked of a runtime that cannot take it"
+    assert started == [False] and panel.size_choice() == (1600, 1000), "its browser started again (asked there)"
     fixed = folder_with_state(tmp_path, resizable=False, why="its X server did not take 1280x800: no RandR")
     panel = connected(V.BrowserPanel("Browser: api", fixed / "vnc.sock", kind="chromium", name="api"))
     assert "no RandR" in panel.size_commands()[1][4]

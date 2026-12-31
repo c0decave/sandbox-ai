@@ -1,0 +1,21 @@
+# OpenSearch 3.10.0 (the OpenSearch project's image): a search and analytics engine beside the agent, one node
+#
+# Build it once: sandbox-ai images build-image opensearch --builtin opensearch (a start with --service opensearch
+# offers it). The FROM below names an exact release (OpenSearch 3.10.0, its image of 2026-11-17) pinned by its digest.
+# Its build (no network) takes out the security plugin (no TLS and no login: only the sandbox's own network reaches
+# it) and the performance analyzer (a second process with a port of its own), makes its keystore (a read-only root
+# cannot), and sets one node with its ports from the environment. Like every image of yours it is marked UNCHECKED:
+# sandbox-ai has not reviewed OpenSearch's image (Apache-2.0; pulled from Docker Hub, never redistributed).
+#
+# As a service (--service opensearch) it runs beside the agent in the sandbox's pod: no capabilities, a read-only root,
+# user 1000:1000 (the opensearch user of this image), its data and logs in memory, a 512 MiB heap, its network the
+# sandbox's. The agent gets OPENSEARCH_URL (http://localhost:9200).
+FROM docker.io/opensearchproject/opensearch:3.10.0@sha256:02d6d6e40c820ae08233b60540aa5d3d9364d64e2dc724e38d6c8c794879b2a0
+RUN cd /usr/share/opensearch \
+    && for plugin in opensearch-security opensearch-performance-analyzer; do \
+           if bin/opensearch-plugin list | grep -qx "$plugin"; then bin/opensearch-plugin remove "$plugin"; fi; \
+       done \
+    && { test -f config/opensearch.keystore || bin/opensearch-keystore create; } \
+    && printf '%s\n' 'discovery.type: single-node' 'http.port: ${OPENSEARCH_HTTP_PORT:9200}' \
+                     'transport.port: ${OPENSEARCH_TRANSPORT_PORT:9300}' >> config/opensearch.yml
+USER 1000:1000

@@ -106,6 +106,7 @@ NOT_SHOWN = {
     ("state.py", ".damaged-{time.strftime("): "a file name",
     ("reports.py", "sandbox-ai-report-{label}-{time.strftime("): "a file name",
     ("backend.py", 'time.strftime("%Y-%m-%dT%H:%M:%SZ"'): "sandbox-ai's ISO time (UTC)",
+    ("pty_bridge.py", 'json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ"'): "the kills log's ISO time (UTC, a file)",
     ("llm_params_view.py", '"--memory", f"{self.memory.value():g}"'): "sandbox-ai's argument",
     ("ui_dialogs.py", 'else f"{cpus:g}"'): "the --cpus field: sandbox-ai's argument",
     ("monitor_page.py", 'amount = f"{usd:.2f}"'): "sandbox-ai spend raise's argument (the question shows l10n's)",

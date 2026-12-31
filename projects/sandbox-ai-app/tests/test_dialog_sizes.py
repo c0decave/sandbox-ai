@@ -470,7 +470,7 @@ def more_dialogs(window):
     from sandbox_ai_app import (agent_parts_view, agents_live_view, bridges_view, bundle_dialogs, checkpoints_dialog, file_editor,
                                 storage_view,
                                 file_properties, file_search_view, guide_view, help_view, llm_loaded_view, llm_params, llm_params_view, llm_share_view,
-                                kits_live_view, mcp_copy_view, mcp_fields, notify_view, package_search, pages, preset_gallery,
+                                kits_live_view, mcp_copy_view, mcp_fields, mcp_remote_view, notify_view, package_search, pages, preset_gallery,
                                 presets, registry_browser, remote_chooser, remote_source, schedules_view,
                                 session_inspect_dialog, session_logins_view, session_state_dialogs, session_transfer,
                                 stop_keep, traffic_page, ui, wizard)
@@ -551,6 +551,16 @@ def more_dialogs(window):
         ("give a login", lambda: credentials_page.LoginGiveDialog(
             window, [__import__("types").SimpleNamespace(run=f"codex-{n}a2b3c4d", name=f"{name}-{n}", agent="codex")
                      for n in range(3)], "codex", tr("the login of session {name}", name=name), host="build-box")),
+        # Login… of a Claude start and the setup token it may get (session_login_switch, 2026-12-29)
+        ("switch a session's login", lambda: __import__("sandbox_ai_app.session_login_switch", fromlist=["x"])
+         .LoginSwitchDialog(window, "ein-recht-langer-sitzungsname", "build-box",
+                            "an older setup token (0123abcd; the central one is 89abcdef)",
+                            [("central", "the central login (ein-recht-langer-name@example.org)"),
+                             ("token", "the central setup token (89abcdef)"),
+                             *((f"session:s-{n}", f"the login of session ein-langer-name-{n} (4567cdef)")
+                               for n in range(3))], True)),
+        ("keep a setup token", lambda: __import__("sandbox_ai_app.session_login_switch", fromlist=["x"])
+         .TokenDialog(window, "build-box")),
         ("edit vpn", lambda: __import__("sandbox_ai_app.vpn_page", fromlist=["x"]).VpnEditDialog(
             window, "ein-profil-mit-langem-namen", "tailscale",
             {"provider": "headscale", "auth-key-secret": "TS_KEY", "exit-node": "exit-node-1.example.org",
@@ -586,6 +596,8 @@ def more_dialogs(window):
         ("server properties", lambda: mcp_fields.ServerPropertiesDialog(window, window.sai, {"name": "fetch"})),
         ("release target", lambda: mcp_fields.ReleaseTargetDialog(window, "ein-server-mit-langem-namen", "build-box")),
         ("mcp copy", lambda: mcp_copy_view.McpCopyDialog(window, window.sai, "build-box")),
+        ("remote mcp server", lambda: mcp_remote_view.RemoteServerDialog(window)),
+        ("remote mcp server on a host", lambda: mcp_remote_view.RemoteServerDialog(window, "ein-host-mit-langem-namen")),
         ("registry", lambda: registry_browser.RegistryBrowser(window, lambda *a, **k: [])),
         ("derive", lambda: package_search.DeriveDialog(window, window.images, "mine", "Alpine Linux 3.20 (apk)")),
         ("phone channel", lambda: notify_view.ChannelDialog(lambda _fields: None, parent=window)),

@@ -31,12 +31,13 @@ import subprocess
 import threading
 
 CAUSES = ("start-failed", "agent-exit", "signal", "oom", "memory-guard", "network-helper-gone", "pod-gone", "user-session-ended",
-          "host-shutdown", "stop", "unknown")
+          "host-shutdown", "stop", "crash", "unknown")
 WORDS = {"start-failed": "the start failed", "agent-exit": "the agent ended by itself", "signal": "it was ended by a signal",
          "oom": "the kernel's OOM killer (the sandbox ran out of memory)",
          "memory-guard": "sandbox-ai's memory guard", "network-helper-gone": "its network helper (pasta) was gone",
          "pod-gone": "its pod was removed from outside", "user-session-ended": "your user session ended",
-         "stop": "it was stopped", "unknown": "not known"}
+         "host-shutdown": "the machine shut down or restarted", "stop": "it was stopped",
+         "crash": "its supervisor crashed", "unknown": "not known"}
 HELP = {"start-failed": "fix the cause above, then: sandbox-ai resume {name}",
         "agent-exit": "its last lines say why; continue it with: sandbox-ai resume {name}",
         "signal": "a signal from outside (a shutdown, a logout, kill): continue it with: sandbox-ai resume {name}",
@@ -49,6 +50,8 @@ HELP = {"start-failed": "fix the cause above, then: sandbox-ai resume {name}",
                               "loginctl enable-linger; then sandbox-ai resume {name}",
         "host-shutdown": "it ended with the machine: continue it with: sandbox-ai resume {name}",
         "stop": "sandbox-ai resume {name} starts it again",
+        "crash": "a fault of sandbox-ai's supervisor (its crash.log has the traceback: please report it); continue it "
+                 "with: sandbox-ai resume {name}",
         "unknown": "its supervisor.log (sandbox-ai session show {name}) and launcher.log may say more; "
                    "sandbox-ai resume {name} starts it again"}
 # The help of an end by a signal its supervisor did not get (cause_at_end: from the sandbox, or aimed at it).
@@ -89,16 +92,18 @@ def clock_text(seconds):
 
 
 def logout_ends_sandboxes(env=None, linger_dir=Path("/var/lib/systemd/linger"), backend="podman", uid=None):
-    """A sentence when a start made over SSH on this host ends with the login it was made from - linger is off, so
-    systemd stops the user session at the last logout, and rootless Podman with it - else None (a start on the
-    machine's own session, linger on, no systemd, another backend than Podman - bubblewrap's sandbox is the
-    supervisor's own child -, or root: rootful Podman is no part of a user session). The supervisor itself is in a
-    session of its own: the connection ending (the app closed, a dropped link) does not reach it; this does."""
+    """A sentence when a start made over SSH (or from the desktop app: SANDBOX_AI_APP_TAB) on this host ends with the
+    login it was made from - linger is off, so systemd stops the user session at the last logout, and rootless Podman
+    with it - else None (a start on the machine's own terminal, linger on, no systemd, another backend than Podman -
+    bubblewrap's sandbox is the supervisor's own child -, or root: rootful Podman is no part of a user session). The
+    supervisor itself is in a session (and a systemd unit) of its own: the connection ending (the app closed, a
+    dropped link) does not reach it; this does."""
     env = os.environ if env is None else env
     uid = os.getuid() if uid is None else uid
     if backend != "podman" or uid == 0:
         return None
-    if not (env.get("SSH_CONNECTION") or env.get("SSH_CLIENT")) or not Path(linger_dir).is_dir():
+    ssh = bool(env.get("SSH_CONNECTION") or env.get("SSH_CLIENT"))
+    if not (ssh or env.get("SANDBOX_AI_APP_TAB")) or not Path(linger_dir).is_dir():
         return None
     user = env.get("USER") or env.get("LOGNAME") or ""
     if not user:
@@ -108,6 +113,10 @@ def logout_ends_sandboxes(env=None, linger_dir=Path("/var/lib/systemd/linger"), 
     user = user or str(uid)
     if (Path(linger_dir) / user).exists():
         return None
+    if not ssh:
+        return ("this start was made from the desktop app on a machine where linger is off: systemd stops your user "
+                "session when you log out, and rootless Podman with it, so its sandboxes end then. Once: loginctl "
+                f"enable-linger {user}")
     return ("this start was made over SSH on a host where linger is off: systemd stops your user session when your "
             "last login there ends - the app closed, a dropped connection -, and rootless Podman with it, so its "
             f"sandboxes end then. Once, on that host: loginctl enable-linger {user}")
@@ -166,6 +175,8 @@ def cause_at_end(status, exc, oom, guard_ended, received, words, facts):
             return {"ended_by": cause, "evidence": evidence}
         return {"ended_by": "signal", "evidence": f"the supervisor got {signal_name(received)}"
                 if isinstance(received, int) else f"the supervisor got {received}"}
+    if isinstance(exc, Exception) and status is None:  # (an error of its own ended the run: named with its place)
+        return error_cause(exc)
     if oom:
         return {"ended_by": "oom", "evidence": f"the kernel's OOM killer ended {oom} process{'es' if oom != 1 else ''} "
                                                "in the sandbox (its cgroup's memory.events oom_kill)"}
@@ -205,6 +216,25 @@ def cause_at_end(status, exc, oom, guard_ended, received, words, facts):
     return {"ended_by": "unknown", "evidence": "the launcher ended without the agent's exit status"}
 
 
+def error_cause(exc):
+    """{"ended_by", "evidence"} of the error EXC that ended a run's supervisor: its terminal gone (EIO: the window
+    closed) is a signal's kind of end; sandbox-ai's own refusal (a ValueError) is said in its words; any other is a
+    crash of its own, named with its file:line."""
+    import errno
+    import traceback
+    frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ is not None else []
+    where = f" at {Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}" if frames else ""
+    if isinstance(exc, OSError) and exc.errno == errno.EIO:
+        return {"ended_by": "signal", "evidence": "its terminal went away (input/output error: the window closed or the "
+                                                  "connection dropped) and the run ended with it"}
+    if type(exc) is ValueError:  # (sandbox-ai's own refusal: its words, no fault of its code)
+        said = "".join(c if c.isprintable() else " " for c in str(exc).strip().split("\n")[0])[:300]
+        return {"ended_by": "unknown", "evidence": f"its supervisor ended by its refusal: {said}{where}"}
+    text = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+    text = "".join(c if c.isprintable() else " " for c in text)[:300]
+    return {"ended_by": "crash", "evidence": f"its supervisor ended by an error: {text}{where}"}
+
+
 def explain(exit_record=None, stop=None, tmux=None, supervisor_end=None, alive=None, facts=None, words=None,
             boot=None, look=None, start_error=None):
     """{"ended_by", "evidence", "by"?} of a start's last run from its records: START_ERROR (its last start failed)
@@ -238,7 +268,8 @@ def explain(exit_record=None, stop=None, tmux=None, supervisor_end=None, alive=N
         if facts.get("run") and not record:
             # Its launcher recorded no end of this run: tmux/ended is written inside the sandbox (the agent can write
             # it), so what the host shows comes first and the sandbox's record is named as its own word.
-            return {"ended_by": "unknown", "evidence": "; ".join(without_end(facts, boot, look) + [
+            found = silent_end(facts, boot, look)
+            return {**found, "evidence": "; ".join([found["evidence"],
                 f"the sandbox's own record says the agent exited with status {tmux['status']}{after} (written "
                 "inside the sandbox: its word, not the host's)"])}
         # (the status is written in a folder the agent writes: said as the sandbox's word - security check 2026-12-13, R2)
@@ -261,32 +292,89 @@ def explain(exit_record=None, stop=None, tmux=None, supervisor_end=None, alive=N
         return {"ended_by": "unknown", "evidence": f"exit status {status}; nothing recorded why"}
     if not facts.get("run"):
         return {"ended_by": "unknown", "evidence": "nothing was recorded of its end"}
-    return {"ended_by": "unknown", "evidence": "; ".join(without_end(facts, boot, look))}
+    return silent_end(facts, boot, look)
 
 
-def without_end(facts, boot, look):
-    """What can still be said of a run (FACTS) whose end nobody recorded: a boot after its start, else a supervisor
-    that ended without a word, with what LOOK finds of it."""
-    said = ["no end was recorded"]
-    started, booted = facts.get("started"), facts.get("boot")
-    if isinstance(boot, (int, float)) and (isinstance(booted, (int, float)) and boot > booted + 1
-                                           or isinstance(started, (int, float)) and boot > started):
-        said.append(f"the machine booted at {time.strftime('%Y-%m-%d %H:%M', time.localtime(boot))} after the run "
-                    "started (a restart, a power loss or a crash: nothing could be written)")
-        return said
-    said.append(f"its supervisor (PID {facts.get('pid')}) ended without a word: a SIGKILL (the kernel's OOM killer, "
-                "kill -9) or a crash")
-    seen = look(facts) if callable(look) else None
-    seen = seen if isinstance(seen, dict) else {}
+# The checks of a supervisor's end nobody recorded (lifesigns.diagnose's findings): which one names the cause first -
+# a crash before a kill, the kill before what only took part in it (its unit's end, OOM kills counted in its cgroup).
+PROVEN_ORDER = ("crash-log", "coredump", "mac-crash-report", "kernel-oom", "oom-daemons", "mac-memorystatus",
+                "own-kills", "logout", "unit", "cgroup-oom")
+
+
+def proven(findings):
+    """The finding of FINDINGS that names the cause (PROVEN_ORDER), or None."""
+    found = [item for item in findings if isinstance(item, dict) and item.get("state") == "found" and item.get("cause")]
+    found.sort(key=lambda item: PROVEN_ORDER.index(item["check"]) if item.get("check") in PROVEN_ORDER else 99)
+    return found[0] if found else None
+
+
+def legacy_findings(facts, seen):
+    """SEEN's keys of before 0.2.91 (cgroup_oom, unit_gone, journal: lines or None) as findings."""
+    found = []
     if seen.get("cgroup_oom"):
         cgroup, kills = seen["cgroup_oom"]
         if kills:
-            said.append(f"its supervisor's cgroup {cgroup} counts {kills} OOM kills (memory.events)")
-    if "journal" in seen:
-        said.extend([f"the kernel's journal: {line}" for line in seen["journal"]] if seen["journal"] else
-                    ["the kernel's journal is not readable without root"] if seen["journal"] is None else
-                    ["the kernel's journal has no OOM kill of it"])
-    return said
+            found.append({"check": "cgroup-oom", "state": "found", "cause": "oom",
+                          "text": f"its supervisor's cgroup {cgroup} counts {kills} OOM kills (memory.events)"})
+    if isinstance(seen.get("unit_gone"), str):  # (the unit its supervisor ran in is gone: unit_end says whose)
+        found.append({"check": "unit", "state": "found", "cause": "signal", "text": unit_end(facts, seen["unit_gone"])[1]})
+    if "journal" in seen and not isinstance(seen.get("journal"), str):
+        lines = seen["journal"]
+        found += ([{"check": "kernel-oom", "state": "found", "cause": "oom", "text": f"the kernel's journal: {line}"}
+                   for line in lines] if lines else
+                  [{"check": "kernel-oom", "state": "unreadable", "text": "the kernel's OOM killer"}] if lines is None
+                  else [{"check": "kernel-oom", "state": "none", "text": "the kernel's OOM killer"}])
+    return found
+
+
+def silent_end(facts, boot, look):
+    """{"ended_by", "evidence", "cause_text", "alive_text", "findings", ...} of a run (FACTS) whose end nobody
+    recorded: a boot after its start, else a supervisor that ended without a word - what proves how (LOOK(FACTS):
+    lifesigns.diagnose's {"findings", "alive_text", "journal", "user"}), or that the cause was not found with every
+    check that ruled one out and what could not be checked; then when it was last seen alive (its heartbeat)."""
+    started, booted = facts.get("started"), facts.get("boot")
+    seen = look(facts) if callable(look) else None
+    seen = seen if isinstance(seen, dict) else {}
+    alive = seen.get("alive_text") if isinstance(seen.get("alive_text"), str) else None
+    if isinstance(boot, (int, float)) and (isinstance(booted, (int, float)) and boot > booted + 1
+                                           or isinstance(started, (int, float)) and boot > started):
+        text = (f"no end was recorded; the machine booted at "
+                f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(boot))} after the run started (a restart, a power "
+                "loss or a crash: nothing could be written)")
+        return {"ended_by": "unknown", "evidence": "; ".join(part for part in (text, alive) if part),
+                "cause_text": text, "alive_text": alive, "findings": []}
+    findings = [item for item in seen.get("findings") or [] if isinstance(item, dict)] if "findings" in seen else \
+        legacy_findings(facts, seen)
+    head = f"its supervisor (PID {facts.get('pid')}) ended without a word"
+    top = proven(findings)
+    context = list(dict.fromkeys(item["text"] for item in findings if item.get("state") == "found"
+                                 and item is not top))
+    if top is not None:
+        cause = f"{head}: {top['text']}"
+    elif findings:
+        ruled = list(dict.fromkeys(item["text"] for item in findings if item.get("state") == "none"))
+        cause = f"{head}: the cause was not found" + (f" - ruled out: {', '.join(ruled)}" if ruled else "")
+    else:
+        cause = f"{head}: what ended it was not looked for here"
+    unreadable = list(dict.fromkeys(item["text"] for item in findings if item.get("state") == "unreadable"))
+    if top is None and unreadable:
+        user = seen.get("user") or "you"
+        why_not = (f"the system journal is not readable for {user} (not in the group systemd-journal)"
+                   if seen.get("journal") == "own" else "the journal keeps nothing of that time"
+                   if seen.get("journal") == "empty" else "its log could not be read")
+        cause += f"; not checked: {', '.join(unreadable)} ({why_not})"
+    if context:
+        cause += "; also: " + "; ".join(context)
+    return {"ended_by": top["cause"] if top is not None and top["cause"] in CAUSES else "unknown",
+            "evidence": "; ".join(part for part in (cause, alive) if part), "cause_text": cause, "alive_text": alive,
+            "findings": findings, **({"journal": seen["journal"]} if seen.get("journal") else {}),
+            **({"user": seen["user"]} if seen.get("user") else {}),
+            **({"journal_unreadable": True} if top is None and unreadable and seen.get("journal") == "own" else {})}
+
+
+def without_end(facts, boot, look):
+    """The parts of silent_end's evidence (before 0.2.91 its own lines)."""
+    return silent_end(facts, boot, look)["evidence"].split("; ")
 
 
 # --- records in the start's directory ------------------------------------------------------------------------------
@@ -368,11 +456,43 @@ def program_stamp(path):
         return None
 
 
-def start_facts(run, program=None, proc=Path("/proc")):
+SUPERVISOR_UNIT = re.compile(r"sandbox-ai-supervisor-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\.scope")  # (liveness.py's)
+CGROUP_PATH = re.compile(r"/[A-Za-z0-9_.@:\\/-]{0,500}")
+
+
+def start_facts(run, program=None, proc=Path("/proc"), environ=None):
     """The facts of the run RUN at its start (END_FACTS): when, this host's boot, the supervisor's PID and cgroup,
-    the time asleep so far (sleep_base) and PROGRAM's (Podman's) stamp."""
+    the time asleep so far (sleep_base), PROGRAM's (Podman's) stamp, the supervisor's own systemd unit (its start's
+    SANDBOX_AI_SUPERVISOR_UNIT: only RUN's own, sandbox-ai-supervisor-RUN.scope, else None) and the cgroup of what
+    started it (SANDBOX_AI_STARTER_CGROUP: the app's, a terminal's, an SSH login's unit)."""
+    environ = os.environ if environ is None else environ
+    unit = environ.get("SANDBOX_AI_SUPERVISOR_UNIT")
+    starter = environ.get("SANDBOX_AI_STARTER_CGROUP")
     return {"run": run, "started": time.time(), "boot": boot_time(proc), "pid": os.getpid(),
-            "cgroup": own_cgroup(proc), "sleep_base": sleep_base(), "program": program_stamp(program)}
+            "cgroup": own_cgroup(proc), "sleep_base": sleep_base(), "program": program_stamp(program),
+            "uid": os.getuid(), "pgid": os.getpgrp(), "sid": os.getsid(0),
+            "unit": unit if unit == f"sandbox-ai-supervisor-{run}.scope" and SUPERVISOR_UNIT.fullmatch(unit) else None,
+            "starter_cgroup": starter if isinstance(starter, str) and CGROUP_PATH.fullmatch(starter) and
+            ".." not in starter.split("/") else None}
+
+
+def unit_end(facts, gone):
+    """Whose systemd unit GONE is (the unit of the supervisor's cgroup, gone now: every process in it ended) for a run
+    of FACTS (start_facts), and what that means: ("own", words) - its own unit, which ends only when it is stopped
+    itself (systemctl stop or kill of it, systemd-oomd) or with your user manager (a logout without linger) -, or
+    ("starter", words): the unit of what started it (the app's, a terminal window's, an SSH login's, the web
+    service's), which took the supervisor with it (a start without a unit of its own: no systemd manager answered,
+    or one of a version before 0.2.91)."""
+    facts = facts if isinstance(facts, dict) else {}
+    unit = facts.get("unit")
+    if isinstance(unit, str) and unit == gone:
+        manager = "" if facts.get("uid") == 0 else "--user "
+        return "own", (f"its own unit {unit} was stopped as a whole: systemctl {manager}stop or kill of it, "
+                       "systemd-oomd, or your user manager ending (a logout without linger: loginctl enable-linger)")
+    starter = facts.get("starter_cgroup")
+    named = starter.rstrip("/").rsplit("/", 1)[-1] if isinstance(starter, str) and starter.strip("/") else gone
+    return "starter", (f"the unit it was started from ({named or gone}) ended and took it with it: closing that app "
+                       "or terminal, a logout, systemd-oomd, a restart of that service")
 
 
 def end_facts(facts, ended_at=None):
@@ -956,8 +1076,9 @@ ORPHAN_WORDS = {"disk-full": "the disk is full", "cleanup-failed": "its clean-up
                 "user-session-ended": "your user session ended", "signal": "its supervisor got a signal",
                 "oom": "out of memory (the kernel's OOM killer)", "crash": "its supervisor crashed",
                 "failed": "its supervisor failed", "killed": "its supervisor was killed",
-                "unit-ended": "it was ended with the app or terminal that started it", "host-reboot":
-                "the machine restarted", "unknown": "not known"}
+                "unit-ended": "it was ended with the app or terminal that started it",
+                "unit-stopped": "its own systemd unit was stopped", "host-reboot": "the machine restarted",
+                "unknown": "not known"}
 ORPHAN_HELP = {
     "disk-full": "free space on the host (sandbox-ai gc --check lists what can go) - a full disk ends what writes",
     "cleanup-failed": "Podman refused to remove its pod (its words above); sandbox-ai stop {name} removes it whatever "
@@ -975,6 +1096,9 @@ ORPHAN_HELP = {
     "unit-ended": "systemd ended the unit it was started in with every process in it (closing that app or terminal, "
                   "a logout, systemd-oomd): start sessions from one that stays, or let them outlive a logout: "
                   "loginctl enable-linger",
+    "unit-stopped": "systemd stopped its supervisor's own unit with every process in it (systemctl stop or kill of "
+                    "it, systemd-oomd, your user manager ending at a logout without linger): a session ends with "
+                    "sandbox-ai stop {name}; to let sessions outlive a logout: loginctl enable-linger",
     "host-reboot": "it ended with the machine's restart: sandbox-ai resume {name} after the stop",
     "unknown": "its supervisor.log and launcher.log may say more (sandbox-ai logs {name} --supervisor)"}
 # Off Linux (macOS) there is neither the kernel's journal nor systemd: what is said there instead.
@@ -1001,15 +1125,53 @@ def orphan_final(found):
         found.get("cause") not in ("killed", "unknown")
 
 
+# The life signs' proofs (lifesigns.diagnose: proven) as the causes of an orphan (ORPHAN_WORDS).
+LIFE_ORPHAN = {"crash-log": "crash", "coredump": "crash", "mac-crash-report": "crash", "kernel-oom": "oom",
+               "oom-daemons": "oom", "mac-memorystatus": "oom", "cgroup-oom": "oom", "logout": "user-session-ended"}
+
+
+def life_orphan(top, facts):
+    """The orphan cause (ORPHAN_WORDS) of the life signs' proof TOP (proven) of the run of FACTS, or None."""
+    if top is None:
+        return None
+    if top["check"] in LIFE_ORPHAN:
+        return LIFE_ORPHAN[top["check"]]
+    if top["check"] == "own-kills":
+        return "stop-killed" if top.get("cause") == "stop" else "signal"
+    if top["check"] == "unit":
+        if top.get("cause") == "oom":
+            return "oom"
+        return "unit-stopped" if facts.get("unit") and str(facts["unit"]) in top["text"] else "unit-ended"
+    return None
+
+
+def life_ruled_out(life):
+    """": the cause was not found - ruled out: ...; not checked: ..." of LIFE (lifesigns.diagnose), or ""."""
+    findings = [item for item in (life or {}).get("findings") or [] if isinstance(item, dict)]
+    if not findings:
+        return ""
+    ruled = list(dict.fromkeys(item["text"] for item in findings if item.get("state") == "none"))
+    unread = list(dict.fromkeys(item["text"] for item in findings if item.get("state") == "unreadable"))
+    said = ": the cause was not found" + (f" - ruled out: {', '.join(ruled)}" if ruled else "")
+    if unread:
+        why_not = (f"the system journal is not readable for {life.get('user') or 'you'} (not in the group "
+                   "systemd-journal)" if life.get("journal") == "own" else "the journal keeps nothing of that time"
+                   if life.get("journal") == "empty" else "its log could not be read")
+        said += f"; not checked: {', '.join(unread)} ({why_not})"
+    return said
+
+
 def orphan_cause(end=None, terminal=None, words=None, facts=None, boot=None, look=None, tail=(), launcher_lines=(),
-                 free=None, run=None, now=None, first_seen=None):
+                 free=None, run=None, now=None, first_seen=None, life=None):
     """Why the supervisor of a run that runs on without it (RUN) ended, from what the host has now: END (the record
     of its run directory: liveness.supervisor_end - its launcher's word, or the sandbox's own watch's), TERMINAL (the
     terminal's that started it: its exit status), WORDS (its last words at SIGTERM or SIGHUP: LAST_WORDS), FACTS (the
     run's facts at its start: END_FACTS), BOOT (this host's boot now), LOOK(FACTS) (its cgroup's OOM kills, the
     kernel's journal: look_host), TAIL (the last lines of its supervisor.log of this run), LAUNCHER_LINES (its ERROR
     and WARNING lines in launcher.log of this run), FREE (bytes free where its state lies), FIRST_SEEN (when it was
-    first seen orphaned: the time said when no record has one). {"run", "cause", "words", "evidence", "when",
+    first seen orphaned: the time said when no record has one), LIFE (lifesigns.diagnose: its crash.log, heartbeat,
+    sandbox-ai's own kills, the journals' word - what proves it ranks above every guess, and what found nothing is
+    said as ruled out, never "a SIGKILL or a crash"). {"run", "cause", "words", "evidence", "when",
     "when_is_first_seen", "guess", "log": [lines], "cut", "cut_error"} (its help: orphan_help): the evidence
     first-hand; a guess (GUESS_WORD) ranks below every record of the run and is said as one."""
     end, terminal = end if isinstance(end, dict) else {}, terminal if isinstance(terminal, dict) else {}
@@ -1026,6 +1188,9 @@ def orphan_cause(end=None, terminal=None, words=None, facts=None, boot=None, loo
     when = end.get("time") if end.get("by") in ("launcher", "stop") else (words or {}).get("time") or \
         terminal.get("time") or end.get("time")
     cause, evidence, guess = "unknown", "", False
+    life = life if isinstance(life, dict) else {}
+    top = proven(life.get("findings") or [])
+    proof = life_orphan(top, facts)
     full = bool(re.search(r"database or disk is full|no space left on device|disk quota exceeded", said, re.I))
     low = f"only {free >> 20} MiB are free where its state lies now" if isinstance(free, int) and free < LOW_DISK \
         else ""
@@ -1036,6 +1201,8 @@ def orphan_cause(end=None, terminal=None, words=None, facts=None, boot=None, loo
         cause, evidence = words_cause(words)
         cause = cause if cause in ("host-shutdown", "user-session-ended") else "signal"
         evidence += "; its clean-up was cut short before it removed its pod (a SIGKILL after it, or a second signal)"
+    elif proof == "crash":  # (its crash.log, a coredump, a crash report: the place it crashed)
+        cause, evidence = "crash", f"its supervisor (PID {facts.get('pid') or '?'}): {top['text']}"
     elif full:
         cause, evidence = "disk-full", "its supervisor.log or launcher.log says the disk is full"
     elif crash:
@@ -1056,15 +1223,21 @@ def orphan_cause(end=None, terminal=None, words=None, facts=None, boot=None, loo
             isinstance(started, (int, float)) and boot > started + REBOOT_SLACK)
         unread = "; the kernel's journal is not readable without root" if "journal" in seen and \
             seen["journal"] is None else ""
-        if kills and kills[1] or journal:
+        ruled = life_ruled_out(life)
+        if ruled:  # (what the life signs checked says more than "the journal is not readable")
+            unread = ""
+        if proof is not None:
+            cause, evidence = proof, f"{how}: {top['text']}"
+            guess = proof == "unit-ended" and "is gone" in top["text"]  # (gone now, nobody said who: as before)
+        elif kills and kills[1] or journal:
             cause = "oom"
             evidence = "; ".join([how] + ([f"its cgroup {kills[0]} counts {kills[1]} OOM kills (memory.events)"]
                                           if kills and kills[1] else []) + [f"the kernel's journal: {line}"
                                                                            for line in journal])
         elif signalled:  # (the terminal that started it saw it end by a signal: that is said, not a guess)
             cause = "killed"
-            evidence = how + (": a SIGKILL (kill -9, the kernel's OOM killer) or a crash" if "SIGKILL" in how
-                              else "") + unread
+            evidence = how + (ruled or (": a SIGKILL (kill -9, the kernel's OOM killer) or a crash" if "SIGKILL"
+                                        in how else "")) + unread
         elif low:
             cause, guess = "disk-full", True
             evidence = f"{low}; nothing of its run said why it ended"
@@ -1073,23 +1246,34 @@ def orphan_cause(end=None, terminal=None, words=None, facts=None, boot=None, loo
             evidence = f"the machine booted at {time.strftime('%Y-%m-%d %H:%M', time.localtime(boot))} after the " \
                        "run started"
         elif seen.get("unit_gone"):
-            cause, guess = "unit-ended", True
-            evidence = f"{how}; the systemd unit it ran in ({seen['unit_gone']}) is gone now: every process in it " \
-                       "has ended"
+            gone = seen["unit_gone"]
+            if facts.get("unit") == gone:  # (its own scope, sandbox-ai-supervisor-RUN.scope: no app or terminal's)
+                cause, guess = "unit-stopped", True
+                evidence = f"{how}; {unit_end(facts, gone)[1]}"
+            else:
+                cause, guess = "unit-ended", True
+                evidence = f"{how}; the systemd unit it ran in ({gone}) is gone now: every process in it has ended"
         elif facts or isinstance(status, int):
             cause, guess = "killed", True
-            evidence = how + ": a SIGKILL (kill -9, the kernel's OOM killer) or a crash" + unread
+            evidence = how + (ruled or ": a SIGKILL (kill -9, the kernel's OOM killer) or a crash") + unread
         else:
             cause = "unknown"
             evidence = "its supervisor (the launcher on the host) is gone while its pod still runs; nothing on the " \
                        "host recorded why" + (f" ({end['why']})" if end.get("why") else "")
     if end.get("by") == "sandbox" and cause != "unknown":
         evidence += "; the sandbox saw its supervisor gone" + (f" at {end['time']}" if end.get("time") else "")
+    alive = life.get("alive_text") if isinstance(life.get("alive_text"), str) else None
+    if alive:  # (when it was last seen alive: its heartbeat - 0.2.91)
+        evidence = f"{evidence.strip('; ')}; {alive}"
     return {"run": run, "cause": cause, "words": f"{GUESS_WORD} {ORPHAN_WORDS[cause]}" if guess else
-            ORPHAN_WORDS[cause], "guess": guess, "evidence": evidence.strip("; ")[:600],
+            ORPHAN_WORDS[cause], "guess": guess, "evidence": evidence.strip("; ")[:1200],
             "when": str(when or first_seen or now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
             "when_is_first_seen": not when,
             "log": [line.strip()[:300] for line in (crash[-3:] if cause == "crash" else lines[-4:])],
+            **({"alive_text": alive} if alive else {}),
+            **({"findings": life["findings"]} if life.get("findings") else {}),
+            **({"journal_unreadable": True, "user": life.get("user")} if proof is None and life.get("journal") == "own"
+               and any(item.get("state") == "unreadable" for item in life.get("findings") or []) else {}),
             **{key: str(end[key])[:300] for key in ("cut", "cut_error") if end.get(key)}}
 
 

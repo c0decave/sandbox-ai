@@ -424,8 +424,10 @@ def save(document, replace=True):
     os.chmod(folder, 0o700)
     target = folder / f"{key}.md"
     if target.exists() and not replace:
-        raise ValueError(f"{document['name']} is kept already (a file of that name: {target}); use --force, or save it "
-                         "under another name")
+        error = ValueError(f"{document['name']} is kept already (a file of that name: {target}); use --force, or save "
+                           "it under another name")
+        error.kept = document["name"]  # (main asks to replace it on a terminal - dead-end R14)
+        raise error
     if not target.exists() and len(_files()) >= SAVED_LIMIT:
         raise ValueError(f"{SAVED_LIMIT} prompts are kept: delete one first")
     fd, name = tempfile.mkstemp(prefix=".prompt-", dir=folder)
@@ -547,6 +549,48 @@ def effect(entry, agent, append_place=None):
 
 # --- the command line -------------------------------------------------------------------------------------------------
 
+def _fixes():
+    """fixes.py: the questions of sandbox-ai's commands on a terminal."""
+    spec = importlib.util.spec_from_file_location("sandbox_fixes_for_prompts", HERE / "fixes.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def replaced_asked(keep):
+    """KEEP(replace) done; a name kept already (save's refusal) asked about on a terminal - No first, it replaces your
+    text - and done again with REPLACE (dead-end R14: only --force was said)."""
+    try:
+        return keep(False)
+    except ValueError as exc:
+        if not getattr(exc, "kept", None) or not _fixes().choice_asked(f"you keep a prompt {exc.kept} already: "
+                                                                       "replace it"):
+            raise
+        return keep(True)
+
+
+MINE = " (mine)"  # the name of your copy of a built-in prompt that `prompts edit` makes
+
+
+def editable(entry):
+    """The prompt `prompts edit` changes for ENTRY: itself; a built-in one's copy of yours (NAME (mine)) - made after
+    a yes on a terminal when it is not kept yet (dead-end R14: the built-in one was refused with the copy to type)."""
+    if not entry["builtin"]:
+        return entry
+    name = entry["name"] + MINE
+    with contextlib.suppress(ValueError):
+        kept = find(name)
+        if not kept["builtin"]:
+            return kept
+    command = ["sandbox-ai", "prompts", "copy", entry["name"], name]
+    if not _fixes().step_asked(f"{entry['name']} is a built-in prompt (read-only): copy it as yours and edit the "
+                               "copy", command):
+        raise ValueError(f"{entry['name']} is a built-in prompt (read-only): sandbox-ai prompts copy "
+                         f"{entry['name']!r} NEW-NAME, then edit that")
+    copy(entry["name"], name)
+    return find(name)
+
+
 def _launcher():
     spec = importlib.util.spec_from_file_location("sandbox_launcher_for_prompts", HERE / "agent_sandbox.py")
     module = importlib.util.module_from_spec(spec)
@@ -603,9 +647,29 @@ def _entry_from_args(args, base=None):
                             else read_bytes(args.file).decode("utf-8", "replace"))
     elif not base:
         if sys.stdin.isatty():
-            raise ValueError("the text: --text TEXT, --file FILE, or on standard input")
+            # (on a terminal: the editor opens for the text, as `prompts edit` - dead-end R24: it was "the text:
+            # --text TEXT, --file FILE, or on standard input" to type again)
+            document["text"] = _edited_text(document)
+            return document
         document["text"] = sys.stdin.buffer.read(TEXT_LIMIT + 1).decode("utf-8", "replace")
     return document
+
+
+def _edited_text(document):
+    """The text of a new prompt, written in $VISUAL / $EDITOR (an empty file at first); ValueError when the editor
+    failed or the text is left empty (nothing is saved then)."""
+    import shlex
+    import subprocess
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    with tempfile.TemporaryDirectory(prefix="sandbox-ai-prompt-") as folder:
+        path = Path(folder) / f"{slug(document['name'])}.md"
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        if subprocess.run([*shlex.split(editor), str(path)]).returncode != 0:
+            raise ValueError("the editor ended with an error: nothing was saved")
+        text = read_bytes(path).decode("utf-8", "replace")
+    if not text.strip():
+        raise ValueError("the text is empty: nothing was saved")
+    return text
 
 
 def _edit(entry):
@@ -674,7 +738,9 @@ def main(argv=None, out=print):
     copying.add_argument("--force", action="store_true", help="overwrite a prompt of that name that is kept already")
     exporting = commands.add_parser("export", help="write a prompt as a .md file (front matter and text)")
     exporting.add_argument("name")
-    exporting.add_argument("file", nargs="?", help="the file to write (it must not exist); - or none: print it")
+    exporting.add_argument("file", nargs="?", help="the file to write (one that is there: asked on a terminal, or "
+                                                   "--force); - or none: print it")
+    exporting.add_argument("--force", action="store_true", help="replace the file if it is there (never a symlink)")
     importing = commands.add_parser("import", help="keep a prompt from a .md file (checked strictly, never executed)")
     importing.add_argument("file", help="the file to read; - reads standard input")
     importing.add_argument("--name", help="keep it under this name instead of its own")
@@ -690,8 +756,10 @@ def main(argv=None, out=print):
                 return 0
             sys.path.insert(0, str(HERE))
             import textout
-            textout.table(["NAME", "KIND", "REPLACES", "FROM", "DESCRIPTION"],
-                          [[row["name"], row["kind"], "yes" if row["replace"] else "-",
+            # (REPLACES only when a prompt does: a column of dashes leaves the description no room at 80 columns)
+            replacing = any(row["replace"] for row in rows)
+            textout.table(["NAME", "KIND", *(["REPLACES"] if replacing else []), "FROM", "DESCRIPTION"],
+                          [[row["name"], row["kind"], *(["yes" if row["replace"] else "-"] if replacing else []),
                             "built-in" if row["builtin"] else "yours", row["description"]] for row in rows], out,
                           indent=0, empty="no prompts")
             for path, why in problems():
@@ -703,17 +771,19 @@ def main(argv=None, out=print):
         if args.command == "save":
             base = find(args.from_) if args.from_ else None
             document = _entry_from_args(args, base)
-            path = save(document, replace=args.force)
+            path = save(document, replace=True) if args.force else replaced_asked(
+                lambda replace: save(document, replace=replace))
             out(f"kept {check(document)['name']} ({path})")
             return 0
         if args.command == "edit":
-            out(f"kept {_edit(find(args.name))}")
+            out(f"kept {_edit(editable(find(args.name)))}")
             return 0
         if args.command == "delete":
             out(f"deleted {delete(args.name)}")
             return 0
         if args.command == "copy":
-            path = copy(args.name, args.new_name, replace=args.force)
+            path = copy(args.name, args.new_name, replace=True) if args.force else replaced_asked(
+                lambda replace: copy(args.name, args.new_name, replace=replace))
             out(f"kept {args.new_name} ({path})")
             return 0
         if args.command == "export":
@@ -721,14 +791,24 @@ def main(argv=None, out=print):
             if args.file in (None, "-"):
                 sys.stdout.write(text)
                 return 0
-            fd = os.open(args.file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+            if os.path.islink(args.file):
+                raise ValueError(f"{args.file} is a symlink: nothing is written through one; give another file")
+            replace = args.force or (os.path.lexists(args.file)
+                                     and _fixes().choice_asked(f"{args.file} is there already: replace it"))
+            if os.path.lexists(args.file) and not replace:
+                # (asked on a terminal - No first, it replaces a file of yours; dead-end R24: it was "[Errno 17]")
+                raise ValueError(f"{args.file} is there already: give another file, or --force to replace it")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_TRUNC if replace else os.O_EXCL)
+            fd = os.open(args.file, flags, 0o666)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(text)
             out(f"wrote {args.file}")
             return 0
         if args.command == "import":
             data = sys.stdin.buffer.read(FILE_LIMIT + 1) if args.file == "-" else None
-            out(f"kept {import_file(args.file, name=args.name, replace=args.force, data=data)}")
+            out("kept " + str(import_file(args.file, name=args.name, replace=True, data=data) if args.force else
+                              replaced_asked(lambda replace: import_file(args.file, name=args.name, replace=replace,
+                                                                         data=data))))
             return 0
         if args.command == "agents":
             names = sorted(_launcher().NOTE_PLACES)

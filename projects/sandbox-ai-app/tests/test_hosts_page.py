@@ -9,6 +9,7 @@ import pytest
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from sandbox_ai_app import backend, update_offer, widgets  # noqa: E402
 from sandbox_ai_app.hosts_page import HostsPage  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -98,15 +99,19 @@ def test_remove_asks_first_and_the_other_pages_hear_of_it(qapp, env, monkeypatch
 
 
 def test_edit_host_changes_what_hosts_set_changes(qapp, env, monkeypatch):
-    """Edit… runs `sandbox-ai hosts set NAME --update-sudo on|off`; the address and the key are only shown."""
+    """Edit… runs `sandbox-ai hosts set NAME ...`: the address, the port, the key, the description, sandbox-ai's path
+    there and the update's sudo - changed in place (dead-end round R04: "remove the host and add it again")."""
     import sandbox_ai_app.hosts_page as hp
     sai = backend.SandboxAI()
     if not sai.hosts_supported():
         pytest.skip("this sandbox-ai has no hosts.py")
-    sai.host_add("ct1", "admin@192.0.2.10", 22, "", "")
+    sai.host_add("ct1", "admin@192.0.2.10", 22, "", "Proxmox 101")
     dialog = hp.EditHostDialog(sai.host_entries()[1])
     assert dialog.windowTitle() == "Edit ct1" and not dialog.sudo.isChecked()
-    assert not dialog.findChildren(QtWidgets.QLineEdit), "SSH, port and key are not edited here"
+    assert dialog.ssh.text() == "admin@192.0.2.10" and dialog.port.value() == 22
+    assert dialog.description.text() == "Proxmox 101" and dialog.changes() == {}
+    assert all(widget.accessibleName() for widget in (dialog.ssh, dialog.port, dialog.identity, dialog.command))
+    assert "remove the host" not in " ".join(label.text() for label in dialog.findChildren(QtWidgets.QLabel))
     dialog.deleteLater()
 
     class Accepting(hp.EditHostDialog):
@@ -118,7 +123,53 @@ def test_edit_host_changes_what_hosts_set_changes(qapp, env, monkeypatch):
     choose(page, "ct1")
     page.edit()
     assert sai.host_entries()[1].get("update_sudo") is True
+
+    class Moving(hp.EditHostDialog):
+        def exec(self):
+            self.ssh.setText("root@192.0.2.20")
+            self.port.setValue(2222)
+            self.description.setText("")
+            return QtWidgets.QDialog.DialogCode.Accepted
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    monkeypatch.setattr(hp, "EditHostDialog", Moving)
+    page.edit()
+    entry = sai.host_entries()[1]
+    assert (entry["ssh"], entry["port"], entry.get("description") or "") == ("root@192.0.2.20", 2222, "")
+    assert entry.get("update_sudo") is True, "what was not changed stays"
+    assert any("root@192.0.2.20" in text for _, text, _ in widgets.SHOWN), "asked first, naming the new address"
     page.close()
+
+
+def test_add_of_a_name_in_the_list_offers_the_change(qapp, env, monkeypatch):
+    """Add… with the name of a host that is there: asked once whether to change it to what was typed, then
+    changed (dead-end round R04: the command's "exists; remove it first" was all there was)."""
+    import sandbox_ai_app.hosts_page as hp
+    sai = backend.SandboxAI()
+    if not sai.hosts_supported():
+        pytest.skip("this sandbox-ai has no hosts.py")
+    sai.host_add("ct1", "admin@192.0.2.10", 22, "", "")
+
+    class Typed(hp.AddHostDialog):
+        def exec(self):
+            self.name.setText("ct1")
+            self.ssh.setText("root@192.0.2.30")
+            self.port.setValue(2200)
+            return QtWidgets.QDialog.DialogCode.Accepted
+    monkeypatch.setattr(hp, "AddHostDialog", Typed)
+    monkeypatch.setattr(widgets, "SHOWN", [])
+
+    def background(function, *args, done, **kw):  # (as the real one: a failure is handed to done)
+        try:
+            result = function(*args)
+        except ValueError as exc:
+            return done(None, exc)
+        return done(result, None)
+    monkeypatch.setattr(hp, "background", background)
+    added = []
+    assert hp.add_host_from(None, sai, lambda name, result: added.append(name))
+    entry = sai.host_entries()[1]
+    assert (entry["ssh"], entry["port"]) == ("root@192.0.2.30", 2200) and added == ["ct1"]
+    assert any("in the list already" in text for _, text, _ in widgets.SHOWN)
 
 
 def test_edit_host_chooses_server_or_cloud_for_the_icons_of_its_tabs(qapp, env, monkeypatch):
@@ -215,6 +266,10 @@ def test_a_hosts_defaults_and_a_step_down_in_security_asks_first(qapp, env, monk
     assert ("ct1", ("defaults", "show", "--json")) in asked
     assert page.mode.currentData() == "high" and page.canaries.currentData() == hp.CANARY_LIST
     assert page.canary_list.text() == "credentials, home" and page.telemetry.currentData() == "off"
+    # The mode open by its words ("Everything allowed"), with its one line; the others by name (0.2.90).
+    opened = page.mode.findData("open")
+    assert page.mode.itemText(opened) == "Everything allowed (open)" and page.mode.itemText(opened + 1) == "lax"
+    assert "telemetry stays off" in str(page.mode.itemData(opened, Qt.ItemDataRole.ToolTipRole))
     page.mode.setCurrentIndex(page.mode.findData("low"))
     monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
     page.save_defaults()

@@ -178,9 +178,9 @@ def start_plan(s, key, send_rules=None):
     export) a ruleset of this machine is a problem or stays this machine's path."""
     agent, options, agent_args, problems = s.transfer_plan(key, send_rules=send_rules)
     data = s.load(key)
-    return {"agent": agent, "options": options, "agent_args": agent_args, "cwd": data.get("cwd"),
-            "workspace": data.get("workspace"), "project": data.get("project"),
-            "problems": [str(p) for p in problems]}
+    plan = {"agent": agent, "options": options, "agent_args": agent_args, "cwd": data.get("cwd"),
+            "workspace": data.get("workspace"), "project": data.get("project"), "problems": [str(p) for p in problems]}
+    return plan if send_rules is not None else module("transfer_mcp").packed(s, key, plan)  # (its servers along)
 
 
 def add_memory(exporter, prefix, found):
@@ -426,6 +426,9 @@ def snapshot(s, key, keep_paused=False, on_paused=None):
     it back)."""
     data = s.load(key)
     state = s.status(key, data)
+    if state == "orphaned" and keep_paused:  # (a move: it cannot be paused - stopped first, all of it goes along: C1)
+        s.stop(key)
+        state = s.status(key, s.load(key))
     held = {"state": state, "paused": False}
     if state == "running":
         held["paused"] = True  # (before the pause: a signal that arrives as it returns still finds it to give back)
@@ -459,7 +462,8 @@ def pause_marker(s, key, keep=False):
 
     def paused():
         made.append(transfer_dir(s))
-        module("transfer_guard").claim(made[-1], {"thaw": key})
+        module("transfer_guard").claim(made[-1], module("transfer_atomic").hold_marker(module("transfer_guard"), key,
+                                                                                         keep))
     try:
         yield paused
     except BaseException:
@@ -527,9 +531,16 @@ def export_state(s, name, out, include_secrets=False, with_workspace=False, chec
     if in_sessions and not light and s.status(key, s.load(key)) == "running":
         asked = {"approvals": collect_approvals(found), "released": collect_released(key, found)}
     taken = {}
+    # (one transfer of a session at a time: a move's, a duplicate's own export is theirs - R3-4; never one a relayed
+    # move holds paused for its target - R3-3)
+    locked = module("transfer_guard").transfer_lock(s.session_dir(key), "move to another host (session export "
+                                                    "--hold)" if hold else "copy into an archive (session export)",
+                                                    reentrant=True) if in_sessions and not light else \
+        contextlib.nullcontext()
     try:
-        with marker as paused, (snapshot(s, key, keep_paused, paused) if in_sessions and not light
-                                else contextlib.nullcontext({"state": found["state"]})) as state:
+        with locked, marker as paused, (snapshot(s, key, keep_paused, paused) if in_sessions and not light and not
+                                        module("transfer_atomic").not_held(s, key)
+                                        else contextlib.nullcontext({"state": found["state"]})) as state:
             taken = state
             if held is not None:
                 held.update(state)
@@ -857,7 +868,7 @@ def check_manifest(staging, prefix, staged, left=None):
     version = manifest.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version < 2:
         raise ImportRefused("its manifest.json has no version this import knows")
-    if version > module("transfer_canary").MARKED_VERSION:  # (ARCHIVE_VERSION, or a marked one's)
+    if version > module("transfer_mcp").ARCHIVE_VERSION:  # (ARCHIVE_VERSION, a marked one's, one with "along")
         raise ImportRefused(f"it was made by a newer sandbox-ai ({printable(manifest.get('sandbox_ai'))}, archive "
                             f"version {version}): update this one (sandbox-ai update)")
     if manifest.get("prefix") != prefix:
@@ -1291,7 +1302,7 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
     staging.mkdir(mode=0o700)
     guard.claim(staging)
     made_key = made_workspace = made_memory = None
-    workspace_existed = False
+    workspace_existed, servers = False, []
     places, again, aside, noted, note_before = module("transfer_places"), None, None, False, None
     stage = "reading the archive"
     try:
@@ -1385,7 +1396,8 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         approvals = parts.get("approvals") if isinstance(parts.get("approvals"), dict) else {}
         offered = approval_words(approvals)
         granted = []
-        asked = asked_options(s, options, maps, workspace, cwd, will_have_files)
+        asked = module("transfer_mcp").asked(s, parts.get("start"), maps, asked_options(
+            s, options, maps, workspace, cwd, will_have_files))
         result = {"name": name, "agent": agent, "options": options_here, "agent_args": agent_args, "cwd": cwd_here,
                   "workspace": workspace_here, "from": {"name": manifest.get("name"), "sandbox_ai":
                                                         manifest.get("sandbox_ai"), "created": manifest.get("created")},
@@ -1424,6 +1436,10 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                                  f"confirm with --yes, or check it first (--check):\n  {listed}")
             if not said:
                 raise ValueError("not imported: its configuration was not confirmed")
+        # (its project's MCP servers registered here and its ruleset kept - a check plans them only: transfer_mcp)
+        options_here, result["carried"] = module("transfer_mcp").arrive(s, parts.get("start"), maps, options_here, check,
+                                                                        made=servers)  # (taken back on failure: R3-8)
+        result["options"] = options_here
         # Made here, checked, and only then kept: its folder (no session.json yet: no listing shows it), its HOME,
         # its workspace's files (not at a check); the launcher's dry run.
         stage = "making the session's folder"
@@ -1524,17 +1540,19 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                 raise ValueError(f"the name {printable(name)} was taken meanwhile; choose another (--as NAME)")
             if existing is not None:
                 module("transfer_canary").replaced(s, existing, result)  # (a marked one: said, its mark goes with it)
-                s.delete(existing, yes=True)
             if scope:
                 data["memory_scope"] = scope
-            s.save(key, data)
-            # What its last run released for the run: kept with the session (its own folder), so that the next resume
-            # here asks about it as it would have there. Never at a check (that returned above).
-            keep = module("keep")
-            with keep.released_lock(key):  # (r1 L2: every write of it under its lock)
-                keep.write_released(key, result["released"])
-            module("transfer_canary").arrive(s, key, parts, result)  # (a canary's mark comes with it: gated here)
-        made_key = None  # kept
+
+            def beside():
+                # What its last run released for the run: kept with the session (its own folder), so that the next
+                # resume here asks about it as it would have there. Never at a check (that returned above).
+                keep = module("keep")
+                with keep.released_lock(key):  # (r1 L2: every write of it under its lock)
+                    keep.write_released(key, result["released"])
+                module("transfer_canary").arrive(s, key, parts, result)  # (a canary's mark comes with it: gated here)
+            # (one it replaces stays until all of the new one is written: R3-7)
+            module("transfer_atomic").keep_new(s, key, data, existing, result, beside)
+        made_key = servers = None  # kept
         if noted:
             places.note(places_root(s), workspace_here, origin, key)
         if aside is not None:
@@ -1551,8 +1569,13 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                          + (f": {printable(exc.filename)!r}" if getattr(exc, "filename", None) else "")) from None
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        if servers:  # (registered for a session that was not kept: taken back - R3-8)
+            module("transfer_mcp").withdraw(s, servers)
         if made_key is not None:
             shutil.rmtree(s.session_dir(made_key), ignore_errors=True)
+            with contextlib.suppress(Exception):  # noqa: BLE001 - its checkpoints too (none of a session not kept)
+                module("checkpoints").delete((locals().get("result") or {}).get("checkpoints", {})["ids"])
+                (module("checkpoints").runs_dir() / f"{made_key}.json").unlink(missing_ok=True)
             if made_memory is not None:
                 shutil.rmtree(made_memory, ignore_errors=True)
             if made_workspace is not None:
@@ -1588,8 +1611,7 @@ def import_lines(result):
         lines.append("  warning: the archive holds logins and keys (exported with --include-secrets)")
     for item in result.get("asked") or []:
         lines.append(f"  warning: {printable(item)}")
-    for item in result.get("warnings") or []:
-        lines.append(f"  note: {printable(item)}")
+    lines += [f"  note: {printable(item)}" for item in [*(result.get("warnings") or []), *texts(result.get("carried"))]]
     if result.get("approvals"):
         if result.get("granted"):
             lines.append(f"  network approvals granted again (options of this session): "
@@ -1765,6 +1787,7 @@ def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=
     if not re.fullmatch(s.SESSION_NAME, str(new_name)):
         raise ValueError(f"not a session name: {printable(new_name)}")
     module("transfer_canary").gate(s, key)  # (asked before anything is made; its export finds the answer)
+    module("transfer_atomic").not_held(s, key)  # (a relayed move holds it for its target: R3-3)
     confirm_secrets(include_secrets, yes, ask)
     workspace = s.load(key).get("workspace")
     if folder:
@@ -1784,11 +1807,15 @@ def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=
         raise
     if made:
         result["created_folder"] = made[0]
-    behind = s.artex_left_behind(key, new_name)  # (ARTEX's data, its findings: not copied, said)
-    if behind:
-        result.setdefault("notes", []).extend(behind)
-    if choice in ("copy", "other"):
-        own_project_file(s, workspace, s.load(result["id"]).get("workspace") if result.get("id") else None, result)
+    try:  # (the new session is kept: what follows is said, never a failure of the duplicate - C8)
+        went = module("artex_carry").here(s, key, result["id"]) if result.get("id") else None  # (its findings: R3-9)
+        behind = [] if went else s.artex_left_behind(key, new_name)  # (not copied: said, with how)
+        result.setdefault("notes", []).extend([f"ARTEX's data (its findings) went along: the Podman volume {went}"]
+                                              if went else behind) if went or behind else None
+        if choice in ("copy", "other"):
+            own_project_file(s, workspace, s.load(result["id"]).get("workspace") if result.get("id") else None, result)
+    except (OSError, ValueError) as exc:
+        result.setdefault("warnings", []).append(f"after the copy: {printable(exc)[:300]}")
     return result
 
 
@@ -1838,8 +1865,10 @@ def duplicate_state(s, key, new_name, maps, with_workspace, include_secrets, che
                 raise failed[0] from None
             raise
         thread.join(timeout=30)
-        if failed:
+        if failed and not result.get("imported"):
             raise failed[0]
+        if failed:  # (after the new session was kept, complete: what its export did after the archive - C8)
+            result.setdefault("warnings", []).append(f"after the copy: {printable(failed[0])[:300]}")
         result["workspace_choice"] = choice
         if choice == "shared":  # (said once, by the choice: not again as "the archive names it")
             shared = os.path.normpath(str(s.load(key).get("workspace") or ""))
@@ -1847,21 +1876,14 @@ def duplicate_state(s, key, new_name, maps, with_workspace, include_secrets, che
         return result
 
 
-def remote_advice(out, there, stdout, stderr):
-    """What follows the host's refusal of a state: where an MCP server's own definition there stopped it (its folder
-    is not on that host: nothing of the session's --map changes that), how to give it a folder that every start there
-    has; else the --map hint for the session's own folders."""
-    said = " ".join(remote_text(stdout, stderr, 40))
-    found = re.search(r"MCP server ([A-Za-z0-9_-]{1,32}): --mount (/[^=\s]*)=", said)
-    if not found:
-        out("  (folders of this machine that lie elsewhere there: --map LOCAL=REMOTE)")
-        return
-    server, target = found.groups()
-    out(f"  {server} is an MCP server with its own definition on {there}, which mounts a folder that is not on "
-        f"{there}: give it a folder that is there: sandbox-ai hosts run {there} -- mcp set {server} --mount "
-        f"{target}=workspace (the project of the start that uses it; exchange: a folder of the session), or add it "
-        f"there again (a sandbox-ai there that does not know workspace or exchange as a folder is older: "
-        f"sandbox-ai hosts update {there})")
+def refused(out, command, shown, there, stdout, stderr, advice=True):
+    """The host's refusal of a state, each command it names as this machine types it (transfer_parts.for_here: C4),
+    then - ADVICE - what follows it (transfer_parts.advice: an MCP server's folder there, the --map hint)."""
+    out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
+    for line in remote_text(stdout, stderr):
+        out(f"  {module('transfer_parts').for_here(line, there)}")
+    for line in module("transfer_parts").advice(there, " ".join(remote_text(stdout, stderr, 40))) if advice else ():
+        out(line)
 
 
 def remote_text(stdout, stderr, limit=12):
@@ -1878,7 +1900,7 @@ def answered(stdout):
     except (TypeError, ValueError, RecursionError):
         found = None
     found = found if isinstance(found, dict) else {}
-    return {key: texts(found.get(key), 200) for key in ("asked", "warnings", "same_name", "not_carried")}
+    return {key: texts(found.get(key), 200) for key in ("asked", "warnings", "same_name", "not_carried", "carried")}
 
 
 def links_unmade(exported, stdout, there, command):
@@ -1907,17 +1929,19 @@ def older(stdout, stderr, host, status=2):
     return module("hosts").too_old_there(host, status, stdout, stderr)
 
 
-def unreachable(out, command, there, status, stdout, stderr, sent=None):
+def unreachable(out, command, there, status, stdout, stderr, sent=None, source=None):
     """What a copy or move says when HOST was not reached (STATUS 124, 127, 255) or has a sandbox-ai that takes no
     session's state; else what it said. SENT: the name it would have there - the state was on its way when the
-    connection ended, and the host may have kept it (or be keeping it still): said, not "nothing was copied"."""
+    connection ended, and the host may have kept it (or be keeping it still): said, not "nothing was copied". SOURCE:
+    the host the session is on (a relay), else this machine."""
     if status in (124, 127, 255) and sent:
         out(f"sandbox-ai session {command}: the connection to {there} ended (exit status {status}) while the state was "
             f"on its way: {there} may have kept it as {printable(sent)} (or still be working on it) - look: "
             f"sandbox-ai hosts run {there} -- list --all; before starting it there, check that it is complete")
         for line in remote_text(stdout, stderr, 6):
             out(f"  {line}")
-        out(f"  a try again needs --replace if it is there; here the session is as it was")
+        out(f"  a try again needs --replace if it is there; {f'on {source}' if source else 'here'} the session is as "
+            "it was")
     elif status in (124, 127, 255):
         what, hint = module("transfer_parts").unreached(module("hosts"), there, status, stderr)
         out(f"sandbox-ai session {command}: {what}: nothing was copied")
@@ -1941,47 +1965,7 @@ TRANSFER_SECONDS = 7200  # the whole transfer, at most
 
 
 def spelled_maps(maps, data):
-    """MAPS (--map LOCAL=REMOTE values, as given) with each one's other spellings of the same folder of this machine:
-    its resolved path, and the spellings the session DATA itself uses (its workspace, its cwd, the folders its options
-    name) for that folder or one below it. The host compares a map with the paths the archive names as they are, and
-    cannot resolve a link of this machine: a folder reached through one (HOME a link to another disk) was mapped in
-    one spelling and looked for in the other (user 2026-12-13: the move made the old path there). A value that is no
-    LOCAL=REMOTE stays as it is (the host refuses it)."""
-    result = [str(value) for value in maps]
-    if not maps:
-        return result
-    named = [data.get("workspace"), data.get("cwd")] if isinstance(data, dict) else []
-    options = data.get("options") if isinstance(data, dict) else None
-    named += [word for word in (options if isinstance(options, list) else []) if isinstance(word, str)
-              and word.startswith("/")]
-    named = [path.rstrip("/") or "/" for path in named if isinstance(path, str) and path.startswith("/")]
-
-    def real(path):
-        try:
-            return os.path.realpath(path)
-        except (OSError, ValueError):
-            return path
-    for value in list(result):
-        local, equals, remote = value.partition("=")
-        if not equals or not local.startswith("/") or not remote.startswith("/"):
-            continue
-        local, remote = local.rstrip("/") or "/", remote.rstrip("/") or "/"
-        resolved = real(local)
-        spellings = {resolved} if resolved != local else set()
-        for path in named:
-            path_real = real(path)
-            if path_real == resolved:
-                spellings.add(path)
-            elif path_real.startswith(resolved.rstrip("/") + "/"):
-                # (a folder below LOCAL in another spelling: mapped as such, with the same tail there)
-                tail = path_real[len(resolved.rstrip("/")):]
-                if not path.startswith(local.rstrip("/") + "/"):
-                    spellings.add((path, remote.rstrip("/") + tail))
-        for spelling in spellings:
-            pair = f"{spelling[0]}={spelling[1]}" if isinstance(spelling, tuple) else f"{spelling}={remote}"
-            if pair not in result:
-                result.append(pair)
-    return result
+    return module("transfer_folders").spelled_maps(maps, data)  # (every spelling of each folder of MAPS)
 
 
 @module("transfer_canary").copies
@@ -2019,6 +2003,7 @@ def transfer(s, name, host, new_name=None, maps=(), move=False, check=False, rep
         raise ValueError(f"not a session name: {printable(target)}")
     if not plan_folders:
         module("transfer_canary").gate(s, key, move)  # (before the host is asked anything; the export finds it)
+        module("transfer_atomic").not_held(s, key)  # (a relayed move holds it for its target: R3-3)
     # (its ruleset files read and checked here; sent only once the host has answered: transfer_locked)
     plan_problems = s.transfer_plan(key, send_rules=lambda rules: "-")[3]
     for problem in plan_problems:
@@ -2083,6 +2068,11 @@ def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check
     if target != hosts.LOCAL and target not in known:
         raise ValueError(f"no host {printable(target)} (sandbox-ai hosts list); this machine is: {hosts.LOCAL}")
     if target == source:
+        if not (check or plan_folders or move):
+            done = module("transfer_folders").duplicate_there(s, source, name, new_name, run, maps, with_workspace,
+                                                              checkpoints, include_caches, include_secrets, grant, yes)
+            if done is not None:
+                return done
         raise ValueError(f"{printable(source)} is where the session is: a second session there is sandbox-ai hosts "
                          f"run {printable(source)} -- session duplicate NAME NEW")
     wanted = new_name or name
@@ -2165,6 +2155,8 @@ def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check
         s.lacking_there(out, command, target, [planned["agent"], "--no-config", *s.map_options(
             [value for value in planned["options"] if value != "--no-config"],
             s.parse_maps([value for value in maps if "=" in str(value)]))], run, fix)
+    if not module("transfer_mcp").relay_ready(s, source, target, name, run, out, command, move, fix, update_hooks):
+        return 1  # (the project's MCP servers: what they lack at the target brought, an older source updated)
     confirm_secrets(include_secrets, yes, ask)
     # (its network approvals, named by the source's plan; one that names none - an older sandbox-ai - is asked as
     # before, without them)
@@ -2188,6 +2180,7 @@ def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check
                     *(["--json"] if knows else [])]
     import_words = transfer_args(wanted, maps, replace, granted, check, [], None)
     status, started, held = 1, [], {"paused": hold, "stopped": False}
+    before = (module("transfer_finish").session_there(s, target, wanted, run) or {}).get("id") if replace else None
 
     def end(process):
         if process.poll() is None:
@@ -2220,7 +2213,7 @@ def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check
             reader.join(timeout=10)
             stdout, stderr = (value.decode("utf-8", "replace") for value in (stdout, stderr))
             sent = (said[0] if said else b"").decode("utf-8", "replace")
-            exported = export_said(sent)
+            exported = module("transfer_said").export_said(sent)
             if exported:  # (what the export did, known before anything can fail: held only when it paused it)
                 held["paused"] = bool(exported.get("held"))
             # (both ended badly: a target that refused the state while it arrived closed the export's pipe - its
@@ -2234,12 +2227,15 @@ def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check
                 if " paused by a canary " in sent:  # (fixes.canary_refusal there: its answer is given on that host)
                     out(f"  answer the canary there: sandbox-ai hosts run {here} -- canaries resume {shown}")
                 return 1
-            if receiver.returncode != 0 and target != hosts.LOCAL and not updated and \
-                    older(stdout, stderr, target, receiver.returncode):
+            newer = module("transfer_parts").newer_refused(stderr)  # (what the archive carries is too new there: C2)
+            if receiver.returncode != 0 and target != hosts.LOCAL and not updated and (older(
+                    stdout, stderr, target, receiver.returncode) or newer):
                 # (a target whose sandbox-ai takes no session's state: updated there and then, and the relay once
                 # more from its start - nothing was kept there, the source is thawed by the clean-up below)
-                said = []
-                unreachable(said.append, command, there, receiver.returncode, stdout, stderr)
+                said = [module("transfer_parts").newer_message(command, shown, there, module(
+                    "transfer_canary").too_old(stderr))] if newer else []
+                if not newer:
+                    unreachable(said.append, command, there, receiver.returncode, stdout, stderr)
                 try:
                     module("transfer_parts").update_there(s, target, "\n".join(said), command, fix, update_hooks)
                 except ValueError as exc:
@@ -2249,21 +2245,34 @@ def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check
                 if outcome is not None:
                     outcome["again"] = True
                 return 1
-            if receiver.returncode != 0:
-                out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
-                for line in remote_text(stdout, stderr):
-                    out(f"  {line}")
+            code = receiver.returncode
+            if code in (124, 255) and target != hosts.LOCAL:  # (the connection ended on the way: C3)
+                if check or re.search(r"connect to host|resolve hostname|Permission denied \(|verification failed",
+                                      stderr):
+                    unreachable(out, command, there, code, stdout, stderr, source=here)
+                    return 1
+                # (the target asked whether it kept it - complete, or nothing - and on with its start when it did: C7)
+                kept = module("transfer_finish").kept_after_drop(s, target, wanted, run, before)
+                for line in module("transfer_finish").dropped_lines(s, command, there, wanted, kept, code, here):
+                    out(line)
+                if not kept:
+                    return 1
+                code, stdout = 0, '{"links": {}}'  # (its answer went with the connection: nothing said of it)
+            if code != 0:
+                refused(out, command, shown, there, stdout, stderr, advice=False)
                 return 1
             result = answered(stdout)
             for item in result["asked"] + result["warnings"]:
                 out(f"sandbox-ai session {command}: warning: {printable(item)}")
+            for item in result["carried"]:
+                out(f"sandbox-ai session {command}: {printable(item)} (on {there})")
             for item in result["not_carried"] if not check else []:
                 out(f"sandbox-ai session {command}: not carried along: {printable(item)[:300]}")
             left = [item for item in exported.get("left_out") or [] if isinstance(item, dict)]
             for line in workspace_left_out([f"{item.get('path')}: {item.get('why')}" for item in left] if exported
                                            else [line.strip() for line in sent.splitlines()], command):
                 out(line)
-            for line in home_left_out(left, command):
+            for line in module("transfer_said").home_left_out(left, command):
                 out(line)
             if target != hosts.LOCAL and not check:
                 for line in links_unmade(exported, stdout, there, command):
@@ -2279,24 +2288,32 @@ def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check
                     s, None, out, command, shown, there, printable(wanted), where, move, marked_said):
                 status = 0
                 return 0  # (a canary's mark came with it: never started by the copy - gated there)
+            if planned and planned.get("artex"):  # (its source says it has ARTEX's data: R3-9)
+                module("artex_carry").relayed(s, source, name, target, wanted, argv, popen, out, command, here, there)
             progress.phase("starting", f"starting it on {there}")
-            try:
-                started_, stdout, stderr = module("transfer_parts").start_there(hosts, target, wanted, run, there,
-                                                                                printable)
-            except guard.Interrupted:
-                # Ended while it started there: it is kept there, stopped or started - said, with where to look.
-                out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(wanted)}; its "
-                    f"start there was ended: look at it with sandbox-ai {where}list --all, start it with sandbox-ai "
-                    f"{where}resume {printable(wanted)}" + (f"; {shown} stays on {here} as it was" if move else ""))
-                raise
+            finishing = module("transfer_finish")
+            words = finishing.finish_words(s, name, target, wanted, move, source)
+            for first in (True, False):  # (a start that failed: offered again right here, else how to finish it)
+                try:
+                    started_, stdout, stderr = module("transfer_parts").start_there(hosts, target, wanted, run, there,
+                                                                                    printable)
+                except guard.Interrupted:
+                    # Ended while it started there: it is kept there, stopped or started - said, with where to look.
+                    out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(wanted)}; its "
+                        f"start there was ended: look at it with sandbox-ai {where}list --all; start it there with: "
+                        f"{s.launcher().FIXES.command_text(words)}"
+                        + (f"; {shown} stays on {here} as it was" if move else ""))
+                    raise
+                if started_ == 0 or not finishing.start_failed(s, out, command, shown, there, wanted, words, [
+                        module("transfer_parts").for_here(line, there) for line in remote_text(stdout, stderr)],
+                        started_, first, move, f"on {here}"):
+                    break
             if started_ != 0:
-                out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(wanted)}, but its "
-                    f"start there failed (exit {started_}):")
-                for line in remote_text(stdout, stderr):
-                    out(f"  {line}")
-                out(f"  start it there: sandbox-ai {where}resume {printable(wanted)}"
-                    + (f"; {shown} stays on {here} as it was" if move else ""))
                 return started_ or 1
+            held["there"] = True  # (it runs there: never resumed on its source by the clean-up - R3-5)
+            if move and module("transfer_atomic").resumed_meanwhile(s, source, name, wanted, target, held, run, out,
+                                                                    here, there, words):
+                return 1  # (its work since the snapshot is only there: never stopped or deleted unasked - R3-6)
             if move:
                 progress.phase("cleaning", f"stopping it on {here}")
                 stopped, stdout, stderr = run(source, ["session", "stop", name], timeout=300)
@@ -2322,14 +2339,14 @@ def relay_run(s, source, name, target, new_name=None, maps=(), move=False, check
                 module("transfer_parts").source_after_move(
                     s, shown, there, delete_source, source_ask, out, delete_there,
                     f"sandbox-ai hosts run {here} -- session delete {shown}", where=f"on {here}",
-                    lacking=len(home_lacking(left)) + len(home_same(result["same_name"])))
+                    lacking=module("transfer_said").lacking(left, result["same_name"]))
             status = 0
             module("transfer_parts").attach_offered(s, target, wanted, there)
             return 0
     finally:
         for process in started:
             end(process)
-        if held["paused"] and not held["stopped"]:
+        if held["paused"] and not held["stopped"] and not held.get("there"):
             # (held for a move that did not get there: thawed again on its host - it runs on as it was. Only a
             # session its host says is paused: `session resume` of a stopped one would start it.)
             with contextlib.suppress(Exception):  # noqa: BLE001 - never in the way of what is said
@@ -2379,56 +2396,7 @@ def folders_there(s, key, data, host, maps, with_workspace, run, command, there,
 
 
 def workspace_left_out(items, command, limit=12):
-    """What a copy or move says of the workspace's entries that did not go along (ITEMS: "workspace/PATH: why" - a
-    link, a file that could not be read; an export lists them, live 2026-12-25: a move said nothing of them)."""
-    found = [printable(item) for item in items if isinstance(item, str) and item.startswith("workspace/")]
-    if not found:
-        return []
-    return [f"sandbox-ai session {command}: warning: not taken along from its workspace ({len(found)}): "
-            + "; ".join(found[:limit]) + (f"; and {len(found) - limit} more" if len(found) > limit else "")]
-
-
-def home_lacking(items):
-    """The entries of a HOME among an export's "left_out" ITEMS that nothing makes again, each as "path: why"
-    (home_left_out says them; a move does not delete a HOME that still holds the only copy of one)."""
-    canary = si().CANARY
-    return [f"{printable(item.get('path'))}: {printable(item.get('why'))}" for item in items or []
-            if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("why"), str)
-            and not item.get("secret") and not item.get("regenerable") and item["why"] != canary
-            and not item["why"].startswith("not a regular file") and item["path"] not in ("home", "…")
-            and not item["path"].startswith(("workspace/", "checkpoints/", "memory/", "objects/"))]
-
-
-def home_same(names):
-    """Of the NAMES an import left out on its disk (same_name), those of the HOME."""
-    return [name for name in names or [] if isinstance(name, str) and name.startswith("home/")]
-
-
-def home_left_out(items, command, limit=8):
-    """What a copy or move says of the entries of its HOME that did not go along and that nothing makes again (ITEMS:
-    an export's "left_out" - a file that could not be read, a link that points outside, a name an import refuses, one
-    too large). Not said: logins and keys (said on their own), caches (said with their size), this machine's canaries,
-    sockets and FIFOs (the agent's own, made again by its start)."""
-    found = home_lacking(items)
-    if not found:
-        return []
-    return [f"sandbox-ai session {command}: warning: not taken along from its HOME ({len(found)}): "
-            + "; ".join(found[:limit]) + (f"; and {len(found) - limit} more (sandbox-ai session export lists them)"
-                                          if len(found) > limit else "")]
-
-
-def export_said(text):
-    """What `session export NAME - --json` said on its standard error (TEXT) - its result, {} when it is none (an
-    error's words, an older sandbox-ai's lines)."""
-    for line in reversed(str(text or "").strip().splitlines()[-5:]):
-        if line.startswith("{"):
-            try:
-                found = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(found, dict):
-                return found
-    return {}
+    return module("transfer_said").workspace_left_out(items, command, limit)  # (transfer_said.py)
 
 
 def relayed_plan(source, name, run):
@@ -2447,7 +2415,7 @@ def relayed_plan(source, name, run):
     start = {"agent": plan["agent"] if isinstance(plan.get("agent"), str) and isinstance(options, list) and all(
         isinstance(value, str) for value in options) else None, "options": options, "folders": None, "homes": [],
         "origin": plan["origin"] if module("transfer_places").an_origin(plan.get("origin")) else None,
-        "schedules": module("transfer_schedules").read_rows(plan.get("schedules")),
+        "schedules": module("transfer_schedules").read_rows(plan.get("schedules")), "artex": plan.get("artex") is True,
         # (as an archive's: only a host name and an ADDRESS:PORT - approval_words; None: it names none)
         "approvals": approval_words({"run": {
             "hosts": [word[13:] for word in texts(plan["approvals"]) if word.startswith("--allow-host ")],
@@ -2553,6 +2521,10 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
     # Its kits (--kit NAME) go along, before the check there looks for them (transfer_parts.py).
     module("transfer_parts").send_kits(s.hosts().LOCAL, host, plan["options"], run, out, command, printable,
                                        offer=s.hosts().update_offered, older=s.hosts().too_old_there)
+    along = module("transfer_mcp").carry(s, key, host, maps, run, out, command, move, fix, check=check)  # (servers)
+    if along is None:
+        return 1
+    plan["options"] = along.options(plan["options"])
     unpack_packed_home(s, key, lambda line: out(f"sandbox-ai session {command}: {line}"))
     found = si().locate(key)
     counted = si().estimate(found, include_caches, found.get("workspace") if with_workspace else None)
@@ -2581,12 +2553,13 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
         # (what its start lacked on the host was made there: the check once more, as it was)
         status, stdout, stderr = run_stream(host, transfer_args(target, maps, replace, False, True, expect, None),
                                             light, timeout=CHECK_SECONDS, idle=CHECK_SECONDS)
-    if status != 0 and module("transfer_canary").too_old(" ".join(remote_text(stdout, stderr, 40))):
-        # (a session with a canary's mark, and a sandbox-ai there that does not know the mark: its update offered)
+    if status != 0 and module("transfer_parts").newer_refused(" ".join(remote_text(stdout, stderr, 40))):
+        # (a sandbox-ai there that does not know what the archive carries - a canary's mark, the project's MCP servers
+        # or ruleset -: its update offered, then the check again; C2)
         try:
-            module("transfer_parts").update_there(
-                s, host, f"sandbox-ai session {command}: a canary had paused {shown}, and the sandbox-ai on {there} "
-                "is too old to keep that mark: nothing was sent", command, fix, update_hooks)
+            module("transfer_parts").update_there(s, host, module("transfer_parts").newer_message(
+                command, shown, there, module("transfer_canary").too_old(" ".join(remote_text(stdout, stderr, 40)))),
+                command, fix, update_hooks)
         except ValueError as exc:
             for line in str(exc).splitlines():
                 out(line)
@@ -2600,18 +2573,15 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
             given = module("transfer_parts").mcp_folder_given(s, host, there, command,
                                                                remote_text(stdout, stderr, 40), run, fix)
         except ValueError as exc:
-            out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
-            for line in [*(f"  {line}" for line in remote_text(stdout, stderr)), *str(exc).splitlines()]:
+            refused(out, command, shown, there, stdout, stderr, advice=False)
+            for line in str(exc).splitlines():
                 out(line)
             return 1
         if given:
             status, stdout, stderr = run_stream(host, transfer_args(target, maps, replace, False, True, expect, None),
                                                 light, timeout=CHECK_SECONDS, idle=CHECK_SECONDS)
     if status != 0:
-        out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
-        for line in remote_text(stdout, stderr):
-            out(f"  {line}")
-        remote_advice(out, there, stdout, stderr)
+        refused(out, command, shown, there, stdout, stderr)
         return 1
     checked = answered(stdout)
     said = set()
@@ -2645,7 +2615,10 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
         out(f"sandbox-ai session {command}: {shown} can start on {there} with its state (checked, nothing kept "
             + ("there but its ruleset)" if sent_rules else "there)"))
         return 0
-    held, moved, folder, sent_state = {}, False, None, {}
+    held, moved, ran_there, folder, sent_state, phases = {}, False, False, None, {}, (
+        [] if progress_mode and not via_file else ["importing"])
+    finishing = module("transfer_finish")
+    before = (finishing.session_there(s, host, target, run) or {}).get("id") if replace else None  # (C7)
     try:
         if via_file:
             folder = transfer_dir(s)
@@ -2677,20 +2650,24 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
                     on_paused=lambda: guard.claim(folder, {"thaw": key})) or {})
 
             def heard(event):
+                phases.append(event.get("phase"))  # (the host read all of it once it imports: C7)
                 if event.get("phase") == "importing":
                     progress.forward(event)
             status, stdout, stderr = run_stream(host, transfer_args(target, maps, replace, granted, False, expect,
                                                                     progress_mode), stream_state,
                                                 timeout=TRANSFER_SECONDS, idle=STREAM_IDLE, on_event=heard)
+        # (the connection ended on the way: the host asked whether it kept it - complete, or nothing; C7)
+        kept = finishing.kept_after_drop(s, host, target, run, before, "importing" in phases) if status in (
+            124, 255) else None
+        for line in finishing.dropped_lines(s, command, there, target, kept, status) if status in (124, 255) else ():
+            out(line)
+        status, stdout = (0, '{"links": {}}') if kept else (status, stdout)  # (its answer went with the connection)
         if status in (124, 127, 255) or status != 0 and older(stdout, stderr, host, status):
-            unreachable(out, command, there, status, stdout, stderr, sent=target if status == 255 or status == 124
-                        else None)
+            if status == 127 or status not in (124, 255):
+                unreachable(out, command, there, status, stdout, stderr)
             return 1
         if status != 0:
-            out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
-            for line in remote_text(stdout, stderr):
-                out(f"  {line}")
-            remote_advice(out, there, stdout, stderr)
+            refused(out, command, shown, there, stdout, stderr)
             return 1
         result = answered(stdout)
         for item in result["asked"] + result["warnings"]:
@@ -2701,41 +2678,45 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
         for line in workspace_left_out([f"{item.get('path')}: {item.get('why')}" for item in
                                         sent_state.get("left_out") or [] if isinstance(item, dict)], command):
             out(line)
-        for line in home_left_out(sent_state.get("left_out"), command):
+        for line in module("transfer_said").home_left_out(sent_state.get("left_out"), command):
             out(line)
         for line in links_unmade(sent_state, stdout, there, command):
             out(line)
         if outcome is not None:
-            outcome["lacking"] = len(home_lacking(sent_state.get("left_out"))) + len(home_same(result["same_name"]))
+            outcome["lacking"] = module("transfer_said").lacking(sent_state.get("left_out"), result["same_name"])
         if progress.name != "importing":
             progress.phase("importing", "checked and kept there")
         if module("transfer_canary").not_started(s, key, out, command, shown, there, printable(target),
                                                  f"hosts run {there} -- ", move):
             return 0  # (a canary's mark came with it: never started by the copy - gated there)
+        # (ARTEX's data, its findings, into its own volume there before its first start: artex_carry.py, R3-9)
+        artex_went = module("artex_carry").to_host(s, key, host, target, run_stream, out, command, fix, update_hooks)
         progress.phase("starting", f"starting it on {there}")
-        try:
-            status, stdout, stderr = module("transfer_parts").start_there(s.hosts(), host, target, run, there,
-                                                                          printable)
-        except guard.Interrupted:
-            # Ended while it started there: it is kept there, stopped or half started - said, with how to go on.
-            out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(target)}; its start "
-                f"there was ended: look at it with sandbox-ai hosts run {there} -- list --all, start it with "
-                f"sandbox-ai hosts run {there} -- resume {printable(target)}"
-                + (f"; {shown} stays here as it was" if move else ""))
-            raise
+        finishing = module("transfer_finish")
+        words = finishing.finish_words(s, s.display(key, data), host, target, move)
+        for first in (True, False):  # (a start that failed: offered again right here, else how to finish it - C6)
+            try:
+                status, stdout, stderr = module("transfer_parts").start_there(s.hosts(), host, target, run, there,
+                                                                              printable)
+            except guard.Interrupted:
+                # Ended while it started there: it is kept there, stopped or half started - said, with how to go on.
+                out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(target)}; its "
+                    f"start there was ended: look at it with sandbox-ai hosts run {there} -- list --all; start it "
+                    f"there with: {s.launcher().FIXES.command_text(words)}"
+                    + (f"; {shown} stays here as it was" if move else ""))
+                raise
+            if status == 0 or not finishing.start_failed(s, out, command, shown, there, target, words, [
+                    module("transfer_parts").for_here(line, there) for line in remote_text(stdout, stderr)],
+                    status, first, move):
+                break
         if status != 0:
-            out(f"sandbox-ai session {command}: {shown} was imported on {there} as {printable(target)}, but its start "
-                f"there failed (exit {status}):")
-            for line in remote_text(stdout, stderr):
-                out(f"  {line}")
-            out(f"  start it there: sandbox-ai hosts run {there} -- resume {printable(target)}"
-                + (f"; {shown} stays here as it was" if move else ""))
             return status or 1
+        ran_there = True  # (never thawed here by the clean-up once it runs there - R3-5)
         out(f"sandbox-ai session {command}: {shown} runs on {there} as {printable(target)}, its conversation "
             f"continued (attach: sandbox-ai hosts run {there} -- session attach {printable(target)})")
         if outcome is not None:
             outcome["started"] = target  # (its attach offered once the move is done: transfer)
-        for line in s.artex_left_behind(key, target, host, move):
+        for line in s.artex_left_behind(key, target, host, move) if not artex_went else []:
             out(f"sandbox-ai session {command}: warning: {line}")
         # (the schedules of its workspace: added there, paused here by a move - transfer_schedules.py)
         schedules.carry(s, timed, s.hosts().LOCAL, host, maps, move, run, out, command, "here", there, fix,
@@ -2743,8 +2724,12 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
         progress.phase("cleaning", "taking the pause away and removing what was made")
         if move:
             moved = True
-            if held.get("state") in ("running", "paused", "orphaned"):
-                s.stop(key)
+            try:
+                s.stop(key) if held.get("state") in ("running", "paused", "orphaned") else None
+            except (ValueError, OSError) as exc:  # (it runs there: one command stops it here - R2)
+                out(f"sandbox-ai session move: {shown} runs on {there} as {printable(target)}, but it could not be "
+                    f"stopped here ({printable(exc)[:300]}): {s.launcher().FIXES.command_text(words)}")
+                return 1
             if outcome is None:
                 out(f"sandbox-ai session {command}: {shown} stopped here; its HOME stays until: sandbox-ai session "
                     f"delete {shown}")
@@ -2754,7 +2739,7 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
     finally:
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
-        if move and held.get("paused") and not moved:
+        if move and held.get("paused") and not moved and not ran_there:
             thaw(s, key)
 
 

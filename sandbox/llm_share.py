@@ -203,13 +203,79 @@ def key_names(endpoint):
     return list(dict.fromkeys(name for name in names if name))
 
 
-def not_shared(endpoint):
-    """Why ENDPOINT cannot be copied to another host, or None."""
+def not_shared(endpoint, address=None, answers=False):
+    """Why ENDPOINT cannot be copied to another host, or None. ADDRESS: this machine's LAN address, when known;
+    ANSWERS: the server answers there too."""
     if endpoint["parsed"]["loopback"]:
+        port = endpoint["parsed"]["port"]
+        if address and answers:
+            return (f"{endpoint['url']} is this machine's loopback: on another host it is that host itself; the server "
+                    f"answers at this machine's LAN address too (http://{address}:{port})")
+        if address:  # (it does not answer there: the server listens on the loopback only - its own setting)
+            return (f"{endpoint['url']} is this machine's loopback: on another host it is that host itself, and the "
+                    f"server does not answer at this machine's LAN address {address}:{port}; let it listen on the "
+                    "network (LM Studio: Serve on Local Network; Ollama: OLLAMA_HOST=0.0.0.0), then share it again")
         return (f"{endpoint['url']} is this machine's loopback: on another host it is that host itself; add the server "
                 f"with its LAN address (sandbox-ai llm add {endpoint['name']} --replace --url http://ADDRESS:"
-                f"{endpoint['parsed']['port']}, the server listening there)")
+                f"{port}, the server listening there)")
     return None
+
+
+def answers_at(address, port, timeout=REACH_TIMEOUT):
+    """Whether something accepts a TCP connection at ADDRESS:PORT (this machine's LAN address: no other network)."""
+    import socket
+    try:
+        with socket.create_connection((address, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def lan_offered(name, endpoint, address, out=print, read=None, terminal=None):
+    """ENDPOINT (NAME) is on this machine's loopback, which no other host reaches, and its server answers at this
+    machine's LAN ADDRESS too: asked once on a terminal (--fix: yes) and its URL changed to that address (plain
+    http - a certificate names no LAN address); the endpoint as it is then, which `share` goes on with. None: nobody
+    was asked, or the answer was no (dead-end round R10: "add the server with its LAN address (sandbox-ai llm add
+    NAME --replace --url http://ADDRESS:PORT ...)" was a line to fill in)."""
+    parsed, llm_ = endpoint["parsed"], llm()
+    url = f"http://{address}:{parsed['port']}{parsed['prefix']}"
+    fixes = llm_.fixes_module()
+    if not fixes.assumed():
+        if not (fixes.on_terminal() if terminal is None else terminal):
+            return None
+        if fixes.answer(f"{name} is on this machine's loopback, which no other host reaches; its server answers at "
+                        f"{url} too: share it there (its URL changed here as well)? [Y/n]", read) not in fixes.YES[:5]:
+            return None
+    with llm_.settings_lock(llm_.store_path()):
+        store = llm_.load_store()
+        record = dict(store["endpoints"][name])
+        record["url"] = url
+        llm_.check_record(name, record)  # (refused as llm add refuses it)
+        store["endpoints"][name] = record
+        llm_.save_store(store)
+    out(f"{name}: its URL is {url} now")
+    return llm_.endpoint(name)
+
+
+def loopback_refusal(name, endpoint, key_to=None, no_key=False, out=print, reach=None, address=None):
+    """share's way on for ENDPOINT (NAME) on this machine's loopback: the endpoint at this machine's LAN address
+    (lan_offered), else ValueError - with the share that does it (--fix: the yes) as the block for the app and the
+    web UI where the server answers there."""
+    parsed, llm_ = endpoint["parsed"], llm()
+    address = address or llm_.lan_address()
+    answers = bool(address) and parsed["scheme"] == "http" and (reach or answers_at)(address, parsed["port"])
+    if answers:
+        moved = lan_offered(name, endpoint, address, out=out)
+        if moved is not None:
+            return moved
+    problem = f"{name} is not shared: {not_shared(endpoint, address, answers)}"
+    if not answers:
+        raise ValueError(problem)
+    fixes = llm_.fixes_module()
+    again = ["sandbox-ai", "llm", "share", name, "--fix",
+             *(["--no-key"] if no_key else ["--key-to", ",".join(key_to)] if key_to else [])]
+    item = fixes.fix("llm", name, problem, "share it at its LAN address", [again])
+    raise ValueError(fixes.refusal(problem, [item], flag=None, again="see it shared"))
 
 
 def payload(endpoint):
@@ -533,9 +599,8 @@ def share(name, key_to=None, no_key=False, out=print):
     endpoint = llm_.endpoint(name)
     if endpoint.get("shared_from"):
         raise ValueError(f"{name} is managed from {endpoint['shared_from']} (shared from there): share it there")
-    problem = not_shared(endpoint)
-    if problem:
-        raise ValueError(f"{name} is not shared: {problem}")
+    if not_shared(endpoint):
+        endpoint = loopback_refusal(name, endpoint, key_to, no_key, out)
     hosts_now = host_names()
     if key_to is not None:
         unknown = [h for h in key_to if h not in hosts_now]

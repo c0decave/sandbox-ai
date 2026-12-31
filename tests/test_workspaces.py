@@ -176,6 +176,9 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "load_policy", lambda path=None: {})
     monkeypatch.setattr(L, "check_workspace_scope", lambda path, *a, **k: None)
     monkeypatch.setattr(L, "exposed_before", lambda: [])
+    # What an add says beside its result (kept, hidden, the push check, a risk you chose) is a note of what worked,
+    # said in debug mode only (test_quiet_on_success.py has it without): said here, to be checked.
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")
     return record, tmp_path
 
 
@@ -1459,3 +1462,30 @@ def test_a_run_without_a_browser_loads_nothing_for_it(run, monkeypatch):
     monkeypatch.setattr(w, "module", lambda name: pytest.fail(f"loaded {name}") if name == "browser_live"
                         else original(name))
     assert w.restart_browser(record, "/workspaces/x") is False
+
+
+def test_remove_of_a_busy_workspace_asks_on_a_terminal_and_detaches_it(run, monkeypatch, capsys):
+    """Dead-end round R03 (0.2.90): "in use in the sandbox ... or --force" was a line to type again; on a terminal it
+    is one question (No first: what is open stays usable), and the detach is done right there."""
+    record, tmp = run
+    net = w.module("net")
+    monkeypatch.setattr(net, "running", lambda: {"mine": record})
+    tried = []
+
+    def remove(r, value, force=False, out=print):
+        tried.append(force)
+        if not force:
+            raise ValueError(f"/workspaces/lib-2 is in use in the sandbox: 101 bash (cwd): {w.REFUSED_IN_USE}. Let "
+                             "the agent leave it, or --force")
+    monkeypatch.setattr(w, "remove", remove)
+    fixes = w.module("fixes")
+    monkeypatch.setattr(fixes, "on_terminal", lambda: True)
+    monkeypatch.setattr(fixes, "answer", lambda question, read=None: "y" if "--force" in question else None)
+    assert w.main(["remove", "mine", "lib-2"]) == 0 and tried == [False, True]
+    tried.clear()
+    monkeypatch.setattr(fixes, "answer", lambda question, read=None: "")  # (No is the default)
+    assert w.main(["remove", "mine", "lib-2"]) == 1 and tried == [False]
+    assert "--force" in capsys.readouterr().err
+    monkeypatch.setattr(fixes, "on_terminal", lambda: False)
+    tried.clear()
+    assert w.main(["remove", "mine", "lib-2"]) == 1 and tried == [False]

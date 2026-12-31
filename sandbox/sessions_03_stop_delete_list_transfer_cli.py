@@ -306,6 +306,7 @@ def stop_locked(name, timeout, by=None):
         pod = launcher().printable(str(data.get("pod")))
         raise ValueError(f"Podman did not answer whether {shown} runs (its pod {pod}): it was not stopped, and whether it still runs cannot be told; stop it again once Podman "
                          "answers")
+    hold_released(name)  # (a relayed move's hold of it ends with its stop: R3-2)
     if state == "stopped":
         print(f"agent-sandbox: session {shown} is not running", file=sys.stderr)
         return 0
@@ -321,6 +322,7 @@ def stop_locked(name, timeout, by=None):
     # It may end by itself between the look above and the signal: then there is nothing left to stop.
     LOG.info("session", f"{shown}: stop: SIGTERM to its supervisor (PID {data.get('pid')}; it was {state})")
     begun = time.monotonic()
+    kill_noted(data["pid"], signal.SIGTERM, f"sandbox-ai stop {display(name, data)}", "its stop")
     with contextlib.suppress(ProcessLookupError):
         os.kill(data["pid"], signal.SIGTERM)
     deadline = time.monotonic() + timeout
@@ -330,8 +332,12 @@ def stop_locked(name, timeout, by=None):
     if alive(name, data):
         LOG.warning("session", f"{shown}: its supervisor did not end within {timeout} s of SIGTERM: killed, its pod "
                                "removed here")
+        kill_noted(data["pid"], signal.SIGKILL, f"sandbox-ai stop {display(name, data)}",
+                   f"its supervisor did not end within {timeout} s of SIGTERM")
         with contextlib.suppress(ProcessLookupError):
             os.kill(data["pid"], signal.SIGKILL)
+        if liveness().kill_unit(data.get("unit"), data.get("unit_manager"), current_run(name, data)):
+            LOG.info("session", f"{shown}: what was left in its unit {data['unit']} was killed too")
         print(f"agent-sandbox: session {shown}: its supervisor did not end within {timeout} s: killed; its end "
               "(login write-back, memory, summaries) did not run", file=sys.stderr)
         time.sleep(0.5)
@@ -406,6 +412,7 @@ def stop_orphaned(name, data, timeout=30, recorded=False):
         raise ValueError(liveness().stop_refused(shown, pod, said))
     starts().write_exit(name, run, None)
     starts().record(display(name, data), "exit", name, run, status=None)
+    liveness().kill_unit(data.get("unit"), data.get("unit_manager"), run)  # (what its gone supervisor left in it)
     launcher().FIXES.canary_keep(session_dir(name))  # (its end is no answer to a canary: the mark stays)
     (session_dir(name) / "paused").unlink(missing_ok=True)
     left = launcher().runs_dir() / run  # its launcher's run directory, if a killed launcher left it
@@ -420,11 +427,52 @@ def stop_orphaned(name, data, timeout=30, recorded=False):
     return 0
 
 
+def machine_of(data):
+    """The fix (fixes.py) that makes Podman answer for the session DATA when its machine is not running (a Mac after
+    a reboot: launcher.machine_fix), else None."""
+    try:
+        return launcher().machine_fix(SimpleNamespace(podman_url=data.get("podman_url")))
+    except Exception as exc:  # noqa: BLE001 - not told: the refusal as it was
+        LOG.debug("session", "whether Podman's machine runs was not told", exc)
+        return None
+
+
 def transfer_running(name):
     """Whether a copy, move or duplicate of the session NAME runs now (transfer_guard.busy)."""
     with contextlib.suppress(Exception):  # noqa: BLE001 - not told: not busy
         return bool(session_state().module("transfer_guard").busy(session_dir(name)))
     return False
+
+
+def hold_released(name):
+    """The stop or resume of the session NAME: a relayed move's hold of it (export --hold) is over - its relay ended
+    it, or the human did (transfer_guard.release). Never raises."""
+    with contextlib.suppress(Exception):  # noqa: BLE001 - never in the way of the stop or resume
+        session_state().module("transfer_guard").release(root(), name)
+
+
+def transfer_refused(name, data, done):
+    """A resume or start of the session NAME (DONE: "resumed", "started") while another process copies, moves or
+    duplicates it (transfer_guard.holder): refused - its state is being read, and a move would leave it running here
+    and at its target (copy/move review round 3, R3-1). On a terminal that transfer's cancel is offered (No first): it
+    ends through its clean-up, then this goes on."""
+    guard = session_state().module("transfer_guard")
+    other = guard.holder(session_dir(name), theirs=True)
+    if other is None:
+        return
+    shown = launcher().printable(display(name, data))
+    what = launcher().printable(str(other.get("what") or "copy or move"))[:80]
+    pid = other.get("pid") if isinstance(other.get("pid"), int) and other.get("pid") > 1 else None
+    if pid and launcher().FIXES.choice_asked(f"a {what} of {shown} runs (pid {pid}): cancel it, then go on"):
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)  # (its clean-up gives back what it holds: the pause, the partial files)
+        deadline = time.monotonic() + 120
+        while guard.holder(session_dir(name), theirs=True) is not None and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if guard.holder(session_dir(name), theirs=True) is None:
+            return
+    raise ValueError(f"a {what} of {shown} runs" + (f" (pid {pid})" if pid else "") + f": it is not {done} while its "
+                     "state is being read - wait for it to end, or cancel it" + (f" (kill {pid})" if pid else ""))
 
 
 def delete(name, yes=False, artex_data=None, ask=None):
@@ -441,16 +489,30 @@ def delete_locked(name, yes, artex_data=None, ask=None):
     data = load(name)
     shown = launcher().printable(display(name, data))
     state = podman_settled(name, data, status(name, data))
-    if state == "orphaned" and (yes or launcher().FIXES.step_asked(
-            f"{shown} runs on without its supervisor: stop it", ["sandbox-ai", "stop", shown])):
-        stop_orphaned(name, data)  # (--yes: deleting it was confirmed; its pod ended here, under this lock - 0.2.90)
+    if state == "orphaned":
+        if yes or launcher().FIXES.step_asked(f"{shown} runs on without its supervisor: stop it",
+                                              ["sandbox-ai", "stop", shown]):
+            stop_orphaned(name, data)  # (--yes: deleting it was confirmed; its pod ended here, under this lock - 0.2.90)
+            data = load(name)
+            state = status(name, data)
+    elif state != "stopped" and launcher().FIXES.choice_asked(f"{shown} is {state}: stop it now, then delete it"):
+        # (asked on a terminal, No first: its agent ends - dead-end round R03)
+        stop_locked(name, 30)
         data = load(name)
         state = status(name, data)
+        yes = True  # (the question named the delete)
     if state != "stopped":
         raise ValueError(f"Stop session {shown} before deleting it")
-    if lost(name, data) is None:  # "stopped" only because Podman did not say: its pod may still use this HOME
+    found = lost(name, data)
+    machine = machine_of(data) if found is None else None
+    if machine is not None and launcher().FIXES.step_offered(
+            f"Podman does not answer: {machine['missing']}; start it", machine["commands"][0]) == 0:
+        found = lost(name, data)  # (a Mac after a reboot: its machine started, asked once - dead-end round R03)
+    if found is None:  # "stopped" only because Podman did not say: its pod may still use this HOME
         raise ValueError(f"Podman does not answer: whether {shown} still runs in its pod cannot be told, so it is "
-                         "not deleted; try again once Podman answers (or stop it first)")
+                         "not deleted; try again once Podman answers (or stop it first)"
+                         + (f"; {machine['missing']}: {launcher().FIXES.command_text(machine['commands'][0])}"
+                            if machine is not None else ""))
     if transfer_running(name):
         raise ValueError(f"A copy, move or duplicate of {shown} runs and reads its HOME: wait for it (or cancel it) "
                          "before deleting it")
@@ -461,10 +523,12 @@ def delete_locked(name, yes, artex_data=None, ask=None):
     except ValueError as exc:
         raise ValueError(f"Podman did not answer ({exc}): whether {shown} has ARTEX's data (its findings) cannot be "
                          "told, so it is not deleted; try again once Podman answers") from None
-    if not yes:
-        raise ValueError(f"Deleting removes {session_dir(name)}"
-                         + (f", but not its HOME: that is your own folder ({launcher().printable(own_home(data))})"
-                            if own_home(data) else " including its HOME") + "; repeat with --yes"
+    removes = (f"Deleting removes {session_dir(name)}"
+               + (f", but not its HOME: that is your own folder ({launcher().printable(own_home(data))})"
+                  if own_home(data) else " including its HOME"))
+    # (on a terminal asked once, No first - not only "repeat with --yes": dead-end round R03)
+    if not yes and not launcher().FIXES.choice_asked(f"{removes}. Delete {shown} now"):
+        raise ValueError(removes + "; repeat with --yes"
                          + (f" (ARTEX's data, its findings in the Podman volume {', '.join(artex)}, is kept unless "
                             "you add --artex-data delete)" if artex else ""))
     decision = artex_data
@@ -492,7 +556,12 @@ def delete_locked(name, yes, artex_data=None, ask=None):
     return 0
 
 
+_services_source = None  # the launcher's services.py (load_services_module) when the launcher loaded this module
+
+
 def services_module():
+    if _services_source is not None:
+        return _services_source()
     spec = importlib.util.spec_from_file_location("sandbox_services_for_sessions", HERE / "services.py")
     services = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(services)
@@ -724,6 +793,43 @@ def running_for(directory, proc=None, runner=subprocess.run):
     return sorted(found)
 
 
+def kill_noted(pid, sig, who, why, group=False):
+    """A kill sandbox-ai sends, kept in kills.jsonl (lifesigns.record_kill: `sandbox-ai why` says it of a supervisor
+    that ended so); never in its way."""
+    with contextlib.suppress(Exception):  # noqa: BLE001 - a kill's record never holds it up
+        launcher().load_lifesigns_module().record_kill(pid, sig, who, why, group)
+
+
+def end_processes(pids, wait=10.0, who="sandbox-ai delete --damaged"):
+    """End the processes PIDS: SIGTERM, and SIGKILL for those still there after WAIT seconds."""
+    for pid in pids:
+        kill_noted(pid, signal.SIGTERM, who, "a damaged start's process, ended to delete it")
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + wait
+    left = list(pids)
+    while left and time.monotonic() < deadline:
+        time.sleep(0.1)
+        left = [pid for pid in left if still_there(pid)]
+    for pid in left:
+        kill_noted(pid, signal.SIGKILL, who, f"still there {wait:.0f} s after SIGTERM")
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def still_there(pid):
+    """PID still runs (not ended, not only a zombie where /proc tells; macOS: os.kill's word)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    with contextlib.suppress(OSError, IndexError):
+        return (PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    return True
+
+
 def delete_damaged(name, yes=False, proc=None):
     """`sandbox-ai delete NAME --damaged [--yes]`: the directory of the session NAME whose session.json cannot be
     read (starts lists it as damaged), removed with what is in it - its HOME too (YES: confirmed). Never a link, and
@@ -734,12 +840,18 @@ def delete_damaged(name, yes=False, proc=None):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"{shown}: {launcher().printable(str(directory))} is no directory of a start")
     running = running_for(directory, proc)
+    if running and launcher().FIXES.choice_asked(
+            f"{shown} is damaged, but a process still runs for it (PID {', '.join(map(str, running[:5]))}): end it now"):
+        # (asked on a terminal, No first; SIGTERM, then what is left after 10 s SIGKILL - dead-end round R03)
+        end_processes(running)
+        running = running_for(directory, proc)
     if running:
         raise ValueError(f"{shown} is damaged, but a process still runs for it (PID "
                          f"{', '.join(map(str, running[:5]))}): end it first (kill PID), then delete it")
-    if not yes:
-        raise ValueError(f"Deleting removes {launcher().printable(str(directory))} including its HOME (its "
-                         "session.json cannot be read: nothing of it is kept); repeat with --yes")
+    removes = (f"Deleting removes {launcher().printable(str(directory))} including its HOME (its session.json "
+               "cannot be read: nothing of it is kept)")
+    if not yes and not launcher().FIXES.choice_asked(f"{removes}. Delete it now"):  # (dead-end round R03)
+        raise ValueError(removes + "; repeat with --yes")
     remove_session_dir(name)
     print(f"agent-sandbox: the damaged start {shown} was deleted ({launcher().printable(str(directory))})",
           file=sys.stderr)
@@ -813,14 +925,19 @@ def list_sessions(out=print, trunc=True):
     spec.loader.exec_module(t)
     found = sorted(listing(), key=lambda e: (SESSION_ORDER.get(str(e["status"]).split()[0] if e["status"] else "", 9),
                                              -(t.utc_seconds(e["started"] or e["created"]) or 0), str(e["name"])))
-    colours = {"running": "ok", "paused": "warn", "orphaned": "bad", "damaged": "bad"}
-    # The workspace last: it is the longest.
-    t.table(["NAME", "AGENT", "STATUS", "STARTED", "CREATED", "BACKEND", "WORKSPACE"],
-            [[printable(e["name"]), printable(str(e["agent"])),
-              t.style(e["status"], colours.get(e["status"].split()[0] if e["status"] else "", "muted")),
-              t.ago(e["started"]), t.ago(e["created"]), printable(str(e["backend"])),
-              printable(t.home_short(str(e["workspace"])))] for e in found],
-            out, indent=0, truncate="left" if trunc else None,
+    # The workspace last: it is the longest. The status in the colour of its state word (textout.STATES: the same
+    # word looks the same in every command's table - before: a map of this table's own).
+    # A terminal too narrow for every column: BACKEND, then CREATED left out (sandbox-ai list's way, fit_columns); the
+    # workspace keeps ~/ and its last folder (path_shortened, as sandbox-ai list cuts it) - it was cut from the left
+    # ("…ess-the-awesome-way") and its row ran past 80 columns (cli review R5).
+    headers, rows = ["NAME", "AGENT", "STATUS", "STARTED", "CREATED", "BACKEND", "WORKSPACE"], [
+        [printable(e["name"]), printable(str(e["agent"])),
+         t.style(e["status"], t.STATE_KIND.get(e["status"].split()[0] if e["status"] else "", "muted")),
+         t.ago(e["started"]), t.ago(e["created"]), printable(str(e["backend"])),
+         printable(t.home_short(str(e["workspace"])))] for e in found]
+    if trunc and rows:
+        headers, rows = t.fit_columns(headers, rows, [5, 4])
+    t.table(headers, rows, out, indent=0, truncate="middle" if trunc else None,
             empty="No sessions. Start one with: sandbox-ai AGENT --session NAME (sandbox-ai list shows every start)")
     return 0
 
@@ -984,8 +1101,20 @@ def plan_json(name, maps=()):
             "homes": folders.homes(),
             "origin": session_state().module("transfer_places").origin_of(resolve(name), load(name)),
             "approvals": session_state().plan_approvals(name),
+            # (what goes along beside: the project's MCP servers - their export documents, which a relay's target is
+            # asked about - and its ruleset; transfer_mcp.py)
+            **along_of(here, name),
             # (the schedules of its workspace: a relayed copy adds them at the target - transfer_schedules.py)
-            "schedules": session_state().module("transfer_schedules").of_workspace(load(name).get("workspace"))}
+            "schedules": session_state().module("transfer_schedules").of_workspace(load(name).get("workspace")),
+            # (ARTEX's data, its findings: a relay sends it along with `artex data send` - artex_carry.py)
+            "artex": bool(artex_volumes_of(resolve(name)))}
+
+
+def along_of(here, name):
+    """{"along": [lines], "mcp": {server: export document}, "project": its label} of session NAME's plan."""
+    tm = session_state().module("transfer_mcp")
+    found = tm.of_session(here, resolve(name))
+    return {"along": tm.notes(found), "mcp": found["documents"], "project": found["project"]}
 
 
 def option_pairs(options, flag):
@@ -1021,21 +1150,20 @@ def transfer_plan(name, maps=(), send_rules=None):
                 argv = l.merge_config(argv, a, document)
     except (OSError, ValueError, SystemExit) as exc:
         problems.append(f"the session's configuration cannot be read here: {exc}")
+    # The project's own MCP servers its start names go along (transfer_mcp.py: registered there, or carried in an
+    # archive and registered by its import) - only one that cannot be carried at all is a problem (user 2026-12-28:
+    # "DAS ist doch KEIN Grund warum nicht verschoben werden kann").
     if isinstance(document, dict) and document.get("mcp_servers"):
-        names = ", ".join(sorted(map(str, document["mcp_servers"])))
-        problems.append(f"the project defines its own MCP servers ({names}) in its .sandbox-ai.json: trust that "
-                        "file on the other host and start the project there, or register the servers there "
-                        "(sandbox-ai mcp add)")
+        problems += session_state().module("transfer_mcp").of_session(
+            sys.modules.get(__name__) or SimpleNamespace(**globals()), name)["problems"]
     sent = []
     if isinstance(document, dict) and document.get("rules") and send_rules is not None and not problems:
-        # (sent only to a copy that can go: nothing is sent for one that is refused anyway)
+        # (sent only to a copy that can go: nothing is sent for one that is refused anyway; an archive carries it -
+        # transfer_mcp.packed - and its import keeps it)
         try:
             sent = ["--rules", send_rules(document["rules"])]
         except ValueError as exc:
             problems.append(f"the project's own ruleset (.sandbox-ai.json \"rules\") could not be copied there: {exc}")
-    elif isinstance(document, dict) and document.get("rules"):
-        problems.append("the project's own ruleset (.sandbox-ai.json \"rules\") holds only on this machine: give it "
-                        "there as a file (--rules FILE)")
     options, agent_args = split_argv(argv)
     options = [value for value in l.canonical_options(options) if value not in ("--no-config",)]
     # A HOME folder of yours (--state-dir) is this machine's and is not copied (as no session's HOME is): the copy
@@ -1139,11 +1267,15 @@ def login_warning(host, agent, run):
     """What `sandbox-ai login --status` on HOST says of AGENT's login when it is missing or expired there (the
     sandboxes of HOST get its own login: logins are not copied), as a warning with the way to log in there; else
     None (logged in, or not known: an older sandbox-ai there, SSH failed)."""
-    status, stdout, _ = run(host, ["login", "--status"], timeout=60)
+    status, stdout, _ = run(host, ["login", "--status", "--json"], timeout=60)
     if status != 0:
         return None
-    line = next((line for line in (stdout or "").splitlines() if line.split()[:1] == [agent]), "")
-    problem = "no" if "no login" in line else "an expired" if "expired" in line else None
+    try:  # (its JSON: the table of every login is no line per agent any more - login_overview.py)
+        found = json.loads(stdout).get("agents", {}).get(agent, {}).get("problem")
+        problem = {"missing": "no", "expired": "an expired"}.get(found)
+    except (ValueError, RecursionError, AttributeError):  # (an answer in lines: an older sandbox-ai's)
+        line = next((line for line in (stdout or "").splitlines() if line.split()[:1] == [agent]), "")
+        problem = "no" if "no login" in line else "an expired" if "expired" in line else None
     if problem is None:
         return None
     shown = launcher().printable(host)
@@ -1170,9 +1302,12 @@ def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run
     progress = progress or session_state().module("transfer_progress").Progress("none")
     progress.steps = ["checking", "starting"] if start else ["checking"]
     status = 1
-    try:
-        status = copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress, fix,
-                                    plan_folders, place_ask)
+    guard = session_state().module("transfer_guard")
+    try:  # (one transfer of a session at a time: never beside a copy or move with its state - R3-10)
+        with guard.transfer_lock(session_dir(name), f"{'move' if move else 'copy'} to {launcher().printable(host)} "
+                                 "(its configuration)") if not plan_folders else contextlib.nullcontext():
+            status = copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress, fix,
+                                        plan_folders, place_ask)
     finally:
         progress.finish(status == 0)
     return status
@@ -1293,6 +1428,12 @@ def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replac
                                                        "move" if move else "copy", printable,
                                                        offer=hosts().update_offered,
                                                        older=hosts().too_old_there)
+    # (the project's own MCP servers: registered there before its check - a check alone plans them: transfer_mcp)
+    along = session_state().module("transfer_mcp").carry(here, name, host, maps, run, out, "move" if move else "copy",
+                                                         move, fix, check=not start)
+    if along is None:
+        return 1
+    options = along.options(options)
     existing = remote_session(host, target, run)
     there_already = isinstance(existing, list)
     if existing is None:
@@ -1365,8 +1506,8 @@ def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replac
     status, stdout, stderr = run(host, command, timeout=900)
     if status != 0:
         out(f"sandbox-ai session copy: the start on {there} failed (exit {status}):")
-        for line in (stderr or stdout or "").strip().splitlines()[-12:]:
-            out(f"  {printable(line)}")
+        for line in (stderr or stdout or "").strip().splitlines()[-12:]:  # (its commands, typed here: C4)
+            out(f"  {session_state().module('transfer_parts').for_here(printable(line), there)}")
         # Only a session this copy made: the host said before that it had none of that name (one it could not say
         # anything about may be an older session of its own, which a delete would take with its HOME).
         if status not in (124, 255) and (existing is ABSENT or replace):
@@ -1387,7 +1528,13 @@ def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replac
     timed.carry(here, timed.of_workspace(workspace), hosts().LOCAL, host, maps, move, run, out,
                 "move" if move else "copy", "here", there, fix, ask=place_ask, workspaces=[workspace])
     if move:
-        stop(name)
+        try:
+            stop(name)
+        except (ValueError, OSError) as exc:  # (it runs there: said, with what stops it here - copy review R2)
+            out(f"sandbox-ai session move: {shown} runs on {there} as {printable(target)}, but it could not be stopped "
+                f"here ({printable(exc)[:300]}): " + launcher().FIXES.command_text(session_state().module(
+                    "transfer_finish").finish_words(here, display(name, load(name)), host, target, True)))
+            return 1
         out(f"sandbox-ai session copy: {shown} stopped here; its HOME stays until: sandbox-ai session delete {shown}")
     session_state().module("transfer_parts").attach_offered(here, host, target, there)
     return 0
@@ -1526,6 +1673,11 @@ def cli(argv):
         sub.add_argument("--fix", action="store_true",
                          help="what the other host lacks for its start (an identity, a toolchain, an MCP server) is "
                               "made there without asking first (a secret is sent only after its own question)")
+        sub.add_argument("--finish", action="store_true",
+                         help="what an earlier " + command + " imported there and did not start (its start there "
+                              "failed, or the connection ended): started there now" + (
+                                  ", then the session is stopped where it was (--delete-source: deleted)"
+                                  if command == "move" else "") + "; nothing is sent again")
         sub.add_argument("--config-only", action="store_true",
                          help="only its configuration, started afresh there: no HOME, memory, checkpoints or "
                               "approvals (the agent begins a new conversation)")
@@ -1560,6 +1712,9 @@ def cli(argv):
     session_new().add_parsers(commands)  # new-from, preset: a new sandbox or a preset from a session's settings
     a = p.parse_args(argv)
     here = sys.modules.get(__name__) or SimpleNamespace(**globals())  # (loaded by path in tests: not registered)
+    damaged = damaged_gate(a)
+    if damaged is not None:
+        return damaged
     if a.command == "export":
         return session_state().run_export(here, a)
     if a.command == "import":
@@ -1583,6 +1738,24 @@ def cli(argv):
         return show_status(resolve(a.name), a.json)
     if a.command == "options":
         return session_options(a.name, a.drop_option, a.dry_run, a.json)
+    if a.command in ("copy", "move") and a.name.startswith(f"{hosts().LOCAL}:"):
+        a.name = a.name.partition(":")[2]  # (local:NAME - this machine named as the host: a session of this machine)
+    if a.command in ("copy", "move") and a.finish:
+        given = [option for option, on in (("--check", a.check), ("--plan-folders", a.plan_folders),
+                                           ("--config-only", a.config_only), ("--via-file", a.via_file),
+                                           ("--replace", a.replace), ("--with-workspace", a.with_workspace),
+                                           ("--include-secrets", a.include_secrets),
+                                           ("--grant-approvals", a.grant_approvals)) if on]
+        if given:
+            raise ValueError(f"--finish starts what is there already, nothing is sent: not with {', '.join(given)}")
+        return session_state().module("transfer_finish").finish(
+            here, a.name, a.host, a.new_name, a.map, move=a.command == "move",
+            delete_source=getattr(a, "delete_source", False), fix=a.fix)
+    if a.command == "copy" and ":" not in a.name and a.host in ("", hosts().LOCAL) and not (
+            a.check or a.plan_folders or a.config_only):
+        status = duplicate_offered(a)
+        if status is not None:
+            return status
     if a.command in ("copy", "move") and ":" in a.name:
         # HOST:NAME - a session of another host, to a host or to this machine: relayed by this machine.
         source, _, name = a.name.partition(":")
@@ -1635,6 +1808,63 @@ def cli(argv):
         choice = kept_choice(a)
         return resume(key, again=again_choice(a), **({"take_kept": choice} if choice is not None else {}))
     return {"attach": attach, "pause": pause, "stop": stop}[a.command](key)
+
+
+def damaged_gate(a, out=print):
+    """A `session` command (A: its arguments) for a start whose session.json cannot be read (starts lists it as
+    damaged): said as the top-level commands say it - not json's "Expecting property name ..." - and its removal, the
+    one thing left, asked on a terminal (starts.damaged_end_asked, No first) and done; `session delete` removes it,
+    `session status --json` says {"state": "damaged"}. None: no such start, or not damaged (dead-end round R12)."""
+    name = getattr(a, "name", None)
+    if a.command in ("list", "import") or not isinstance(name, str) or ":" in name:
+        return None
+    try:
+        key = resolve(name)
+    except ValueError:
+        return None
+    try:
+        json.loads((session_dir(key) / "session.json").read_text())
+        return None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        pass
+    shown, directory = launcher().printable(name), session_dir(key)
+    if a.command == "status" and getattr(a, "json", False):
+        out(json.dumps({"name": name, "id": key, "state": "damaged", "directory": str(directory),
+                        "attachable": False}, indent=2))
+        return 0
+    if a.command == "status":
+        out(f"{shown}: damaged - its session.json cannot be read")
+        return 0
+    if a.command == "delete":
+        return delete_damaged(key, a.yes)
+    if starts().damaged_end_asked(shown, directory, f"session {a.command}"):
+        return delete_damaged(key, True)
+    raise ValueError(f"{shown} is damaged (see {launcher().printable(str(directory))}/session.json): session "
+                     f"{a.command} cannot use it; remove it with: sandbox-ai delete {shown} --damaged --yes")
+
+
+def duplicate_offered(a):
+    """`session copy NAME local`: a second session here is a duplicate - on a terminal offered once (--as NAME, else
+    the first free NAME-2, NAME-3 ...) and run right here with the copy's state options; its exit status, None when
+    nobody was asked or it was declined (the refusal stands: other_host) - dead-end round R03."""
+    key = resolve(a.name)
+    new = a.new_name
+    if not new:
+        taken = starts().names_taken()
+        new = next((f"{a.name}-{n}" for n in range(2, 1000) if f"{a.name}-{n}" not in taken
+                    and re.fullmatch(SESSION_NAME, f"{a.name}-{n}")), None)
+    if not new:
+        return None
+    command = ["sandbox-ai", "session", "duplicate", display(key, load(key)), new,
+               *[word for value in a.map for word in ("--map", value)],
+               *(["--with-workspace"] if a.with_workspace else []), *(["--no-checkpoints"] if a.no_checkpoints else []),
+               *(["--include-caches"] if a.include_caches else []),
+               *(["--include-secrets"] if a.include_secrets else []),
+               *(["--grant-approvals"] if a.grant_approvals else []), *(["--yes"] if a.yes else [])]
+    return launcher().FIXES.step_offered(f"this machine is no other host: a second session here is a duplicate - "
+                                         f"make it as {launcher().printable(new)}", command)
 
 
 def add_again_options(sub):

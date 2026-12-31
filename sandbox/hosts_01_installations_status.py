@@ -84,10 +84,11 @@ def installation_of(item):
                                            "package")}
 
 
-def installations(name, path=None, runner=subprocess.run):
+def installations(name, path=None, runner=subprocess.run, control=None):
     """{"installations": [installation_of ..., "terminal": a terminal there runs it, "commands": the app's commands
     run it], "terminal", "commands": the sandbox-ai each one finds, "differ": both found and not the same one,
-    "uid", "error"} of host NAME (one SSH command, INSTALLATIONS_SH)."""
+    "uid", "error"} of host NAME (one SSH command, INSTALLATIONS_SH; CONTROL: through the host's shared connection,
+    remote_shell)."""
     result = {"installations": [], "terminal": None, "commands": None, "differ": False, "uid": None, "error": None}
     entry = load(path).get(name)
     if entry is None:
@@ -96,7 +97,8 @@ def installations(name, path=None, runner=subprocess.run):
     if entry.get("command"):  # (the host's own command: what the app's commands run)
         script = script.replace('if [ -x "$own" ]; then commands=$own; else commands=$plain; fi',
                                 f"commands={command_word(entry['command'])}", 1)
-    status, out, err = remote_shell(entry, script, timeout=CONNECT_TIMEOUT + 60, runner=runner)
+    status, out, err = remote_shell(entry, script, timeout=CONNECT_TIMEOUT + 60, runner=runner,
+                                    **({"control": control} if control is not None else {}))
     try:
         found = json.loads(out.decode("utf-8", "replace")) if status == 0 else None
     except (ValueError, RecursionError):
@@ -227,17 +229,20 @@ def host_status(name, path=None, runner=subprocess.run, check=True):
     whether a newer release is there (its own `update --check`: the release it would install, checked as it would
     check it). "missing": the host answers but has no sandbox-ai where its commands look."""
     result = {"name": name, "version": None, "kind": None, "path": None, "prefix": None, "available": None,
-              "update": None, "update_mode": None, "outdated": None, "error": None, "fixed": [],
+              "update": None, "update_mode": None, "outdated": None, "updating": None, "error": None, "fixed": [],
               "checked": int(time.time()),
               "installations": None, "differ": False, "missing": False}
-    status, out, err, result["fixed"], _ = run_fixing(name, ["version", "--verbose"], path=path, runner=runner)
-    if status != 255:
+    shared, probe = shared_probe(name, path, runner, result["fixed"])
+    status, out, err, fixed, _ = run_fixing(name, ["version", "--verbose"], path=path, runner=runner,
+                                            **({"shared": shared} if shared is not None else {}))
+    result["fixed"] += fixed
+    if status != 255 or probe is not None:
         try:
-            found = installations(name, path, runner)
+            found = probe.result() if probe is not None else installations(name, path, runner)
         except Exception as exc:  # noqa: BLE001 - only more to say: the version stands without it
             LOG.debug("hosts", f"{name}: its installations were not read: {exc}")
             found = {"error": str(exc)}
-        if not found.get("error"):
+        if status != 255 and not found.get("error"):
             result["installations"], result["differ"] = found["installations"], found["differ"]
     if status != 0:
         result["missing"] = not_installed(status, err)
@@ -246,7 +251,8 @@ def host_status(name, path=None, runner=subprocess.run, check=True):
                            else failure(status, out, err, name=name))
         return result
     info = installation(out)
-    result.update({key: info.get(key) for key in ("version", "kind", "path", "prefix", "update_mode", "outdated")})
+    result.update({key: info.get(key) for key in ("version", "kind", "path", "prefix", "update_mode", "outdated",
+                                                   "updating")})
     if not check or info["kind"] == "checkout" or (info["kind"] == "pip" and not info.get("self_update")):
         return result
     # As your user `update --check` of a system installation reads none (it would install for you): only the
@@ -266,6 +272,32 @@ def host_status(name, path=None, runner=subprocess.run, check=True):
     else:
         result["error"] = "update check: " + failure(status, out, err)
     return result
+
+
+def shared_probe(name, path, runner, fixed):
+    """(the control socket, the installations probe asked through it in a thread of its own: a Future) of host NAME
+    when its shared connection answers or was started just now - its key files made private first, as run_fixing
+    makes them (FIXED: what changed, added to) - else (None, None): no shared connection (switched off, it could not
+    start, a runner of the caller's own, this machine), so nothing is asked beside the version. A host the master
+    reached is asked the probe anyway (host_status: after any answer but SSH's 255); beside the version it costs no
+    wait and no login of its own."""
+    entry = None if name == LOCAL or runner is not subprocess.run else load(path).get(name)
+    control = control_path(entry) if entry else None
+    if control is None:
+        return None, None
+    more, _ = protect_keys(entry)
+    fixed += more
+    if not ensure_master(entry, control, deadline=time.monotonic() + 30):
+        return None, None
+    probe = concurrent.futures.Future()
+
+    def ask():
+        try:
+            probe.set_result(installations(name, path, runner, control=control))
+        except BaseException as exc:  # noqa: BLE001 - said where the result is read
+            probe.set_exception(exc)
+    threading.Thread(target=ask, name=f"hosts-probe-{name}", daemon=True).start()
+    return control, probe
 
 
 def keep_status(name, path=None, runner=subprocess.run, newest=False):
@@ -619,7 +651,8 @@ def update(name, version=None, sudo=None, path=None, runner=subprocess.run, from
                                "nothing was changed there")
         else:
             result["error"] = failure(status, out, err)
-            if "no published release" in said or (status == 2 and "invalid choice: 'update'" in said):
+            if "no published release" in said or RELEASE_UNREACHED.search(said) or \
+                    (status == 2 and "invalid choice: 'update'" in said):
                 # Nothing to download yet (or the host cannot reach the release server), or a sandbox-ai without its
                 # own update: this machine's copy (hosts update --from-here).
                 result["fix"] = "from-here"
@@ -630,6 +663,11 @@ def update(name, version=None, sudo=None, path=None, runner=subprocess.run, from
             return done
         return result
     return finish_update(name, result, path, runner, newest=version is None, executable=executable)
+
+
+# What install.sh (and a package's own update) says when the host cannot reach the release server: the copy of this
+# machine needs none (dead-end round R23: "not updated" with nothing offered).
+RELEASE_UNREACHED = re.compile(r"(?:install\.sh|sandbox-ai update): cannot reach [A-Za-z0-9.-]+(?::[0-9]+)?: ")
 
 
 def checkout_update(name, result, folder, path=None, runner=subprocess.run, executable=None):

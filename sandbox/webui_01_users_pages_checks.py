@@ -453,9 +453,13 @@ ERROR_CODES = ("no-host", "confirm-needed", "bad-path", "bad-name", "host-unreac
                "fix-there",
                # (review 3 of the session copy/move: a session of that name at the target - Replace it, right there)
                "session-taken",
+               # (copy review 2026-12-29 R2: imported at the target, not started there - Start it there)
+               "imported-not-started",
                # (dead-end round 4: a kept folder that overlaps - Resume without it; a stopped start - Resume it and
                # go on; an import whose folder is not on that host - its place typed right there)
                "folders-overlap", "start-stopped", "folder-not-there",
+               # (dead-end round R25: an API key typed where the Claude setup token is asked for - Keep it as a secret)
+               "api-key-not-setup-token",
                # (dead-end round 5: a start a canary paused - a dialog of its own that names the canary, then the
                # one explicit answer, POST .../canaries/NAME/resume {"canary": true}; a paused start - Resume it and
                # go on)
@@ -474,7 +478,15 @@ ERROR_CODES = ("no-host", "confirm-needed", "bad-path", "bad-name", "host-unreac
                "bad-filter",
                # (a TOTP app added from the page: the login has one already - the card goes; the secret shown is
                # not kept any more - Show its secret again, right there)
-               "totp-there", "totp-secret-gone")
+               "totp-there", "totp-secret-gone",
+               # (dead-end R09: a start the page showed that is not on that host any more - the list read again)
+               "no-start",
+               # (dead-end R18: a login to give that is not kept there - made right there, then the give again; a
+               # schedule whose run runs now - its start stopped after a question, then removed; a hook of that name
+               # in the kit - Replace it)
+               "login-missing", "schedule-running", "hook-there",
+               # (dead-end R28: a delete of a session that runs - stopped and deleted after the row's one question)
+               "start-running")
 
 # What a failed command said that the page has a fix for (Api.failed -> failure_code): no primary password yet (the
 # page sets one and keeps the secret), an image not built (Build it), a server's token not kept (its value field).
@@ -504,6 +516,23 @@ PAUSED_SAID = re.compile(r"(?<![A-Za-z0-9_.-])(?:([A-Za-z0-9][A-Za-z0-9_.-]{0,39
 # (net_02.supervisor_up: "NAME is still starting: its supervisor does not answer yet (waited N s); see sandbox-ai list")
 STARTING_SAID = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_.-]{0,39}) is still starting: its supervisor "
                            r"does not answer yet")
+
+
+# (net.not_running's "no start named NAME; nothing runs (see sandbox-ai list)", logs and checkpoints alike: a start
+# the page still showed that is not on that host any more - the page reads its list again; dead-end R09: Try again)
+NO_START_SAID = re.compile(r"(?<![A-Za-z0-9_.-])no start named ([A-Za-z0-9][A-Za-z0-9_.-]{0,39})(?=[;( ]|$)")
+
+
+# (sessions.delete's "Stop session NAME before deleting it": the page's Delete of a session that runs now - stopped
+# first after one question, {"stop": true}; dead-end R28)
+RUNNING_DELETE_SAID = re.compile(r"Stop session \S{1,200} before deleting it")
+# (starts.act's refusal of a plain delete of a damaged start - its session.json cannot be read: "remove that directory
+# with: sandbox-ai delete NAME --damaged --yes"; the page's Delete... of it asked first, so it goes with --damaged)
+DAMAGED_DELETE_SAID = re.compile(r"\bis damaged \(see .{1,4200}sandbox-ai delete \S{1,200} --damaged --yes")
+
+
+class DamagedStart(Exception):
+    """A plain delete of the start NAME refused: it is damaged (DAMAGED_DELETE_SAID) - start_action deletes it so."""
 
 
 HOST_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
@@ -542,6 +571,9 @@ def failure_code(args, status, said, host=None):
     found = STARTING_SAID.search(said)
     if found:
         return "start-starting", {"name": found[1], "said": f"{found[1]} is still starting", "http": 409}
+    found = NO_START_SAID.search(said)
+    if found:
+        return "no-start", {"name": found[1], "said": f"no start named {found[1]}", "http": 404}
     found = TOKEN_MISSING_SAID.search(said)
     if found:
         return "secrets-missing", {"names": found[1], "here": ""}
@@ -689,6 +721,9 @@ PACKAGES_SYNC_SINCE = (0, 2, 76)  # (the release packages update and the default
 # The release the update timer rebuilds the outdated images in use (the default images_refresh) - set by the lead at
 # the merge
 IMAGES_REFRESH_SINCE = (0, 2, 89)
+# The release outdated --update runs one at a time and in the background (--background, --follow, --stop) - set by
+# the lead at the merge
+OUTDATED_RUN_SINCE = (0, 2, 91)
 # The release a resume offers what the last run released for the run with (keep --last-run, resume --again ...,
 # again_at_resume) - set by the lead at the merge
 AGAIN_AT_RESUME_SINCE = (0, 2, 33)  # (the release again_at_resume and resume --again came with)
@@ -759,6 +794,12 @@ def decide_names_url_guard(text):
 
 
 SERVICES_SINCE = (0, 2, 89)  # cap= files= filter= cmd= entrypoint=, pcap, bench, logs --service, service restart|files|get
+SWAP_SINCE = (0, 2, 91)  # --swap at a start, limits --swap
+
+
+def swap_given(args):
+    """True when ARGS (a start's, or limits') set the swap: --swap SIZE (0.2.91)."""
+    return any(x == "--swap" or str(x).startswith("--swap=") for x in args)
 
 
 def services_newer(args):
@@ -771,10 +812,35 @@ def services_newer(args):
                or str(value).partition(":")[0] in ("pcap", "bench") for value in values)
 
 
+MODE_OPEN_SINCE = (0, 2, 91)  # the security mode open (everything allowed) - set by the lead at the merge
+
+
+def mode_open_named(args):
+    """ARGS choose the security mode open (a start's --mode, mode RUN open, defaults set mode open, --member-mode)."""
+    words = [str(word) for word in args]
+    return (words[:1] == ["mode"] and "open" in words[1:]) or words[:4] == ["defaults", "set", "mode", "open"] or any(
+        (word in ("--mode", "--mode-at-least", "-mo") and words[index + 1:index + 2] == ["open"])
+        or word in ("--mode=open", "--mode-at-least=open")
+        or (word.startswith("--member-mode=") and word.endswith("=open")) for index, word in enumerate(words))
+
+
+PENTEST_MODE_SINCE = (0, 2, 91)  # Pentest Mode of a running sandbox (sandbox-ai pentest RUN) - set by the lead at the merge
+FOLDER_BROWSE_SINCE = (0, 2, 91)  # folder browse: any folder of a host for a chooser (older: folders of a place)
+STOP_REPLACE_SINCE = (0, 2, 91)  # schedule remove --stop, kits add-hook --replace (dead-end R18)
 NEWER = (
+    (FOLDER_BROWSE_SINCE, "listing any of its folders with files and links (folder browse)",
+     lambda a: a[:2] == ["folder", "browse"]),
+    (STOP_REPLACE_SINCE, "a schedule removed while a run of it runs (schedule remove --stop)",
+     lambda a: a[:2] == ["schedule", "remove"] and "--stop" in a),
+    (STOP_REPLACE_SINCE, "a hook of the kit replaced (kits add-hook --replace)",
+     lambda a: a[:2] == ["kits", "add-hook"] and "--replace" in a),
+    (MODE_OPEN_SINCE, "the security mode open (everything allowed: --mode open, mode RUN open, the default mode open)",
+     mode_open_named),
+    (PENTEST_MODE_SINCE, "Pentest Mode of a running sandbox (sandbox-ai pentest RUN)", lambda a: a[:1] == ["pentest"]),
     (UNTRUSTED_LOGINS_SINCE, "logins and keys to a server whose certificate nobody verified (untrusted-certs=allow-logins)",
      lambda a: any("untrusted-certs" in x and x.endswith("=allow-logins") for x in a)
      or (a[:3] == ["defaults", "set", "decide"] and len(a) > 3 and '"allow-logins"' in a[3])),
+    (SWAP_SINCE, "a swap limit of its own (--swap at a start, limits --swap)", swap_given),
     (UNTRUSTED_CERTS_SINCE, "a server's untrusted or revoked certificate (--upstream-ca, untrusted-certs and revocation "
                             "decisions, net allow --no-inspect during the run)",
      lambda a: any(x.startswith("--upstream-ca") or x.partition("@")[0].partition("=")[0] in ("untrusted-certs", "revocation")
@@ -842,6 +908,8 @@ NEWER = (
      lambda a: a[:1] == ["defaults"] and a[1:3] in (["set", "images_refresh"], ["unset", "images_refresh"])),
     (IMAGES_REFRESH_SINCE, "what runs and has an update taken by kind (outdated --only)",
      lambda a: a[:1] == ["outdated"] and any(x.startswith("--only") for x in a)),
+    (OUTDATED_RUN_SINCE, "an update of what runs followed again (outdated --follow, --stop)",
+     lambda a: a[:1] == ["outdated"] and any(x in ("--follow", "--stop") for x in a)),
     (MCP_NET_SETTINGS_SINCE, "the way out of egress-all MCP servers (the defaults mcp_egress_default and mcp_tls_check, "
                              "mcp add|set --network session, --tls-check)",
      lambda a: (a[:1] == ["defaults"] and a[1:3] in (["set", "mcp_egress_default"], ["unset", "mcp_egress_default"],
@@ -1055,6 +1123,12 @@ def guard_allow_argv(text):
     raise Refused(400, "the question names nothing to allow in every run of the project")
 
 
+NET_RESTART = ("--address-by-name", "--ask", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp",
+               "--allow-udp", "--allow", "--nameserver", "--allow-host-port", "--api-key", "--git-token-env",
+               "--git-token-file", "--git-token-secret", "--no-inspect", "--upstream-ca")
+# The options of a restart that take no value (a pair [OPTION, true]): Claude's central setup token, which a running
+# start whose proxy cannot give it takes at its restart (login give --setup-token: session_login's restart words).
+RESTART_FLAGS = ("--auth-setup-token",)
 RESTART_WITH = ("--browser", "--browser-control", "--browser-profile", "--browser-tor-security", "--service",
                 "--backend", "--vpn", "--artex-port",  # (--artex-port: ARTEX's console on a free port, from its card)
                 # (what is set up only when a sandbox starts, given to a running one by its restart: audit r3, W5)
@@ -1065,17 +1139,27 @@ RESTART_WITH = ("--browser", "--browser-control", "--browser-profile", "--browse
                 "--workspace", "--mcp", "--helper", "--with", "--kit", "--secret-env", "--mcp-limits", "--mcp-mount",
                 "--drop-option",
                 # (that folder read-only: `workspace add --ro`'s restart - r8 W8-1, it came back writable)
-                "--workspace-read-only")
+                "--workspace-read-only",
+                # (what `net allow` cannot give a running sandbox - a wildcard with real DNS or --ask off, a host port
+                # or an API key in a run of an older sandbox-ai: its restart with them, dead-end round R06)
+                *NET_RESTART, *RESTART_FLAGS)
 # what such an option widens, asked first as its own route asks it (NEEDS_CONFIRM's action)
 RESTART_WIDENS = {"--workspace": "workspace-writable", "--mcp": "mcp-attach", "--helper": "agents-add",
-                  "--with": "agents-add", "--kit": "kits-attach"}
+                  "--with": "agents-add", "--kit": "kits-attach",
+                  **{option: "net-allow" for option in NET_RESTART if option != "--ask"}}
 
 
 def restart_value(option, value):
     """VALUE of a restart's OPTION as the option's own route checks it (a folder: path_or_remote; a server's, an
     agent's, a kit's name), else one printable word; Refused (400) for another."""
+    if option in RESTART_FLAGS:
+        if value is not True:
+            raise Refused(400, f"restart_with takes {option} as [{option}, true]")
+        return None
     if option in ("--workspace", "--workspace-read-only"):
         return path_or_remote(value, "a workspace")
+    if option == "--ask" and value != "on":  # (a restart asks again; one that answers for you is a start's own)
+        raise Refused(400, "restart_with takes --ask on only")
     wanted = {"--mcp": MCP_NAME.fullmatch, "--kit": KIT_NAME.fullmatch,
               "--helper": AGENTS.__contains__, "--with": AGENTS.__contains__}.get(option)
     if not (isinstance(value, str) and re.fullmatch(r"[!-~]{1,3900}", value) and not value.startswith("-")
@@ -1086,7 +1170,7 @@ def restart_value(option, value):
 
 def restart_with(pairs, body=None, name=""):
     """[--OPTION=VALUE] of PAIRS ([[option, value]], at most 8): options of RESTART_WITH, each value one printable word
-    (restart_value). BODY: the request - what an option widens (RESTART_WIDENS) is asked first, as its own route."""
+    (restart_value); a flag of RESTART_FLAGS as [option, true], the word alone. BODY: the request - what an option widens (RESTART_WIDENS) is asked first, as its own route."""
     if not (isinstance(pairs, list) and len(pairs) <= 8):
         raise Refused(400, "restart_with is a list of [option, value]")
     words = []
@@ -1100,7 +1184,7 @@ def restart_with(pairs, body=None, name=""):
             pass  # (a folder that comes read-only widens nothing a writable one would: not asked as one)
         elif body is not None and pair[0] in RESTART_WIDENS:
             confirmed(body, RESTART_WIDENS[pair[0]], f"{value} to {name}" if name else value)
-        words.append(f"{pair[0]}={value}")
+        words.append(pair[0] if value is None else f"{pair[0]}={value}")
     return words
 
 
@@ -1120,6 +1204,16 @@ def takes_open_only(host):
         return True
     _, key = hosts.known_version(host)
     return bool(key) and key >= RESTART_ANSWERS_SINCE
+
+
+def follows_updates(host):
+    """True when the sandbox-ai on HOST runs outdated --update in the background (OUTDATED_RUN_SINCE): this machine's
+    copy, or a host whose kept version is as new; not known or older: False (sent without it, as before)."""
+    hosts = module("hosts")
+    if host == hosts.LOCAL:
+        return True
+    _, key = hosts.known_version(host)
+    return bool(key) and key >= OUTDATED_RUN_SINCE
 
 
 def checked_version(host, since, runner=None):
@@ -1209,6 +1303,11 @@ def bridge_id(value):
     if not (isinstance(value, str) and BRIDGE_ID.fullmatch(value)):
         raise Refused(400, "a bridge is its id (eight hex digits), or HOST:ID")
     return value
+
+
+# What `toolchain detach` says of one given at the start (toolchains.detach): only the restart without it is left.
+TOOLCHAIN_RESTART = re.compile(r"its next start is without it - restart it now with: sandbox-ai resume "
+                               r"([A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}) --restart")
 
 
 def host_name(value):
@@ -1334,7 +1433,7 @@ def limit_number(key, value):
     """A limit as limits --show gives it (bytes, CPUs, processes) from VALUE as limits takes it; none: infinite."""
     if value == "none":
         return float("inf")
-    if key == "memory" and value[-1:].lower() in SIZE_UNITS:
+    if key in ("memory", "swap") and value[-1:].lower() in SIZE_UNITS:
         return float(value[:-1]) * SIZE_UNITS[value[-1].lower()]
     return float(value)
 # The open questions of every host, asked at once: each host gets APPROVALS_HOST_SECONDS (an unreachable one is
@@ -1394,8 +1493,12 @@ def llm_kind(value):
 
 def secret_name(value):
     if not (isinstance(value, str) and NET_REF.fullmatch(value)):
-        raise Refused(400, "a secret's name is letters, digits and _ (up to 64), not starting with a digit",
-                      code="bad-secret-name")
+        # (why, and the nearest valid name - the page offers it with one click, for this machine and every host)
+        store = module("secret_store")
+        nearest = store.nearest_name(value) if isinstance(value, str) else None
+        raise Refused(400, f"{printable(value)[:80]!r} is not a valid secret name: {store.NAME_RULE}" if
+                      isinstance(value, str) else store.NAME_RULE, code="bad-secret-name",
+                      params={"name": nearest or "", "given": printable(value)[:80] if isinstance(value, str) else ""})
     return value
 
 
@@ -1440,7 +1543,7 @@ def printable_lines(text):
 
 # The security modes, laxest first (modes.NAMES; a test keeps both the same), and a saved option a restart with
 # another mode leaves out, by name (sandbox-ai mode --drop-option NAME[=VALUE]).
-MODE_NAMES = ("lax", "low", "medium", "high", "paranoid")
+MODE_NAMES = ("open", "lax", "low", "medium", "high", "paranoid")
 MODE_DROP = re.compile(r"[a-z0-9][a-z0-9-]{0,60}(=[ -~]{1,500})?")
 
 
@@ -1521,6 +1624,7 @@ KIT_DEFAULT_ACTIONS = ("add-plugin", "remove-plugin", "enable-plugin", "disable-
                        "remove-marketplace", "import-marketplace")
 # What a kit change does to every later start with that kit: widens it (asked first: kit-add) or narrows it
 # (kit-remove)
+KIT_HOOK_THERE = re.compile(r"already has the hook ([A-Za-z0-9_.-]{1,128}) for ([a-z0-9, -]{1,200}); give --replace")
 KIT_WIDENS = ("add-skill", "add-plugin", "add-marketplace", "add-hook", "enable-plugin", "import-marketplace")
 KIT_NARROWS = ("remove-skill", "remove-plugin", "remove-hook", "disable-plugin", "remove-marketplace")
 
@@ -1588,6 +1692,11 @@ LOGIN_USER = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,63}")  # git_logins.USER
 EMAIL = re.compile(r"[^\s<>@,;\"'-][^\s<>@,;\"']{0,63}@[A-Za-z0-9.-]{1,253}")  # identities.EMAIL
 PUBLISH_KINDS = ("crates", "github", "gitlab", "npm", "pypi", "testpypi")
 PUBLISH_URL = re.compile(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})/?")  # publish_logins: https://HOST, no path
+# A remote MCP server's https URL (its host's sandbox-ai checks it fully: a public name, a plain path), its OAuth
+# client id (visible ASCII) and its scopes (RFC 6749 scope-tokens, single blanks), as mcp_remote.py takes them.
+MCP_REMOTE_URL = re.compile(r"https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?(?:/[\x21-\x7e]{0,400})?")
+MCP_CLIENT_ID = re.compile(r"[\x21-\x7e]{1,500}")
+MCP_SCOPE = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+){0,99}")
 MCP_ENTRY = re.compile(r"(?:[a-z0-9][a-z0-9-]{0,31}:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # duckduckgo, hub:binwalk
 # An MCP server's network in the agents' words (mcp.NETWORK_WORDS), and back to what every sandbox-ai takes.
 MCP_NETWORK_WORDS = {"none": "offline", "full": "egress-all", "internet": "internet"}
@@ -1838,6 +1947,8 @@ NEEDS_CONFIRM = {
                     "replaced (with replace: also one of another account); the session keeps its own copy",
     "login-give": "an agent login given to a running sandbox lets its agent work as that account from now on; the "
                   "two then share the login",
+    "login-unshadow": "the variable is taken out of that file in the session's HOME (the rest of the file stays) and "
+                      "its agent is started again: it then uses its login file",
     "login-edit": "a changed login is what every later start that uses it logs in with (a sandbox that runs keeps "
                   "the login it was started with)",
     "secret-rename": "a renamed secret gets its new name in every login, VPN profile, trusted project file and kept "
@@ -1895,6 +2006,8 @@ NEEDS_CONFIRM = {
     "net-resume-writes": "the run's writes are checked again at once, before the pause that repeated refusals set has "
                          "ended",
     "mode-laxer": "a laxer security mode widens what the running sandbox may reach and do, at once",
+    "pentest-mode": "Pentest Mode lifts every restriction of the running sandbox at once: every host, net and port, TLS "
+                    "with any certificate (logins too), no questions, no request filtering",
     "mode-restart": "the restart ends what runs in the sandbox (the agent continues its conversation) and starts it "
                     "again with that security mode kept in its options",
     "workspace-writable": "a writable workspace lets the agent change the directory on that host",
@@ -1923,14 +2036,22 @@ NEEDS_CONFIRM = {
                  "service's commands run",
     "host-uninstall": "uninstalling sandbox-ai on a host removes that installation there (with --purge also the "
                       "SSH user's data, with --secrets its secrets and logins, which cannot be recovered)",
+    "web-user-remove": "removing a login of a web interface ends its sessions there at their next request; it logs "
+                       "in no more until it is added again",
     "host-install": "installing sandbox-ai on a host puts this machine's copy (or the signed release) there, for the "
                     "SSH user or for every user, as root or with sudo",
     "secret-delete": "deleting a secret takes it from every start, VPN profile and Git login that names it",
     "secret-replace": "a secret of that name exists: its value is replaced",
+    "setup-token-replace": "a Claude setup token is kept already: it is replaced (sessions that use it take the new "
+                           "one only when it is given to them)",
+    "setup-token-forget": "forgetting the Claude setup token stops the starts with --auth-setup-token from starting "
+                          "until one is kept again",
     "project-trust": "a trusted project configuration gives every later start of that project its options",
     "project-forget": "a project configuration no longer trusted stops the starts of that project from starting "
                       "until it is trusted again",
     "mcp-stop": "stopping an MCP server ends it for every start that uses it now",
+    "mcp-remove": "removing an MCP server takes it from your servers: its instances stop, the starts that use it "
+                  "go without it",
     "mcp-update": "the server's image is replaced by the newer one its catalog pins (its signature checked again; its "
                   "folders, variables, limits and network stay): every later start runs that image",
     "mcp-detach": "detaching an MCP server from a running start closes its relay there now: the agent's "
@@ -1989,9 +2110,9 @@ NEEDS_CONFIRM = {
                       "timer or a LaunchAgent): off, no schedule starts by itself",
     # what runs and has an update (sandbox-ai outdated, mcp restart, mcp_update_mode / toolchain_update_mode)
     "mcp-allow": "the MCP server reaches that target now, until it stops (keep: at every start too); a cloud's "
-                 "metadata service only as the address and port you name - it hands the server this host's cloud "
-                 "credentials - never as a network or a name; refused while a start it serves runs in the modes high "
-                 "or paranoid",
+                 "metadata service only as you name it - an address and port or a network that holds it, said with a "
+                 "warning: it hands the server this host's cloud credentials - never by a name; refused while a start "
+                 "it serves runs in the modes high or paranoid",
     "mcp-instance-restart": "restarting an MCP server's running instances ends their open connections now (a tool call "
                             "under way fails); the starts they serve reach the new image with their next connection",
     "outdated-update": "what runs there and has an update is taken now: MCP servers get the newer image their catalog "
@@ -2014,6 +2135,8 @@ NEEDS_CONFIRM = {
                          "is replaced (a file it added is removed)",
     "mcp-pin-repin": "re-pinning makes the list the server gave last the one its later lists are compared with: "
                      "what changed in it is no longer asked about",
+    "mcp-pin-findings": "pinning a list the hidden-text checker found something in makes what may hide instructions "
+                        "for the model the one its later lists are compared with: it is no longer asked about",
     "prompt-replace": "the prompt of that name in the library is written over: its text is gone",
     "prompt-delete": "the prompt is deleted from the library of that host: a start that names it does not start "
                      "until it names another",
@@ -2033,12 +2156,12 @@ NEEDS_CONFIRM = {
 # The actions only a terminal asks for (its query carries confirm=1): no route names them.
 TERMINAL_CONFIRM = ("login-logout", "kit-hooks-trust")
 # The order of protection (weakest first) that decides whether a default is lowered: any step down needs a confirm.
-MODE_ORDER = ("lax", "low", "medium", "high", "paranoid")
+MODE_ORDER = ("open", "lax", "low", "medium", "high", "paranoid")
 TELEMETRY_ORDER = ("off", "strict")  # telemetry is always off: no on (an old one on a host counts as off)
 DEFAULT_MODE, DEFAULT_TELEMETRY = "medium", "off"
 # The keys of defaults.json (agent_sandbox.DEFAULTS_KEYS but "version"; tests/test_web.py checks they agree): any
 # other key is refused before anything reaches a host.
-DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkpoint_days", "checkpoint_every",
+DEFAULT_KEYS = ("ask_timeout", "budget", "login", "canaries", "checkpoint_count", "checkpoint_days", "checkpoint_every",
                 "checkpoint_exclude", "checkpoint_gb", "checkpoint_mounts", "checkpoint_start", "connection_bodies",
                 "desktop_notifications", "file_reads", "keep_days", "llm_traffic", "llm_traffic_limit", "log_days", "pcap_limit",
                 "loop_guard", "mode", "monitor_interval", "name_style", "preset_dirs", "safeguard_mute", "subnet",
@@ -2120,7 +2243,7 @@ KEEP_AT_STOP = ("ask", "save", "off")  # agent_sandbox.KEEP_AT_STOP: keep_at_sto
 AGAIN_AT_RESUME = ("ask", "yes", "off")  # agent_sandbox.AGAIN_AT_RESUME: again_at_resume's values, the default first
 KEEP_KINDS = ("host", "wildcard", "address", "network", "dns", "host-port", "device", "workspace", "mount", "mcp",
               "helper", "companion", "kit", "plugin", "toolchain", "limit", "mode", "browser",
-              "service")  # keep.KINDS
+              "service", "login")  # keep.KINDS
 FILE_READS = ("folders", "files", "off")  # runtime.FILE_READS: file_reads' values
 CONNECTION_BODIES = ("text", "all")  # runtime.CONNECTION_BODIES
 LLM_TRAFFIC_MODES = ("off", "llm", "all")  # runtime.LLM_TRAFFIC_MODES: llm_traffic's values
@@ -2143,7 +2266,8 @@ def shared_risk(value):
 # sent as, else "confirm"): a wildcard below a shared service in a net allow, which the net-allow yes is not.
 # (canary-resume: the answer to a canary's pause is a flag of its own - the usual {"confirm": true} of a restart or
 # a resume never lets a sandbox a canary paused run on)
-CONFIRM_KEYS = {"shared-wildcard": "confirm_shared_wildcard", "mcp-build": "confirm_build", "canary-resume": "canary"}
+CONFIRM_KEYS = {"shared-wildcard": "confirm_shared_wildcard", "mcp-build": "confirm_build", "canary-resume": "canary",
+                "mcp-pin-findings": "confirm_findings"}
 
 
 MCP_BUILD_HINT = re.compile(r"`sandbox-ai mcp add (?P<name>[A-Za-z0-9_-]{1,32}) --build(?P<unsigned> --unsigned)?"
@@ -2162,6 +2286,35 @@ def mcp_build_hints(text):
             mounts.append({"target": target, "host": host, "mode": mode or "ro"})
         found.append({"name": match["name"], "unsigned": bool(match["unsigned"]), "mounts": mounts})
     return found[:8]
+
+
+def private_address(status, out, err):
+    """An allow sandbox-ai refused because the name points only at non-public addresses (approvals.PRIVATE_SAID):
+    a confirmation the page asks for (net-allow, params private) and sends again with "private" - never the
+    option to type (dead-end round R06). None: any other failure, said as usual."""
+    text = printable_lines(f"{err}\n{out}")
+    if module("approvals").PRIVATE_SAID not in text:
+        return None
+    line = next(each for each in text.splitlines() if module("approvals").PRIVATE_SAID in each)
+    why = line.removeprefix("sandbox-ai approvals: ").split("; open them anyway")[0].strip()[:600]
+    return Refused(400, f"{why}: open it for the sandbox all the same?: send {{\"confirm\": true}}", confirm="net-allow",
+                   code="confirm-needed", params={"action": "net-allow", "detail": why, "private": "yes"})
+
+
+def pin_findings(status, out, err):
+    """A re-pin sandbox-ai refused for the hidden-text checker's findings (mcp tools NAME --repin --json: {"pinned":
+    false, "findings"}): a confirmation the page asks for with the findings shown (mcp-pin-findings) and sends again
+    with "force" - the human decides (dead-end R30b). None: any other failure, said as usual."""
+    try:
+        found = json.loads(out)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(found, dict) or found.get("pinned") is not False or not isinstance(found.get("findings"), list):
+        return None
+    lines = [printable(str(line))[:300] for line in found["findings"][:20]]
+    why = "the list seen last holds text that may hide instructions: " + "; ".join(lines)
+    return Refused(400, f"{why[:1500]}: pin it anyway?: send {{\"confirm_findings\": true}}", confirm="mcp-pin-findings",
+                   code="confirm-needed", params={"action": "mcp-pin-findings", "detail": "; ".join(lines)})
 
 
 def confirmed(body, action, detail=None, code="confirm-needed", params=None):

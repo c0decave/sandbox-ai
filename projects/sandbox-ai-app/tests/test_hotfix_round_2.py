@@ -181,7 +181,7 @@ def test_a_server_that_needs_named_hosts_is_added_with_only_them_without_a_quest
     (argv, title, ended), = page.tabs
     adds = {step[1][step[1].index("add") + 1]: step[1][step[1].index("add"):] for step in json.loads(argv[-1])}
     assert "--network" not in adds["mcp:duckduckgo"] and "--network" not in adds["mcp:web-fetch"], adds
-    result = user.run("mcp", *adds["mcp:duckduckgo"], "--no-pull")
+    result = user.run("--debug", "mcp", *adds["mcp:duckduckgo"], "--no-pull")  # (what it reaches: a note, debug mode)
     assert result.returncode == 0, result.stderr
     defined = json.loads((user.home / ".config/sandbox-ai/mcp.json").read_text())["duckduckgo"]
     assert defined["network"] == "allowlist" and defined["hosts"] == ["html.duckduckgo.com:443"]

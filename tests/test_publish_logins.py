@@ -38,7 +38,8 @@ def test_add_list_check_and_remove(capsys):
     assert "TOKEN" not in pl.path().read_text().replace("PYPI_TOKEN", "")  # names only
     assert run("check")[0] == 1  # the secrets are not kept
     pl.launcher().load_secret_store_module().FileStore().set("PYPI_TOKEN", "pypi-REAL")
-    assert run("check", "pypi") == (0, "pypi: ok")
+    status, text = run("check", "pypi")
+    assert status == 0 and text.split() == ["KIND", "SECRET", "STATE", "pypi", "PYPI_TOKEN", "ok"]
     assert run("add", "pypi", "--secret", "OTHER")[0] == 0 and [e["secret"] for e in pl.load()] == ["GL", "OTHER"]
     assert run("remove", "gitlab")[0] == 0 and run("remove", "gitlab")[0] == 1
     assert "no login for gitlab" in capsys.readouterr().err

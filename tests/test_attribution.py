@@ -627,9 +627,9 @@ def test_ended_only_when_the_socket_is_really_gone(proc):
         """The socket is in /proc/net when the lookup starts and gone once the process was looked for."""
         reads = 0
 
-        def sockets(self):
+        def sockets(self, *args, **kwargs):
             self.reads += 1
-            found = super().sockets()
+            found = super().sockets(*args, **kwargs)
             return found if self.reads == 1 else [s for s in found if s["inode"] != 9003]
     assert Closing(proc=proc).lookup("udp", "127.0.0.1", 42002)["process"] == {"unknown": rt.ENDED_WHY}
 
@@ -666,9 +666,9 @@ def test_the_proxys_and_the_browsers_sockets_are_labelled_by_their_user(proc, ui
     class Counting(rt.Attribution):
         scans = 0
 
-        def scan(self):
+        def scan(self, *args, **kwargs):
             Counting.scans += 1
-            return super().scan()
+            return super().scan(*args, **kwargs)
     who = Counting(proc=proc, sandbox=SANDBOX)
     found = who.lookup("udp", "127.0.0.1", 43000)
     assert found["process"] == {"unknown": getattr(rt, why), "own": own, "uid": uid}

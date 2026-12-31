@@ -25,7 +25,7 @@ CONSOLE = {"run": "codex-1", "name": "lab", "url": "http://127.0.0.1:8790", "use
 def host(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(h, "load", lambda: {"box": dict(ENTRY)})
+    monkeypatch.setattr(h, "load", lambda *a, **k: {"box": dict(ENTRY)})
     ran = []
 
     def argv(name, args, tty=False, **kwargs):  # the remote sandbox-ai: prints what it would

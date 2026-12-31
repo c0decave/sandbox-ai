@@ -193,6 +193,23 @@ def report(rows, steps, skipped, space):
             "space": fitted, "warnings": warnings(fitted)}
 
 
+_textout = None
+
+
+def textout():
+    """textout.py (the tables), loaded once."""
+    global _textout
+    if _textout is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_install",
+                                                      os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                   "textout.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _textout = loaded
+    return _textout
+
+
 def lines(plan, items=True, skipped=True):
     """The text of a report(): the totals and the space first, the warnings, then each step (ITEMS) and what is left
     out (SKIPPED)."""
@@ -208,6 +225,7 @@ def lines(plan, items=True, skipped=True):
         out.append(f"sandbox-ai install: {total['count']} to install (size not known)" if unknown(plan["steps"]) else
                    f"sandbox-ai install: {total['count']} to install: {about}{size_text(total['download'])} to "
                    f"download, {about}{size_text(total['disk'])} on disk")
+        groups = []
         for group in GROUPS:
             entry = plan["totals"].get(group)
             if entry:
@@ -215,21 +233,27 @@ def lines(plan, items=True, skipped=True):
                 place = PLACE_NAMES.get(WHERE_OF[group])
                 sizes = "size not known" if unknown([s for s in plan["steps"] if s.get("group") == group]) else \
                     f"{about}{size_text(entry['download'])} download, {about}{size_text(entry['disk'])} disk"
-                out.append(f"  {group:<11}{entry['count']:>3}  {sizes}" + (f"  ({place})" if place else ""))
+                groups.append([group, str(entry["count"]), sizes + (f"  ({place})" if place else "")])
+        if groups:  # (a table, the counts right-aligned - before: "{group:<11}{count:>3}")
+            textout().grid(["GROUP", "COUNT", "SIZE"], groups, right=(1,), out=out.append)
     for place in ("podman", "toolchains"):
         entry = plan["space"].get(place)
         if entry:
+            where = textout().home_short(entry["path"]) if entry.get("path") else ""  # (~ for your HOME: review R4)
             out.append(f"  free in {PLACE_NAMES.get(place, place)}: "
-                       + (f"{size_text(entry['free'])} ({entry['path']})" if entry.get("free") is not None
-                          else "not known" + (f" ({entry['path']})" if entry.get("path") else "")))
+                       + (f"{size_text(entry['free'])} ({where})" if entry.get("free") is not None
+                          else "not known" + (f" ({where})" if where else "")))
     out += [f"sandbox-ai install: warning: {text}" for text in plan["warnings"]]
-    if items:
+    if items and plan["steps"]:
+        rows, licensed = [], any(step.get("license") for step in plan["steps"])
         for step in plan["steps"]:
             about = "about " if step["estimate"] else ""
-            out.append(f"  {step['id']:<28}download {about}{size_text(step['download'])}, disk {about}"
-                       f"{size_text(step['disk'])}"
-                       + (f"   license: {step['license'].get('name')} ({step['license'].get('url')})"
-                          if step.get("license") else ""))
+            rows.append([step["id"], about + size_text(step["download"]), about + size_text(step["disk"]),
+                         *([f"{step['license'].get('name')} ({step['license'].get('url')})" if step.get("license")
+                            else ""] if licensed else [])])
+        # (a table, the sizes right-aligned - before: "{id:<28}" that broke under a long id)
+        textout().grid(["ID", "DOWNLOAD", "DISK", *(["LICENSE"] if licensed else [])], rows, right=(1, 2),
+                       out=out.append)
     for entry in plan["skipped"] if skipped else ():
         out.append(f"  skipped {entry['id']}: {entry['why']}")
     return out

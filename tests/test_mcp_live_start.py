@@ -305,7 +305,7 @@ def test_e2e_the_default_work_is_the_exchange_folder_of_the_session_never_recurs
     assert json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())["radare2"]["mounts"] == [
         {"target": "/work", "host": "@exchange", "mode": "rw"}]
     process = host.popen("codex", "--backend", "podman", "--workspace", str(host.workspace), "--mcp", "radare2",
-                         "--no-auth", "--", "true", env={"FAKE_PODMAN_RUN": "0:40"})
+                         "--no-auth", "--", "true", env={"FAKE_PODMAN_RUN": "0:40", "SANDBOX_AI_NOTES": "1"})  # (notes)
     root = host.home / ".local/state/sandbox-ai/mcp"
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline and process.poll() is None and not any(root.glob("radare2.*/sock/server.sock")):

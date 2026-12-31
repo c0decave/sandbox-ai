@@ -12,7 +12,7 @@
   sandbox-ai schedule report NAME [RUN]               a run's summary and report (Markdown; default: the last)
   sandbox-ai schedule pause|resume NAME               stop and go on (runs missed while paused are not made up)
   sandbox-ai schedule run-now NAME [--wait]           one run now, as the timer would start it
-  sandbox-ai schedule remove NAME [--keep-history]
+  sandbox-ai schedule remove NAME [--keep-history] [--stop]
   sandbox-ai schedule enable [--dry-run] | disable    the user-level timer (systemd --user, launchd)
   sandbox-ai schedule tick                            what the timer runs every minute: starts what is due
 
@@ -1978,7 +1978,8 @@ def disable(run=subprocess.run, out=print, timer=None):
     others = [str(path) for path in ([launchd_path(timer)] if kind == "launchd" else
                                      [systemd_dir() / name for name in systemd_units(timer=timer)])
               if os.path.lexists(path) and str(path) not in found]
-    out(f"{timer['said']}: {timer['off'] if found else timer['none']}")
+    for line in load_module("textout").fit(f"{timer['said']}: {timer['off'] if found else timer['none']}"):
+        out(line)
     for path in others:
         out(f"  left as it is: {path} (not written by sandbox-ai)")
     return found
@@ -2199,15 +2200,15 @@ def list_main(a, out=print):
         return 0
     t = load_module("textout")
     t.table(["NAME", "WHEN", "AGENT", "ASK", "NEXT", "LAST", "STATE"],
-            [[row["name"], row["when"], row["agent"] or "-", row["ask"], shown_time(row["next"]),
-              (f"{row['last']['status']} {shown_time(row['last'].get('started'))}" if row["last"] else "-"),
-              row["state"]] for row in rows], out, indent=0, empty="no schedules (sandbox-ai schedule add)")
+            [[row["name"], row["when"], row["agent"] or "-", t.state(row["ask"]), shown_time(row["next"]),
+              (f"{t.state(row['last']['status'])} {shown_time(row['last'].get('started'))}" if row["last"] else "-"),
+              t.state(row["state"])] for row in rows], out, indent=0, empty="no schedules (sandbox-ai schedule add)")
     for problem in problems:
         out(f"  problem: {problem}")
     out("")
-    out("timer: " + ("on" if timer["installed"] and timer["active"] is not False else
+    out("timer: " + (t.state("on") if timer["installed"] and timer["active"] is not False else
                      "installed but not active" if timer["installed"] else
-                     "off - sandbox-ai schedule enable") + (
+                     t.state("off") + " - sandbox-ai schedule enable") + (
         f"; last tick {shown_time(timer['last_tick'])}" if timer["last_tick"] else ""))
     return 0
 
@@ -2232,10 +2233,10 @@ def show_main(a, out=print):
                           "history": history(a.name, 20)}, indent=2))
         return 0
     t = load_module("textout")
-    t.pairs([("Name", a.name), ("When", row["when"]), ("State", row["state"]),
+    t.fields([("Name", a.name), ("When", row["when"]), ("State", t.state(row["state"])),
              ("Agent", row["agent"] + (f" (board {row['board']})" if row["board"] else "")),
              ("Preset", row["preset"] or "-"), ("Task", printable(row["prompt"] or "(in the agent arguments)", 300)),
-             ("Workspace", row["workdir"]),
+             ("Workspace", t.home_short(row["workdir"])),
              ("Ask", row["ask"] + (" - what is not allowed is refused, nobody answers" if row["ask"] == "off" else
                                    " - every question is allowed and recorded" if row["ask"] == "allow" else
                                    " - questions wait for an answer (sandbox-ai approvals)")),
@@ -2255,10 +2256,10 @@ def history_main(a, out=print):
         return 0
     t = load_module("textout")
     t.table(["RUN", "WHY", "STARTED", "STATUS", "DURATION", "CHANGED", "REPORT"],
-            [[e.get("run", "?"), e.get("reason", "-"), shown_time(e.get("started")), e.get("status", "?"),
+            [[e.get("run", "?"), e.get("reason", "-"), shown_time(e.get("started")), t.state(e.get("status", "?")),
               f"{round(e.get('seconds') or 0)} s",
               (f"{e['changes']['files']} file(s), {e['changes']['commits']} commit(s)" if e.get("changes") else "-"),
-              str(state_dir(a.name) / e["summary"]) if e.get("summary") else (e.get("note") or "-")]
+              t.home_short(state_dir(a.name) / e["summary"]) if e.get("summary") else (e.get("note") or "-")]
              for e in entries], out, indent=0, empty="no runs yet")
     return 0
 
@@ -2310,12 +2311,52 @@ def set_paused(name, paused, out=print):
     return 0
 
 
+def current_start(name):
+    """The start of the run of NAME that runs now (its mark, current.json), or None when none is named."""
+    try:
+        mark = json.loads(read_private(state_dir(name) / "current.json"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    start = mark.get("start") if isinstance(mark, dict) else None
+    return start if isinstance(start, str) and START_NAME.fullmatch(start) else None
+
+
+START_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+RUN_END_WAIT = REPORT_TIMEOUT + 120  # seconds a stopped run gets for its summary, report and notifications
+
+
+def run_stopped(name, out=print, run=None, wait=RUN_END_WAIT, sleep=time.sleep, clock=time.monotonic):
+    """The run of NAME that runs now ended for its removal: its start stopped (sandbox-ai stop), then its end waited
+    for (its summary and history written, its lock let go). ValueError when it did not end in WAIT seconds."""
+    start = current_start(name)
+    if start is not None:
+        out(f"sandbox-ai schedule: stopping {start}, the run of {name} that runs now")
+        done = (run or subprocess.run)([*main_command(), "stop", start], capture_output=True, text=True,
+                                       timeout=STOP_WAIT + 30, stdin=subprocess.DEVNULL)
+        if done.returncode != 0 and running(name):
+            said = (done.stderr or done.stdout or "").strip().splitlines()
+            raise ValueError(f"{start} (the run of {name} that runs now) was not stopped: "
+                             f"{printable(said[-1] if said else f'exit status {done.returncode}', 300)}")
+    until = clock() + wait
+    while running(name):
+        if clock() >= until:
+            raise ValueError(f"the run of {name} did not end within {wait} s of its stop: nothing was removed")
+        sleep(1)
+
+
 def remove_main(a, out=print):
     path = schedule_path(a.name)
     if not path.exists():
         raise ValueError(f"no schedule {a.name} (sandbox-ai schedule list)")
     if running(a.name):
-        raise ValueError(f"a run of {a.name} runs now: let it end (or stop its start), then remove it")
+        # (dead-end R18: "let it end (or stop its start), then remove it" - its start stopped after one question on
+        # a terminal, or with --stop: the app's and the web's Stop the run and remove it)
+        start = current_start(a.name)
+        if not (a.stop or fixes().choice_asked(f"a run of {a.name} runs now: stop "
+                                               f"{f'its start {start}' if start else 'it'}, then remove {a.name}")):
+            raise ValueError(f"a run of {a.name} runs now{f' (its start {start})' if start else ''}: let it end, or "
+                             "remove it with --stop (its start is stopped first)")
+        run_stopped(a.name, out)
     path.unlink()
     if not a.keep_history:
         shutil.rmtree(state_dir(a.name), ignore_errors=True)
@@ -2423,6 +2464,8 @@ def parser():
     remove = commands.add_parser("remove", help="Remove a schedule", formatter_class=help_style)
     remove.add_argument("name", metavar="NAME")
     remove.add_argument("--keep-history", action="store_true", help="Keep its history and reports")
+    remove.add_argument("--stop", action="store_true", help="A run that runs now: stop its start first, then remove "
+                                                            "it (on a terminal it is asked)")
     enable_ = commands.add_parser("enable", help="Install the user-level timer (systemd --user, launchd)",
                                   formatter_class=help_style)
     enable_.add_argument("--dry-run", action="store_true", help="Only show the files it would write")

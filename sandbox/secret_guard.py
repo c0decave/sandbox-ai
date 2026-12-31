@@ -121,6 +121,9 @@ SHAPE_HOSTS = {
 # Variables everybody names the same: their value was given for these hosts (there it is no finding anywhere).
 ENV_HOSTS = {
     "ANTHROPIC_API_KEY": ["api.anthropic.com"], "OPENAI_API_KEY": ["api.openai.com"],
+    # (Claude Code's OAuth token and bearer token go to its API host as its API key does: auth review R1 - without
+    # them a --secret-env CLAUDE_CODE_OAUTH_TOKEN was a finding in every request Claude Code made)
+    "CLAUDE_CODE_OAUTH_TOKEN": ["api.anthropic.com"], "ANTHROPIC_AUTH_TOKEN": ["api.anthropic.com"],
     "GH_TOKEN": ["github.com", "*.github.com"], "GITHUB_TOKEN": ["github.com", "*.github.com"],
     "GITLAB_TOKEN": ["gitlab.com", "*.gitlab.com"], "HF_TOKEN": ["huggingface.co", "*.huggingface.co", "*.hf.co"],
     "HUGGING_FACE_HUB_TOKEN": ["huggingface.co", "*.huggingface.co", "*.hf.co"],
@@ -266,9 +269,13 @@ def spec_text(spec):
     what = what.lower() if what.lower() in known else what
     if not at or not (what == "*" or what in known or VALUE_ID.fullmatch(what)) or not HOST.fullmatch(host) or \
             len(host) > 253 or host == "*.*":
-        raise ValueError(f"{printable(spec, 120)!r}: WHAT@HOST - WHAT is a token shape ({', '.join(sorted(known))}), "
-                         "a value the run was given (env:NAME, git-token:HOST, git-login:HOST, mcp:SERVER:NAME) or *; "
-                         "HOST is a name, *.DOMAIN or *")
+        # (short: the shapes are listed by secret-guard status, not in the error; a ':' for the '@' is named)
+        first, colon, rest = spec.partition(":") if isinstance(spec, str) and not at else ("", "", "")
+        meant = f"{first.lower()}@{rest}" if colon and first.lower() in known and HOST.fullmatch(rest.lower()) else None
+        raise ValueError(f"{printable(spec, 120)!r}: " + (f"did you mean {printable(meant, 120)}? " if meant else "")
+                         + "WHAT@HOST - WHAT is a token shape (sandbox-ai secret-guard status), a value the run was "
+                         "given (env:NAME, git-token:HOST, git-login:HOST, mcp:SERVER:NAME) or *; HOST is a name, "
+                         "*.DOMAIN or *")
     return f"{what}@{host}"
 
 
@@ -380,18 +387,24 @@ def status(project="."):
 
 
 def status_lines(info):
-    lines = ["The secret guard looks, in every request the connection proxy opens, for",
-             "  the values a start was given in plain text:"]
-    lines += [f"    {text}" for text in info["values"]]
-    lines.append("  and what looks like a credential (the privacy check's token shapes):")
-    lines += [f"    {shape['id']}: {shape['label']}"
-              + (f" (its own service: {', '.join(shape['hosts'])})" if shape["hosts"] else "")
-              for shape in info["shapes"]]
-    lines.append(f"On its way to another host a finding is: a known value {info['defaults']['on_send']}ed, a shape "
-                 f"{info['defaults']['on_shape']}ed (the defaults; rulesets' \"secrets\" and the modes high and paranoid "
-                 "ask or block). To the model provider: recorded as having entered the model's context, never held.")
+    t, lines = module("textout"), []
+    room = max(20, t.width())
+    lines += t.wrap("The secret guard looks, in every request the connection proxy opens, for the values a start was "
+                    "given in plain text:", room)
+    t.table(["VALUE", "GIVEN BY"], [[text.split(" ", 1)[0], text.split(" ", 1)[1].strip("()") if " " in text else "-"]
+                                        for text in info["values"]],
+            out=lines.append, indent=0)
+    lines.append("")
+    lines += t.wrap("and what looks like a credential (the privacy check's token shapes):", room)
+    t.table(["SHAPE", "WHAT", "ITS OWN SERVICE"], [[shape["id"], shape["label"], ", ".join(shape["hosts"]) or "-"]
+                                                   for shape in info["shapes"]], out=lines.append, indent=0)
+    lines.append("")
+    lines += t.wrap(f"On its way to another host a finding is: a known value {info['defaults']['on_send']}ed, a shape "
+                    f"{info['defaults']['on_shape']}ed (the defaults; rulesets' \"secrets\" and the modes high and "
+                    "paranoid ask or block). To the model provider: recorded as having entered the model's context, "
+                    "never held.", room)
     allowed = ", ".join(info["allow"]) or "nothing"
-    lines.append(f"Allowed in every run of {printable(info['project'])}: {allowed}")
+    lines += t.wrap(f"Allowed in every run of {t.home_short(printable(info['project']))}: {allowed}", room)
     return lines
 
 
@@ -427,7 +440,8 @@ def main(argv=None, out=print):
     try:
         if a.command == "status":
             info = status(a.project)
-            for line in [json.dumps(info, indent=2)] if a.json else status_lines(info):
+            for line in [json.dumps(info, indent=2)] if a.json else \
+                    [part for line in status_lines(info) for part in module("textout").fit(line)]:
                 out(line)
             return 0
         if a.command == "allow":
@@ -457,7 +471,8 @@ def main(argv=None, out=print):
             if a.json:
                 out(json.dumps(known, indent=2))
             elif not known:
-                out("(none)" + ("" if a.all else f" for {project_key(a.project)}; --all: every project's"))
+                out("(none)" + ("" if a.all else f" for {module('textout').home_short(project_key(a.project))}; "
+                                             "--all: every project's"))
             else:
                 module("textout").table(["PROJECT", "ALLOWED"], [[printable(project), spec] for project, specs in
                                                                  sorted(known.items()) for spec in specs], out, indent=0)

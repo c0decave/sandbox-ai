@@ -66,7 +66,7 @@ RESULT_LIMIT = 1 << 20        # characters of one result's text taken from the o
 ERROR_TEXT = 400              # characters of a refusal taken from the other half (escaped)
 # What a call that carries no content of the peer says when the other half did it (made here: see forward).
 DONE = {"send_message": "sent; {peer} reads it with its inbox",
-        "write_file": "written: {path} ({size} bytes, allowed by the human on the other host)",
+        "write_file": "written: {path} ({size} bytes, allowed on the other host)",
         "hint": "hint put into the inbox of {peer}",
         "cut_network": "the network of {peer} is cut (only its model API stays reachable); the human was alarmed and "
                        "the bridge is suspended",
@@ -100,6 +100,14 @@ REJOIN_SETTLE = 10.0  # seconds a half asked to rejoin waits for its old half to
 # Changes of state (a suspension, a resume) the other half may announce a minute: each is a notification, events and
 # log lines here, and a resume lifts this half's suspension. More is a flood: the bridge ends.
 STATE_CHANGES = 10
+# Pentest Mode on both sides (bridge.pentest_both): a half asks the other ("pentest": {"ok", "pentest"}) whether its
+# side is in it, each time it matters - an older half knows no such question ("no operation"): not in it. An answer
+# waits at most PENTEST_WAIT seconds for a question; for a limit an answer of the last PENTEST_FRESH seconds will do
+# (the mark asks once a second while this side is in it), else it waits PENTEST_LIMIT_WAIT at most (a call over a
+# limit is not held up by a half that does not answer).
+PENTEST_WAIT = 10.0
+PENTEST_FRESH = 2.0
+PENTEST_LIMIT_WAIT = 2.0
 # What one side may do that acts on the other: done by the other's half, on its host. The rest (info, inbox,
 # answer, alert) a half answers for its own side; the other half never asks for them.
 PEER_TOOLS = ("send_message", "ask", "list_files", "read_file", "write_file", "watch_activity", "watch_llm",
@@ -582,7 +590,10 @@ class Link:
 def serve(broker, op, body):
     """A call of the other half: the tool its side called, done here for this host's side (bridge.Broker.call: the
     grant as this half has it, the limits, the human's questions, the files' checks). The frame names no side: a
-    call from there is always the other side's."""
+    call from there is always the other side's. "pentest": whether this host's side is in Pentest Mode (this host's
+    files and policy: Broker.pentest_of), never what this half heard of the other's."""
+    if op == "pentest":
+        return {"ok": True, "pentest": bool(broker.pentest_of(b.other(broker.remote)))}
     if op != "call":
         return {"ok": False, "text": f"no operation {shown(op, 20)} now"}
     tool, arguments = body.get("tool"), body.get("arguments")
@@ -669,6 +680,25 @@ def peer_resumed(broker):
             broker.changed.notify_all()
         b.both_events(current, f"bridge {broker.ident} resumed by the human (on the other host)", {"event": "resumed"})
         b.append_log(broker.ident, {"event": "resumed", "by": "the other host"})
+
+
+def far_pentest(broker, fresh=True):
+    """The far side of BROKER's bridge (its half on the other host says) is in Pentest Mode now: asked over the link
+    ("pentest"); not connected, no answer within PENTEST_WAIT, or an older half: not. FRESH False: an answer of the
+    last PENTEST_FRESH seconds will do."""
+    seen = getattr(broker, "far_pentest_seen", None)
+    if not fresh and isinstance(seen, list) and time.monotonic() - seen[1] < PENTEST_FRESH:
+        return seen[0]
+    link = broker.link
+    on = False
+    if link is not None and not link.closed.is_set():
+        try:
+            reply = link.request("pentest", {}, PENTEST_WAIT if fresh else PENTEST_LIMIT_WAIT)
+        except b.Refused:
+            reply = {}
+        on = isinstance(reply, dict) and reply.get("ok") is True and reply.get("pentest") is True
+    broker.far_pentest_seen = [on, time.monotonic()]
+    return on
 
 
 def call_timeout(limits, tool):
@@ -967,6 +997,9 @@ class Relay:
         rate = int(self.data["limits"]["rate"]) * RELAY_RATE
         self.buckets = {side: [float(max(10, rate // 3)), time.monotonic()] for side in b.SIDES}
         self.over_rate = {side: [0, -60.0] for side in b.SIDES}  # calls refused for the rate, when last logged
+        # Pentest Mode of each side as its half last said it ({side: [on, monotonic]}), and the record's mark
+        self.pentest_seen = {}
+        self.pentest_marked, self.pentest_looking, self.pentest_looked = bool(self.data.get("pentest")), False, -60.0
 
     def host(self, side):
         return self.data[side]["host"]
@@ -1156,6 +1189,8 @@ class Relay:
         """A call of SIDE's half (its session called TOOL of the other's): passed on to the other half when SIDE was
         granted it; else refused here (and logged), never sent on."""
         tool, arguments = body.get("tool"), body.get("arguments")
+        if op == "pentest":  # (the other half's side, as that half says: this machine has no side of its own)
+            return {"ok": True, "pentest": self.side_pentest(b.other(side), fresh=True)}
         if not self.take(side):
             return {"ok": False, "text": "sandbox-ai bridge (relay): too many calls a minute on this bridge; wait a "
                                          "little"}
@@ -1207,6 +1242,12 @@ class Relay:
                 self.buckets[side] = [tokens - 1.0, now]
                 return True
             self.buckets[side] = [tokens, now]
+        if self.pentest_marked:
+            # (both sessions in Pentest Mode, as the mark found a second ago: the relay's rate is lifted too - never a
+            # question to the halves here, which a half that does not answer would hold up; each half checks and logs
+            # its own limits live)
+            return True
+        with self.lock:
             count, logged = self.over_rate[side]
             self.over_rate[side] = [count + 1, logged]
             if now - logged < 60:
@@ -1214,6 +1255,56 @@ class Relay:
             self.over_rate[side] = [0, now]
         b.append_log(self.ident, {"side": side, "event": "rate", "refused": count + 1})
         return False
+
+    def side_pentest(self, side, fresh=False):
+        """SIDE's session is in Pentest Mode, as its half says ("pentest"; an answer of the last PENTEST_FRESH
+        seconds will do unless FRESH); no link, no answer, an older half: not."""
+        with self.lock:
+            seen = self.pentest_seen.get(side)
+        if not fresh and seen is not None and time.monotonic() - seen[1] < PENTEST_FRESH:
+            return seen[0]
+        link = self.links.get(side)
+        on = False
+        if self.opened and link is not None and not link.closed.is_set():
+            try:
+                reply = link.request("pentest", {}, PENTEST_WAIT)
+            except b.Refused:
+                reply = {}
+            on = isinstance(reply, dict) and reply.get("ok") is True and reply.get("pentest") is True
+        with self.lock:
+            self.pentest_seen[side] = [on, time.monotonic()]
+        return on
+
+    def pentest_both(self, fresh=False):
+        return all(self.side_pentest(side, fresh) for side in b.SIDES)
+
+    def mark_pentest(self):
+        """The record here says whether both sessions are in Pentest Mode (bridge list, the app, the web), looked
+        at once a second at most in a thread of its own (each half is asked); a change is logged."""
+        with self.lock:
+            if self.pentest_looking or time.monotonic() - self.pentest_looked < b.PENTEST_LOOK:
+                return
+            self.pentest_looking = True
+
+        def look():
+            try:
+                both = self.status == "active" and self.pentest_both(fresh=True)
+                if both != self.pentest_marked:
+                    self.pentest_marked = both
+
+                    def apply(current):
+                        current["pentest"] = both or None
+                    with contextlib.suppress(Exception):  # (marker unwritten: the next check writes it; logged below)
+                        self.data = b.change(self.ident, apply)
+                    b.append_log(self.ident, {"event": "pentest", "on": both, "by": b.PENTEST_BY})
+            finally:
+                with self.lock:
+                    self.pentest_looking, self.pentest_looked = False, time.monotonic()
+        try:
+            threading.Thread(target=look, daemon=True).start()
+        except RuntimeError:
+            with self.lock:
+                self.pentest_looking = False
 
     def log(self, side, tool, ok, moved, refused=None, ms=0):
         """One call passed on (or refused here): its side, tool, outcome and size, never its content."""
@@ -1356,6 +1447,8 @@ class Relay:
         until = b.epoch(self.data.get("until")) if self.data.get("until") else None
         if until is not None and self.clock() >= until:
             return f"its time ran out ({self.data['until']})"
+        if self.opened:
+            self.mark_pentest()
         if self.dirty:
             with self.lock:
                 volume, calls, self.dirty = dict(self.volume), self.calls, False

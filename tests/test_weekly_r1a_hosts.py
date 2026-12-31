@@ -113,8 +113,11 @@ def test_outdated_on_an_older_host_offers_its_update_and_not_on_one_as_new(h, mo
 # to update - from this machine's copy - which works for any version: no update advised wrongly), argv's comment in
 # hosts.py. The web interface's own sites are the web review's (R3-A).
 WORDS = re.compile(r"invalid choice|unrecognized arguments|unknown command")
-WHOLE = {"hosts_02_install_cli.py", "main.py"}
-ONCE = {"hosts_01_installations_status.py": 1, "hosts.py": 1}
+WHOLE = {"hosts_02_install_cli.py", "main.py", "helpstyle.py"}  # (helpstyle: says the words, argparse's refusal)
+ONCE = {"hosts_01_installations_status.py": 1, "hosts.py": 1,
+        # (say them, read nothing: net allow's docstring of argparse's refusal - cli review R5; a command's own
+        # "unrecognized arguments" with its usage line - cli review R3)
+        "net_03_relay_parser_keep_main.py": 1, "starts_02_packs_list_commands.py": 1}
 
 
 def test_no_command_reads_too_old_from_the_words_alone():

@@ -176,24 +176,30 @@ def preset(name, url=None, secret=None):
             "api_key_secret": secret or entry["secret"]}
 
 
-def table_lines():
-    """The providers as text lines (`llm providers`)."""
+def table_lines(textout=None):
+    """The providers as text lines (`llm providers`): a heading each, its fields aligned (with TEXTOUT, textout.py:
+    laid out for the terminal, coloured for one)."""
     lines = []
     for name, entry in PROVIDERS.items():
-        lines.append(f"{name}  {entry['label']}")
-        lines.append(f"  openai API: {entry['url']}")
-        lines.append("  anthropic API: " + (entry["anthropic_url"] or "none (Claude Code works via translation)"))
+        items = [("openai API", entry["url"]),
+                 ("anthropic API", entry["anthropic_url"] or "none (Claude Code works via translation)")]
         if not entry.get("responses"):
-            lines.append("  responses API: none (Codex works via translation)")
-        lines.append(f"  key: secret {entry['secret']}" + (f" (keys start with {entry['key_prefix']})"
-                                                           if entry["key_prefix"] else ""))
+            items.append(("responses API", "none (Codex works via translation)"))
+        items.append(("key", f"secret {entry['secret']}" + (f" (keys start with {entry['key_prefix']})"
+                                                            if entry["key_prefix"] else "")))
         for agent in AGENTS:
             status, text = agent_status(name, agent)
             if status != "ok":
-                lines.append(f"  {agent}: {'cannot' if status == 'no' else 'note'}: {text}")
-        lines.append(f"  data: {entry['data']}")
-        lines.append(f"  add: sandbox-ai llm add my-{name} --provider {name}"
-                     f" --model {entry['example_model']}")
+                items.append((agent, f"{'cannot' if status == 'no' else 'note'}: {text}"))
+        items += [("data", entry["data"]),
+                  ("add", f"sandbox-ai llm add my-{name} --provider {name} --model {entry['example_model']}")]
+        if textout is None:
+            lines += [f"{name}  {entry['label']}"] + [f"  {key}: {value}" for key, value in items]
+            continue
+        if lines:
+            lines.append("")
+        textout.section(name, out=lines.append, note=entry["label"])
+        textout.fields(items, out=lines.append)
     return lines
 
 

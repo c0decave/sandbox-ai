@@ -93,7 +93,7 @@ def test_a_build_that_still_runs_is_still_asked_about(page, monkeypatch):
     assert page.tabs.count() == 1 and widgets.SHOWN[-1][1] == "The command in this tab still runs. End it?"
 
 
-def test_the_tab_menu_offers_the_sessions_actions_with_their_reasons(page, sai):
+def test_the_tab_menu_offers_the_sessions_actions_with_their_reasons(page, sai, monkeypatch):
     view = open_tab(page, sai.command("attach", "web"), "web")
     assert entries(page, 0) == [("web", True), ("Rename…", True), ("Restart", True), ("Stop session", True),
                                 ("Focus in Sessions", True),
@@ -119,7 +119,16 @@ def test_the_tab_menu_offers_the_sessions_actions_with_their_reasons(page, sai):
     open_tab(page, ["sh", "-c", "sleep 60"], "build")
     actions = {text: (enabled, why) for text, enabled, why, _ in filter(None, page.tab_actions(1))}
     assert actions["Stop session"] == (False, "Not a session the app knows (yet): see Sessions")
-    assert actions["Restart"] == (False, "Its command still runs: stop it first")
+    # (dead-end round R07: Restart of a command that runs asks, ends it and runs it again - was "stop it first")
+    assert actions["Restart"] == (True, None)
+    from sandbox_ai_app import terminal as module
+    asked = []
+    monkeypatch.setattr(module, "choose", lambda parent, title, text, choices, **kw: asked.append(text) or None)
+    build = page.tabs.widget(1)
+    assert page.restart(build) is False and page.tabs.widget(1) is build, "declined: it runs on"
+    monkeypatch.setattr(module, "choose", lambda parent, title, text, choices, **kw: asked.append(text) or "again")
+    assert page.restart(build) is True and page.tabs.widget(1) is not build and page.tabs.widget(1).running
+    assert asked == ["Its command still runs: end it and run it again?"] * 2
     assert actions["Focus in Sessions"][0] is False and actions["Close other tabs"][0] is True
     # A start in a tab is found by its tag (run.json "app_tab").
     start = open_tab(page, sai.command("claude", "--workspace", "/srv"), "claude")

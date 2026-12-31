@@ -17,7 +17,9 @@ from __future__ import annotations
 
 
 import re
+import time
 
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
@@ -626,7 +628,11 @@ class OutdatedPanel(QWidget):
             combo.setCurrentIndex(max(0, combo.findData(self.data["modes"].get(category))))
         self.state.setText("\n".join(printable_text(line) for line in outdated_lines(self.data)))
         self.update_button.setEnabled(bool(self.data["items"]) and not self.task.running)
-        if self.take_asked:  # the window's question was answered with yes (take_when_read): taken now, not asked twice
+        if self.data.get("running") and runs().running(self.host()) is None and not self.task.running:
+            # an update runs there that no window of this app runs (a terminal's, the web page's, this app's before
+            # it was started again): followed here, with its progress and its result
+            self.follow_running()
+        elif self.take_asked:  # the window's question was answered with yes (take_when_read): taken now, not asked twice
             self.take_asked = False
             self.update_all(asked=True)
         elif getattr(self, "ask_when_read", False):  # opened to take them (open_outdated ASK): the one question now
@@ -663,6 +669,16 @@ class OutdatedPanel(QWidget):
         if not items or self.task.running:
             return
         host, where = self.host(), self.where()
+        other = runs().running(host)
+        if other is not None and other is not self:
+            # (one Update all per host: the Hosts page's and the Images page's Rebuild outdated alike - never two
+            # runs side by side; the one that runs is shown instead)
+            self.status.setText(tr("An update of what runs on this machine is running already: its window is shown.")
+                                if host == "local" else
+                                tr("An update of what runs on {host} is running already: its window is shown.",
+                                   host=printable(host)))
+            show_window(other)
+            return
         question = update_question(items) if host == "local" else \
             tr("On {host}:", host=printable(host)) + " " + update_question(items)
         if not asked and not ask_first(self, "outdated-update", tr("Update all"), question, tr("Update")):
@@ -674,9 +690,26 @@ class OutdatedPanel(QWidget):
         self.steps, self.failed_so_far = {}, []
         self.progress.setText("")
         self.progress.hide()
-        self.task.call_watched(self.sai, lambda: self.sai.outdated_update(**where),
-                               lambda result, error: self.updated(result, error, host), tr("Updating…"),
-                               source=self.buttons(), errors_only=True)
+        if self.task.call_watched(self.sai, lambda: self.sai.outdated_update(**where),
+                                  lambda result, error: self.updated(result, error, host), tr("Updating…"),
+                                  source=self.buttons(), errors_only=True):
+            runs().begin(host, self)
+
+    def follow_running(self):
+        follow = getattr(self.sai, "outdated_follow", None)
+        if follow is None:
+            return
+        host, where = self.host(), self.where()
+        self.ask_when_read = self.take_asked = False
+        self.failed.hide()
+        self.status.setText("")
+        self.steps, self.failed_so_far = {}, []
+        self.progress.setText(printable_text(self.data["running"].get("line") or ""))
+        self.progress.setVisible(bool(self.progress.text()))
+        if self.task.call_watched(self.sai, lambda: follow(**where),
+                                  lambda result, error: self.updated(result, error, host), tr("Updating…"),
+                                  source=self.buttons(), errors_only=True):
+            runs().begin(host, self)
 
     def fed(self, text):
         """What the update says, as it comes: "Image 3 of 14: codex" and the ones that failed so far."""
@@ -698,6 +731,8 @@ class OutdatedPanel(QWidget):
                     "\n" + text
             self.progress.setText(text)
             self.progress.show()
+            runs().say(self.host(), tr("Updating… image {number} of {total}: {name}", number=number, total=total,
+                                       name=printable(name)))
 
     def updated(self, result, error, host="local"):
         self.steps = None
@@ -707,9 +742,15 @@ class OutdatedPanel(QWidget):
             self.update_offer.show_found(backend.too_old_said(str(error)), str(error))
             if self.task.cancelled:
                 self.status.setText(tr("Cancelled."))
+                runs().end(host, self, tr("Cancelled."))
+                knows = getattr(self.sai, "knows_outdated_follow", None)
+                if knows is not None:  # (it ran in the background there: Cancel ends it, not only its following)
+                    background(lambda: knows(host) and self.sai.outdated_stop(host), owner=self,
+                               what="outdated --stop", done=lambda _result, stop_error: self.stop_failed(stop_error))
             else:
                 self.failed.setText(tr("Failed: {list}", list=printable_text(str(error))[-1500:]))
                 self.failed.show()
+                runs().end(host, self, self.failed.text(), failed=True)
             self.refresh()
             return
         data, errors = result
@@ -720,6 +761,7 @@ class OutdatedPanel(QWidget):
         built = [row["name"] for row in done["images"] if row["status"] == "updated"]
         self.status.setText(tr("Built again: {list}", list=", ".join(printable(name) for name in built)) if built
                             else "" if errors else tr("Done."))
+        runs().end(host, self, self.failed.text() if errors else self.status.text(), failed=bool(errors))
         self.pending = [{"name": row["name"], "kind": row["kind"], "host": host} for row in done["running"]
                         if row["restartable"]]
         fixed = [row["name"] for row in done["running"] if not row["restartable"]]
@@ -734,6 +776,11 @@ class OutdatedPanel(QWidget):
         self.refresh()
         if self.main_window is not None and hasattr(self.main_window, "outdated_found") and host == "local":
             self.main_window.outdated_found(data)
+
+    def stop_failed(self, error):
+        if error is not None:
+            self.failed.setText(tr("Failed: {list}", list=printable_text(str(error))[-1500:]))
+            self.failed.show()
 
     def restart(self):
         pending, self.pending = self.pending, []
@@ -774,17 +821,116 @@ class OutdatedPanel(QWidget):
         self.show_data(result)
 
 
+class OutdatedRuns(QObject):
+    """The runs of Update all (`outdated --update`), at most one per host, whoever started it (the Hosts page's
+    window, the Images page's Rebuild outdated): which panel runs it, what it says now ("Updating… image 3 of 14:
+    codex"), how it ended - so a window closed meanwhile is found again with its run (open_outdated), the Hosts page's
+    row and the window's status bar show it, and a failure that ends while the window is closed is said as a warning
+    (quiet on success: the row shows the result a while). CHANGED(host): one of it changed."""
+    changed = Signal(str)
+    SHOWN_FOR = 60.0  # seconds the row shows how a run ended
+
+    def __init__(self):
+        super().__init__()
+        self.panels, self.lines, self.ended = {}, {}, {}
+
+    def running(self, host):
+        panel = self.panels.get(host or "local")
+        return panel if panel is not None and alive(panel) and panel.task.running else None
+
+    def any_running(self):
+        return [host for host in list(self.panels) if self.running(host) is not None]
+
+    def begin(self, host, panel):
+        self.panels[host], self.lines[host] = panel, tr("Updating…")
+        self.ended.pop(host, None)
+        self.changed.emit(host)
+
+    def say(self, host, text):
+        if self.panels.get(host) is not None:
+            self.lines[host] = str(text)
+            self.changed.emit(host)
+
+    def end(self, host, panel, line, failed=False):
+        if self.panels.get(host) is not panel:
+            return
+        self.panels.pop(host, None)
+        self.lines.pop(host, None)
+        self.ended[host] = (time.monotonic(), str(line or tr("Done.")), failed)
+        self.changed.emit(host)
+        window = panel.window() if alive(panel) else None
+        if failed and not (alive(window) and window.isVisible()):
+            # (it ended while its window was closed: the problem is said all the same - errors always)
+            owner = window.parentWidget() if alive(window) else None
+            warn(owner, tr("Update all"), (tr("On {host}:", host=printable(host)) + " " if host != "local" else "")
+                 + str(line), modal=False)
+        QTimer.singleShot(int(self.SHOWN_FOR * 1000) + 50, lambda: self.changed.emit(host))
+
+    def line(self, host):
+        """What host HOST's row shows of a run: its progress while it runs, how it ended for SHOWN_FOR seconds; None."""
+        if self.running(host) is not None:
+            return self.lines.get(host) or tr("Updating…")
+        ended = self.ended.get(host)
+        if ended is not None and time.monotonic() - ended[0] < self.SHOWN_FOR:
+            return ended[1]
+        return None
+
+    def failed(self, host):
+        ended = self.ended.get(host)
+        return bool(ended and ended[2] and self.line(host) is not None and self.running(host) is None)
+
+
+_runs = []
+
+
+def runs():
+    if not _runs:
+        _runs.append(OutdatedRuns())
+    return _runs[0]
+
+
+DIALOGS = {}  # (host, kinds): the OutdatedDialog of it - opened again, never made anew while it is there
+
+
+def alive(widget):
+    if widget is None:
+        return False
+    try:
+        widget.objectName()
+    except RuntimeError:
+        return False
+    return True
+
+
+def show_window(panel):
+    """The window PANEL is in, shown and raised (out of the status bar's indicator, where it went when closed)."""
+    window = panel.window()
+    from . import minimized
+    if window in minimized.windows().minimized:
+        minimized.windows().restore(window)
+        return window
+    window.show()
+    window.raise_()
+    window.activateWindow()
+    return window
+
+
 class OutdatedDialog(QDialog):
     """What runs on HOST and has an update, in a window of its own (OutdatedPanel for HOST, ONLY): the Hosts page's
-    Update what runs there…, the Images page's Rebuild outdated (N)…. It blocks nothing; closed, a run goes on."""
+    Update what runs there…, the Images page's Rebuild outdated (N)…. It blocks nothing; closed, a run goes on, and
+    opened again it is the same window with that run (open_outdated)."""
 
     def __init__(self, sai, host, only=None, parent=None, ask=False):
         super().__init__(parent)
-        self.setWindowTitle(tr("What runs on {host}", host=printable(host)) if host != "local" else
-                            tr("What runs here"))
+        self.host, self.base_title = host, (tr("What runs on {host}", host=printable(host)) if host != "local" else
+                                            tr("What runs here"))
+        self.setWindowTitle(self.base_title)
         self.setModal(False)
+        # (its title carries what its run does now: the status bar's indicator lists it by it while it is closed)
+        runs().changed.connect(self.run_changed)
         layout = QVBoxLayout(self)
-        self.panel = OutdatedPanel(sai, window=None, parent=self, host=host, only=only)
+        # (its host is the one it was opened for - the title names it, open_outdated finds it by it: no chooser)
+        self.panel = OutdatedPanel(sai, window=None, parent=self, host=host, only=only, chooser=False)
         self.panel.ask_when_read = ask
         layout.addWidget(self.panel)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -792,12 +938,61 @@ class OutdatedDialog(QDialog):
         layout.addWidget(close)
         self.resize(720, 520)
 
+    # (a long-running window: closed - its [x], Close, Escape - while Update all runs, it goes into the indicator at
+    # the right of the main window's status bar, quietly: the run goes on, a click there shows it again - minimized.py)
+    MINIMIZABLE = True
+
+    @property
+    def running(self):
+        return alive(self.panel) and self.panel.task.running
+
+    def run_changed(self, host):
+        if host != self.host or not alive(self.panel):
+            return
+        line = runs().line(host) if runs().running(host) is self.panel else None
+        self.setWindowTitle(f"{self.base_title} – {line}" if line else self.base_title)
+
+    def minimized(self):
+        if not self.running:
+            return False
+        from . import minimized
+        minimized.windows().minimize(self)
+        return True
+
+    def closeEvent(self, event):
+        if self.minimized():
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+    def reject(self):
+        if not self.minimized():
+            super().reject()
+
 
 def open_outdated(parent, sai, host, only=None, ask=False, show=True):
-    """OutdatedDialog for HOST (ASK: Update all's one question, with its plan, once it is read). The dialog."""
-    dialog = OutdatedDialog(sai, host or "local", only=only, parent=parent, ask=ask)
+    """OutdatedDialog for HOST (ASK: Update all's one question, with its plan, once it is read). The dialog: the one
+    whose Update all runs on HOST now (whichever kinds it shows), else the one of HOST and ONLY opened before (read
+    again), else a new one - closing a window never ends its run, and opening it again shows that run (user report
+    2026-12-29: it looked as if no update had been started)."""
+    host = host or "local"
+    running = runs().running(host)
+    if running is not None:
+        dialog = running.window()
+        if show:
+            show_window(running)
+        return dialog
+    key = (host, tuple(only or ()))
+    dialog = DIALOGS.get(key)
+    if dialog is not None and alive(dialog):
+        if ask:
+            dialog.panel.ask_when_read = True
+        dialog.panel.refresh()
+    else:
+        dialog = OutdatedDialog(sai, host, only=only, parent=parent, ask=ask)
+        DIALOGS[key] = dialog
     if show:
-        dialog.show()
+        show_window(dialog.panel)
     return dialog
 
 

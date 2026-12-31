@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout
 
 from .files import printable
 from .i18n import N_, tr
-from .widgets import explanation, plain_label, safe_tooltip
+from .widgets import bounded, explanation, plain_label, safe_tooltip
 
 HOST = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # a host of sandbox-ai hosts (hosts.NAME)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")  # an LLM server (llm.NAME)
@@ -195,7 +195,7 @@ class ShareDialog(QDialog):
             self.ticks[host], self.states[host] = tick, state
         box = QWidget()
         box.setLayout(grid)
-        layout.addWidget(box)
+        layout.addWidget(bounded(box, name=tr("Hosts")))  # (many hosts: a few shown, the rest scrolls)
         if not hosts:
             layout.addWidget(plain_label(tr("No other host yet: a host added later gets the copy (and its key once it "
                                             "is ticked here)."), role="secondary"))
@@ -263,7 +263,7 @@ class TunnelsDialog(QDialog):
         self.grid = QGridLayout()
         box = QWidget()
         box.setLayout(self.grid)
-        layout.addWidget(box)
+        layout.addWidget(bounded(box, name=tr("LLM tunnels")))  # (many tunnels: a few shown, the rest scrolls)
         self.buttons = {}
         rows = tunnel_rows(tunnels)
         for row, (ident, text) in enumerate(rows):

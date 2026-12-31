@@ -1261,7 +1261,8 @@ def status_lines(entry):
     """`llm status` as text for one server (ENTRY: endpoint_status, or a status of wizard models --status)."""
     head = f"{entry['name']}: {KINDS[entry['kind']]['label']} at {entry['url']}" if entry.get("name") else None
     lines = [head] if head else []
-    when = f" (read {entry['read_at']})" if entry.get("read_at") else ""
+    shown_time = textout().zoned_local_time  # (times to the minute, here: not ISO with its fractions and zone)
+    when = f" (read {shown_time(entry['read_at'])})" if entry.get("read_at") else ""
     if entry.get("reachable") is False:
         return [printable(line) for line in lines + [f"  not reachable{when}: {entry.get('error') or '?'}"]]
     loaded, usage = entry.get("loaded"), entry.get("usage") or {}
@@ -1269,7 +1270,7 @@ def status_lines(entry):
         shown = f"{len(loaded)} loaded" if loaded is not None else "what is loaded is not reported"
         lines.append(f"  reachable{when}: {entry['models']} model(s), {shown}")
     elif entry.get("read_at"):
-        lines.append(f"  read {entry['read_at']}")
+        lines.append(f"  read {shown_time(entry['read_at'])}")
     for model in loaded or []:
         parts = []
         if model.get("memory_bytes") is not None:
@@ -1281,7 +1282,7 @@ def status_lines(entry):
         if model.get("context"):
             parts.append(f"context {model['context']}")
         if model.get("expires_at"):
-            parts.append(f"unloaded at {model['expires_at']}")
+            parts.append(f"unloaded at {shown_time(model['expires_at'])}")
         if model.get("jit"):
             parts.append(f"JIT: {JIT_WARNING}")
         lines.append(f"  loaded: {model['name']}" + (f"  {', '.join(parts)}" if parts else ""))

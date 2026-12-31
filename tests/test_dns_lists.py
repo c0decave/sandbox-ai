@@ -197,7 +197,8 @@ def test_sync_downloads_normalises_and_keeps_the_state(home, fake_server, monkey
     assert status["entries"] == 7 and [row["id"] for row in status["lists"]] == ["fake-hosts", "fake-plain", "fake-ips"]
     assert not status["problems"]
     lines = "\n".join(dl.status_lines(status))
-    assert "fake-hosts" in lines and "2 entries" in lines
+    rows = [line.split() for line in lines.splitlines()]
+    assert ["LIST", "CATEGORY", "ENTRIES", "AGE", "STATE"] in rows and rows[2][0] == "fake-hosts" and rows[2][2] == "2"
 
 
 def test_a_failed_list_keeps_the_copy_it_had_and_says_why(home, fake_server, monkeypatch):

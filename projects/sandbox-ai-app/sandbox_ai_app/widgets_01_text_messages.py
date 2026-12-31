@@ -203,18 +203,26 @@ class NoticeLabel(QLabel):
         if not text or not self.own_words_fix or getattr(self, "too_old", None) or \
                 getattr(self, "ssh_problem", None) or getattr(self, "said_block", None) is not None:
             return
-        from . import unlock_offer
+        from . import live_fixes, unlock_offer
+        paused = live_fixes.PAUSED_SAID.search(text)
         if unlock_offer.locked(text):
             # (a page with its own Unlock… beside its notice - the Board, LLM, a credential tab - shows that one)
             self.own_words = None if unlock_offer.page_unlocks(self) else "locked"
         elif no_room(text):
             self.own_words = "room"
+        elif paused is not None and backend_valid_run(paused.group(1)):
+            self.own_words = "paused"  # (sandbox-ai's "NAME is paused: resume it first (...)": dead-end round R08)
         if self.own_words is None or unlock_offer.sai_of(self) is None:
             self.own_words = None
             return
         host = unlock_offer.host_of(self)
         go = lambda: self.fix_then()  # noqa: E731 - read when it runs
-        if self.own_words == "locked":
+        if self.own_words == "paused":
+            name = paused.group(1)
+            self.offer(tr("Resume {name}…", name=name), lambda: live_fixes.resume_then(
+                self, unlock_offer.sai_of(self), unlock_offer.host_of(self, text) or host, name, go, tr("Resume"),
+                live_fixes.PAUSED_SAID.sub(tr("The sandbox is paused."), text)))
+        elif self.own_words == "locked":
             store = unlock_offer.store_host(text, host)
             self.offer(tr("Unlock…"), lambda: unlock_offer.offer(self, unlock_offer.sai_of(self), store, go))
         else:
@@ -568,7 +576,9 @@ def set_explanations_shown(on):
 
 def on_explanations_changed(method):
     """Call the bound METHOD(shown) whenever the setting explanations changes (kept weakly: a page that is gone is
-    dropped) - for an explanation that is no label (a wizard page's subtitle)."""
+    dropped) - for an explanation that is no label (a wizard page's subtitle). Those gone are dropped here too: they
+    went only when the setting changed - every wizard opened left its pages' for good (RAM round 0.2.91)."""
+    _EXPLANATION_LISTENERS[:] = [ref for ref in _EXPLANATION_LISTENERS if ref() is not None]
     _EXPLANATION_LISTENERS.append(weakref.WeakMethod(method))
 
 
@@ -666,15 +676,21 @@ NO_ROOM_SAID = re.compile(r"cannot hold the state that is coming|No space left o
                           r"(?:disk )?space|too little room", re.IGNORECASE)
 
 
+def backend_valid_run(name):
+    from . import backend
+    return backend.valid_run(name)
+
+
 def no_room(text):
     """Whether TEXT says a disk is full: sandbox-ai's words (NO_ROOM_SAID), or the app's own for ENOSPC in any of its
-    languages (files.error_words: "[Errno 28] No space left on device" is said so - weekly review R2-C)."""
+    languages it spoke in this run (files.error_words: "[Errno 28] No space left on device" is said so - weekly review
+    R2-C; a language never shown is not read for it: Polish and Finnish took 8.6 MiB at every start)."""
     text = str(text or "")
     if NO_ROOM_SAID.search(text):
         return True
     from .files import OS_ERRORS
     import errno as _errno
-    return any(i18n.text_in(code, OS_ERRORS[_errno.ENOSPC]) in text for code in i18n.LANGUAGES)
+    return any(i18n.text_in(code, OS_ERRORS[_errno.ENOSPC]) in text for code in i18n.LANGUAGES if i18n.spoken(code))
 
 
 def free_space(label, host, then):
@@ -826,7 +842,7 @@ class TextWindow(QDialog):
         if warnings:
             self.warning_label = notice_label("\n".join(warnings), "notice-warn")
             self.warning_label.own_words_fix = False
-            layout.addWidget(self.warning_label)
+            layout.addWidget(bounded(self.warning_label, lines=BOUNDED_LINES))  # (many: they scroll)
         view = self.view = QPlainTextEdit(text)
         view.setReadOnly(True)
         if mono:
@@ -1237,7 +1253,9 @@ def set_enabled(widget, enabled, why=None, tooltip=None, fix=None):
 
 # -- dialogs (plain text only) --
 
-LONG_MESSAGE = (24, 160)  # lines, characters in a line: a message beyond either goes to a MessageDialog
+# lines, characters in a line: a message beyond either goes to a MessageDialog, whose text scrolls (a QMessageBox grows
+# with a list it shows: 24 lines of folders made a box half a screen high)
+LONG_MESSAGE = (12, 160)
 LONG_WORD = 60  # characters without a space (a URL, a path): a message with one goes to a MessageDialog too
 MESSAGE_SIZE = (640, 360)  # the most a MessageDialog's text takes before it scrolls (less on a smaller screen)
 
@@ -1298,8 +1316,10 @@ class MessageText(QPlainTextEdit):
     as high as its text at the width it gets, without a scroll bar, so a long one-line refusal with a URL wraps in
     the page instead of widening the window; empty, it takes no room."""
 
-    def __init__(self, text="", role=None):
+    def __init__(self, text="", role=None, lines=None):
+        """LINES: the most lines it is high (a list in a dialog: BOUNDED_LINES); beyond, it scrolls (None: all)."""
         super().__init__()
+        self.lines_shown = lines
         field = wrapping_text("", role)  # its settings, taken over
         self.setReadOnly(True)
         self.setTextInteractionFlags(field.textInteractionFlags())
@@ -1311,7 +1331,8 @@ class MessageText(QPlainTextEdit):
         field.deleteLater()
         if role:
             self.setProperty("role", role)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if lines is None else
+                                        Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setText(text)
@@ -1381,6 +1402,10 @@ class MessageText(QPlainTextEdit):
             height = self.fontMetrics().lineSpacing() + self.contentsMargins().top() + self.contentsMargins().bottom()
         else:
             height = self.needed_height()
+        if self.lines_shown is not None:  # (a long one scrolls)
+            margins = self.contentsMargins()
+            height = min(height, self.lines_shown * self.fontMetrics().lineSpacing() + margins.top() +
+                         margins.bottom() + 4)
         if height != self.height() or self.minimumHeight() != height:
             self.setFixedHeight(height)
 
@@ -1468,7 +1493,7 @@ class MessageDialog(QDialog):
             self.text.setVisible(False)
         if warnings:
             self.warning_label = notice_label("\n".join(str(line) for line in warnings), "notice-warn")
-            column.addWidget(self.warning_label)
+            column.addWidget(bounded(self.warning_label, lines=BOUNDED_LINES))  # (many: they scroll)
         row.addLayout(column, 1)
         layout.addLayout(row, 1)
         self.message_row = row

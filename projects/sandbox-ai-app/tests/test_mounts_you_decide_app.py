@@ -1,8 +1,9 @@
 """Mounts: you decide (0.1.98). A host path you choose - a workspace, a mount, a state dir, a folder the app creates,
 a workspace added to a running sandbox - is given even where it holds a risk (HOME, sandbox-ai's own folders, the
-launcher's tree, a kernel tree, XDG_RUNTIME_DIR); the launcher says what it means, and the app shows it: the
-Board's verdict accepts with a warning, a folder made says it, a workspace added says it - in the app's language,
-the launcher's own words below."""
+launcher's tree, a kernel tree, XDG_RUNTIME_DIR); the launcher notes what it means. It worked: since 2026-12-28 (user:
+"nur noch wenn es fehler oder probleme gibt") the app shows that note only in debug mode - the Board's verdict accepts
+with a warning, a folder made says it, a workspace added says it; otherwise the verdict accepts and the add is done
+as any change."""
 import os
 
 import pytest
@@ -58,11 +59,18 @@ def test_the_warnings_are_said_without_a_preamble():
         i18n.set_language("en")
 
 
-def test_the_boards_verdict_accepts_with_the_warning(page):
-    """The launcher's dry run accepts a board with HOME as its workspace and warns: the verdict says both (it said
-    only "accepts" before, and the warning was lost)."""
+def test_the_boards_verdict_accepts_and_says_the_note_only_in_debug_mode(page, monkeypatch):
+    """The launcher's dry run accepts a board with HOME as its workspace (an older host also warns): the verdict
+    accepts; in debug mode it says the note too."""
+    from sandbox_ai_app import applog
+    monkeypatch.setattr(applog, "_debug", False)
+    monkeypatch.delenv("SANDBOX_AI_APP_DEBUG", raising=False)
     page.checking_state = page.board.state()
     page.check_token += 1
+    page.checked(page.check_token, ({"agent": "claude"}, HOME_WARNING), None, "local")
+    assert page.verdict.text() == "The launcher accepts these options."
+    assert page.verdict.property("role") == "notice-ok"
+    monkeypatch.setattr(applog, "_debug", True)
     page.checked(page.check_token, ({"agent": "claude"}, HOME_WARNING), None, "local")
     assert page.verdict.text().startswith("The launcher accepts these options, with a warning:")
     assert "your HOME directory" in page.verdict.whole_text()
@@ -81,8 +89,8 @@ def test_a_folder_made_says_the_launchers_warning(qapp, homes):
     assert folder.is_dir() and any("XDG_RUNTIME_DIR" in text and "socket" in text for text in said), said
 
 
-def test_a_workspace_added_with_a_warning_shows_it(qapp, monkeypatch):
-    from sandbox_ai_app import ui
+def test_a_workspace_added_with_a_note_shows_it_only_in_debug_mode(qapp, monkeypatch):
+    from sandbox_ai_app import applog, ui
     shown, done = [], []
     window = ui.MainWindow.__new__(ui.MainWindow) if hasattr(ui, "MainWindow") else None
     target = window or type("W", (), {})()
@@ -92,6 +100,14 @@ def test_a_workspace_added_with_a_warning_shows_it(qapp, monkeypatch):
     # (0.2.87: the outcome is handed the host and what to run again after a fix - live_fixes)
     target.device_done = lambda title, result, error, draft=None, **more: done.append("plain")
     ui_class = next(cls for cls in vars(ui).values() if isinstance(cls, type) and "workspace_added" in vars(cls))
+    # (the user's case: it worked - no box, as any change; an older host still says the note)
+    monkeypatch.setattr(applog, "_debug", False)
+    monkeypatch.delenv("SANDBOX_AI_APP_DEBUG", raising=False)
+    ui_class.workspace_added(target, "Add workspace", (0, "added /home/u to web at /workspaces/u (rw)\n",
+                                                       HOME_WARNING + "\n"), None)
+    assert shown == [] and done == ["plain"]
+    done.clear()
+    monkeypatch.setattr(applog, "_debug", True)
     ui_class.workspace_added(target, "Add workspace", (0, "added /home/u to web at /workspaces/u (rw)\n",
                                                        HOME_WARNING + "\n"), None)
     (title, text), = shown

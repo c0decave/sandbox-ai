@@ -108,9 +108,32 @@ def test_duplicate_adapts_a_template_under_your_name(qapp, page, env, monkeypatc
     assert "My review" in names(page) and (library(env) / "my-review.md").exists()
     choose(page, "My review")
     assert not page.text.isReadOnly() and page.delete_button.isEnabled()
+    # (a copy under a name kept already: asked, then replaced - dead-end R24: it ended in "... use --force")
+    asked = []
+    real = widgets.ask_first
+    monkeypatch.setattr(widgets, "ask_first", lambda *a, **k: asked.append(a[1]) or real(*a, **k))
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", staticmethod(lambda *a, **k: ("My review", True)))
-    choose(page, "Code review").duplicate()
-    assert "kept already" in page.message.text() or "is kept already" in page.message.text()
+    choose(page, "Security audit").duplicate()
+    assert asked == ["prompt-replace"] and "--force" not in page.message.text()
+    assert "Kept as a prompt of your own: My review." in page.message.text()
+    assert "vulnerabilit" in (library(env) / "my-review.md").read_text().lower()
+
+
+def test_save_under_a_name_kept_already_asks_then_replaces_it(qapp, page, env, monkeypatch):
+    """Dead-end R24: a new prompt saved under the name of one kept already ended in "... use --force"."""
+    page.new()
+    page.name.setText("Rules")
+    page.text.setPlainText("Old.")
+    page.save()
+    answers = [False, True]
+    monkeypatch.setattr(widgets, "ask_first", lambda *a, **k: a[1] == "prompt-replace" and answers.pop(0))
+    page.new()
+    page.name.setText("Rules")
+    page.text.setPlainText("New.")
+    page.save()
+    assert "Not replaced" in page.message.text() and (library(env) / "rules.md").read_text().endswith("Old.\n")
+    page.save()
+    assert "Kept: Rules." in page.message.text() and (library(env) / "rules.md").read_text().endswith("New.\n")
 
 
 def test_delete_asks_first_removes_one_of_yours_and_never_a_template(qapp, page, env, monkeypatch):

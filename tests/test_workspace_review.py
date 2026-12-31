@@ -90,7 +90,9 @@ def test_a_push_of_a_ci_workflow_is_a_privacy_warning(tmp_path):
                           text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr  # a warning, not a refusal
     out = done.stdout + done.stderr
-    assert "[host-trusted-file] warn" in out and ".github/workflows/ci.yml" in out and "README.md" not in out
+    row = next(line for line in out.splitlines() if "host-trusted-file" in line)  # (privacy-check's table)
+    assert row.split()[-2:] == ["warn", "host-trusted-file"] and ".github/workflows/ci.yml" in row
+    assert "README.md" not in out
 
 
 # --- Keep or Restore, per file, from the run's recorded before-state (sandbox-ai workspace review RUN --restore) ----

@@ -190,7 +190,7 @@ Codenamen wie `brisk-otter-lantern` (der Start gibt ihn aus, `sandbox-ai list`
 zeigt ihn mit seinem Arbeitsordner).
 
 ```bash
-./sandbox-ai list                  # NAME  KIND  AGENT  STATE  STARTED  HOME  WORKSPACE
+./sandbox-ai list                  # NAME  KIND  AGENT  STATE  MODE  VERSION  STARTED  HOME  WORKSPACE
 ./sandbox-ai attach demo           # wieder verbinden
 ./sandbox-ai shell demo            # eine eigene Shell neben dem Agenten, unter seinen Regeln
 ./sandbox-ai pause demo            # alles einfrieren, z. B. um die CPU freizugeben
@@ -330,7 +330,7 @@ Build, damit die Sandbox überlebt. `sandbox-ai web` bietet all das als Webseite
 |---|---|
 | `--workspace DIR` | Projekt unter `/work`; für weitere wiederholen oder mit Kommas trennen |
 | `--name NAME` | Den Start benennen (siehe Schritt 5); `--no-keep` verwirft sein HOME am Ende |
-| `--mode high` | Sicherheitsmodus: `lax`, `low`, `medium` (Vorgabe), `high`, `paranoid`; Optionen können ihn nur enger machen |
+| `--mode high` | Sicherheitsmodus: `open` (alles erlaubt), `lax`, `low`, `medium` (Vorgabe), `high`, `paranoid`; Optionen können ihn nur enger machen |
 | `--dangerously-skip-permissions` | Keine Rückfragen; die Sandbox bleibt in Kraft |
 | `--allow-github`, `--allow-pypi`, `--allow-host HOST` | Einzelne HTTPS-Ziele öffnen |
 | `--allow-host-port PORT` | Dienst auf dem eigenen Host erreichen, etwa einen lokalen Git-Server (während des Laufs: `net allow --allow-host-port`) |

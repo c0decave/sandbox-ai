@@ -74,7 +74,7 @@ def test_a_chosen_option_comes_with_the_example_selected(listing):
 def test_values_of_the_agent_and_mode_keys(listing):
     items = PC.items_for(at('{"agent": "co|"}', listing), listing)
     assert [i.name for i in items] == ["codex"]
-    assert [i.name for i in PC.items_for(at('{"mode": "|"}', listing), listing)] == ["lax", "low", "medium", "high", "paranoid"]
+    assert [i.name for i in PC.items_for(at('{"mode": "|"}', listing), listing)] == ["open", "lax", "low", "medium", "high", "paranoid"]
 
 
 def test_the_scanner_survives_half_typed_text(listing):

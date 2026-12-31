@@ -1050,7 +1050,7 @@ class LlmTrafficFile:
             self.settle()
 
 
-API_KEY_HEADERS = LLM_KEY_HEADERS + ("private-token",)  # GitLab's own
+API_KEY_HEADERS = LLM_KEY_HEADERS + ("private-token", "xi-api-key")  # GitLab's own; ElevenLabs' only one
 
 
 def basic_with_key(value, entries):
@@ -1365,7 +1365,8 @@ def upstream_failure(exc):
 # (CI 13: Podman's network gives the sandbox this computer's own address, so a dial of it stays inside the sandbox)
 OWN_ADDRESS_REASON = ("{address} is the sandbox's own address (Podman's network gives the sandbox this computer's): "
                       "the connection stayed inside the sandbox, where nothing listens on that port - start the run "
-                      "with --allow-tcp {address}:PORT (it then gets a network of its own) or with --subnet")
+                      "with --allow-net {address} (every port) or --allow-tcp {address}:PORT (it then gets a network "
+                      "of its own) or with --subnet")
 
 
 def sandbox_own_address(address):
@@ -1426,6 +1427,10 @@ DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes", "proxy-requests
                      "untrusted-certs", "revocation", "address-names", "parse-safety", "canaries",
                      *ATTACK_CATEGORIES, "test-actions")
 DECIDE_VALUES = ("ask", "allow", "deny")  # of the first three kinds; the URL guard's kinds take GUARD_VALUES
+# The limits a decision sets (--decide KIND=N at the start, `sandbox-ai approvals kinds RUN KIND=N` during the run): no
+# kind of question - a number in (LEAST, MOST); without a setting ("default" drops it) the runtime's own. proxy-connections:
+# the connections the proxy serves at once (PROXY_CONNECTIONS; the user 2026-12-30: adjustable at runtime, default kept).
+DECIDE_LIMITS = {"proxy-connections": (16, 65536)}
 # untrusted-certs' value that also sends logins and keys to a server whose certificate nobody verified (user 2026-12-25,
 # "pentest: no nanny"): plain allow holds them back (a Git login, --api-key, the --llm key), and a host the proxy holds one
 # for stays checked; this one lifts both, said with a warning at the start and on a change during the run.
@@ -1529,6 +1534,10 @@ def decide_split(key):
     ("young-packages", None). ValueError where KEY is none (an unknown kind, a host on a kind that takes none, a bad
     host)."""
     category, at, host = key.partition("@") if isinstance(key, str) else ("", "", "")
+    if category in DECIDE_LIMITS:
+        if at:
+            raise ValueError(f"{category} takes no host: it is the run's own limit")
+        return category, None
     if category not in DECIDE_CATEGORIES:
         raise ValueError(f"{printable_text(key, 100)} is no decision: a kind is one of {', '.join(DECIDE_CATEGORIES)}")
     if not at:
@@ -1572,6 +1581,9 @@ def decide_value_ok(category, value):
     """VALUE is one the decision CATEGORY takes."""
     if not isinstance(value, str):
         return False
+    if category in DECIDE_LIMITS:
+        least, most = DECIDE_LIMITS[category]
+        return value.isdigit() and value == str(int(value)) and least <= int(value) <= most
     if category == "test-actions":
         try:
             test_actions_spec(value)
@@ -1591,12 +1603,22 @@ def decide_values(category):
     """The values the decision CATEGORY takes, as words for a message."""
     if category == "test-actions":
         return ("all", "none", "ID,ID...")
+    if category in DECIDE_LIMITS:
+        return (f"{DECIDE_LIMITS[category][0]}..{DECIDE_LIMITS[category][1]}", "default")
     return GUARD_VALUES.get(category, DECIDE_VALUES)
+
+
+def decide_limit(decided, category, default):
+    """The number DECIDED ({KEY: VALUE}) sets for the limit CATEGORY (DECIDE_LIMITS), else DEFAULT."""
+    value = (decided or {}).get(category)
+    return int(value) if decide_value_ok(category, value) else default
 
 
 def decide_lax(category, value):
     """VALUE of CATEGORY loosens what the run does by default (it allows, reports or asks where the default refuses): what
     the administrator's forbid_decide holds back, and what a policy that approves once does not give for the run."""
+    if category in DECIDE_LIMITS:  # (a capacity, not a restriction: never held back as a loosening)
+        return False
     if category == "test-actions":
         return bool(test_actions_spec(value)) if decide_value_ok(category, value) else False
     if category in ATTACK_CATEGORIES:  # (allow, report and ask let pass what a block held; +allow= lets labels pass)
@@ -1716,7 +1738,8 @@ def guard_scope(decided, category, host=None, profile=None):
 PROFILE_FORMAT = "sandbox-ai pentest profile"
 PROFILE_VERSION = 1
 PROFILE_KEY = "profile:"          # the beginning of the "decided" setting a profile's decision names in a record
-PROFILE_KEYS = frozenset({"format", "version", "name", "description", "decide", "scope", "rate", "window", "all"})
+PROFILE_KEYS = frozenset({"format", "version", "name", "description", "decide", "scope", "rate", "window", "all",
+                          "logins"})
 # "all" (--pentest-all, the profiles "everything"): every restriction of the connection proxy itself is lifted for the
 # profile's scope - what it judges a request by (rules for its content, the secret guard, its questions, what it cannot
 # read) passes, recorded "pentest_all" -, never which targets the run reaches (the allow-list, the questions for a new
@@ -1725,10 +1748,27 @@ PROFILE_KEYS = frozenset({"format", "version", "name", "description", "decide", 
 PENTEST_ALL = "pentest-all"
 PENTEST_ALL_REASON = "allowed without a question: pentest-all"
 RAW_FIRST = 32  # bytes of each direction a raw relay's record shows (hex): what went through, for the report
+H2_ALPN = ("h2", "http/1.1")  # what the proxy offers a server where the program offered HTTP/2 (h2_wanted: Pentest Mode)
+# A target that asks for a client certificate (mTLS) where the profile "all" holds (Pentest Mode): the proxy has no key of
+# the program's, so such a connection passes through uninspected - the program speaks TLS with the target itself (the user
+# 2026-12-30). The proxy's handshake sees the server's CertificateRequest (CERTIFICATE_ASKED, by OpenSSL's message
+# callback: mtls_seen) and remembers the target (MTLS_TARGETS of them) so that its next connections pass at once.
+CERTIFICATE_ASKED = threading.local()
+MTLS_TARGETS = 1024
+
+
+def mtls_seen(conn, direction, version, content_type, msg_type, data):
+    """OpenSSL's message callback of the proxy's handshakes with a target under "all": a CertificateRequest read from it."""
+    if direction == "read" and content_type == 22 and msg_type == 13:  # (handshake, certificate_request: RFC 8446 4.3.2)
+        CERTIFICATE_ASKED.asked = True
 # A profile with "all" lets a target that is a proxy forward only to a host the run may reach anyway (the inner host is a
 # target too: ARTEX review r2, 2026-12-19); the human's own --decide proxy-requests@HOST=allow still opens more.
 ALL_PROXY_REQUESTS = "allow-inner"
 ALL_KEEPS_RULESETS = ("policy", "telemetry")  # the administrator's rules and the agents' telemetry: never lifted by "all"
+# "logins" beside "all" (Pentest Mode's profile, the user 2026-12-30: "lift everything"): the hosts of the user's own
+# credentials - the model provider, an --llm server, a host the proxy holds a key or a login for, the code hosts - are under
+# "all" too (ProxyServer.profile_shielded keeps them out of every other profile): their Host-header check, the user's
+# rulesets there and the provider's certificate check are lifted. Never the administrator's policy, never telemetry.
 PROFILE_KINDS = tuple(kind for kind in GUARD_VALUES if kind != "revocation")  # the kinds a profile sets: the URL guard's and the attack patterns (never a push, never how a certificate is checked)
 PROFILE_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9 ._:()+-]{0,59}")
 PROFILE_TIME = LazyRegex(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?\s*(Z|[+-]\d\d(?::?\d\d)?)", re.I)
@@ -1921,10 +1961,18 @@ def profile_check(document):
         raise ValueError(f'"rate" is requests a second per target host, above 0 and at most {PROFILE_RATE_MAX}, or null')
     if type(document.get("all", False)) is not bool:
         raise ValueError('"all" is true (every restriction of the connection proxy lifted: --pentest-all) or false')
+    if type(document.get("logins", False)) is not bool or document.get("logins") and not document.get("all"):
+        raise ValueError('"logins" is true (with "all": also the hosts of your own logins and keys - Pentest Mode) or false')
     return {"format": PROFILE_FORMAT, "version": PROFILE_VERSION, "name": name,
             **({"description": description} if description else {}), "decide": dict(decide),
             "scope": scope_patterns(scope), "rate": rate, "window": profile_window(document.get("window")),
-            **({"all": True} if document.get("all") else {})}
+            **({"all": True} if document.get("all") else {}), **({"logins": True} if document.get("logins") else {})}
+
+
+def profile_logins(profile, host):
+    """The run's PROFILE lifts every restriction also where the user's own logins and keys go ("all" with "logins": Pentest
+    Mode) for HOST now - its scope covers it and its window is open."""
+    return bool(profile and profile.get("all") and profile.get("logins") and profile_active(profile, host)[0])
 
 
 def profile_everything(profile, *hosts):
@@ -1975,7 +2023,7 @@ def profile_plan(decide, old, new, forbid=(), max_scope="always", adjust=False):
     if new is not None and new.get("all"):  # (the administrator's forbid_decide "pentest-all", an approval scope below run)
         if PENTEST_ALL in forbid or SCOPES.index("run") > SCOPES.index(max_scope):
             held["all"] = PENTEST_ALL if PENTEST_ALL in forbid else "max_approval_scope"
-            new = {key: value for key, value in new.items() if key != "all"}
+            new = {key: value for key, value in new.items() if key not in ("all", "logins")}
     for kind, value in (new["decide"] if new is not None else {}).items():
         reason = decide_forbidden(forbid, kind, value)
         if reason:
@@ -2070,7 +2118,9 @@ def decide_settings(value):
                          f"({', '.join(DECIDE_HOSTED)} also KIND@HOST: a DNS name in lower case) and VALUE one of "
                          f"{', '.join(DECIDE_VALUES)} (the URL guard's kinds: "
                          + "; ".join(f"{kind}: {', '.join(values)}" for kind, values in GUARD_VALUES.items())
-                         + "; test-actions: all, none or ids)")
+                         + "; test-actions: all, none or ids; "
+                         + "; ".join(f"{kind}: a number from {least} to {most}" for kind, (least, most)
+                                     in DECIDE_LIMITS.items()) + ")")
     return dict(value)
 
 
@@ -2312,6 +2362,25 @@ PROXY_REFUSED_SECONDS = 10
 # holds PROXY_PER_ADDRESS at most (a named one excepted): a scan of one host leaves the rest to the others.
 PROXY_RESERVED = 32
 PROXY_PER_ADDRESS = 256
+
+
+class Places:
+    """At most LIMIT() at once - LIMIT read at each take, so a limit changed during the run (proxy-connections=N) holds
+    for the next connection; those taken before keep their place. acquire()/release() as a semaphore's (never blocks)."""
+
+    def __init__(self, limit):
+        self.limit, self.taken, self.lock = limit, 0, threading.Lock()
+
+    def acquire(self, blocking=False):
+        with self.lock:
+            if self.taken >= self.limit():
+                return False
+            self.taken += 1
+            return True
+
+    def release(self):
+        with self.lock:
+            self.taken = max(0, self.taken - 1)
 
 
 RACY_NS = 2_000_000_000  # a file read less than this after it was written may be written again with the same time

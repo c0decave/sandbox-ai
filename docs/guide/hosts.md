@@ -13,11 +13,14 @@ Managing other machines and LXC containers over SSH.
 **At a glance**
 
 - **Add a host:** `sandbox-ai hosts add NAME user@host`, then `sandbox-ai hosts test NAME` checks SSH, its sandbox-ai version and its doctor.
+- **Change a host:** `sandbox-ai hosts set NAME --ssh user@new --port N --identity FILE --description TEXT` (`""` takes an optional one out); `hosts add` of a name already there asks whether to change it.
 - **A host that does not answer:** `sandbox-ai hosts test NAME` names what keeps it (a refused or locked key, a changed or unknown host key, no sandbox-ai there); on a terminal it asks once, fixes it and tests again, `--fix` does it unasked, `--json` carries the fix.
 - **Every command that reaches a host does the same:** `hosts run`, `hosts update`, `session copy|move`, `presets`, `mcp copy`, `secrets send`, `login`, `kits`, `monitor` ask once, fix the connection (key, host key, sandbox-ai there) and run again; `hosts run NAME --fix -- …` does it unasked. A host without sandbox-ai is said as "not installed", not as an SSH failure.
 - **Its keys:** `sandbox-ai hosts trust-key NAME` shows the old and the new host key's fingerprint and asks (`--seen FINGERPRINT` trusts exactly the one you saw, `--json` only shows); `sandbox-ai hosts key NAME` unlocks your key or puts it onto the host.
 - **What a host lacks:** `hosts run NAME -- AGENT …`, `session copy` and `session move` (`--fix` unasked) make it there - an image, a toolchain, an MCP server, an identity - and send a secret only after its own question; `secrets send` sets the host's primary password on the spot.
+- **Folders there:** `sandbox-ai hosts ls NAME [PATH]` lists a folder of the host (its HOME by default; `--files`, `--hidden`, `--json`) - what the app's and the web's Choose… show for a path on that host; links are named, never followed.
 - **Work there:** `sandbox-ai hosts run NAME -- list` runs any `sandbox-ai` command on it, `attach` and `shell` open a terminal over SSH.
+- **A host's start as HOST:NAME:** `attach`, `shell`, `pause`, `resume`, `stop`, `delete`, `rename`, `why`, `keep`, `limits`, `usage`, `devices`, `checkpoint`, `service` and `session attach|pause|resume|stop|delete|status|options|parts|duplicate|memory|files` run on the host for `HOST:NAME` (`sandbox-ai stop ct1:web` is `hosts run ct1 -- stop web`); so do `net` (`net allow ct1:web --allow-host H`), `secrets give|revoke|list --run`, `git-logins give|revoke|list --run`, `approvals blocked|decided|kinds|profile|all|allow|deny|history`, `mode` and `login give` (its `--host`). Only the start's own name counts, never an option's value (`--allow-host ct1:8443`); root's `stop USER:NAME` of a user of this machine stays that user's start.
 - **Install and update:** `sandbox-ai hosts install NAME` puts sandbox-ai onto it, `sandbox-ai hosts update NAME` (or `--all`) updates it ([Updating the hosts](#updating-the-hosts)).
 - **The app and the web interface** show every host's sessions and approvals next to your own.
 
@@ -95,12 +98,18 @@ reads it for its progress bar; `--progress text` is the default on a terminal. O
 time; ended with SIGTERM or Ctrl-C (the app's Cancel) it ends the connection and everything it started there, removes
 its partial files and thaws the session, and what a killed one left (a staging folder, a pause) is taken away by the
 next copy, move, import or duplicate. A session of that name on the host is refused; `--replace` deletes it
-there first (a stopped one), its HOME there too. A project's own MCP servers and
-ruleset (in its `.sandbox-ai.json`) are not taken along: the command says so and
-starts nothing. `--config-only` copies only the configuration, as before
+there first (a stopped one), its HOME there too. `--config-only` copies only the configuration, as before
 0.1.193: started afresh there, a new conversation, nothing of its HOME (`session
 plan NAME --json` shows what it starts with and the host paths it names); a
 start there that fails leaves no session behind.
+
+What its start names goes along too (0.2.91) - the copy starts there with `--no-config`, so nothing of it is left to the other machine's project file:
+
+- **The project's own MCP servers** (`"mcp_servers"` of its trusted `.sandbox-ai.json` that its start names with `--mcp`) are registered there as that user's (`mcp import`, checked as `mcp add` checks one) before its check: under their own name, or `NAME-PROJECT` when that host has another server of the name (never replaced; the copy's `--mcp` and `--mcp-*` options name it so). One defined the same there is used as it is. Said: `registered on HOST: fetch, search`.
+- **Your own MCP servers** (`mcp.json`) the start names are registered there when that host has none of the name.
+- Their folders follow your `--map`; an image server's image is pulled there by its digest, or sent from here when it cannot be pulled; a secret they need is offered as the start's own (sent after its own question, or typed there).
+- **The project's ruleset** and a `--rules` file of this machine (a Board start's) are kept there (`rules receive`) and given as `--rules`.
+- `--check` plans the servers there and registers nothing (its dry run leaves them out). An archive (`session export`, a copy relayed from another host) carries them: its import registers them where it keeps the session (archive version 4: an older sandbox-ai refuses it, and a copy offers its update).
 
 Where its folders go there is settled before anything is sent (0.2.87):
 
@@ -119,6 +128,7 @@ Where its folders go there is settled before anything is sent (0.2.87):
 - `session move --delete-source` deletes the session here once it runs there (every file was checked there); a terminal is asked at the end, No first; a script leaves it stopped here.
 - Links that stay inside the workspace or HOME go along as links; one that points outside, an unreadable file and a name the target's disk does not tell from another (macOS: `Case.txt`, `case.txt`) are named.
 - `session move --delete-source` keeps a HOME whose entries did not all go along: asked on a terminal with that said, stopped and kept without one.
+- `session move|copy ... --finish` starts what an earlier move or copy imported there and did not start (its start failed, or the connection ended), then a move stops it here; nothing is sent again.
 - Its kits (`--kit NAME`) go along: packed where the session is (`kits pack NAME --json`), kept by the target (`kits receive --json`); a kit of that name there with other content stays and is said.
 - `HOST:NAME`: a secret only the session's host keeps is sent from there after its own question (`secrets send NAME TARGET --from HOST`: a pipe of this machine between `secrets relay NAME` there and `secrets set` at the target - never this machine's disk, arguments or logs). A locked store there and a missing primary password at the target are asked and done by the send.
 - A locked secret store at the target is opened before anything is sent (its password typed here, into that host); without a terminal: refused with that host's `secrets unlock`.
@@ -293,8 +303,8 @@ row: *Memory*, *Session files*).
   private key, a placeholder of a secret the launcher gave) - is listed like
   every other file, with its name, size and date, and marked (*LOGIN OR KEY*,
   `"secret"` in the JSON: why). Its text is shown only when you ask:
-  `--file F --show-secret` (`--raw` too; the app and the web interface ask
-  first, with a warning). `--hide-secrets`, or `sandbox-ai defaults set
+  `--file F --show-secret` (`--raw` too; without it a terminal, the app and the
+  web interface ask first, No first, with a warning). `--hide-secrets`, or `sandbox-ai defaults set
   hide_secrets true` (Settings > Privacy: *Hide logins and keys in file
   views*, in the app and the web interface), leaves them out of the lists as
   before; the list says how many. The app's *Files* page always lists every
@@ -471,7 +481,9 @@ sandbox-ai there instead of the signed release, as the same kind of
 installation (the user's own, or for every user under its prefix, with sudo as
 above): for a host that cannot reach the release server, or before a release
 is published. It takes no `--version` (it is this machine's version); `hosts
-install NAME --from-here` is the same for a host without sandbox-ai.
+install NAME --from-here` is the same for a host without sandbox-ai. When this machine's copy
+is a pip installation (no install.sh tree to send), the signed release of its version is
+downloaded and checked here and sent instead (`--download`: its install.sh and keys).
 
 On a terminal, `hosts update` asks once and goes on when the host needs sudo
 (`--sudo`) or has no published release to take (`--from-here`); `--mode` on a
@@ -502,4 +514,6 @@ refused with sudo (it would remove root's data). The host stays in the list
 is never removed this way (the app runs from it): `sandbox-ai uninstall` in a
 terminal here. In the app: Uninstall… on the Hosts page (and in the list's
 right-click menu), with the installation, the options and the host's table in
-one dialog; in the web interface: Uninstall… in the host's row.
+one dialog; in the web interface: Uninstall… in the host's row. A host whose
+sandbox-ai is a pip installation or a package only: its own `sandbox-ai uninstall` runs there
+in a terminal (asked once; it asks before it removes the program).

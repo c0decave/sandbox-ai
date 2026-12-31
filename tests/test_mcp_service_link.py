@@ -561,4 +561,4 @@ def test_mcp_list_names_the_link_of_an_instance(tmp_path, monkeypatch, capsys):
     linked = [i["linked"] for i in entry["instances"] if i.get("linked")]
     assert linked == [{"service": "android-emulator", "port": 5039, "run": "claude-1"}]
     assert m.cli(["list"]) == 0
-    assert "linked to android-emulator:5039 of the run claude-1" in capsys.readouterr().out
+    assert "linked to android-emulator:5039 of the run claude-1" in " ".join(capsys.readouterr().out.split())

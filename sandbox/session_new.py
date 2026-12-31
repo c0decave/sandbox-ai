@@ -241,6 +241,13 @@ def run_new_from(s, a, out=print):
                 *(["--start"] if a.start else [])]
         plan = si.remote(a.host, args, timeout=START_SECONDS if a.start else 120)
     else:
+        if a.new_name is not None and not a.json and taken(s, a.new_name) and \
+                re.fullmatch(s.launcher().SESSION_NAME, str(a.new_name)):
+            # (the name given is a session's already: the next free one offered, asked once - dead-end round R22)
+            other = free_name(s, a.new_name)
+            if s.launcher().FIXES.step_asked(f"a session called {a.new_name} is there already: name the new one "
+                                             f"{other}", ["sandbox-ai", "session", "new-from", a.name, "--name", other]):
+                a.new_name = other
         plan = new_plan(s, a.name, a.new_name, not a.without_workspaces, workspaces)
         plan["started"] = False
         # (a session a canary paused: its settings may start a run of their own - said, and asked before a start)
@@ -492,17 +499,30 @@ def make_preset(s, name, ident, title=None, description=None, category=None, wit
             "notes": document.get("notes", [])}
 
 
+PRESET_THERE = " is there already: another id (--as), or --replace"  # (write_private's words, here or a host's)
+
+
 def run_preset(s, a, out=print):
     si = s.session_inspect()
-    if not si.local_host(a.host):
-        args = ["preset", a.name, "--as", a.ident, *(["--title", a.title] if a.title else []),
-                *(["--description", a.description] if a.description else []),
-                *(["--category", a.category] if a.category else []),
-                *(["--without-workspaces"] if a.without_workspaces else []), *(["--replace"] if a.replace else [])]
-        result = si.remote(a.host, args)
-    else:
-        result = make_preset(s, a.name, a.ident, a.title, a.description, a.category, not a.without_workspaces,
-                             a.replace)
+    try:
+        if not si.local_host(a.host):
+            args = ["preset", a.name, "--as", a.ident, *(["--title", a.title] if a.title else []),
+                    *(["--description", a.description] if a.description else []),
+                    *(["--category", a.category] if a.category else []),
+                    *(["--without-workspaces"] if a.without_workspaces else []),
+                    *(["--replace"] if a.replace else [])]
+            result = si.remote(a.host, args)
+        else:
+            result = make_preset(s, a.name, a.ident, a.title, a.description, a.category, not a.without_workspaces,
+                                 a.replace)
+    except ValueError as exc:
+        # (a preset of yours of that id: on a terminal asked once - No first, the one there goes - and written right
+        # here, instead of "another id (--as), or --replace" to type again: dead-end round R22)
+        if PRESET_THERE not in str(exc) or a.replace or a.json or not s.launcher().FIXES.choice_asked(
+                f"a preset of yours called {a.ident} is there already: replace it with this one"):
+            raise
+        a.replace = True
+        return run_preset(s, a, out)
     if a.json:
         out(json.dumps(result, indent=2))
         return 0

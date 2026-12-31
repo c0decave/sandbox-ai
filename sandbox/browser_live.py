@@ -161,9 +161,10 @@ def target(start, option, need_live=True, component=COMPONENT, what="the browser
         paused = launcher().FIXES.paused_refusal(entry.get("directory"), shown)
         raise Refused(str(paused), paused.code)
     if entry.get("state") == "orphaned":
-        raise Refused(f"{shown} is orphaned (its sandbox runs on without its launcher): stop it (sandbox-ai stop "
-                      f"{shown}) and resume it with the browser: sandbox-ai resume {shown} {shlex.join(option)}",
-                      "not-running")
+        # (resume ends the orphaned pod first, then starts it with the option: offered as the restart - R10)
+        raise Refused(f"{shown} is orphaned (its sandbox runs on without its launcher): it starts again with "
+                      f"{what}: sandbox-ai resume {shown} {shlex.join(option)}", "restart",
+                      ["resume", entry["name"], *option])
     if entry.get("state") != "running":
         raise Refused(f"{shown} does not run ({entry.get('state')}): its next start gets {what} with: sandbox-ai "
                       f"resume {shown} {shlex.join(option)}", "not-running", ["resume", entry["name"], *option])
@@ -176,8 +177,9 @@ def target(start, option, need_live=True, component=COMPONENT, what="the browser
     if record is None:
         raise Refused(f"{shown}: its run is not found (has it ended?)", "not-running")
     if record.get("orphaned"):
-        raise Refused(f"{shown}: {printable(record.get('orphaned_why') or 'its launcher is gone')}; stop it and "
-                      f"resume it with {shlex.join(option)}", "not-running")
+        raise Refused(f"{shown}: {printable(record.get('orphaned_why') or 'its launcher is gone')}; it starts again "
+                      f"with {what}: sandbox-ai resume {shown} {shlex.join(option)}", "restart",
+                      ["resume", entry["name"], *option])
     if record.get("kind") != "agent":
         raise Refused(f"{shown} is no agent's sandbox: {what} is for an agent's start")
     if record.get("backend") != "podman":
@@ -496,6 +498,15 @@ def tor_browser_refusal(entry, record, option):
             with contextlib.suppress(OSError, ValueError):
                 if (vpn.load_profile(profile_name) or {}).get("type") == "tor":
                     tor.append(profile_name)
+        if not tor:
+            # (no Tor profile yet: one made right here after a yes, then the restart behind it is offered - dead-end
+            # round R19: "make a Tor profile (...), then sandbox-ai resume ..." to type)
+            taken = set(vpn.list_profiles())
+            free = next(name for name in ["anon", *(f"anon-{n}" for n in range(2, 100))] if name not in taken)
+            if launcher().FIXES.next_offered(f"{shown} runs without Tor, and Tor Browser starts only behind a Tor "
+                                             f"profile: make the Tor profile {free}",
+                                             ["sandbox-ai", "vpn", "add", free, "--tor"]) == 0:
+                tor.append(free)
         way = (f"restart it behind one of your Tor profiles: sandbox-ai resume {shown} --restart --vpn "
                f"{printable(tor[0])} {shlex.join(option)}" + (f" (yours: {', '.join(map(printable, tor))})"
                                                               if len(tor) > 1 else "")

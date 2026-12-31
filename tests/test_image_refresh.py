@@ -52,6 +52,8 @@ class Machine:
         self.ids = {r["image"]: r["id"] for r in rows}
         self.dangling, self.in_use = list(dangling), set(in_use)
         self.during_build = None
+        self.tags = {}  # {name: id} of the names `podman tag` gave (:previous)
+        self.containers = []  # [image id] of the containers there (podman ps --all), running or not
 
     def podman(self):
         return True
@@ -80,7 +82,8 @@ class Machine:
             for r in self.rows:
                 if r["image"] == image or (args[0] == "--variant" and r["target"] == args[1]):
                     old = self.ids[r["image"]]
-                    self.dangling.append(old)
+                    if old not in self.tags.values():  # (a name of its own left: not without a name)
+                        self.dangling.append(old)
                     self.ids[r["image"]] = "c" * 12
                     r["status"], r["id"] = "current", "c" * 12
         return self.build_status
@@ -95,6 +98,22 @@ class Machine:
         if command[:2] == ["podman", "images"]:
             rows = [{"Id": ident + "0" * 52, "Labels": {"sandbox-ai.agent-version": "1"}, "Size": 1}
                     for ident in self.dangling]
+            return subprocess.CompletedProcess(command, 0, json.dumps(rows), "")
+        if command[:2] == ["podman", "tag"]:
+            moved = self.tags.get(command[3])
+            self.tags[command[3]] = command[2][:12]
+            if moved and moved not in self.tags.values() and moved not in self.ids.values():
+                self.dangling.append(moved)
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if command[:2] == ["podman", "untag"]:
+            if self.tags.get(command[3]) != command[2][:12]:
+                return subprocess.CompletedProcess(command, 125, "", "image not known")
+            del self.tags[command[3]]
+            if command[2][:12] not in self.tags.values() and command[2][:12] not in self.ids.values():
+                self.dangling.append(command[2][:12])
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if command[:2] == ["podman", "ps"]:
+            rows = [{"Id": "9" * 64, "ImageID": ident + "0" * 52} for ident in [*self.containers, *self.in_use]]
             return subprocess.CompletedProcess(command, 0, json.dumps(rows), "")
         if command[:3] == ["podman", "image", "rm"]:
             if command[3][:12] in self.in_use:
@@ -111,6 +130,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("SANDBOX_AI_UPDATE_NOW", raising=False)
     monkeypatch.setattr(ir.os, "geteuid", lambda: 1000)  # (an ordinary user: root's own store is no start's)
+    monkeypatch.delenv("SANDBOX_AI_NO_AUTO_BUILD", raising=False)  # (conftest.py's: these tests build, in a fake)
     (tmp_path / "config" / "sandbox-ai").mkdir(parents=True)
     return tmp_path
 
@@ -240,8 +260,10 @@ def test_the_replaced_image_goes_once_no_container_uses_it(home):
     machine = Machine([row("claude")], [used("claude", "a", running=["a"])], in_use={"aaaaaaaaaaaa"})
     run(machine, 1000.0)
     assert machine.builds == [["claude"]] and machine.removed == [], "a running session still uses it"
-    assert ir.load_state()["replaced"] == ["aaaaaaaaaaaa"]
-    machine.in_use.clear()  # (the session was restarted)
+    assert ir.load_state()["previous"] == {"localhost/claude-sandbox:latest": {"id": "aaaaaaaaaaaa",
+                                                                               "new": "c" * 12}}
+    machine.in_use.clear()  # (the session was restarted - onto the new image)
+    machine.containers = ["c" * 12]
     run(machine, 1000.0 + 900)
     assert machine.removed == ["aaaaaaaaaaaa"], machine.podman_calls
     assert "replaced" not in ir.load_state()
@@ -254,6 +276,102 @@ def test_an_image_that_still_has_a_name_is_never_removed(home):
         state["replaced"] = ["zzzzzzzzzzzz"]  # (named again since: not among the images without a name)
     run(machine, 1000.0)
     assert "zzzzzzzzzzzz" not in [r[:12] for r in machine.removed]
+
+
+def test_the_image_a_rebuild_replaced_stays_as_previous_until_the_new_one_has_started(home):
+    """User report 2026-12-28: a background rebuild retagged codex-sandbox:latest and removed the image the user ran
+    on. The image replaced keeps a name (IMAGE:previous: podman tag it back to put it back) until a container of the
+    new one is there; only then it goes, once no container uses it."""
+    machine = Machine([row("claude")], [used("claude", "a")])
+    said = []
+    run(machine, 1000.0, said)
+    assert ["podman", "tag", "aaaaaaaaaaaa", "localhost/claude-sandbox:previous"] in machine.podman_calls
+    assert machine.tags == {"localhost/claude-sandbox:previous": "aaaaaaaaaaaa"} and machine.removed == []
+    assert any("localhost/claude-sandbox:previous" in line for line in said), said
+    run(machine, 1000.0 + 900)
+    assert machine.removed == [] and machine.tags, "the new one has not started yet: the old one stays named"
+    machine.containers = ["c" * 12]  # (a start on the new image)
+    run(machine, 1000.0 + 1800)
+    assert machine.tags == {} and machine.removed == ["aaaaaaaaaaaa"], machine.podman_calls
+    assert "previous" not in ir.load_state()
+
+
+def test_a_failed_rebuild_leaves_no_previous_name(home):
+    machine = Machine([row("claude")], [used("claude", "a")], build_status=1)
+    run(machine, 1000.0)
+    assert machine.tags == {} and machine.removed == [] and "previous" not in ir.load_state()
+
+
+def test_a_second_rebuild_moves_previous_and_the_one_before_goes_once_unused(home):
+    machine = Machine([row("claude")], [used("claude", "a")])
+    run(machine, 1000.0)
+    machine.rows[0].update(status="rebuild", wanted_build_hash="9" * 64)  # (outdated again, for a new reason)
+    machine.ids["localhost/claude-sandbox:latest"] = machine.rows[0]["id"] = "dddddddddddd"
+    run(machine, 1000.0 + 2 * DAY)
+    assert machine.tags == {"localhost/claude-sandbox:previous": "dddddddddddd"}
+    assert "aaaaaaaaaaaa" in machine.removed
+
+
+def test_a_refresh_never_removes_an_image_a_container_uses(home):
+    """Not even the attempt: an image a container (running, or a pod's) uses is left out before `podman image rm`."""
+    machine = Machine([row("claude", "current")], [used("claude", "a")], dangling=["eeeeeeeeeeee"])
+    machine.containers = ["eeeeeeeeeeee"]
+    with ir.changing() as state:
+        state["replaced"] = ["eeeeeeeeeeee"]
+    run(machine, 1000.0)
+    assert not [call for call in machine.podman_calls if call[:3] == ["podman", "image", "rm"]]
+    assert ir.load_state()["replaced"] == ["eeeeeeeeeeee"], "removed later, once no container uses it"
+
+
+def test_no_auto_build_builds_and_refreshes_nothing(home, monkeypatch):
+    """SANDBOX_AI_NO_AUTO_BUILD=1 (a test copy of sandbox-ai, the tests): the timer's run, the run a command begins and
+    a start build nothing and remove nothing."""
+    monkeypatch.setenv("SANDBOX_AI_NO_AUTO_BUILD", "1")
+    machine = Machine([row("claude")], [used("claude", "a")], dangling=["eeeeeeeeeeee"])
+    with ir.changing() as state:
+        state["replaced"] = ["eeeeeeeeeeee"]
+    run(machine, 1000.0)
+    run(machine, 1000.0, image="localhost/claude-sandbox:latest", force=True)
+    assert machine.builds == [] and machine.removed == []
+    assert ir.wanted_now(1000.0) is False
+    assert ir.start_note("localhost/claude-sandbox:latest", row("claude"), 1000.0,
+                         popen=lambda *a, **k: 1 / 0) is None
+
+
+@pytest.mark.parametrize("argv", [["--offline"], ["-o"], ["--image", "localhost/codex-sandbox:latest"],
+                                  ["--image=localhost/codex-sandbox:latest"], ["-i", "x"], ["--profile", "offline"],
+                                  ["--profile=offline"]])
+def test_a_command_that_opts_out_begins_no_refresh_of_the_images(home, monkeypatch, argv):
+    """updates.cli_hint (no timer: the day's run begun by a command on a terminal): a start with --offline or an
+    explicit --image begins no refresh of the images - and a run it begins for another reason gets
+    SANDBOX_AI_NO_AUTO_BUILD=1."""
+    import io
+    monkeypatch.setenv("HOME", str(home / "home"))
+    updates = load("sandbox_updates_for_refresh_test", "updates.py")
+    updates.save_settings({"update_mode": "off", "packages_sync": "off"})
+    assert ir.wanted_now() is True, "the images' run is due (never ran)"
+    started = []
+    updates.cli_hint("codex", argv, io.StringIO(), lambda: 1000.0, True, lambda **more: started.append(more))
+    assert started == [], argv
+    updates.save_settings({"update_mode": "notify", "packages_sync": "off"})
+    updates.cli_hint("codex", argv, io.StringIO(), lambda: 1000.0, True, lambda **more: started.append(more))
+    assert started == [{"images": False}], "the day's check goes on, the images left alone"
+    updates.save_state({})
+    started.clear()
+    updates.cli_hint("codex", [], io.StringIO(), lambda: 1000.0, True, lambda **more: started.append(more))
+    assert started == [{}], "a plain start: the run as before"
+
+
+def test_the_run_begun_for_an_opted_out_command_carries_no_auto_build(home, monkeypatch):
+    updates = load("sandbox_updates_for_refresh_spawn_test", "updates.py")
+    monkeypatch.delenv("SANDBOX_AI_NO_TIMER", raising=False)
+    monkeypatch.delenv("SANDBOX_AI_NO_AUTO_BUILD", raising=False)
+    begun = []
+    monkeypatch.setattr(updates.subprocess, "Popen", lambda argv, **more: begun.append((argv, more.get("env"))))
+    updates.spawn_check(images=False)
+    updates.spawn_check()
+    assert begun[0][1]["SANDBOX_AI_NO_AUTO_BUILD"] == "1" and begun[0][0][-2:] == ["update", "--scheduled"]
+    assert begun[1][1] is None or "SANDBOX_AI_NO_AUTO_BUILD" not in begun[1][1]
 
 
 # -- a start of an outdated image --

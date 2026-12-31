@@ -106,6 +106,11 @@ class Broker:
         self.open_questions = {side: 0 for side in SIDES}
         self.diffing = threading.BoundedSemaphore(1)  # one write's diff made at a time (bounded_diff)
         self.over_rate = {side: [0, -60.0] for side in SIDES}  # calls refused for the rate, when last logged
+        # Pentest Mode on both sides (pentest_both): the limits it lifted, when last logged ({(side, limit): [count,
+        # monotonic]}); the far side's state as its half last said it ([on, monotonic]); the record's mark.
+        self.lifted_logged = {}
+        self.far_pentest_seen = [False, -60.0]
+        self.pentest_marked, self.pentest_looking, self.pentest_looked = bool(self.data.get("pentest")), False, -60.0
         self.listeners = {}
         self.status, self.reason = "active", None
         self.resumes = int(self.data.get("resumes") or 0)  # the human's resumes seen (bridge resume counts them)
@@ -289,7 +294,8 @@ class Broker:
         result, error, moved = "", True, 0
         try:
             # Every call counts against the rate, a refused one too, before anything is logged: the bridge's log
-            # in the human's state folder grows no faster than the rate allows.
+            # in the human's state folder grows no faster than the rate allows (Pentest Mode on both sides lifts it:
+            # the log then grows by a line a call, as the calls do).
             self.rate(side)
         except Refused as exc:
             self.rate_refused(side)
@@ -351,10 +357,10 @@ class Broker:
             tokens, last = self.buckets[side]
             now = time.monotonic()
             tokens = min(float(self.burst()), tokens + (now - last) * rate / 60.0)
-            if tokens < 1.0:
-                self.buckets[side] = [tokens, now]
-                raise Refused(f"more than {int(rate)} calls a minute on this bridge; wait a little")
-            self.buckets[side] = [tokens - 1.0, now]
+            over = tokens < 1.0
+            self.buckets[side] = [tokens, now] if over else [tokens - 1.0, now]
+        if over and not self.lifted(side, "rate"):
+            raise Refused(f"more than {int(rate)} calls a minute on this bridge; wait a little")
 
     def check_arguments(self, tool, arguments):
         properties = TOOL_SPECS[tool][1]
@@ -372,7 +378,7 @@ class Broker:
 
     def text_limit(self, value, what):
         size = len(value.encode("utf-8", "surrogatepass"))
-        if size > int(self.data["limits"]["size"]):
+        if size > int(self.data["limits"]["size"]) and not self.lifted(None, "size"):
             raise Refused(f"{what} is {size} bytes; this bridge takes at most {self.data['limits']['size']}")
         return size
 
@@ -382,10 +388,82 @@ class Broker:
         with self.lock:
             if self.volume.get("day") != day:
                 self.volume = {"day": day, "bytes": 0}
-            if self.volume["bytes"] + size > int(self.data["limits"]["daily"]):
-                raise Refused(f"this bridge's volume for today ({self.data['limits']['daily']} bytes) is used up")
-            self.volume["bytes"] += size
+            if self.volume["bytes"] + size <= int(self.data["limits"]["daily"]):
+                self.volume["bytes"] += size
+                self.dirty = True
+                return
+        if not self.lifted(None, "daily"):
+            raise Refused(f"this bridge's volume for today ({self.data['limits']['daily']} bytes) is used up")
+        with self.lock:
+            self.volume["bytes"] = int(self.volume.get("bytes") or 0) + size  # (still counted: show says the day's)
             self.dirty = True
+
+    # -- Pentest Mode on both sides --
+
+    def pentest_of(self, side, fresh=True):
+        """SIDE's session is in Pentest Mode now, as its own host says: this host's files (side_pentest) and this
+        host's policy (pentest_held); a side on another host: its half there, asked over the link (bridge_remote.
+        far_pentest; FRESH False: its answer of the last PENTEST_FRESH seconds will do)."""
+        if side == self.remote:
+            return remote().far_pentest(self, fresh)
+        return side_pentest(self.data[side]) and pentest_held() is None
+
+    def pentest_both(self, fresh=True):
+        """Both sessions are in Pentest Mode now (this host's side first: the far one is asked only then)."""
+        return all(self.pentest_of(side, fresh) for side in sorted(SIDES, key=lambda side: side == self.remote))
+
+    def lifted(self, side, limit):
+        """The bridge's LIMIT (rate, size, daily) is lifted for this call: both sessions are in Pentest Mode. Logged
+        as such, once a minute per side and limit at most (with how many calls it let pass)."""
+        if not self.pentest_both(fresh=False):
+            return False
+        now, key = time.monotonic(), (side, limit)
+        with self.lock:
+            entry = self.lifted_logged.setdefault(key, [0, -60.0])
+            entry[0] += 1
+            if now - entry[1] < 60:
+                return True
+            count, self.lifted_logged[key] = entry[0], [0, now]
+        append_log(self.ident, {"event": "limit-lifted", "limit": limit, **({"side": side} if side else {}),
+                                "calls": count, "by": PENTEST_BY})
+        return True
+
+    def pentest_pass(self, side, tool, short, write=False):
+        """The answer for a question both sessions' Pentest Mode answers (allow, this call only: nothing is
+        remembered, so the next one is looked at again), recorded in the bridge's log as such: who, what, when."""
+        append_log(self.ident, {"event": "question", "id": None, "side": side, "from": self.data[side]["name"],
+                                "to": self.data[other(side)]["name"], "tool": tool, "what": shown(short, 300),
+                                "write": write, "decision": "allow", "scope": "once", "by": PENTEST_BY})
+        return {"decision": "allow", "scope": "once", "reason": PENTEST_BY}
+
+    def mark_pentest(self):
+        """The bridge's record says whether both sessions are in Pentest Mode (bridge list, show, the app and the
+        web mark it), looked at once a second at most, in a thread of its own (the far side's half is asked over the
+        link); a change is logged."""
+        with self.lock:
+            if self.pentest_looking or time.monotonic() - self.pentest_looked < PENTEST_LOOK:
+                return
+            self.pentest_looking = True
+
+        def look():
+            try:
+                both = self.status == "active" and self.pentest_both()
+                if both != self.pentest_marked:
+                    self.pentest_marked = both
+
+                    def apply(current):
+                        current["pentest"] = both or None
+                    with contextlib.suppress(Exception):  # (marker unwritten: the next check writes it; logged below)
+                        self.data.update(pentest=change(self.ident, apply).get("pentest"))
+                    append_log(self.ident, {"event": "pentest", "on": both, "by": PENTEST_BY})
+            finally:
+                with self.lock:
+                    self.pentest_looking, self.pentest_looked = False, time.monotonic()
+        try:
+            threading.Thread(target=look, daemon=True).start()
+        except RuntimeError:
+            with self.lock:
+                self.pentest_looking = False
 
     def framed(self, side, text):
         """TEXT (the peer's) between two lines that say whose it is; the end line carries a marker made for this
@@ -413,6 +491,11 @@ class Broker:
         with self.lock:
             known = self.decided[side].get(tool)
         if policy == "first" and known == "allow":
+            return
+        if self.pentest_both():
+            # (both sessions in Pentest Mode: answered "allow" for this call, logged; a "first" is not remembered and an
+            # earlier deny holds again as soon as either side leaves Pentest Mode)
+            self.pentest_pass(side, tool, short)
             return
         if known == "deny":
             raise Refused(f"the human refused {tool} on this bridge")
@@ -505,6 +588,8 @@ class Broker:
                  f"limits: {limits['rate']} calls/min, {limits['size']} bytes per message, ask timeout "
                  f"{limits['ask-timeout']} s, {limits['daily']} bytes a day",
                  "until: " + (self.data.get("until") or "either session ends")]
+        if self.pentest_both(fresh=False):
+            lines.append(f"{PENTEST_BY}: nothing is asked, no limits (until either side leaves it)")
         return "\n".join(lines), 0
 
     def push(self, target, item):
@@ -657,16 +742,20 @@ class Broker:
         parts, old, _ = space.prepare_write(path)
         where = "/".join(parts)
         transfer(self.ident, self.data[side], self.data[other(side)], apply=False)
-        if not self.diffing.acquire(blocking=False):
-            raise Refused("the diff of another write is being made; call again in a moment")
-        try:
-            diff = bounded_diff(where, old, content)
-        finally:
-            self.diffing.release()
-        self.event(side, f"bridge {self.ident}: {self.data[side]['name']} asks to write {where} of "
-                         f"{self.data[other(side)]['name']}", {"event": "write-asked", "path": where[:300]})
-        answer = self.ask_human(side, "write_file", f"write {where} ({len(content)} bytes)", diff,
-                                WRITE_QUESTION_SECONDS, write=True)
+        short = f"write {where} ({len(content)} bytes)"
+        unasked = self.pentest_both()
+        if unasked:
+            answer = self.pentest_pass(side, "write_file", short, write=True)  # (no question: no diff to show)
+        else:
+            if not self.diffing.acquire(blocking=False):
+                raise Refused("the diff of another write is being made; call again in a moment")
+            try:
+                diff = bounded_diff(where, old, content)
+            finally:
+                self.diffing.release()
+            self.event(side, f"bridge {self.ident}: {self.data[side]['name']} asks to write {where} of "
+                             f"{self.data[other(side)]['name']}", {"event": "write-asked", "path": where[:300]})
+            answer = self.ask_human(side, "write_file", short, diff, WRITE_QUESTION_SECONDS, write=True)
         if answer["decision"] != "allow":
             self.event(side, f"bridge {self.ident}: write of {where} refused", {"event": "write-denied"})
             raise Refused(f"the human did not allow writing {where} ({answer.get('reason', 'denied')})")
@@ -675,8 +764,10 @@ class Broker:
         self.count(len(content))
         space.write(parts, content, digest(old))
         self.event(side, f"bridge {self.ident}: {self.data[side]['name']} wrote {where} of "
-                         f"{self.data[other(side)]['name']} ({len(content)} bytes, allowed by the human)",
-                   {"event": "write", "path": where[:300], "bytes": len(content)})
+                         f"{self.data[other(side)]['name']} ({len(content)} bytes, "
+                         f"{'unasked: ' + PENTEST_BY if unasked else 'allowed by the human'})",
+                   {"event": "write", "path": where[:300], "bytes": len(content),
+                    **({"by": PENTEST_BY} if unasked else {})})
         return f"written: {where} ({len(content)} bytes)", len(content)
 
     def watched_side(self, side):
@@ -971,6 +1062,7 @@ class Broker:
                 if canary_count(self.data[side]) > baseline:
                     self.suspend(f"a canary of {self.data[side]['name']} went off", alarm=True)
                     break
+        self.mark_pentest()
         if self.dirty:
             self.flush()
         return None
@@ -1235,18 +1327,20 @@ def main(argv, out=print):
             if args.json:
                 out(json.dumps(rows, indent=2))
                 return 0
-            if not rows:
-                out("no bridges" + ("" if args.all else " (--all: ended ones too)"))
-            for row in rows:
-                ident = f"{row['host']}:{row['id']}" if row.get("host") else row["id"]
-                out(f"{shown(ident, 50)}  {shown(row['state'], 12):<9}  {shown(row['a'])} -> {shown(row['b'])} "
-                    f"({shown(row.get('a_to_b'))})"
-                    + (f", back: {shown(row.get('b_to_a'))}" if row.get("b_to_a") not in (None, "-") else "")
-                    + ("; relayed by this machine" if row.get("relay") else "")
-                    + (f"; until {shown(row['until'])}" if row.get("until") else "")
-                    + ("; reconnecting (this machine slept or lost the connection)" if row.get("reconnecting")
-                       else "")
-                    + (f"; {shown(row['reason'], 200)}" if row.get("reason") and row["state"] != "active" else ""))
+            t = module("textout")
+            t.grid(["ID", "STATE", "SESSIONS", "GRANT", "NOTE"],
+                    [[shown(f"{row['host']}:{row['id']}" if row.get("host") else row["id"], 50),
+                      t.state(shown(row["state"], 12)), f"{shown(row['a'])} -> {shown(row['b'])}",
+                      shown(row.get("a_to_b")) + (f"; back: {shown(row.get('b_to_a'))}"
+                                                  if row.get("b_to_a") not in (None, "-") else ""),
+                      "; ".join(part for part in (
+                          "Pentest Mode" if row.get("pentest") is True else "",
+                          "relayed by this machine" if row.get("relay") else "",
+                          f"until {shown(row['until'])}" if row.get("until") else "",
+                          "reconnecting (this machine slept or lost the connection)" if row.get("reconnecting") else "",
+                          shown(row["reason"], 200) if row.get("reason") and row["state"] != "active" else "")
+                          if part) or "-"] for row in rows], out=out, indent=0,
+                    empty="no bridges" + ("" if args.all else " (--all: ended ones too)"))
             for row in rows:  # (what a gone broker left: closed here when asked - dead-end r9 s5a)
                 if row.get("orphaned") and not row.get("host") and module("fixes").step_asked(
                         f"close what bridge {row['id']} left", ["sandbox-ai", "bridge", "revoke", row["id"]]):

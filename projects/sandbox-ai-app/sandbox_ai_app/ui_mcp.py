@@ -15,7 +15,8 @@ from PySide6.QtCore import Qt
 
 from .board_view import HostCombo
 from . import (
-    applog, backend, l10n, labels, live_fixes, mcp_fields as MF, prerequisites as PREREQ, remote_chooser as RC,
+    applog, backend, l10n, labels, live_fixes, mcp_fields as MF, mcp_remote_view, prerequisites as PREREQ,
+    remote_chooser as RC,
     said_fix, stop_keep, theme, widgets,
 )
 from .widgets import (
@@ -220,7 +221,7 @@ class AddServerDialog(QDialog):
             form.addRow(tr("Catalog"), plain_label(printable(catalog)))
         self.error = plain_label(role="notice-error", selectable=True)
         self.error.setVisible(False)
-        form.addRow(self.error)
+        form.addRow(widgets.bounded(self.error, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         buttons = self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                                   QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -502,6 +503,13 @@ class McpPage(QWidget):
                                        "Burp: Extensions, Add, Java, that file, then its MCP tab"))
         self.burp_button.clicked.connect(lambda _=False: self.burp_extension())
         self.burp_button.setVisible(False)  # shown once the list has a Burp server (servers_read)
+        # A remote server (hosted on the internet: sandbox-ai mcp add elevenlabs): its OAuth login in your browser, in
+        # a terminal tab (sandbox-ai mcp login NAME; a host's: the login here, the tokens there - --host)
+        self.login_button = QPushButton(tr("Log in…"))
+        self.login_button.setToolTip(tr("Log in to the remote MCP server selected, in your browser (OAuth): its "
+                                        "tokens stay in sandbox-ai's secrets on that host (sandbox-ai mcp login)"))
+        self.login_button.clicked.connect(lambda _=False: self.remote_login())
+        self.login_button.setVisible(False)  # shown once the list has a remote server (servers_read)
         # Release a target…: an address, a name or a network the server reaches now, while it runs (sandbox-ai mcp
         # allow NAME; Keep: for every start) - the user, 2026-11-27: only us and the targets you released.
         self.release_button = QPushButton(tr("Release a target…"))
@@ -542,16 +550,27 @@ class McpPage(QWidget):
                                       "(sandbox-ai mcp logs)"))
         self.log_button.clicked.connect(lambda _=False: self.show_server_log())
         self.server_buttons.append(self.log_button)
+        # Remove…: the servers selected taken out of the host's mcp.json (sandbox-ai mcp remove NAME --yes): their
+        # instances stop, the starts that use one go without it - dead-end round R01: there was no way but editing
+        # the file. The built-in server and a team's board are in no mcp.json: greyed, saying so.
+        self.remove_button = QPushButton(tr("Remove…"))
+        self.remove_button.setToolTip(tr("Take the servers selected out of your MCP servers (sandbox-ai mcp remove): "
+                                         "their instances stop, the starts that use one go without it"))
+        self.remove_button.clicked.connect(lambda _=False: self.remove_servers())
+        self.server_buttons.append(self.remove_button)
         self.notes, self.checks = {}, {}
         # Start…, Attach to…, Properties…, Burp extension… and Log…: one server
-        widgets.one_only(self.servers, [self.server_buttons[0], self.burp_button])
+        widgets.one_only(self.servers, [self.server_buttons[0], self.burp_button, self.login_button])
         # ... and, like Update, Check and Test (one or several), greyed with the reason while no server is selected
         # (audit r4 P16: each answered a click with a box "Select a server first.")
         self.selection_updates = [
             widgets.one_only(self.servers, [self.attach_button, self.properties_button, self.restart_button,
                                             self.release_button, self.log_button], none=tr("Select a server first.")),
             widgets.some_only(self.servers, [self.update_button, self.check_button, self.test_button],
-                              tr("Select a server first."))]
+                              tr("Select a server first.")), self.update_remove]
+        self.servers.itemSelectionChanged.connect(self.update_remove)
+        self.servers.itemSelectionChanged.connect(self.update_login)
+        self.update_remove()
         self.servers.itemSelectionChanged.connect(self.update_copy_to)
         self.servers.doubleClicked.connect(lambda _index: self.properties())
         for keys in ("Alt+Return", "Alt+Enter"):
@@ -559,10 +578,12 @@ class McpPage(QWidget):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda: self.properties())
         table_menu(self.servers, lambda: [*self.server_buttons, *([self.burp_button] if self.burp_selected() else []),
+                                          *([self.login_button] if self.remote_selected() else []),
                                           None, self.copy_to_button, self.copy_button])
         # One row that wraps where the window is narrow: the copy buttons' texts are long in German, and Copy NAME to
         # another host… grows with the name selected (the page needed 996 px, more than a small laptop's 900)
-        servers_layout.addWidget(flow(*self.server_buttons, self.burp_button, self.copy_to_button, self.copy_button))
+        servers_layout.addWidget(flow(*self.server_buttons, self.burp_button, self.login_button, self.copy_to_button,
+                                      self.copy_button))
         layout.addWidget(servers)
         catalog = QGroupBox(tr("Catalogs: sandbox-ai-mcp (mcp:) and axross-mcp-hub (hub:)"))
         catalog_layout = QVBoxLayout(catalog)
@@ -593,6 +614,12 @@ class McpPage(QWidget):
         add.clicked.connect(self.add)
         self.load_button, self.add_button = load, add
         row.addWidget(self.catalog_source, 1)
+        # (… chooses a catalog file of the host shown: remote_chooser, over SSH for a host)
+        self.catalog_browse = QPushButton("…")
+        self.catalog_browse.setAccessibleName(tr("Choose…"))
+        self.catalog_browse.setToolTip(tr("Choose a catalog file on the host shown"))
+        self.catalog_browse.clicked.connect(lambda _=False: self.choose_catalog())
+        row.addWidget(self.catalog_browse)
         row.addWidget(load)
         row.addWidget(self.details_button)
         row.addWidget(add)
@@ -621,7 +648,15 @@ class McpPage(QWidget):
         self.add_stop_button.setToolTip(tr("The server being added goes on; the ones still waiting are not added"))
         self.add_stop_button.clicked.connect(lambda _=False: self.stop_adding())
         self.add_stop_button.hide()
-        catalog_layout.addWidget(flow(self.add_selected_button, self.add_all_button, self.add_stop_button))
+        # A remote server hosted on the internet (sandbox-ai mcp add NAME --url URL, a preset: elevenlabs), its login
+        # right after (dead-end round R20: there was Log in… for one, but no way to add one)
+        self.add_remote_button = QPushButton(tr("Add a remote server…"))
+        self.add_remote_button.setToolTip(tr("A remote MCP server hosted on the internet, by its URL or a preset "
+                                             "(elevenlabs): its relay reaches it from the host shown, nothing is "
+                                             "pulled; its login in your browser follows (sandbox-ai mcp add --url)"))
+        self.add_remote_button.clicked.connect(lambda _=False: mcp_remote_view.add_remote(self))
+        catalog_layout.addWidget(flow(self.add_selected_button, self.add_all_button, self.add_stop_button,
+                                      self.add_remote_button))
         widgets.one_only(self.catalog, [self.add_button, self.details_button])
         table_menu(self.catalog, lambda: [self.add_button, self.add_selected_button, self.add_all_button,
                                           self.details_button, None, self.load_button])
@@ -667,6 +702,14 @@ class McpPage(QWidget):
         if not self.catalog_requested:
             self.load_catalog(auto=True)
 
+    def choose_catalog(self):
+        """…: a catalog file of the host shown, its path there into the field (--catalog)."""
+        path = RC.choose_file(self, self.host(), tr("Catalog"), "mcp-catalog", start=self.catalog_source.text().strip(),
+                              sai=getattr(self, "sai", None))
+        if path:
+            self.catalog_source.setText(path)
+        return path
+
     def host(self):
         return self.host_choice.current()
 
@@ -702,6 +745,9 @@ class McpPage(QWidget):
         fill(self.servers, [(*r, cell[0]) for r, cell in zip(rows, checked)],
              ["ok" if r[1] == "running" else None for r in rows], tooltips=[cell[1] for cell in checked])
         self.burp_button.setVisible(any(self.is_burp_row(row) for row in self.server_rows))
+        self.update_remove()
+        self.login_button.setVisible(any(self.is_remote_row(row) for row in self.server_rows))
+        self.update_login()
         if error is None:  # then what ended a server's processes, and limits below its catalog's (in the background)
             host = self.host()
             background(self.sai.host_mcp_notes, host, timeout=90,
@@ -769,6 +815,54 @@ class McpPage(QWidget):
     def is_burp_row(row):
         """Whether a row of the list is a Burp server (its Runs column: backend.burp_text, in either language)."""
         return len(row) > 3 and str(row[3]).startswith("Burp Suite")
+
+    @staticmethod
+    def is_remote_row(row):
+        """Whether a row of the list is a remote server (its Runs column: backend.remote_text, in any language)."""
+        return len(row) > 3 and str(row[3]).split(" ", 1)[0] in {
+            tr("remote {url}", url="").split(" ", 1)[0], "remote"} and "https://" in str(row[3])
+
+    @staticmethod
+    def is_key_row(row):
+        """Whether a row is a remote server that takes an API key, not OAuth (backend.remote_text's words)."""
+        before, _, after = tr("remote {url}, API key", url="\0").partition("\0")
+        text = str(row[3]) if len(row) > 3 else ""
+        return text.startswith(before) and text.endswith(after) and "https://" in text
+
+    def key_selected(self):
+        name = selected(self.servers)
+        return any(row[0] == name and self.is_key_row(row) for row in getattr(self, "server_rows", []))
+
+    def update_login(self):
+        """Log in… for an OAuth login, API key… for a server that takes a key (as the web's button: dead-end R30b)."""
+        if self.key_selected():
+            self.login_button.setText(tr("API key…"))
+            self.login_button.setToolTip(tr("Keep the API key of the remote MCP server selected: typed in a terminal, "
+                                            "never shown; it stays in sandbox-ai's secrets on that host, only its "
+                                            "relay sends it (sandbox-ai mcp login)"))
+        else:
+            self.login_button.setText(tr("Log in…"))
+            self.login_button.setToolTip(tr("Log in to the remote MCP server selected, in your browser (OAuth): its "
+                                            "tokens stay in sandbox-ai's secrets on that host (sandbox-ai mcp login)"))
+
+    def remote_selected(self):
+        name = selected(self.servers)
+        return any(row[0] == name and self.is_remote_row(row) for row in getattr(self, "server_rows", []))
+
+    def remote_login(self):
+        """Log in…: `sandbox-ai mcp login NAME` in a terminal tab - your browser opens where you are; for a server
+        of a host the login runs here and its tokens go to that host (--host). The list is read again after it."""
+        name = selected(self.servers)
+        if not name or not re.fullmatch(backend.MCP_NAME, name) or not self.remote_selected():
+            return
+        host = self.host()
+        argv = self.sai.command("mcp", "login", name, *(["--host", host] if host != LOCAL else []))
+        in_terminal = getattr(self.window(), "in_terminal", None)
+        if callable(in_terminal):
+            in_terminal(argv, tr("log in to {name}", name=printable(name)),
+                        ended=lambda *_rest: alive(self) and self.refresh())
+            return
+        inform(self, self.login_button.text(), " ".join(argv))
 
     def burp_selected(self):
         name = selected(self.servers)
@@ -911,6 +1005,21 @@ class McpPage(QWidget):
         self.catalog_status.setText(tr("{ok} of {count} ok", ok=ok, count=len(rows or [])) + (
             "; " + tr("failed: {names}", names=", ".join(printable(name) for name in failed)) if failed else ""))
         self.refresh()
+        # (what the failed ones lack - a login, an image, a secret - done on that host, then those checked again:
+        # dead-end round R20, it was a "Fix: ..." line in the Check column's tooltip)
+        fixable = [row for row in rows or [] if row["result"] == "failed" and any(
+            live_fixes.runnable(item) for item in row.get("fixes") or [])]
+        if fixable:
+            names = [row["server"] for row in fixable]
+            said = "\n".join(f"{row['server']}: " + tr("failed: {reason}", reason=row.get("reason") or "")
+                             for row in fixable)
+            live_fixes.offer(self, self.sai, host, said, [item for row in fixable for item in row["fixes"]],
+                             lambda: self.recheck(host, names, title), title)
+
+    def recheck(self, host, names, title):
+        """`mcp check NAMES` on HOST once more (after their fixes ran)."""
+        background(lambda: self.sai.host_mcp_check(host, names), owner=self, work=True, source=self.server_buttons,
+                   timeout=3700, done=lambda rows, error: alive(self) and self.checked(host, title, rows, error))
 
     def update_servers(self, every=False):
         """Update (the servers selected) or Update all (EVERY: each server of yours from a catalog): asked first
@@ -1209,8 +1318,11 @@ class McpPage(QWidget):
             warn(self, tr("Attach to…"), printable_text(str(error)))
             return
         if not targets:
-            inform(self, tr("Attach to…"), tr("No kept agent start to attach it to: start one (a run "
-                                              "without a kept start takes no new server)."))
+            # (dead-end R27: "No kept agent start to attach it to: start one" with only OK - a start with it offered:
+            # --mcp NAME put onto the Board's start on that host, then started there)
+            from . import start_offer
+            start_offer.offer(self, host, tr("No kept agent start to attach {name} to.", name=printable(name)),
+                              tr("Attach to…").rstrip("…"), options=(["--mcp", name], []))
             return
         dialog = AttachServerDialog(self, name, targets)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
@@ -1336,6 +1448,42 @@ class McpPage(QWidget):
                    source=self.server_buttons, done=kept, what=f"sandbox-ai secrets set {secret} on {host} (a token)")
         return True
 
+    def removable(self, name):
+        """Whether server NAME is in the host's mcp.json as far as the list says: not the built-in one, not a team's
+        board (those are in no mcp.json)."""
+        origin = next((str(row[4]) for row in getattr(self, "server_rows", []) if row and row[0] == name
+                       and len(row) > 4), "")
+        kind = origin.split(",", 1)[0].strip()
+        return name != "demo" and kind not in (tr("built-in"), "built-in", tr("team"), "team")
+
+    def update_remove(self):
+        names = [name for name in widgets.selected_keys(self.servers) if name]
+        set_enabled(self.remove_button, bool(names) and all(self.removable(name) for name in names),
+                    tr("Select a server first.") if not names else
+                    tr("Built in or a team's board: it is in no mcp.json, nothing to remove."))
+
+    def remove_servers(self):
+        """Remove…: one question naming the servers selected (mcp-remove), then `mcp remove NAME --yes --json` for
+        each on the host shown; the list read again."""
+        names = [name for name in widgets.selected_keys(self.servers) if name and self.removable(name)]
+        if not names:
+            return
+        host = self.host()
+        text = tr("Remove the MCP server {name}? Its instances stop; the starts that use it go without it.",
+                  name=printable(names[0])) if len(names) == 1 else several(tr(
+                    "Remove these MCP servers? Their instances stop; the starts that use one go without it."),
+                    [printable(name) for name in names])
+        if host != LOCAL:
+            text = tr("On {host}: {text}", host=printable(host), text=text)
+        if not ask_first(self, "mcp-remove", tr("Remove…").rstrip("…"), text, tr("Remove…").rstrip("…")):
+            return
+
+        def done(outcomes):
+            report_each(self, tr("Remove…").rstrip("…"), outcomes, printable)
+            self.refresh()
+        run_each(lambda name: self.sai.host_run(host, "mcp", "remove", name, "--yes", "--json", timeout=300), names,
+                 owner=self, source=self.server_buttons, timeout=330 * len(names), done=done)
+
     def stop_servers(self, names):
         """Stop with several servers selected: one question naming them, then each (mcp stop NAME)."""
         host = self.host()
@@ -1376,12 +1524,18 @@ class McpPage(QWidget):
                 tr("Attach")):
             return
 
-        def started(again=()):
+        def started(again=(), plain=False):
             words = backend.mcp_start_args(name, **values, again=again) if again else args
+            words = [word for word in words if word != "--json"] if plain else words
+
+            def done(result, error):
+                if not plain and not start and error is None and isinstance(result, tuple) and len(result) == 3 \
+                        and result[0] != 0 and backend.START_JSON_OLDER in str(result[2]):
+                    started(again, plain=True)  # (a host before 0.2.91: --json only with --for)
+                    return
+                self.server_done("start", result, error, quiet=not start, host=host, again=started, start=start)
             background(lambda: self.sai.host_run(host, *words, timeout=300), owner=self, source=self.server_buttons,
-                       work=True, timeout=330,
-                       done=lambda result, error: self.server_done("start", result, error, quiet=not start,
-                                                                   host=host, again=started, start=start))
+                       work=True, timeout=330, done=done)
         if values["restart"] and running(targets, start):  # (no terminal to ask on: what its run released for the
             # run is asked about first)
             stop_keep.again_before(self, self.sai, host, start, started, source=self.server_buttons,

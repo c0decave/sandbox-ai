@@ -6,6 +6,7 @@ Nothing is fetched (no network) and nothing runs in a sandbox; the agents' own f
 writes a login (HOME is moved for the session by conftest.py, and again per test here)."""
 import importlib.util
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -149,10 +150,12 @@ def test_one_marketplace_one_agent_and_the_text(home):
     assert set(by_key(listing("--agent", "codex"))) == {("codex", "cx")}
     assert set(listing("--agent", "codex")["agents"]) == {"codex"}
     status, out, _ = cli("plugins", "marketplaces")
-    assert status == 0 and "claude   acme (acme/plugins; claude)" in out and "lint@acme [agent: installed, enabled]" in out
-    assert "import for Claude as cx-claude: sandbox-ai kits import-marketplace KIT cx --from codex" in out
+    # (a heading per marketplace, its facts aligned, its plugins a table - cli tables 2026-12-30)
+    assert status == 0 and "claude: acme  acme/plugins; claude" in out, out
+    assert re.search(r"^  PLUGIN +STATE$", out, re.M) and re.search(r"^  lint@acme +agent: installed, enabled$", out, re.M)
+    assert re.search(r"import for Claude as cx-claude +sandbox-ai kits import-marketplace KIT cx --from codex", out)
     status, out, _ = cli("plugins", "marketplaces", "acme")
-    assert status == 0 and "lint@acme [agent: installed, enabled]: Lints" in out
+    assert status == 0 and re.search(r"^  lint@acme +agent: installed, enabled +Lints$", out, re.M), out
     status, out, _ = cli("plugins", "marketplaces", "nope")
     assert status == 1 and "no marketplace of that name" in out
     status, _, err = cli("plugins", "marketplaces", "-bad")

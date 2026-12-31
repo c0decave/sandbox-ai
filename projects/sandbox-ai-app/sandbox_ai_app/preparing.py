@@ -250,7 +250,7 @@ def make_panel():
     from PySide6.QtCore import Qt, Signal
     from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                    QToolButton, QVBoxLayout, QWidget)
-    from .widgets import safe_tooltip
+    from .widgets import bounded, safe_tooltip
 
     class ClickLabel(QLabel):
         clicked = Signal()
@@ -298,7 +298,8 @@ def make_panel():
             self.rows.setContentsMargins(0, 0, 0, 0)
             self.rows.setHorizontalSpacing(8)
             self.rows.setVerticalSpacing(2)
-            layout.addWidget(self.rows_widget)
+            # (a start that prepares many parts: a few rows shown, the rest scrolls - the Board stays in view)
+            layout.addWidget(bounded(self.rows_widget, rows=4, name=tr("Preparing the start")))
             self.labels, self.bars, self.buttons, self.shown_items = [], [], [], None
             self.mode, self.dismissed = None, False
             self.hide()

@@ -15,9 +15,10 @@ the nftables table vpn_runtime.egress_rules writes, loaded into its network name
                           in the table and its /etc/hosts, answers in your network too - you named it); no DNS of its
                           own, nothing else. The server's own target (a device, your Gitea, your cluster).
   --allow-private CIDR and --allow-tcp IP:PORT (mcp add/set) open a part of your network to a server of any kind; the
-  clouds' metadata services are refused before anything else is opened, whatever was - only one you name exactly as
-  --allow-tcp ADDRESS:PORT is opened (with a warning: it hands this host's cloud credentials to the server), never by
-  a network, a name, a pin or a redirect.
+  clouds' metadata services are refused before anything else is opened - only as you name one, --allow-tcp
+  ADDRESS:PORT or an --allow-private network that holds it (the human decides: the user, 2026-12-28), is it opened
+  (with a warning: it hands this host's cloud credentials to the server), never by a kind's own reach, a name, a pin
+  or a redirect.
 
 What every kind refuses is recorded (TCP and UDP: address, protocol, port; vpn_runtime's refused sets) and read by
 each connection's watch (Watch: vpn_runtime.py egress-watch in its namespace): one line per destination in the
@@ -423,6 +424,86 @@ def host_addresses(fib_trie=Path("/proc/net/fib_trie"), if_inet6=Path("/proc/net
     return sorted(found)
 
 
+FORWARD_TIMEOUT = 3.0  # seconds a nameserver of this host has for a forwarded query (a transfer: between its messages)
+FORWARD_MESSAGES = 4096  # answer messages of one forwarded query (a zone transfer's) taken at most
+FORWARD_BYTES = 32 << 20  # ... and bytes in all
+RESOLV_CONF = Path("/etc/resolv.conf")
+
+
+def host_nameservers(path=None):
+    """[address] of the nameservers this host's resolv.conf names (PATH: another file in tests); [] when none."""
+    found = []
+    with contextlib.suppress(OSError, UnicodeError):
+        for line in Path(path or RESOLV_CONF).read_text().splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] == "nameserver":
+                with contextlib.suppress(ValueError):
+                    found.append(str(ipaddress.ip_address(words[1].split("%", 1)[0])))
+    return list(dict.fromkeys(found))
+
+
+def dns_failure(packet, rcode=2):
+    """A header-only answer to PACKET with RCODE (SERVFAIL): what a forwarded query gets when no nameserver answered."""
+    flags = int.from_bytes(packet[2:4], "big") if len(packet) >= 4 else 0
+    return bytes(packet[:2]) + (0x8000 | (flags & 0x7900) | 0x0080 | (rcode & 0xF)).to_bytes(2, "big") + bytes(8)
+
+
+def tcp_message(sock):
+    """One DNS message of the TCP stream SOCK (without its two bytes of length), or None at its end."""
+    data = b""
+    while len(data) < 2:
+        chunk = sock.recv(2 - len(data))
+        if not chunk:
+            return None
+        data += chunk
+    size, body = int.from_bytes(data, "big"), b""
+    while len(body) < size:
+        chunk = sock.recv(size - len(body))
+        if not chunk:
+            return None
+        body += chunk
+    return body
+
+
+def forward_query(packet, tcp=False, servers=None, port=53, timeout=FORWARD_TIMEOUT):
+    """[answer messages] of this host's nameservers (SERVERS: host_nameservers) to the DNS query PACKET as it came (an
+    MCP server's of a session in the mode open: the stub's DnsStub.answers). UDP first unless TCP (the query came over
+    TCP: a transfer, a truncated answer's retry), each answer with the query's id; over TCP every message the server
+    sends until it ends or is silent TIMEOUT seconds (a zone transfer), at most FORWARD_MESSAGES / FORWARD_BYTES.
+    [SERVFAIL] when none answered."""
+    packet = bytes(packet)
+    for server in servers if servers is not None else host_nameservers():
+        family = socket.AF_INET6 if ":" in server else socket.AF_INET
+        if not tcp:
+            with contextlib.suppress(OSError):
+                with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                    sock.settimeout(timeout)
+                    sock.connect((server, port))
+                    sock.send(packet)
+                    deadline = time.monotonic() + timeout
+                    while time.monotonic() < deadline:
+                        answer = sock.recv(65535)
+                        if len(answer) >= 12 and answer[:2] == packet[:2]:
+                            return [answer]
+            continue
+        found, size = [], 0
+        with contextlib.suppress(OSError):
+            with socket.create_connection((server, port), timeout=timeout) as sock:
+                sock.sendall(len(packet).to_bytes(2, "big") + packet)
+                while len(found) < FORWARD_MESSAGES and size < FORWARD_BYTES:
+                    try:
+                        message = tcp_message(sock)
+                    except socket.timeout:
+                        break
+                    if message is None:
+                        break
+                    found.append(message)
+                    size += len(message)
+        if found:
+            return found
+    return [dns_failure(packet)]
+
+
 def system_lookup(name, port):
     """[addresses] of NAME as this host's resolver answers (getaddrinfo, TCP)."""
     try:
@@ -792,6 +873,7 @@ class Watch:
         # The human's kill switch (sandbox-ai net cut): CUT() is what it means for this server now (cut_source), CUT_HELD
         # what the table has been given (apply_cut: its released chain emptied, one rule at its head that rejects).
         self.cut, self.cut_held = cut, None
+        self.forward = None  # (forward_query; tests: another)
         self.gate, self.dns, self.tls = gate, False, False  # (a "session" server's gate, mcp_session_egress; its stub
         # is up: dns; its TLS name check's relay is: tls)
         self.writing = threading.Lock()  # what goes to the watch's input, one line at a time
@@ -873,6 +955,19 @@ class Watch:
                 self.tls = message.get("tls") is True
                 self.ready.set()
                 self.settled.set()
+            elif self.gate is not None and isinstance(message.get("query"), int) and \
+                    isinstance(message.get("packet"), str):
+                # (any other query of the stub: forwarded as it came in a session in the mode open - raw_answer)
+                started = self.looking.acquire(blocking=False)
+                try:
+                    if started:
+                        threading.Thread(target=self.raw_answer, name="egress-dns-raw", daemon=True,
+                                         args=(message["query"], message["packet"], message.get("tcp") is True)).start()
+                except RuntimeError:  # (no thread to be had)
+                    self.looking.release()
+                    started = False
+                if not started:
+                    self.write({"answer": message["query"], "packets": None})
             elif self.gate is not None and isinstance(message.get("query"), int) and \
                     isinstance(message.get("name"), str) and isinstance(message.get("type"), int):
                 # (in a thread: a lookup pins addresses, and the watch's answer to that is read by this reader)
@@ -1105,7 +1200,26 @@ class Watch:
                 rcode, addresses = self.gate.query(name, qtype)
             except Exception:  # noqa: BLE001 - a lookup that fails fails for the server only
                 rcode, addresses = 2, []
-            self.write({"answer": number, "rcode": rcode, "addresses": addresses})
+            # (None: a name of no public host - one label, .arpa, .local - in a session in the mode open: the stub
+            # forwards its query as it came, raw_answer)
+            self.write({"answer": number, "forward": True} if rcode is None else
+                       {"answer": number, "rcode": rcode, "addresses": addresses})
+        finally:
+            self.looking.release()
+
+    def raw_answer(self, number, packet, tcp):
+        """The answer to the stub's query NUMBER that is no plain question for an address (PACKET, base64: another type,
+        class or opcode, several questions, a transfer over TCP): in a session in the mode open (Gate.forwards: Pentest
+        Mode, P3-E1) forwarded as it came to this host's nameservers, their answers back as they came; any other:
+        "packets" null - the stub answers it as before (no data, refused, dropped)."""
+        try:
+            packets = None
+            with contextlib.suppress(Exception):  # (a query that fails fails for the server only: answered as before)
+                if self.gate.forwards():
+                    data = base64.b64decode(packet, validate=True)
+                    if len(data) >= 12:
+                        packets = [base64.b64encode(m).decode("ascii") for m in (self.forward or forward_query)(data, tcp)]
+            self.write({"answer": number, "packets": packets})
         finally:
             self.looking.release()
 
@@ -1175,24 +1289,36 @@ class Watch:
         with contextlib.suppress(Exception):  # (a question that could not be filed: the connection stays refused)
             self.gate.refused(address, "tcp", port)
 
+    def session_open(self):
+        """The gate's session is in the security mode open (Pentest Mode): its agent reaches every address, this host's
+        own too (the user 2026-12-30, "lift everything": P3-E2) - so does the server."""
+        with contextlib.suppress(Exception):  # (a session that cannot be read: as it was, this host stays out)
+            return self.gate is not None and self.gate.policy.open()
+        return False
+
     def pin(self, addresses, port, wait=10.0):
         """The gate's ADDRESSES opened for PORT (TCP) in the server's table: only public addresses, never one of this
-        host's own, never a metadata service (the watch refuses that). True when they are open."""
-        usable = [a for a in addresses if a not in {str(v) for v in self.own}]
+        host's own (but in a session in the mode open: session_open), never a metadata service (the watch refuses
+        that). True when they are open."""
+        own = set() if self.session_open() else {str(v) for v in self.own}
+        usable = [a for a in addresses if a not in own]
         if not usable:
             return False
         answer = self.send({"allow_tcp": [], "allow_private": [], "pins": [[a, int(port)] for a in usable]}, wait)
         return bool(answer) and "problem" not in answer
 
-    def open_nets(self, nets, wait=10.0):
+    def open_nets(self, nets, wait=10.0, everything=False):
         """The gate's NETS (its session's networks, Gate.open_session) opened in the server's table, without this host's
         own addresses and the metadata services in them (a network of yours holds this host: the rest of it is opened);
-        never every address. The networks it opened (Gate.nets: NETS, what is taken back is judged by them)."""
+        never every address. EVERYTHING (a session in the security mode open, Pentest Mode: its agent reaches every
+        address): every address too, as its two halves (a release of 0.0.0.0/0 is refused), the clouds' metadata
+        services and this host's own addresses in it (its agent reaches them in the mode open: P3-E2). The networks it
+        opened (Gate.nets: NETS, what is taken back is judged by them)."""
         rt = runtime()
-        holes = [*rt.EGRESS_METADATA, *(ipaddress.ip_network(str(a)) for a in self.own)]
+        holes = [] if everything else [*rt.EGRESS_METADATA, *(ipaddress.ip_network(str(a)) for a in self.own)]
         usable, whole = [], []
         for net in map(ipaddress.ip_network, nets):
-            pieces = [net] if net.prefixlen > 0 else []
+            pieces = [net] if net.prefixlen > 0 else list(net.subnets()) if everything else []
             for hole in holes:
                 pieces = [rest for piece in pieces if not (piece.version == hole.version and piece.subnet_of(hole))
                           for rest in (piece.address_exclude(hole) if piece.version == hole.version and

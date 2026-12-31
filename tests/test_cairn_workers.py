@@ -247,14 +247,15 @@ def test_the_listing_command_shows_every_harness_with_its_light():
     done = sai("cairn", "workers")
     assert done.returncode == 0, done.stderr
     text = done.stdout
-    for agent in relay.HARNESSES:
-        assert re.search(rf"^[✓~✗?] {agent} \(", text, re.M), agent
-    assert "~ claude (Claude Code): partly working" in text
+    for agent in relay.HARNESSES:  # (a table: AGENT, HARNESS, STATE - cli tables 2026-12-30)
+        assert re.search(rf"^{agent} +\S.*  [✓~✗?] ", text, re.M), agent
+    assert re.search(r"^claude +Claude Code +~ partly working", text, re.M), text
     assert "scripts/live_check.sh --only cairn-workers-live" in text
     assert not re.search(r"live[- ]tested", text)
     # Journeys round 1: the listing was ~120 lines (each harness's command line, evidence, tests and limits); it is
     # one line a harness now, and one harness's details are a command away.
     assert len([line for line in text.splitlines() if line.strip()]) <= len(relay.HARNESSES) + 3, text
+    assert text.splitlines()[0].split()[:3] == ["AGENT", "HARNESS", "STATE"], "a header row over the harnesses"
     assert "goose run --quiet --text=PROMPT" not in text and "sandbox-ai cairn workers AGENT" in text
     one = sai("cairn", "workers", "goose").stdout
     assert "goose run --quiet --text=PROMPT" in one and "evidence:" in one and "limit:" in one, one
@@ -277,7 +278,10 @@ def test_the_listing_as_json_and_for_some():
 def test_the_cairn_presets_show_their_workers_lights(ident, named):
     done = sai("presets", "show", ident)
     assert done.returncode == 0, done.stderr
-    [line] = [line for line in done.stdout.splitlines() if line.startswith("  Cairn's workers' support")]
+    # (one wrapped field of presets show since the cli tables review 2026-12-30: its lines joined)
+    flat = " ".join(done.stdout.split())
+    assert flat.count("Cairn's workers' support") == 1, done.stdout
+    line = flat[flat.index("Cairn's workers' support"):].split(" first task:")[0]
     for agent in named:
         found = workers.row(agent)
         assert f"{found['symbol']} {agent} {found['words']}" in line

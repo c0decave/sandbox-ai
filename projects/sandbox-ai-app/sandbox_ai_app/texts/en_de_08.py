@@ -46,6 +46,9 @@ TEXTS = {
     'Check only': {
         'en': 'Check only',
         'de': 'Nur prüfen'},
+    'Goes along: {what}': {
+        'en': 'Goes along: {what}',
+        'de': 'Geht mit: {what}'},
     'Cannot be taken along: {problem}': {
         'en': 'Cannot be taken along: {problem}',
         'de': 'Kann nicht mitgenommen werden: {problem}'},

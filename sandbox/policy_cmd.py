@@ -70,12 +70,34 @@ def main(argv, out=print):
         print(f"sandbox-ai policy: {error}", file=sys.stderr)
         return 1
     if not policy:
-        out(f"no policy ({path} is not there): nothing is restricted by an administrator")
+        textout().prose(f"no policy ({path} is not there): nothing is restricted by an administrator", out=out)
         return 0
-    out(f"policy {path}:")
-    for key in sorted(policy):
-        out(f"  {key}: {json.dumps(policy[key], sort_keys=True)}")
+    t = textout()
+    out(f"policy {t.home_short(path)}:")
+    t.fields([(key, said(policy[key])) for key in sorted(policy)], out=out)
     return 0
+
+
+def said(value):
+    """A policy's value in words: a list as "a, b", a dict as "key=value, ...", true/false as yes/no (no JSON)."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (list, tuple)):
+        return ", ".join(said(item) for item in value) or "(none)"
+    if isinstance(value, dict):
+        return ", ".join(f"{key}={said(item)}" for key, item in sorted(value.items())) or "(none)"
+    return "-" if value is None else str(value)
+
+
+def textout():
+    """textout.py beside this file (aligned fields; colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
 
 
 if __name__ == "__main__":

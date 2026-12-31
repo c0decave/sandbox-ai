@@ -291,9 +291,9 @@ def test_mcp_show_says_the_last_failure_its_fix_and_its_log(isolated, capsys):
     m.ContainerWatch(directory, "gowitness", "768m").ended(1, False, "Error: statfs /x: no such file or directory")
     m.show("gowitness")
     said = capsys.readouterr().out
-    assert "last failure (" in said and "it ended with exit status 1: Error: statfs /x" in said, said
-    assert f"its log: {directory / 'supervisor.log'}" in said
-    assert f"  log: {directory / 'supervisor.log'}" in said
+    flat, log = " ".join(said.split()), m.textout().home_short(directory / "supervisor.log")  # (fields aligned)
+    assert "last failure 20" in flat and "it ended with exit status 1: Error: statfs /x" in flat, said
+    assert f"its log {log}" in flat and f"\n  log           {log}\n" in said
     found = next(e for e in m.server_list() if e["name"] == "gowitness")["last_problem"]
     assert found["log"] == str(directory / "supervisor.log") and found["time"]
 
@@ -496,8 +496,8 @@ def test_e2e_mcp_check_all(host):
     assert all(entry["status"] == "stopped" for entry in json.loads(listed.stdout)), listed.stdout
     # The last failure is there for the human: mcp show and mcp list.
     shown = host.run("mcp", "show", "crash")
-    assert "last failure (" in shown.stdout and "No space left on device" in shown.stdout, shown.stdout
-    assert "its log: " in shown.stdout and "supervisor.log" in shown.stdout
+    assert "\n  last failure  20" in shown.stdout and "No space left on device" in shown.stdout, shown.stdout
+    assert "\n  its log       " in shown.stdout and "supervisor.log" in shown.stdout
 
 
 def test_e2e_mcp_check_says_each_line(host):
@@ -584,7 +584,7 @@ def test_e2e_mcp_add_applies_the_catalog_s_limits_also_as_another_name_behind_to
     host.add_image(f"{GOWITNESS['image']}@{DIGEST}")
     assert host.run("vpn", "add", "tor1", "--tor").returncode == 0
     for local, extra in (("gowitness", []), ("gowitness-tor", ["--as", "gowitness-tor", "--vpn", "tor1"])):
-        added = host.run("mcp", "add", "gowitness", "--catalog", str(catalog), "--no-pull", "--unsigned", *extra,
+        added = host.run("--debug", "mcp", "add", "gowitness", "--catalog", str(catalog), "--no-pull", "--unsigned", *extra,
                          timeout=120)
         assert added.returncode == 0, added.stderr
         said = added.stdout + added.stderr
@@ -594,8 +594,9 @@ def test_e2e_mcp_add_applies_the_catalog_s_limits_also_as_another_name_behind_to
     assert json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())["gowitness-tor"]["vpn"] == "tor1"
     assert host.run("mcp", "set", "gowitness-tor", "--memory", "512m", "--tmp", "64m").returncode == 0
     listed = host.run("mcp", "list")
-    assert "below the limits its catalog recommends" in listed.stdout and \
-        "sandbox-ai mcp set gowitness-tor --recommended" in listed.stdout, listed.stdout
+    flat = " ".join(listed.stdout.split())  # (its notes wrapped at the terminal's width)
+    assert "below the limits its catalog recommends" in flat and \
+        "sandbox-ai mcp set gowitness-tor --recommended" in flat, listed.stdout
     restored = host.run("mcp", "set", "gowitness-tor", "--recommended")
     assert restored.returncode == 0, restored.stderr
     definition = json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())["gowitness-tor"]

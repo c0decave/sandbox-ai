@@ -14,7 +14,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import threading
 import time
 
@@ -107,10 +106,9 @@ print("BOARD" if found else "NONE")
 """
 
 
-# macOS: --cairn brings no browser (the live view of the sandbox's browser is Linux-only for now; cairn.py's notes say
-# so and the agent reaches the board at 127.0.0.1:8000), so the start's parts are Cairn alone (0.2.89's live check on
-# the Mac: "Cairn and its browser not running: {'cairn': 'running'}").
-BROWSER_PART = sys.platform != "darwin"
+# --cairn brings its browser on every host - on macOS too since dead-end round R21 (the view you see is served there
+# since the live audit r3, R2; before, 0.2.89's live check on the Mac saw Cairn alone: {'cairn': 'running'}).
+BROWSER_PART = True
 
 
 def board_in_the_browser(live, run, process, wait=600):

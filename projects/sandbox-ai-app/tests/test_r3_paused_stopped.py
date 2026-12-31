@@ -230,6 +230,8 @@ OTHER = {
         "a too-old text (too_old_texts.TEXTS): the update is offered with it",
     "Stop its browser and start it again on its host, then connect": "the tooltip of the button that does it",
     "Start it again": "the button that does it (vnc_view.offer_start_again)",
+    "{name} takes the new login when its agent starts: start it again inside the sandbox now? What it does right now "
+    "ends, its conversation continues.": "the question that offers it (session_login_switch.given: agent-restart)",
 }
 # Left for a later round (said in the round's report): each needs a restart with other options chosen by the human.
 LATER = {
@@ -238,9 +240,6 @@ LATER = {
         "a row's tooltip in What it may reach: which option to drop is chosen on the Board",
     "{what}: it was opened at its start (a wildcard of its options); a running sandbox cannot take it back. Start it "
     "again without it and it is closed from the next start.": "as above",
-    "The security mode {mode} of this sandbox refuses it: a running sandbox opens nothing its mode refuses. Answer its "
-    "questions instead (Blocked), or start it again with a laxer mode.":
-        "Approvals: the laxer mode is chosen in Sessions › Security mode (audit A9, left)",
 }
 
 

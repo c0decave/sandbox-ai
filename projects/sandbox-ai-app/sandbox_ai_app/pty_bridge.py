@@ -252,6 +252,8 @@ class Pty:
         return self.process.poll()
 
     def signal(self, number):
+        if number in (signal.SIGHUP, signal.SIGTERM, signal.SIGKILL) and self.poll() is None:
+            kill_noted(self.process.pid, number)
         try:
             os.killpg(self.process.pid, number)
         except (ProcessLookupError, PermissionError):
@@ -304,6 +306,9 @@ if QObject is not None:
                                            + (f", in {cwd}" if cwd else "") + f"): {self.shown}")
             self._theme, self.exit_text, self.kill_after = theme, exit_text, kill_after
             self.status, self.ready_seen, self.backlog, self.backlog_size = None, False, [], 0
+            # The last KEEP_RECENT bytes the command wrote (0: none kept), as they came - whether the page is loaded
+            # yet or not (a shell's last words: terminal.shell_ended_well).
+            self.recent, self.keep_recent = b"", 0
             self.unacked, self.paused, self.closed = 0, False, False  # characters sent the page has not shown yet
             self.reader = QSocketNotifier(self.pty.fd, QSocketNotifier.Type.Read, self)
             self.reader.activated.connect(self._readable)
@@ -415,6 +420,8 @@ if QObject is not None:
                 if not data:
                     break
                 self.output_at = time.monotonic()
+                if self.keep_recent:
+                    self.recent = (self.recent + data)[-self.keep_recent:]
                 if self.scan.feed(data):
                     self.attention.emit()
                 if self.ready_seen:
@@ -509,3 +516,28 @@ if QObject is not None:
             else:
                 self.pty.close()
                 self._reap()
+
+
+KILLS_LOG = "kills.jsonl"  # (sandbox-ai's lifesigns.record_kill: the same file, the same lines)
+
+
+def kill_noted(pid, number, why="its terminal tab was closed", environ=None):
+    """The app's kill of a terminal tab's process group PID, kept where sandbox-ai keeps its own kills
+    (~/.local/state/sandbox-ai/kills.jsonl): `sandbox-ai why` says it of a supervisor that ran in that tab. Never
+    raises."""
+    import json
+    from pathlib import Path
+    environ = os.environ if environ is None else environ
+    try:
+        name = signal.Signals(number).name
+        path = Path(environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / KILLS_LOG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > 256 << 10:
+            return  # (sandbox-ai's next kill keeps its newer half)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "a") as stream:
+            stream.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                     "at": round(time.time(), 1), "pid": int(pid), "group": True, "signal": name,
+                                     "who": "the desktop app", "by_pid": os.getpid(), "why": why}) + "\n")
+    except Exception:  # noqa: BLE001 - a kill is never held up by its record
+        pass

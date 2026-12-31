@@ -219,8 +219,10 @@ def test_login_status_as_json(codex_login):
     after = json.loads(host.run("login", "--status", "--json").stdout)
     assert after["agents"]["codex"] == {"where": "store", "problem": None, "logged_in": True,
                                         "source": str(stored(host))}
+    # (the table of every login since 0.2.91: the stored login is codex's "central" row, in use by new starts)
     words = host.run("login", "--status").stdout
-    assert "codex" in words and "login store" in words, "the table is as it was"
+    codex = [line for line in words.splitlines() if line.split()[:1] == ["codex"]]
+    assert codex and "central" in codex[0] and "in use" in codex[0] and "no login" not in codex[0], words
 
 
 def test_a_codex_start_without_a_login_runs_its_device_sign_in_first(codex_login, tmp_path):

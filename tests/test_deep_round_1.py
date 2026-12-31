@@ -3,6 +3,7 @@ end to end through the real ./sandbox-ai entry point with only Podman, tmux and 
 test named after it.
 """
 import json
+import re
 
 import pytest
 
@@ -124,8 +125,8 @@ def test_mcp_add_refuses_a_folder_the_server_could_never_start_with(host, case):
     folder = folder_cases(host)[case]
     folder.mkdir(parents=True, exist_ok=True)
     (host.home / ".local/state/sandbox-ai/runs").mkdir(parents=True, exist_ok=True)
-    result = host.run("mcp", "add", BINWALK, "--catalog", binwalk_catalog(host), "--unsigned", "--no-pull", "--mount",
-                      f"/work={folder}")
+    result = host.run("--debug", "mcp", "add", BINWALK, "--catalog", binwalk_catalog(host), "--unsigned", "--no-pull",
+                      "--mount", f"/work={folder}")  # (the risk of a folder you chose: a note, said in debug mode)
     assert result.returncode == 0, result.stderr
     assert "Traceback" not in result.stderr
     assert "sandbox-ai mcp: warning:" in result.stdout and "sandbox-ai's own folder" in result.stdout, result.stdout
@@ -248,7 +249,9 @@ def test_a_defaults_file_of_0_1_94_with_telemetry_on_is_shown_as_ignored(host):
 def test_every_agent_has_its_default_preset(host, agent):
     result = host.run("presets", "show", f"default-{agent}")
     assert result.returncode == 0, result.stderr
-    assert f"agents: {agent}" in result.stdout and "telemetry is always off" in result.stdout
+    # (presets show: aligned fields since the CLI tables round - "agents  claude")
+    assert re.search(rf"^\s*agents\s+{re.escape(agent)}\s*$", result.stdout, re.M) and \
+        "telemetry is always off" in result.stdout
 
 
 def test_stop_all_is_refused_inside_a_sandbox_and_takes_name_or_all(host):

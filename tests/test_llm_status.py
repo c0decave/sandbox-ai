@@ -174,7 +174,7 @@ def status_of(name):
     return status, found[0]
 
 
-def test_ollama_reports_the_loaded_models_with_vram_and_ram(servers):
+def test_ollama_reports_the_loaded_models_with_vram_and_ram(servers, monkeypatch):
     secret("K", KEY)
     url, seen = servers(ROUTES["ollama"], key=KEY)
     add("box", "ollama", url, "--api-key-secret", "K")
@@ -190,13 +190,16 @@ def test_ollama_reports_the_loaded_models_with_vram_and_ram(servers):
     assert sorted(path for path, _ in seen) == ["/api/ps", "/api/tags"], "each path once"
     assert all(auth == f"Bearer {KEY}" for _, auth in seen), "the key goes as for the listing"
     assert llm.endpoint("box")["models"] == [], "a status read writes nothing (a watch reads often)"
+    monkeypatch.setenv("COLUMNS", "160")  # (one line each; narrower, a line is wrapped at the terminal's width)
     status, out = run("status", "box")
     assert status == 0
     lines = out.splitlines()
     assert lines[0] == f"box: Ollama at {url}"
     assert lines[1].startswith("  reachable (read 20") and lines[1].endswith("): 2 model(s), 1 loaded")
+    # (its time in this machine's zone, to the minute: 13:05 at +01:00 is 12:05 UTC - cli review R2 2026-12-30)
+    unloaded = time.strftime("%Y-%m-%d %H:%M", time.localtime(1794225900))
     assert lines[2] == ("  loaded: qwen2.5-coder:7b  6.0 GB in memory (5.0 GB VRAM, 1.0 GB RAM), context 8192, "
-                        "unloaded at 2026-11-09T13:05:00.123+01:00")
+                        f"unloaded at {unloaded}")
     assert lines[3] == "  usage: VRAM 5.0 GB, RAM 1.0 GB"
     assert lines[4] == "  not reported by its API: KV cache, requests, the host's total RAM/VRAM"
 

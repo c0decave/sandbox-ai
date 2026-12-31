@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePol
 from . import terminal_text as T
 from .backend import setting
 from .i18n import tr
+from .widgets import single_shot
 
 PREVIEW = 160  # characters of a paste or an OSC 52 text shown in a question
 PROGRAM_COPY_SECONDS = 300  # a program's last copy (OSC 52) is what Copy takes while nothing is marked, this long
@@ -147,8 +148,9 @@ class TerminalBar(QFrame):
         if self.buttons:
             self.buttons[0].setFocus()
             first = self.buttons[0]
-            # (again once the event loop ran: the terminal's page can take the focus back as the bar shows)
-            QTimer.singleShot(0, lambda: first in self.buttons and first.isVisible() and first.setFocus())
+            # (again once the event loop ran: the terminal's page can take the focus back as the bar shows; the bar
+            # as its context - a tab closed meanwhile takes the call along: its button is gone)
+            single_shot(0, self, lambda: first in self.buttons and first.isVisible() and first.setFocus())
         if compact:
             self.elide()
 

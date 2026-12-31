@@ -192,8 +192,11 @@ class StartDialog(QDialog):
             mode = QComboBox()
             mode.setAccessibleName(tr("{what} of {agent}", what=tr("Mode"), agent=agent))
             mode.addItem(tr("Mode (the team's)"), "")
+            from .security_mode import mode_label, mode_tip  # (each mode by its label: open "Everything allowed")
             for choice in modes:
-                mode.addItem(str(choice), str(choice))
+                mode.addItem(mode_label(str(choice)), str(choice))
+                if mode_tip(str(choice)):
+                    mode.setItemData(mode.count() - 1, mode_tip(str(choice)), Qt.ItemDataRole.ToolTipRole)
             own = flow(role, model, llm, mode)
             per_form.addRow("", own)
             self.member_own[agent] = (own, role, model, llm, mode)
@@ -202,7 +205,7 @@ class StartDialog(QDialog):
                                            "duplicate-cn)"))
         layout.addWidget(self.shared_openvpn)
         self.vpn_notes = plain_label(role="secondary", selectable=True)
-        layout.addWidget(self.vpn_notes)
+        layout.addWidget(widgets.bounded(self.vpn_notes, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         # (said above the checks' notes for as long as the dialog is open)
         self.listing_note = tr("Could not list the VPN profiles: {error}",
                                error=printable_text(profiles_error)[:300]) if profiles_error else ""

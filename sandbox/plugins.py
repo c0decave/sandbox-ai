@@ -277,57 +277,65 @@ def status(out=print):
 
 
 def listed_status(out, todo):
-    k = kits()
+    """`plugins --status` as a table: one row per agent and where its plugins come from (the store, each kit), what
+    is missing installed with the command under it."""
+    k, t, rows, hints = kits(), module("textout"), [], []
     known, installed = k.installed()
-    out(f"claude    plugin store {k.plugin_store('claude')}")
-    out(f"          marketplaces: {', '.join(sorted(known)) or 'none'}")
-    out(f"          plugins: {', '.join(sorted(installed)) or 'none'}")
+
+    def done(status):
+        t.grid(["AGENT", "FROM", "PLUGINS"], rows, out=out, indent=0)
+        for hint in hints:
+            t.prose(f"install them: {hint}", out, "warn")
+        return status
+    rows += [["claude", "plugin store", t.home_short(str(k.plugin_store("claude")))],
+             ["", "marketplaces", ", ".join(sorted(known)) or "none"],
+             ["", "installed", ", ".join(sorted(installed)) or "none"]]
     try:
         marketplaces, plugins, _ = k.declarations("claude", k.all_plugin_files("claude"), with_disabled=True)
     except ValueError as exc:
-        out(f"          kits: {exc}")
-        return 1
+        rows.append(["", "kits", t.style(str(exc), "bad")])
+        return done(1)
     for label, path in k.all_plugin_files("claude"):
         document = k.read_declaration(label, path)
         own = [(p, "") for p in document.get("plugins", []) if p in plugins]
         own += [(p, ", off") for p in document.get("disabled", []) if p in plugins]
         state = ", ".join(p + (f" ({off[2:]})" if off and p in installed else "" if p in installed
                                else f" (not installed{off})") for p, off in own) or "no plugins"
-        out(f"          {label}: {state}")
+        rows.append(["", label, state])
     missing = [p for p in plugins if p not in installed]
     if missing:
-        out("          -> sandbox-ai plugins claude")
+        hints.append("sandbox-ai plugins claude")
         todo.append(("install the kits' plugins for Claude", ("sandbox-ai", "plugins", "claude")))
     for name in k.builtin_kits("claude"):
         path = k.BUILTIN_KITS / name / "claude" / k.PLUGINS_FILE
         if path.is_file():
             own = k.read_declaration(f"built-in kit {name}", path).get("plugins", [])
             state = ", ".join(f"{p}{'' if p in installed else ' (not installed)'}" for p in own) or "no plugins"
-            hint = "" if all(p in installed for p in own) else f" -> sandbox-ai plugins claude --kit {name}"
-            out(f"          built-in kit {name} (--kit {name}): {state}{hint}")
-            if hint:
+            rows.append(["", f"built-in kit {name}", state])
+            if not all(p in installed for p in own):
+                hints.append(f"sandbox-ai plugins claude --kit {name}")
                 todo.append((f"install the plugins of the built-in kit {name}",
                              ("sandbox-ai", "plugins", "claude", "--kit", name)))
     for agent in ("codex", "opencode2"):
         try:
             _, listed, _ = k.declarations(agent, k.all_plugin_files(agent), with_disabled=True)
         except ValueError as exc:
-            out(f"{agent:9} {exc}")
+            rows.append([agent, "the kits", t.style(str(exc), "bad")])
             continue
         missing = [p for p in listed if p not in installed]
-        out(f"{agent:9} plugins from the kits (the same store): "
-            + (", ".join(p + ("" if p in installed else " (not installed)") for p in listed) or "none")
-            + (f" -> sandbox-ai plugins {agent}" if missing else ""))
+        rows.append([agent, "the kits (the same store)",
+                     ", ".join(p + ("" if p in installed else " (not installed)") for p in listed) or "none"])
         if missing:
+            hints.append(f"sandbox-ai plugins {agent}")
             todo.append((f"install the kits' plugins for {AGENT_TITLES[agent]}", ("sandbox-ai", "plugins", agent)))
     try:
         _, listed, notes = k.declarations("opencode", k.all_plugin_files("opencode"))
     except ValueError as exc:
-        out(f"opencode  {exc}")
-        return 0
-    out(f"opencode  npm plugins from the kits: {', '.join(listed) or 'none'} (loaded by OpenCode itself; "
-        "needs --allow-host registry.npmjs.org)")
-    return 0
+        rows.append(["opencode", "the kits", t.style(str(exc), "bad")])
+        return done(0)
+    rows.append(["opencode", "the kits (npm)", f"{', '.join(listed) or 'none'} (loaded by OpenCode itself; needs "
+                                               "--allow-host registry.npmjs.org)"])
+    return done(0)
 
 
 REVIEW_LIMIT = 64 << 10  # a file trust-hooks shows in full
@@ -338,13 +346,19 @@ def printable(text):
     return module("agent_sandbox").printable(str(text))
 
 
-def plugin_hooks(plugin, agent="claude"):
+def plugin_hooks(plugin, agent="claude", offer=True):
     """The hooks of the installed PLUGIN (NAME@MARKETPLACE) as AGENT runs them (kits.read_store_plugin); OpenCode 2:
     the whole plugin, which is code in its process."""
     k = kits()
     _, installed = k.installed()
+    if plugin not in installed and offer and install_offered(plugin, agent):
+        _, installed = k.installed()
     if plugin not in installed:
-        raise ValueError(f"{plugin} is not in the plugin store; see: sandbox-ai plugins --status")
+        declared = install_words(plugin, agent) is not None
+        raise ValueError(f"{plugin} is not in the plugin store" + (
+            "; see: sandbox-ai plugins --status" if declared else
+            f" and no kit declares it: add it to a kit of yours first (sandbox-ai kits add-plugin KIT {plugin} "
+            f"--agent {agent}), then it is installed"))
     where = k.plugin_install(plugin, installed[plugin])
     if where is None:
         raise ValueError(f"{plugin}: the plugin store does not say where it is installed")
@@ -352,6 +366,32 @@ def plugin_hooks(plugin, agent="claude"):
     if not info["declared"]:
         raise ValueError(f"{plugin} has no hooks" + (" Codex runs" if agent == "codex" else ""))
     return info
+
+
+def install_words(plugin, agent):
+    """The options of `sandbox-ai plugins ... AGENT` that install PLUGIN: [] where a kit of yours (or the default kit)
+    declares it, --kit NAME where a built-in kit does; None where no kit declares it (nothing installs it then)."""
+    k = kits()
+    try:
+        if plugin in store_declarations(agent)[1]:
+            return []
+        for name in k.kit_names(k.BUILTIN_KITS, agent):
+            if plugin in store_declarations(agent, [name])[1]:
+                return ["--kit", name]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def install_offered(plugin, agent):
+    """A plugin a kit declares that is not installed yet (trust-hooks): its install asked once on a terminal - the
+    plugin store's sandbox, as `sandbox-ai plugins AGENT` - and run here; True when it ran without a problem
+    (dead-end R24: it was "is not in the plugin store; see: sandbox-ai plugins --status")."""
+    words = install_words(plugin, agent)
+    if words is None:
+        return False
+    return module("fixes").step_offered(f"{plugin} is not installed yet: install it",
+                                        ["sandbox-ai", "plugins", *words, agent]) == 0
 
 
 def review(info, out):
@@ -440,7 +480,7 @@ def trust_hooks(argv, out=print, agent="claude"):
     choice.add_argument("--revoke", action="store_true", help="take the approval back")
     a = parser.parse_args(argv)
     k = kits()
-    info = plugin_hooks(a.plugin, agent)
+    info = plugin_hooks(a.plugin, agent, offer=not a.revoke)
     key = k.plugin_trust_key(a.plugin)
     if a.revoke:
         k.change_trust(agent, info, key, approve=False)
@@ -1064,44 +1104,48 @@ def state_words(plugin):
 
 
 def render_marketplaces(data, out, detail=False):
-    for market in data["marketplaces"]:
+    """Every marketplace a heading (its agent, source, where it is known), its facts aligned below it, its plugins
+    with a state (all of them with DETAIL: one named) as a table."""
+    t = module("textout")
+    for index, market in enumerate(data["marketplaces"]):
+        if index:
+            out("")
         where = ", ".join(market["origins"])
         source = market["source_value"] or "?"
-        out(f"{market['agent']:8} {printable(market['name'])} ({printable(source)}; {where})")
-        if market["description"]:
-            out(f"         {printable(market['description'])}")
+        t.section(f"{market['agent']}: {printable(market['name'])}", out, note=f"{printable(source)}; {where}")
+        facts = [("about", printable(market["description"]))] if market["description"] else []
         if market["kits"]:
-            out("         declared in: " + ", ".join(printable(k["kit"]) for k in market["kits"]))
+            facts.append(("declared in", ", ".join(printable(k["kit"]) for k in market["kits"])))
         if market["problem"]:
-            out(f"         not for a kit: {printable(market['problem'])}")
+            facts.append(("not for a kit", printable(market["problem"])))
         if market["import"]:
-            out(f"         import for Claude as {market['import']['name']}: sandbox-ai kits import-marketplace KIT "
-                f"{market['name']} --from codex")
+            facts.append((f"import for Claude as {market['import']['name']}",
+                          f"sandbox-ai kits import-marketplace KIT {market['name']} --from codex"))
         if market["agent"] == "claude" and not market["store"]["fetched"] and market["kits"]:
-            out("         not fetched yet: sandbox-ai plugins claude --marketplaces-only")
+            facts.append(("not fetched yet", "sandbox-ai plugins claude --marketplaces-only"))
         shown = [p for p in market["plugins"] if detail or state_words(p)]
         count = len(market["plugins"])
-        out(f"         {count} plugin(s)" + ("" if market["listed_from"] else " (its plugin list is not fetched)")
-            + (":" if shown else ""))
-        for plugin in shown:
-            state = state_words(plugin)
-            line = f"           {printable(plugin['id'])}" + (f" [{printable(state)}]" if state else "")
-            if detail and plugin["description"]:
-                line += f": {printable(plugin['description'])}"
-            out(line)
+        facts.append(("plugins", f"{count}" + ("" if market["listed_from"] else " (its plugin list is not fetched)")
+                      + ("" if detail or len(shown) == count else f", {len(shown)} in use here")))
+        t.pairs(facts, out)
+        if shown:
+            t.grid(["PLUGIN", "STATE", *(["WHAT IT DOES"] if detail else [])],
+                    [[printable(plugin["id"]), printable(state_words(plugin)) or "-",
+                      *([printable(plugin["description"] or "")] if detail else [])] for plugin in shown], out=out)
+    rows = []
     for agent, info in data["agents"].items():
-        for note in ([info["about"]] if info["about"] else []) + info["notes"]:
-            out(f"{agent:8} note: {printable(note)}")
+        rows += [[agent, "note", printable(note)] for note in ([info["about"]] if info["about"] else []) + info["notes"]]
         if agent == "opencode":
-            for plugin in info["plugins"]:
-                out(f"opencode npm plugin {printable(plugin['name'])}"
-                    + (f" [{printable(state_words(plugin))}]" if state_words(plugin) else "")
-                    + (" (in opencode.json)" if plugin["agent"]["configured"] else ""))
-            for path in info["modules"]:
-                out(f"opencode plugin module {printable(path)} (a kit takes it as a hook: sandbox-ai kits add-hook KIT "
-                    "FILE --agent opencode)")
+            rows += [["opencode", "npm plugin", printable(plugin["name"])
+                      + (f" [{printable(state_words(plugin))}]" if state_words(plugin) else "")
+                      + (" (in opencode.json)" if plugin["agent"]["configured"] else "")] for plugin in info["plugins"]]
+            rows += [["opencode", "plugin module", f"{printable(path)} (a kit takes it as a hook: sandbox-ai kits "
+                                                   "add-hook KIT FILE --agent opencode)"] for path in info["modules"]]
+    if rows:
+        out("")
+        t.grid(["AGENT", "WHAT", "DETAIL"], rows, out=out, indent=0)
     for error in data["errors"]:
-        out(f"error: kit {printable(error['kit'])} ({error['agent']}): {printable(error['error'])}")
+        out(t.style(f"error: kit {printable(error['kit'])} ({error['agent']}): {printable(error['error'])}", "bad"))
     if not data["marketplaces"]:
         out("no marketplace" + (" of that name" if detail else ""))
 

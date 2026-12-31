@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n
-from . import applog, image_changes
+from . import applog, image_changes, said_fix
 from . import code_editor, package_search, registry_browser, theme, widgets
 from .files import printable, printable_text
 from .host_choice import on_host
@@ -97,6 +97,14 @@ def image_entries(document):
 
 
 # -- the editor's parts --
+
+
+def said_end(err, out, limit=300):
+    """The end of what a failed command said (ERR, else OUT: its last LIMIT characters) for a status line - with its
+    fix block whole after it, never cut off (dead-end round R08: a block longer than LIMIT lost its head, and the line
+    said "not done for you - it needs root" with nothing to press); the line shows the block as its button."""
+    text = (err or out or "").strip()
+    return said_fix.inside(text, -limit) + said_fix.block_after(text)
 
 class ContainerfileHighlighter(QSyntaxHighlighter):
     """Containerfile syntax: instructions, comments, strings, variables, options and line continuations, in
@@ -1018,7 +1026,7 @@ class ImagesPage(QWidget):
             return
         if document is None:
             widgets.set_notice(self.status, tr("Cannot list the images: {error}",
-                                               error=printable_text((err or out).strip()[-300:])), "error")
+                                               error=said_end(err, out)), "error")
             return
         widgets.set_notice(self.status, self.status.text())  # the usual colour again
         self.show_images(document)
@@ -1370,7 +1378,7 @@ class ImagesPage(QWidget):
         except (ValueError, RecursionError):
             document = None
         if document is None:
-            self.status.setText(tr("Cannot read the packages: {error}", error=printable_text((err or out).strip()[-300:])))
+            self.status.setText(tr("Cannot read the packages: {error}", error=said_end(err, out)))
             return
         self.package_list = [(str(p.get("kind", "")), str(p.get("name", "")), str(p.get("version", "")))
                              for p in (document if isinstance(document, list) else []) if isinstance(p, dict)]
@@ -1405,8 +1413,7 @@ class ImagesPage(QWidget):
         except (ValueError, RecursionError):
             document = None
         if not isinstance(document, dict) or "agent" not in document:
-            self.set_editing(False, tr("Cannot read the extension: {error}",
-                                       error=printable_text((err or out).strip()[-300:])))
+            self.set_editing(False, tr("Cannot read the extension: {error}", error=said_end(err, out)))
             return
         self.show_description(document)
 
@@ -1678,7 +1685,7 @@ class ImagesPage(QWidget):
             self.show_user_images([])
             self.user_status.setText(
                 tr("This sandbox-ai has no images of your own yet; update it (sandbox-ai update).")
-                if "invalid choice" in text else tr("Cannot list your images: {error}", error=printable(text[-300:])))
+                if "invalid choice" in text else tr("Cannot list your images: {error}", error=said_end(err, out)))
             return
         self.show_user_images(document, listed=True)
 

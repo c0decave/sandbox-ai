@@ -17,9 +17,10 @@ def test_list_names_the_running_starts_an_older_sandbox_ai_started(monkeypatch):
     lines = []
     st.show([entry("old-one", "0.2.60"), entry("new-one", "0.2.70"), entry("unknown", None),
              entry("stopped-old", "0.2.50", state="stopped")], out=lines.append, colour=False, flat=True)
-    said = [line for line in lines if "older sandbox-ai" in line]
-    assert said == ["old-one runs on an older sandbox-ai (0.2.60; installed: 0.2.70): it keeps that one's proxy and "
-                    "runtime until it is restarted - sandbox-ai resume old-one --restart"]
+    # (notes below the table wrap at the width since the CLI tables of 0.2.91, each further line indented by 2)
+    joined = "\n".join(lines).replace("\n  ", " ").splitlines()
+    said = [line for line in joined if "older sandbox-ai" in line]
+    assert said == ["old-one runs on an older sandbox-ai (0.2.60; installed: 0.2.70): sandbox-ai resume old-one --restart"]
 
 
 def test_a_run_without_a_kept_start_is_told_to_be_ended_not_resumed(monkeypatch):

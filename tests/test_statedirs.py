@@ -989,3 +989,16 @@ def test_remove_image_refs_never_forces_nor_takes_options():
     removed, stayed = sd.remove_image_refs(["localhost/old:latest", "--all", "-f", "a;rm", "used:1", "c" * 12], run)
     assert removed == ["localhost/old:latest", "c" * 12] and list(stayed) == ["used:1"]
     assert all(command[:3] == ["podman", "image", "rm"] and len(command) == 4 for command in calls)
+
+
+def test_gc_usage_of_more_starts_than_it_lists_ends_with_their_footer(env, tmp_path):
+    """User report 2026-12-30: gc --usage of 59 kept starts ended in an IndexError (textout.grid) - the footer of the
+    Starts table ("and N more") had one cell less than its columns. It lists TOP, then the rest's count and size."""
+    state = tmp_path / "state/sandbox-ai"
+    for number in range(sd.TOP + 3):
+        kept(state, f"claude-s{number:02d}-1234", f"claude-s{number:02d}",
+             lambda h, n=number: write(h / ".claude/projects/p/t.jsonl", 1000 * (n + 1)))
+    text = run_cli(env, "gc", "--usage")
+    assert text.returncode == 0, text.stderr[-2000:]
+    footer = next(line for line in text.stdout.splitlines() if line.strip().startswith("and 3 more"))
+    assert "all of them: --json" in footer and re.search(r"[\d.]+ (?:[KMGT]iB|B)", footer), footer

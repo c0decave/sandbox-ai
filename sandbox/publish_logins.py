@@ -50,6 +50,17 @@ HERE = Path(__file__).resolve().parent
 _filelock = None
 
 
+def textout():
+    """textout.py beside this file (tables, state colours; colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
+
+
 def settings_lock(file):
     """The lock of a read-modify-write of the settings file FILE (filelock.py): commands that run at the same time
     never lose each other's change."""
@@ -411,18 +422,26 @@ def give_refusal(run, kind):
     return 1 if status is None else status
 
 
+def secret_name(name, nothing):
+    """NAME when it is a valid secret name; else, asked once on a terminal, its nearest valid one (secret_store's
+    name_offered); without a terminal the refusal names it (dead-end round R25)."""
+    if SECRET.fullmatch(name):
+        return name
+    return launcher().load_secret_store_module().name_offered(name, nothing)
+
+
 def run_command(args, out):
     """One command of main (the changing ones under the file's lock, from reading it to writing it back)."""
     try:
         if args.command == "kinds":
-            for kind, spec in KINDS.items():
-                out(f"{kind:<9} {spec['title']}: {', '.join(spec['hosts'])}; variables {', '.join(sorted(spec['env']))}")
+            textout().table(["KIND", "HOSTS", "WHAT"],
+                            [[kind, ", ".join(spec["hosts"]), f"{spec['title']}; variables {', '.join(sorted(spec['env']))}"]
+                             for kind, spec in KINDS.items()], out=out, indent=0)
             return 0
         logins = load()
         if args.command == "add":
             host = server_host(args.kind, args.url)
-            if not SECRET.fullmatch(args.secret):
-                raise ValueError("--secret is a secret's name (letters, digits, _)")
+            args.secret = secret_name(args.secret, "nothing was added")
             logins = [e for e in logins if e["kind"] != args.kind] + [
                 {"kind": args.kind, "host": host, "secret": args.secret}]
             save(logins)
@@ -439,8 +458,8 @@ def run_command(args, out):
             if args.secret is None and args.url is None:
                 raise ValueError("nothing to change: give --secret NAME or --url URL (default: back to the "
                                  "service's public server)")
-            if args.secret is not None and not SECRET.fullmatch(args.secret):
-                raise ValueError("--secret is a secret's name (letters, digits, _)")
+            if args.secret is not None:
+                args.secret = secret_name(args.secret, "nothing was changed")
             before = dict(entry)
             if args.url is not None:
                 entry["host"] = server_host(args.kind, None if args.url == "default" else args.url)
@@ -450,22 +469,26 @@ def run_command(args, out):
                 out(f"{args.kind}: unchanged (it is that already)")
                 return 0
             save(logins)
-            out(f"{args.kind}: {', '.join(hosts_of(args.kind, entry['host']))} with the secret {entry['secret']}; "
-                f"a start uses it with --publish {args.kind}")
+            textout().prose(f"{args.kind}: {', '.join(hosts_of(args.kind, entry['host']))} with the secret "
+                            f"{entry['secret']}; a start uses it with --publish {args.kind}", out=out)
             if launcher().load_secret_store_module().get(entry["secret"]) is None and not \
                     launcher().FIXES.secret_offered(entry["secret"]):  # (asked on a terminal: kept right there)
                 out(f"note: the secret {entry['secret']} is not kept yet: sandbox-ai secrets set {entry['secret']}")
-            out(f"note: this is for the starts from now on; a sandbox that runs with --publish {args.kind} keeps the "
-                f"login it was started with until it is restarted (sandbox-ai resume NAME --restart)")
+            textout().prose(f"note: this is for the starts from now on; a sandbox that runs with --publish {args.kind} "
+                            "keeps the login it was started with until it is restarted (sandbox-ai resume NAME "
+                            "--restart)", out=out)
             return 0
         if args.command == "list":
             if args.json:
                 out(json.dumps(logins, indent=2))
             else:
-                for entry in logins:
-                    out(f"{entry['kind']:<9} {entry['host']:<32} secret {entry['secret']}")
-                if not logins:
-                    out("no publish logins; add one with: sandbox-ai publish-logins add KIND --secret NAME")
+                if logins:
+                    textout().table(["KIND", "HOSTS", "SECRET"],
+                                    [[entry["kind"], ", ".join(hosts_of(entry["kind"], entry["host"])), entry["secret"]]
+                                     for entry in logins], out=out, indent=0)
+                else:
+                    textout().prose("no publish logins; add one with: sandbox-ai publish-logins add KIND --secret NAME",
+                                    out=out)
             return 0
         if args.command == "remove":
             kept = [e for e in logins if e["kind"] != args.kind]
@@ -474,13 +497,23 @@ def run_command(args, out):
             save(kept)
             out(f"{args.kind}: removed")
             return 0
-        store, missing = launcher().load_secret_store_module(), 0
+        store, rows = launcher().load_secret_store_module(), []
         for entry in logins:
             if args.kind and entry["kind"] != args.kind:
                 continue
-            ok = store.get(entry["secret"]) is not None
-            missing += not ok
-            out(f"{entry['kind']}: {'ok' if ok else 'the secret ' + entry['secret'] + ' is missing'}")
+            ok = store.get(entry["secret"]) is not None or (  # (kept right here, asked on a terminal - round R15)
+                launcher().FIXES.secret_offered(entry["secret"], f"the publish login {entry['kind']}")
+                and store.get(entry["secret"]) is not None)
+            rows.append([entry["kind"], entry["secret"], "ok" if ok else "missing"])
+        if not rows:
+            textout().prose(f"no publish login{' for ' + args.kind if args.kind else 's'}; add one with: sandbox-ai "
+                            "publish-logins add KIND --secret NAME", out=out)
+            return 1 if args.kind else 0
+        t = textout()
+        t.table(["KIND", "SECRET", "STATE"], [row[:2] + [t.state(row[2])] for row in rows], out=out, indent=0)
+        missing = [row[1] for row in rows if row[2] != "ok"]
+        for name in dict.fromkeys(missing):  # (the web's Check reads the names of these lines)
+            out(f"keep it with: sandbox-ai secrets set {name}")
         return 1 if missing else 0
     except ValueError as exc:
         print(f"sandbox-ai publish-logins: {exc}", file=sys.stderr)

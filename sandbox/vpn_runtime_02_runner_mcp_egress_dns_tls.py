@@ -160,7 +160,8 @@ def mcp_dns_rules(resolver, interface, mark=CHECK_MARK, source=None):
 #   targets   ("targets")   only what you released for it: ALLOW_TCP, ALLOW_PRIVATE and the names you released with a
 #                           port (pinned when its connection begins, as a hosts server's, its answers in your network
 #                           too - you named them; never the metadata services); no DNS at all, nothing else
-# ALLOW_PRIVATE (networks) and ALLOW_TCP (address, port) open parts of your network to a server of any kind.
+# ALLOW_PRIVATE (networks) and ALLOW_TCP (address, port) open parts of your network to a server of any kind - a
+# metadata service too where you named it or a network that holds it (the human decides: the user, 2026-12-28).
 # Every kind adds what it refuses (TCP and UDP: address, protocol, port) to the sets EGRESS_REFUSED_SETS before the
 # refusal, which the launcher's watch of each connection reads (egress_watch: the log of refused connections) - and
 # through which it opens a target you release while the server runs (egress-watch's "release").
@@ -186,9 +187,10 @@ EGRESS_RELEASED_CHAIN = "released"
 # "Message too long" - 64 hosts of a catalog entry can answer with a thousand addresses. The elements come in calls of
 # at most EGRESS_ELEMENTS_PER_CALL (the same numbers as runtime.ELEMENTS_PER_CALL; this file runs alone).
 EGRESS_TARGET_SETS = ("egress_targets4", "egress_targets6")
-# A cloud's metadata service you named exactly as ADDRESS:PORT (--allow-tcp: the human's choice, with a warning - it
-# hands the host's instance credentials to the server): its own sets, opened after the kill switch (the released
-# chain's head) and before the metadata services' refusal. Never by a network, a name, a pin or a redirect.
+# A cloud's metadata service you named as ADDRESS:PORT (--allow-tcp: the human's choice, with a warning - it hands the
+# host's instance credentials to the server): its own sets, opened after the kill switch (the released chain's head)
+# and before the metadata services' refusal, as a network you named that holds one (--allow-private; the user,
+# 2026-12-28). Never by a kind's own reach, a name, a pin or a redirect.
 EGRESS_METADATA_SETS = ("egress_metadata4", "egress_metadata6")
 EGRESS_ELEMENTS_PER_CALL = 256
 # Rules of a release (egress_release_rules) in one call at most: a rule is about ten times its text in netlink (~1 KiB
@@ -208,7 +210,7 @@ EGRESS_REFUSED = tuple(ipaddress.ip_network(n) for n in (
     "240.0.0.0/4",
     "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001:db8::/32", "2002::/16",
     "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8"))
-# The clouds' metadata services (instance credentials): refused even with "lan".
+# The clouds' metadata services (instance credentials): refused even with "lan" - but where you named one (above).
 EGRESS_METADATA = tuple(ipaddress.ip_network(n) for n in (
     "169.254.169.254/32", "169.254.170.2/32", "169.254.170.23/32", "100.100.100.200/32", "fd00:ec2::254/128",
     "fd00:ec2::23/128"))
@@ -278,8 +280,8 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
              *[f" set {name} {{ type ipv{name[-1]}_addr . inet_proto . inet_service; }}"
                for name in (*EGRESS_TARGET_SETS, *EGRESS_METADATA_SETS)],
              # What you release while the server runs (egress-watch), and the kill switch at its head: jumped to before
-             # every rule that opens something. It never holds a metadata service but one you named exactly
-             # (egress_release_rules), so the services' refusal right after it holds for everything else.
+             # every rule that opens something. It never holds a metadata service but one you named, or a network
+             # of yours that holds it (egress_release_rules), so the services' refusal after it holds for the rest.
              f" chain {EGRESS_RELEASED_CHAIN} {{", " }",
              f" chain output {{ type filter hook output priority {EGRESS_PRIORITY}; policy accept;",
              '  oifname "lo" accept',
@@ -287,25 +289,24 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
              f"  {EGRESS_ND}"]
     lines += [f"  meta skuid {int(uid)} accept" for uid in exempt_uids]
     lines.append(f"  jump {EGRESS_RELEASED_CHAIN}")
-    # A metadata service you named exactly (ADDRESS:PORT), then the clouds' metadata services refused: whatever is
-    # opened after this (a network of yours, an address, a name) never reaches them.
+    # A metadata service you named (ADDRESS:PORT) and a network you named that holds one, then the clouds' metadata
+    # services refused: whatever is opened after this (another network of yours, an address, a name) never reaches them.
     lines += [f"  meta nfproto ipv{version} {'ip' if version == 4 else 'ip6'} daddr . meta l4proto . th dport "
               f"@{name} accept" for version, name in zip((4, 6), EGRESS_METADATA_SETS)]
+    networks = sorted({egress_network(value) for value in allow_private}, key=lambda net: (net.version, net))
+    holding = [net for net in networks if egress_holds_metadata(net)]
+    lines += [f"  {egress_family(net)} daddr {egress_set([net])} accept" for net in holding]
     for version in (4, 6):
         family = [net for net in EGRESS_METADATA if net.version == version]
         match = f"{'ip' if version == 4 else 'ip6'} daddr {egress_set(family)}"
         lines += [*egress_log_rules(match, version), f"  {match} {EGRESS_REJECT}"]
     # (what the table opens at its start: ADDRESS . TCP . PORT in the sets, one rule for each family)
-    targets = {egress_endpoint(value) for value in allow_tcp}
+    targets = {egress_plain(value) for value in allow_tcp}
     metadata = {target for target in targets if egress_metadata(target[0])}
-    for address, _port in metadata:
-        metadata_exact(address)
     targets -= metadata
     lines += [f"  meta nfproto ipv{version} {'ip' if version == 4 else 'ip6'} daddr . meta l4proto . th dport "
               f"@{name} accept" for version, name in zip((4, 6), EGRESS_TARGET_SETS)]
-    for raw in sorted({str(ipaddress.ip_network(str(value), strict=False)) for value in allow_private}):
-        net = ipaddress.ip_network(raw)
-        lines.append(f"  {egress_family(net)} daddr {egress_set([net])} accept")
+    lines += [f"  {egress_family(net)} daddr {egress_set([net])} accept" for net in networks if net not in holding]
     if kind in EGRESS_CLOSED_KINDS:
         for address, port in sorted({egress_endpoint(value) for value in pins}):
             ip = ipaddress.ip_address(address)
@@ -343,16 +344,27 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
     return egress_text("\n".join(lines), targets, metadata)
 
 
-def metadata_exact(address):
-    """ADDRESS of a metadata service named as ADDRESS:PORT, as the egress rules open it: the service's own address in
-    its plain form (169.254.169.254, fd00:ec2::254) - never another notation of it (::ffff:169.254.169.254 is no packet's
-    destination of an IPv4 service: it would open nothing and say it opened it). ValueError otherwise."""
-    ip = ipaddress.ip_address(str(address))
-    if not any(ip.version == net.version and net.num_addresses == 1 and ip == net.network_address
-               for net in EGRESS_METADATA):
-        raise ValueError(f"{ip} is a cloud's metadata service in another notation: give it as "
-                         f"{ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip}:PORT")
-    return str(ip)
+def egress_plain(value):
+    """(address, port) of VALUE as egress_endpoint gives it, an IPv4-mapped address ([::ffff:169.254.169.254]:80) as
+    the IPv4 address it names: the destination of its packets (the user, 2026-12-28: a notation you chose opens what
+    it names, never nothing while it says it opened it)."""
+    address, port = egress_endpoint(value)
+    ip = ipaddress.ip_address(address)
+    return (str(ip.ipv4_mapped) if ip.version == 6 and ip.ipv4_mapped is not None else str(ip)), port
+
+
+def egress_network(value):
+    """The network VALUE (a CIDR or an address) names, an IPv4-mapped one (::ffff:169.254.0.0/112) as its IPv4
+    network: the destinations of its packets."""
+    net = ipaddress.ip_network(str(value), strict=False)
+    if net.version == 6 and net.subnet_of(ipaddress.ip_network("::ffff:0:0/96")):
+        net = ipaddress.ip_network((int(net.network_address) & 0xFFFFFFFF, net.prefixlen - 96))
+    return net
+
+
+def egress_holds_metadata(net):
+    """Whether the network NET (egress_network) holds one of the clouds' metadata services (EGRESS_METADATA)."""
+    return any(net.version == meta.version and net.overlaps(meta) for meta in EGRESS_METADATA)
 
 
 def egress_text(base, targets, metadata=()):
@@ -395,7 +407,8 @@ def load_egress(text, run):
 
 
 def egress_metadata(address):
-    """Whether ADDRESS is one of the clouds' metadata services (EGRESS_METADATA): never reached, never released - but as ADDRESS:PORT you named (metadata_exact)."""
+    """Whether ADDRESS is one of the clouds' metadata services (EGRESS_METADATA): never reached, never released - but
+    as ADDRESS:PORT you named or in a network you named (egress_rules, egress_release_rules)."""
     ip = ipaddress.ip_address(str(address))
     if ip.version == 6 and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
@@ -541,27 +554,26 @@ def egress_refused_elements(documents):
 
 def egress_release_rules(release):
     """The nft commands that open RELEASE ({"allow_tcp": [ADDRESS:PORT], "allow_private": [CIDR], "pins": [[ADDRESS,
-    PORT]]}) in the chain EGRESS_RELEASED_CHAIN, as one text of calls to nft (egress_calls); ValueError for a metadata
-    service or every address. Only TCP to an address and port, or a network: as at the start."""
+    PORT]]}) in the chain EGRESS_RELEASED_CHAIN, as one text of calls to nft (egress_calls); ValueError for a pin of a
+    metadata service (a name's or a session's address: only you name one) or every address. Only TCP to an address
+    and port, or a network: as at the start (a metadata service you named, or a network that holds one, too)."""
     lines = []
     chain = f"inet {EGRESS_TABLE} {EGRESS_RELEASED_CHAIN}"
     if not isinstance(release, dict):
         raise ValueError("a release names allow_tcp, allow_private or pins")
-    named = {egress_endpoint(value) for value in release.get("allow_tcp") or []}  # (ADDRESS:PORT you named)
+    named = {egress_plain(value) for value in release.get("allow_tcp") or []}  # (ADDRESS:PORT you named)
     endpoints = [*named, *(egress_endpoint(value) for value in release.get("pins") or [])]
     for address, port in sorted(set(endpoints)):
         ip = ipaddress.ip_address(address)
-        if egress_metadata(ip) and ((address, port) not in named or metadata_exact(ip) != str(ip)):
-            # (a pin is a name's address or a session's: never a metadata service; only you name one, exactly)
-            raise ValueError(f"{ip} is a cloud's metadata service: released only as ADDRESS:PORT you name "
-                             "(--allow-tcp), never by a name or a network")
+        if egress_metadata(ip) and (address, port) not in named:
+            # (a pin is a name's address or a session's: never a metadata service; only you name one)
+            raise ValueError(f"{ip} is a cloud's metadata service: released only as you name it (--allow-tcp "
+                             "ADDRESS:PORT, --allow-private NETWORK), never by a name")
         lines.append(f"add rule {chain} {'ip' if ip.version == 4 else 'ip6'} daddr {ip} tcp dport {port} accept")
     for value in release.get("allow_private") or []:
-        net = ipaddress.ip_network(str(value), strict=False)
+        net = egress_network(value)  # (a metadata service it holds is your choice too: the user, 2026-12-28)
         if net.prefixlen == 0:
-            raise ValueError(f"{net} is every address: never released at run time")
-        if any(net.version == meta.version and net.overlaps(meta) for meta in EGRESS_METADATA):
-            raise ValueError(f"{net} holds a cloud's metadata service: never released")
+            raise ValueError(f"{value} is every address: never released at run time")
         lines.append(f"add rule {chain} {egress_family(net)} daddr {egress_set([net])} accept")
     # In calls of at most EGRESS_RULES_PER_CALL rules (egress_calls), between comment lines: a release of hundreds of pins
     # (a session server's repin, every address of a released name) in ONE batch was above what the namespace's netlink
@@ -608,13 +620,19 @@ def egress_flush_rules(flush):
 # to the launcher ({"query": N, "name", "type"} on the watch's output; the answer {"answer": N, "rcode", "addresses"}
 # on its input), which looks up only a name the server's session may reach (this host's resolver, public addresses
 # only) and asks you about any other, which does not exist for the server meanwhile (mcp_session_egress.Gate). Any other
-# type (TXT, MX, HTTPS ...) is answered empty: a lookup is no channel out of the namespace.
+# query - another type (TXT, MX, SRV, PTR, HTTPS, AXFR ...), class or opcode, several questions, one it cannot read - goes
+# to the launcher as it came ({"query": N, "packet": base64, "tcp": bool}; the answer {"answer": N, "packets": [base64]}):
+# in a session in the security mode open (Pentest Mode: the user 2026-12-30, "lift everything", P3-E1) it is forwarded
+# to this host's nameservers and each answer comes back as it came (a transfer over TCP: several); in any other session
+# the launcher says "packets": null and the stub answers as before - another type empty, another class refused, the rest
+# dropped: a lookup is no channel out of the namespace.
 DNS_TTL = 30
 DNS_ADDRESSES = 8  # addresses in one answer (it must fit the 512 bytes of a UDP answer)
 DNS_WAIT = 90  # seconds a question waits for the launcher's answer (a question to you may be in it)
 DNS_INFLIGHT = 64  # questions (and TCP connections) the stub holds at a time, each a thread; more are dropped
 DNS_RCODES = {"noerror": 0, "servfail": 2, "nxdomain": 3, "refused": 5}
 DNS_TYPES = (1, 28)  # A, AAAA
+DNS_FORWARDED = 4096  # answer messages of one forwarded query taken (a zone transfer's; mcp_egress.FORWARD_MESSAGES)
 
 
 def dns_question(data):
@@ -675,8 +693,10 @@ class DnsStub:
     """The stub: ASK(name, type) -> (rcode, [addresses]) decides every question for an address; UDP and TCP on port 53
     of every address of the namespace (nothing outside it reaches them)."""
 
-    def __init__(self, ask, port=53, bind=("0.0.0.0", "::")):
-        self.ask, self.port, self.bind, self.sockets = ask, port, bind, []
+    def __init__(self, ask, port=53, bind=("0.0.0.0", "::"), forward=None):
+        # FORWARD(packet, tcp) -> [answer packets] | None: the launcher's answer to any other query (the mode open:
+        # forwarded as it came), None: answered here as before (answers)
+        self.ask, self.port, self.bind, self.sockets, self.forward = ask, port, bind, [], forward
         self.stop = threading.Event()
         # The server sends as many questions as it likes, and the stub is a process of this host outside the server's
         # limits: no thread for each (a resolver asks a dropped question again).
@@ -695,7 +715,31 @@ class DnsStub:
             rcode, addresses = self.ask(query[1], query[2])
         except Exception:  # noqa: BLE001 - one question's failure never ends the stub
             rcode, addresses = DNS_RCODES["servfail"], []
-        return dns_response(query, rcode, addresses)
+        return dns_response(query, DNS_RCODES["nxdomain"] if rcode is None else rcode, addresses)
+
+    def answers(self, data, tcp=False):
+        """[answer packets] to the packet DATA: a plain question for an address (A, AAAA of class IN) as packet() answers
+        it; any other the launcher's FORWARD first (a session in the mode open), else packet()'s answer ([]: dropped)."""
+        query = dns_question(data)
+        plain = query is not None and query[3] == 1 and query[2] in DNS_TYPES
+        if plain:
+            try:
+                rcode, addresses = self.ask(query[1], query[2])
+            except Exception:  # noqa: BLE001 - one question's failure never ends the stub
+                rcode, addresses = DNS_RCODES["servfail"], []
+            if rcode is not None or self.forward is None:  # (None: the launcher forwards it as it came - a name no
+                return [dns_response(query, DNS_RCODES["nxdomain"] if rcode is None else rcode, addresses)]  # pin holds)
+        if self.forward is not None and len(data) >= 12:
+            try:
+                forwarded = self.forward(data, tcp)
+            except Exception:  # noqa: BLE001 - the launcher's failure: answered here, as before
+                forwarded = None
+            if forwarded is not None:
+                return [bytes(each) for each in forwarded]
+            if plain:
+                return [dns_response(query, DNS_RCODES["servfail"])]
+        answer = self.packet(data)
+        return [] if answer is None else [answer]
 
     def open(self):
         """Listen (UDP and TCP, each address family where the namespace has it); the number of sockets opened. Several
@@ -755,8 +799,7 @@ class DnsStub:
         return True
 
     def reply_udp(self, sock, data, peer):
-        answer = self.packet(data)
-        if answer is not None:
+        for answer in self.answers(data)[:1]:  # (one datagram answers a datagram)
             with contextlib.suppress(OSError):
                 sock.sendto(answer, peer)
 
@@ -769,10 +812,11 @@ class DnsStub:
                     if len(head) < 2:
                         return
                     data = connection.recv(struct.unpack("!H", head)[0], socket.MSG_WAITALL)
-                    answer = self.packet(data)
-                    if answer is None:
+                    answers = self.answers(data, tcp=True)
+                    if not answers:
                         return
-                    connection.sendall(struct.pack("!H", len(answer)) + answer)
+                    for answer in answers:  # (a zone transfer: message by message)
+                        connection.sendall(struct.pack("!H", len(answer)) + answer)
 
     def close(self):
         """Stop listening: shut down first, so that a thread waiting in accept() or recvfrom() returns - a socket only
@@ -1107,9 +1151,31 @@ def egress_watch_command(stdin, out, run=None, every=1.0, receive=None, dns=Fals
         found = slot["answer"]
         if not isinstance(found, dict):
             return DNS_RCODES["servfail"], []
+        if found.get("forward") is True:  # (a name the mode open forwards as it came: DnsStub.answers)
+            return None, []
         addresses = [a for a in found.get("addresses") or [] if isinstance(a, str)]
         rcode = found.get("rcode")
         return (rcode if isinstance(rcode, int) and 0 <= rcode < 16 else DNS_RCODES["servfail"]), addresses
+
+    def forward(packet, tcp):
+        """The launcher's answer to any other query (DnsStub.answers): [answer packets] as its nameservers gave them (a
+        session in the mode open), None: answered by the stub as before (any other session, no answer in time)."""
+        with speaking:
+            numbers[0] += 1
+            number = numbers[0]
+            waiting[number] = slot = {"event": threading.Event(), "answer": None}
+        say(query=number, packet=base64.b64encode(bytes(packet)).decode("ascii"), tcp=bool(tcp))
+        slot["event"].wait(DNS_WAIT)
+        with speaking:
+            waiting.pop(number, None)
+        found = slot["answer"]
+        packets = found.get("packets") if isinstance(found, dict) else None
+        if not isinstance(packets, list):
+            return None
+        try:
+            return [base64.b64decode(each, validate=True) for each in packets if isinstance(each, str)][:DNS_FORWARDED]
+        except ValueError:
+            return None
     def converse(**fields):
         """The launcher's answer to a question of the relay (a "check" line): True only when it says allow."""
         with speaking:
@@ -1124,7 +1190,7 @@ def egress_watch_command(stdin, out, run=None, every=1.0, receive=None, dns=Fals
     seen = set()
     stub = None
     if dns:
-        stub = DnsStub(ask, port=stub_port, **({"bind": ("127.0.0.1",)} if dns_local else {}))
+        stub = DnsStub(ask, port=stub_port, **({"bind": ("127.0.0.1",)} if dns_local else {}), forward=forward)
         try:
             stub.open()
             stub.serve()

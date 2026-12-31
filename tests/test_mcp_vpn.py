@@ -430,9 +430,11 @@ def test_only_server_network_names_a_network_or_a_vpn_for_a_server():
             assert where in allowed_network, (where, text, node.lineno)
         if text == "--network":
             # (mcp add|set --network: the definition's; switch_fixes: the `mcp set NAME --network targets` a start
-            # offers for an egress-all server whose target is yours - a definition's change too, never a run line)
-            assert where in ("cli", "parser", "switch_fixes"), (where, node.lineno)
-        if isinstance(node, (ast.List, ast.Tuple)) and any(strings(e) == "--vpn" for e in node.elts):
+            # offers for an egress-all server whose target is yours - a definition's change too, never a run line;
+            # offline_released: `mcp set NAME --network targets` for mcp allow of an offline server, R30)
+            assert where in ("cli", "parser", "switch_fixes", "offline_released"), (where, node.lineno)
+        if isinstance(node, (ast.List, ast.Tuple)) and any(strings(e) == "--vpn" for e in node.elts) \
+                and not (node.elts and strings(node.elts[0]) == "sandbox-ai"):  # (a fix's command: no run line)
             assert where in ("server_network", "checked_plan"), (where, node.lineno)
 
 
@@ -472,7 +474,7 @@ ENSURE_RUNNING_CALLS = {
     ("mcp.py", "attach", "server_vpn(a, name, vpn)"),
     ("mcp.py", "attach_live", "server_vpn(a, name)"),
     ("mcp_change.py", "change", "m.server_vpn(a, name)"),  # mcp change NAME START: the instance a start would reach
-    ("mcp.py", "cli", "a.vpn"),  # mcp start NAME [--vpn]: no start, only what was given
+    ("mcp.py", "started", "a.vpn"),  # mcp start NAME [--vpn] (cli): no start, only what was given
     ("mcp.py", "check_server_run", "vpn"),  # mcp check [NAME...] [--vpn]: as mcp start, only what was given
 }
 
@@ -1370,3 +1372,30 @@ def test_the_rules_an_mcp_vpn_container_loads_parse():
         if errors is None:
             pytest.skip("nft is not installed")
         assert errors == [], rules
+
+
+def test_a_server_a_running_vpn_start_reaches_is_offered_behind_that_vpn(monkeypatch, tmp_path):
+    """Dead-end round R01: `mcp start srv` (or a start without a VPN) that finds srv gone while the running start
+    tor-second reaches it behind Tor was refused with a command to type (sandbox-ai mcp start srv --vpn tor). That
+    start is offered as the fix (a choice: the human decides), so the terminal, the app and the web ask and do it."""
+    World(monkeypatch, tmp_path, {"srv": {"command": ["python3", "s.py"], "options": []}})
+    running_runs(monkeypatch, TOR_RUN)
+    with pytest.raises(ValueError, match="would come up without a VPN") as refused:
+        m.ensure_running("srv", m.launcher().parse_args(["codex", "--backend", "podman"]), None)
+    offered = getattr(refused.value, "fixes", [])
+    assert [fix["commands"] for fix in offered] == [[["sandbox-ai", "mcp", "start", "srv", "--vpn", "tor"]]]
+    assert offered[0]["choice"] and offered[0]["kind"] == "mcp"
+
+
+def test_a_server_whose_own_vpn_profile_is_gone_is_offered_that_profile(monkeypatch, tmp_path):
+    """Dead-end round R01: a server whose own VPN profile is not on this host was refused with "add one with:
+    sandbox-ai vpn add NAME ..." to type; the profile's fixes (a Tor profile of that name offered, yours shown)
+    were dropped. They are offered by the start, mcp start and the app and web as any start's missing profile."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    world = World(monkeypatch, tmp_path, {"srv": {"image": IMAGE, "network": "full", "vpn": "gone"}})
+    world.vpn.load_profile = LOAD_VPN().load_profile  # (the real one: no profile there)
+    monkeypatch.setattr(m, "check_image_mounts", lambda name, definition, **options: None)
+    fixes = []
+    problems = m.start_problems(start_args("podman", None), ["srv"], m.definitions(), fixes=fixes)[0]
+    assert any("no VPN profile gone" in problem for problem in problems), problems
+    assert ["sandbox-ai", "vpn", "add", "gone", "--tor"] in [command for fix in fixes for command in fix["commands"]]

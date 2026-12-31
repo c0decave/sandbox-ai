@@ -445,6 +445,12 @@ class WindowProjectsMixin:
         listed = (getattr(self.sandboxes, "instances", None) or {}).get(getattr(instance, "key", None))
         return self.sandboxes.mode_menu(parent, listed) if listed is not None else None
 
+    def pentest_entry_for(self, instance):
+        """The "Pentest Mode" entry of a terminal tab: the Sessions page's (SandboxesPage.pentest_entry) for the tab's
+        session as the page lists it now. None when the page does not list the start."""
+        listed = (getattr(self.sandboxes, "instances", None) or {}).get(getattr(instance, "key", None))
+        return self.sandboxes.pentest_entry(listed) if listed is not None else None
+
     def select_quietly(self, key):
         """The start KEY's row selected on the Sessions page without showing the page (its host and Ended as
         show_instance sets them); its buttons follow the row. False when it is not listed."""
@@ -473,7 +479,7 @@ class WindowProjectsMixin:
         self.sandboxes.add_workspace_for(*target)
         return True
 
-    def add_workspace_from(self, host, path):
+    def add_workspace_from(self, host, path, started=False):
         """The Files page's Add to a running session…: PATH (a folder or file of HOST: this machine, a host of
         sandbox-ai, or an sshfs:// folder of another machine for this machine's sessions) for one of HOST's running
         sessions - chosen when several run - in the Add workspace dialog, filled in."""
@@ -485,9 +491,17 @@ class WindowProjectsMixin:
             target = sandboxes.target_of(instance)
             if target is not None and instance.state == "running" and target not in targets:
                 targets.append(target)
-        if not targets:
+        if not targets and started:  # (offered once already: said, never asked in a loop)
             inform(self, tr("Add to a running session"), tr("No sandbox runs on this machine now.") if host == "local"
                    else tr("No sandbox runs on {host} now.", host=printable(host)))
+            return False
+        if not targets:
+            # (dead-end R27: "No sandbox runs on this machine now." with only OK - the Board's start offered, and once
+            # a session runs there, the folder goes on to it in the Add workspace dialog)
+            from . import start_offer
+            start_offer.offer(self, host, tr("No sandbox runs on this machine now.") if host == "local" else
+                              tr("No sandbox runs on {host} now.", host=printable(host)), tr("Add to a running session"),
+                              then=lambda: self.add_workspace_from(host, path, True))
             return False
         targets.sort(key=lambda target: (str(target[1]).casefold(), str(target[1])))  # (they run: A-Z by name)
         target = targets[0]

@@ -84,9 +84,9 @@ def test_the_window_offers_the_hosts_running_sessions_and_fills_in_the_path(wind
     assert called == [("local", "claude-2", "/home/me/data")]
     assert window.add_workspace_from("lab", "/srv/x")  # one there: no question
     assert called[-1] == ("lab", "there", "/srv/x") and len(asked) == 1
-    said = []
-    monkeypatch.setattr(ui, "inform", lambda *a, **k: said.append(a))
-    assert not window.add_workspace_from("nowhere", "/x") and said
+    said = []  # (nothing runs there: the Board's start offered - dead-end R27 - declined here)
+    monkeypatch.setattr(widgets, "choose", lambda parent, title, text, choices, **k: said.append(choices) and None)
+    assert not window.add_workspace_from("nowhere", "/x") and said and said[0][0][0] == "start"
 
 
 def test_the_dialog_is_filled_in_with_the_folder(window, monkeypatch):  # noqa: F811

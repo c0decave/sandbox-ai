@@ -63,7 +63,7 @@ def test_an_allow_kept_for_later_starts_is_also_asked_as_keeping(logged_in, monk
     status, out = logged_in("POST", "/api/hosts/ct1/net/web", {"op": "allow", "dns": True, "keep": True,
                                                                "confirm": True})
     assert status == 200 and asked == ["net-allow", "net-keep"]
-    assert logged_in.runner.calls[-1] == ("ct1", ["net", "allow", "web", "--dns", "--keep"])
+    assert logged_in.runner.calls[-1] == ("ct1", ["net", "allow", "web", "--dns", "--keep", "--json"])
     asked.clear()
     status, out = logged_in("POST", "/api/hosts/ct1/net/web", {"op": "allow", "dns": True, "confirm": True})
     assert status == 200 and asked == ["net-allow"]
@@ -609,7 +609,9 @@ def test_every_secret_value_field_has_show_value_shown_by_default(tmp_path):
     # L4); the VPN page names a stored secret, never its value
     field = lambda ident: {"id": ident, "type": "text", "autocomplete": "off", "spellcheck": "false", "value": "",
                            "toggle": shown + [ident]}
-    assert result["pages"] == {"secrets": [field("secret-value")], "logins": [field("git-token"), field("publish-token")],
+    # (and Claude's setup token on the agents' logins: login claude --setup-token)
+    assert result["pages"] == {"secrets": [field("secret-value")],
+                               "logins": [field("setup-token-value"), field("git-token"), field("publish-token")],
                                "llm": [field("llm-key-value")]}
     hidden = ["Show value", "button", "false", "Show value", "secret-value"]
     look, kept = result["pressed"]
@@ -846,7 +848,9 @@ context.URL = URL;  // the browser's, for the suggested name of a Git server's t
   fire("git-secret", "input", "glpat-the-token");
   byId("git-token").value = TOKEN;
   button(gitForm(), "Add…").fire("click"); await settle();
-  result.badName = [posts().length, toasts().some(x => x.includes("Which name?"))];
+  // (0.2.91: why, and its nearest valid name asked - Cancel keeps everything as typed)
+  result.badName = [posts().length, confirmText(gitForm()) || ""];
+  button(gitForm(), "Cancel").fire("click"); await settle();
   // a secret of that name came meanwhile: the service's refusal is asked about, Yes stores it confirmed
   let first = true;
   secretAnswer = () => { if (first) { first = false; return { __status: 400, __error: 'NEW_GIT: a secret of that name exists: its value is replaced: send {"confirm": true}', __confirm: "secret-replace" }; } return { output: "kept" }; };
@@ -923,7 +927,9 @@ def test_a_login_token_is_typed_and_stored_as_a_secret_first(tmp_path):
                                        "user": "", "confirm": True}]]
     assert result["gitCleared"] == ["", True], "the token is gone from the page once stored, the page drawn anew"
     assert result["gitEdited"] == "MY_GIT", "a name the user chose is not overwritten"
-    assert result["badName"] == [0, True], "a token pasted as the name is refused before anything is sent"
+    assert result["badName"][0] == 0, "a token pasted as the name: nothing is sent before the question"
+    assert "glpat-the-token is not a valid secret name" in result["badName"][1]
+    assert "Use glpat_the_token instead?" in result["badName"][1]
     assert result["reasked"].startswith("The service asks first: NEW_GIT: a secret of that name exists")
     assert result["reaskedPosts"] == [
         ["/api/hosts/ct1/git-logins", {"url": "https://gitlab.example.com", "secret": "NEW_GIT", "user": "", "check_only": True}],

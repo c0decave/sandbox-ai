@@ -1,0 +1,16 @@
+{
+  "spec": "port=5672,port=15672,ready-timeout=120,user=100:101,env=RABBITMQ_DEFAULT_USER=dev,data=/var/lib/rabbitmq,pids=1024",
+  "about": "message broker (AMQP), one per start",
+  "version": "4.3.7",
+  "build_network": true,
+  "connect": {
+    "passwords": [
+      "RABBITMQ_DEFAULT_PASS"
+    ],
+    "variables": {
+      "AMQP_URL": "amqp://{RABBITMQ_DEFAULT_USER}:{pw}@localhost:{port}/",
+      "RABBITMQ_URL": "amqp://{RABBITMQ_DEFAULT_USER}:{pw}@localhost:{port}/",
+      "RABBITMQ_MANAGEMENT_URL": "http://localhost:{port2}"
+    }
+  }
+}

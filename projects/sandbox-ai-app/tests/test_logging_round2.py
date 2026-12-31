@@ -159,7 +159,8 @@ def test_the_start_page_says_what_start_was_asked_and_where_it_went(window, env,
     launch.agent.setCurrentText("codex")
     assert launch.start() is False
     assert said(logged, "Start: the board of a new board with codex on local", "INFO", "board")
-    assert said(logged, "Not started: Add a workspace first", "WARNING")
+    # (the folder is asked right there since dead-end R02; none chosen here: nothing started)
+    assert said(logged, "Not started: no workspace chosen", "INFO", "board")
     del logged[:]
     window.set_project(str(env))
     launch.agent.setCurrentText("codex")

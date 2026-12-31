@@ -897,13 +897,13 @@ def test_llm_check_passes_a_server_with_chat_completions_only_and_says_how():
 
 def test_the_plan_and_describe_say_via_translation():
     found = add("gw")
-    lines = "\n".join(llm.describe(found))
-    assert "claude: via API translation to Chat Completions" in lines and "codex: via API translation" in lines
+    lines = " ".join(" ".join(llm.describe(found)).split())  # (its fields aligned, the values wrapped)
+    assert "claude via API translation to Chat Completions" in lines and "codex via API translation" in lines
     assert llm.public_view(found)["translation"] == {"messages": True, "responses": True}
     plan = llm.plan(start("claude"))
     assert plan["translation"] == {"api": "anthropic-messages", "to": "openai-chat", "policy": "auto"}
     assert llm.plan(start("opencode"))["translation"] is None
-    assert "claude: via API translation" not in "\n".join(llm.describe(add("lm", kind="lmstudio")))
+    assert "via API translation" not in "\n".join(llm.describe(add("lm", kind="lmstudio")))
 
 
 @needs_openssl
@@ -1104,7 +1104,7 @@ def test_llm_check_remembers_the_apis_a_server_has_and_auto_uses_them():
         found = llm.endpoint("gw")
         assert found["native"] == ["responses"]
         assert llm.translation(found) == {"messages": True, "responses": False}
-        assert "APIs its last check found: OpenAI Responses" in "\n".join(llm.describe(found))
+        assert "APIs its last check found OpenAI Responses" in " ".join(" ".join(llm.describe(found)).split())
         assert llm.public_view(found)["native"] == ["responses"]
         proxy = llm.proxy_entry(start("codex"))[0]
         assert proxy["translate"] == {"messages": True, "responses": False}

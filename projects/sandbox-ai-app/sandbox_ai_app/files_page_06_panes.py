@@ -116,7 +116,7 @@ class FilesPagePanesMixin:
         self.pane_tabs.setTabBarAutoHide(True)
         self.pane_tabs.setTabsClosable(True)
         self.pane_tabs.addTab(tree.container, tr(PANES_TITLE))
-        self.pane_tabs.tabBar().setTabButton(0, self.pane_tabs.tabBar().ButtonPosition.RightSide, None)
+        set_tab_button(self.pane_tabs.tabBar(), 0, self.pane_tabs.tabBar().ButtonPosition.RightSide, None)
         self.pane_tabs.tabCloseRequested.connect(self.close_pane_tab)
         self.pane_follow = pane_tree.follow_drags(self.pane_tabs)
         self.pane_keys = self.install_pane_keys(self)

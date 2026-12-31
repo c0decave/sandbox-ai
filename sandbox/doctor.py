@@ -882,7 +882,7 @@ def check_packages(status=None):
         return "warn", PACKAGES_CHECK, f"{why}: release age and new names are still checked; {hint}", sync
     age = data.get("age_days")
     detail = (f"known malicious packages: {data.get('total', 0)} entries, {age} day{'' if age == 1 else 's'} old "
-              f"(made {data.get('generated')}), "
+              f"(made {textout().zoned_local_time(data.get('generated'))}), "
               + ("signed by a release key" if data.get("signed") else
                  f"not signed ({data.get('unsigned') or 'no release key vouches for it'})"))
     failed = bool((data.get("sync") or {}).get("error")) and len(tries) > 1
@@ -1726,7 +1726,8 @@ def group_of(title):
 def summary(results):
     failed = sum(status == "fail" for status, *_ in results)
     warned = sum(status == "warn" for status, *_ in results)
-    text = f"{failed} problem(s), {warned} warning(s)" if failed or warned else "Everything needed is in place."
+    text = (f"{failed} problem{'' if failed == 1 else 's'}, {warned} warning{'' if warned == 1 else 's'}"
+            if failed or warned else "Everything needed is in place.")
     return text, "bad" if failed else "orange" if warned else "ok"
 
 
@@ -1738,6 +1739,41 @@ def report(results, out=print, colour=None, plain=False):
     colour = t.colour_enabled() if colour is None else colour
     clean = [(status, title, launcher().printable(detail), launcher().printable(hint))
              for status, title, detail, hint in results]
+    if plain:
+        return report_lines(clean, out, colour, plain=True)
+    home = str(Path.home()).rstrip("/")
+    if len(home) > 1:  # (your HOME as ~ in the table, as every command writes it: "~/.claude/.credentials.json")
+        clean = [(status, title, detail.replace(home + "/", "~/"), hint) for status, title, detail, hint in clean]
+    return report_lines(grouped_skips(clean), out, colour)
+
+
+def grouped_skips(results):
+    """RESULTS with the checks that were not needed ("--") of the same kind for several agents - "Image codex: no
+    podman" 16 times, "Kit claude: ~/.../home/claude: created with examples on the first start" 15 times, "Login
+    hermes: ...: no login" 12 times (cli review R5) - in one row: "Image (16 agents)  no podman: codex, claude, ...".
+    What differs besides the agent (a login's file) is in --json and --plain."""
+    groups = {}
+    for status, title, detail, hint in results:
+        prefix, _, agent = title.rpartition(" ")
+        if status == "skip" and agent in AGENTS and prefix:
+            said = detail.rsplit(": ", 1)[-1] if detail.startswith(("/", "~")) else detail
+            groups.setdefault((prefix, said), []).append(agent)
+    shown, done = [], set()
+    for status, title, detail, hint in results:
+        prefix, _, agent = title.rpartition(" ")
+        said = detail.rsplit(": ", 1)[-1] if detail.startswith(("/", "~")) else detail
+        agents = groups.get((prefix, said), []) if status == "skip" and agent in AGENTS and prefix else []
+        if len(agents) < 3:
+            shown.append((status, title, detail, hint))
+        elif (prefix, said) not in done:
+            done.add((prefix, said))
+            shown.append((status, f"{prefix} ({len(agents)} agents)", f"{said}: {', '.join(agents)}", ""))
+    return shown
+
+
+def report_lines(clean, out, colour, plain=False):
+    """report()'s lines of CLEAN (its checks, printable); 1 if a check failed."""
+    t = textout()
     if plain:
         width = max(len(title) for _, title, _, _ in clean)
         for status, title, detail, hint in clean:
@@ -1777,10 +1813,9 @@ def cli(argv):
     parser.add_argument("-nc", "--no-color", action="store_true",
                         help="Without colour (also without a terminal, with NO_COLOR or TERM=dumb)")
     parser.add_argument("-f", "--fix", action="store_true",
-                        help="After the checks: build the images that are not built, without asking; a missing "
-                             "login and plugins that are not installed are shown with their commands (they talk to "
-                             "you), a host package that is missing with your distribution's command (never installed "
-                             "for you)")
+                        help="After the checks: build the images that are not built, without asking; on a "
+                             "terminal the rest is asked about and done (a host package with sudo, which asks for "
+                             "the password itself; a login, the plugins); without one it is listed")
     a = parser.parse_args(argv)
     results = checks(a.backend, a.podman_url)
     if a.json:
@@ -1826,15 +1861,31 @@ def cli(argv):
                   + "here is sandbox-ai's own to fix")
             return status
         if done:  # (the host as it is now, not "run it again")
-            print("sandbox-ai doctor: done; the host as it is now:", file=sys.stderr)
-            results = checks(a.backend, a.podman_url)
-            status = report(results, colour=colour, plain=a.plain)
-            left = fix_plan(results)
-            if left:
-                print("")
-                for line in fix_lines(left, asked=asking):
-                    print(launcher().printable(line))
-            return status
+            # What a fix made possible and was not asked about before - Podman installed, then its machine made on a
+            # Mac, then the images built - is asked about right away, until nothing new is left (dead-end round
+            # R04: it was only listed, "asks again when it runs again").
+            seen = {item["id"] for item in plan}
+            while True:
+                print("sandbox-ai doctor: done; the host as it is now:", file=sys.stderr)
+                results = checks(a.backend, a.podman_url)
+                status = report(results, colour=colour, plain=a.plain)
+                left = fix_plan(results)
+                new = [item for item in left if item["id"] not in seen]
+                seen |= {item["id"] for item in new}
+                if new and any(item["verdict"] == "offered" for item in f.with_root(f.judge(new, "medium"), asking)):
+                    print("")
+                    try:
+                        done = fixed(new, a.fix, asking)
+                    except ValueError as exc:
+                        print(f"sandbox-ai doctor: {launcher().printable(str(exc))}", file=sys.stderr)
+                        return 1
+                    if done:
+                        continue
+                if left:
+                    print("")
+                    for line in fix_lines(left, asked=asking):
+                        print(launcher().printable(line))
+                return status
         if asking and not a.fix:  # (declined: the lines to copy, as without a terminal)
             for line in fix_lines(plan, asked=True):
                 print(launcher().printable(line))
@@ -1842,10 +1893,11 @@ def cli(argv):
             return status
     t = textout()
     print("")
-    t.section("Security modes", colour=t.colour_enabled() if colour is None else colour,
-              note="--mode, \"mode\" in the project file or in ~/.config/sandbox-ai/defaults.json")
-    for line in launcher().MODES.summaries():
-        print(f"  {line}")
+    colour = t.colour_enabled() if colour is None else colour
+    t.section("Security modes", colour=colour, note="--mode; \"mode\" in the project file or defaults.json")
+    modes = launcher().MODES
+    # (a name column, each text wrapped under itself: open's was one line of 467 characters)
+    t.wrapped_pairs([(name, modes.MODES[name]["summary"]) for name in modes.NAMES], colour=colour)
     return status
 
 

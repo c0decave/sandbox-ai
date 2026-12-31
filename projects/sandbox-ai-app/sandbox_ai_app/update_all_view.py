@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QGroupBox, QHBoxLayout, QPushB
 
 from .files import printable, printable_text
 from .i18n import N_, tr
-from .widgets import Task, background, plain_label, safe_tooltip, set_enabled
+from .widgets import Task, background, bounded, bounded_rows, plain_label, safe_tooltip, set_enabled
 
 KINDS = {"mcp": N_("MCP server"), "toolchain": N_("toolchain"), "burp": N_("Burp extension")}
 # update_all.py's reasons, as it words them (another one is shown as it came)
@@ -87,7 +87,11 @@ class UpdateAllDialog(QDialog):
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
         self.hosts_box = QGroupBox(tr("Also on these hosts"))
-        row = QHBoxLayout(self.hosts_box)
+        # (one host a row, a few shown: many hosts scroll - in a row beside each other they made the dialog wider
+        # than the screen)
+        hosts_list = bounded_rows(name=tr("Also on these hosts"))
+        QVBoxLayout(self.hosts_box).addWidget(hosts_list)
+        row = hosts_list.rows
         self.host_boxes = []
         try:
             hosts = list(sai.remote_hosts())
@@ -99,7 +103,6 @@ class UpdateAllDialog(QDialog):
             box.toggled.connect(lambda _=False: self.read_plan())
             self.host_boxes.append(box)
             row.addWidget(box)
-        row.addStretch()
         layout.addWidget(self.hosts_box)  # (in its place first: shown before, it is a window of its own for a moment)
         self.hosts_box.setVisible(bool(hosts))
         self.newest = QCheckBox(tr("Newest agent releases"))
@@ -108,18 +111,18 @@ class UpdateAllDialog(QDialog):
         self.newest.toggled.connect(lambda _=False: self.read_plan())
         layout.addWidget(self.newest)
         self.plan_label = plain_label(tr("Reading what is here…"), selectable=True)
-        layout.addWidget(self.plan_label)
+        layout.addWidget(bounded(self.plan_label, lines=12))  # (a long plan scrolls)
         self.task = Task(output=True)
         layout.addWidget(self.task)
         self.failed = plain_label(role="notice-error", selectable=True)  # what failed: first, as an error
         self.failed.hide()
-        layout.addWidget(self.failed)
+        layout.addWidget(bounded(self.failed, lines=6))
         self.summary = plain_label(selectable=True)
         self.summary.hide()
-        layout.addWidget(self.summary)
+        layout.addWidget(bounded(self.summary, lines=6))
         self.restart_label = plain_label(selectable=True)
         self.restart_label.hide()
-        layout.addWidget(self.restart_label)
+        layout.addWidget(bounded(self.restart_label, lines=6))
         buttons = QHBoxLayout()
         self.restart_button = QPushButton(tr("Restart them"))
         self.restart_button.clicked.connect(lambda _=False: self.restart())

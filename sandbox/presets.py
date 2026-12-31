@@ -9,7 +9,8 @@
                                                         what is missing before NAME can start (values, MCP
                                                         servers, VPN profiles, LLM servers the agent can use)
   sandbox-ai presets dirs [list] [--json]               the extra preset directories (defaults.json)
-  sandbox-ai presets dirs add|remove DIR                add or remove one
+  sandbox-ai presets dirs add [--writable] DIR         add one (--writable: one sandboxes can write, your choice)
+  sandbox-ai presets dirs remove DIR                    remove one
   sandbox-ai AGENT --preset NAME [--preset-value KEY=VALUE]... [options]   start with it
 
 A preset is launcher options (with {placeholders} for what only you know: a folder, a port, a device, an LLM
@@ -19,8 +20,8 @@ presets ship with sandbox-ai (sandbox/presets/*.json); your own, private ones li
 win over a built-in one of the same id. Further directories of presets (a private collection, a team's checkout)
 are listed in ~/.config/sandbox-ai/defaults.json as "preset_dirs" (`sandbox-ai presets dirs add DIR`): yours win
 over them, the first listed over the later ones, and they over the built-in presets. A directory inside a folder
-sandboxes can or could write (a workspace, a rw mount, a kept state) is refused and skipped, and so is a preset
-file or ruleset there that is a symlink. Such a preset in a built-in one's place, and each secret of yours one hands
+sandboxes can or could write (a workspace, a rw mount, a kept state) is skipped unless you chose it (`presets dirs
+add --writable DIR`, asked on a terminal), and a preset file or ruleset there that is a symlink is skipped. Such a preset in a built-in one's place, and each secret of yours one hands
 on and where to, is said at the start, by `presets show` and on the app's board (preset_warnings). The command line wins over the preset, the preset over nothing else:
 a project's .sandbox-ai.json, your defaults, the security mode and the administrator's policy apply as always.
 
@@ -53,6 +54,7 @@ NAME:TARGET={folder}:rw, e.g. Engram's brain) is named by `presets check` with t
 Standard library only.
 """
 import argparse
+import difflib
 import errno
 import importlib.util
 import json
@@ -83,6 +85,18 @@ def _lazy_regex():
 LazyRegex = _lazy_regex()
 
 HERE = Path(__file__).resolve().parent
+
+
+def textout():
+    """textout.py beside this file (tables, sections, state colours; colour only for a terminal): the one copy of
+    this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
 BUILTIN = HERE / "presets"
 # The live check's results per built-in preset and backend (scripts/import_live_report.py from a report of
 # scripts/live_check.sh --only presets-live): what a preset's live light is shown from; none: no light (no data yet).
@@ -296,6 +310,9 @@ def user_dir():
 
 DIRS_KEY = "preset_dirs"  # defaults.json: the extra preset directories, in order
 DIRS_LIMIT = 32
+# Those of them used although sandboxes can write them: the human's yes to it (`presets dirs add --writable`, asked on
+# a terminal), kept beside defaults.json in a file of its own - never in a folder a sandbox sees.
+WRITABLE_FILE = "preset-dirs-writable.json"
 # The launcher sets this to its exposed_before() (the trees sandboxes could write in earlier runs) when it loads
 # this module; elsewhere net.py's launcher gives it, together with the workspaces of running sandboxes.
 EXPOSED_BEFORE = None
@@ -303,6 +320,38 @@ EXPOSED_BEFORE = None
 
 def defaults_path():
     return config_home() / "sandbox-ai" / "defaults.json"
+
+
+def writable_path():
+    return config_home() / "sandbox-ai" / WRITABLE_FILE
+
+
+def writable_accepted():
+    """The preset directories you said yes to although sandboxes can write them ([] without the file; a damaged one
+    accepts nothing)."""
+    try:
+        document = json.loads(writable_path().read_text())
+        return [Path(p) for p in check_dirs(document.get("dirs", []) if isinstance(document, dict) else None,
+                                            str(writable_path()))]
+    except (OSError, ValueError, RecursionError):
+        return []
+
+
+def save_writable(paths):
+    """Keep PATHS as the accepted writable preset directories (none: the file goes), atomically, user-only."""
+    target = writable_path()
+    if not paths:
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump({"dirs": [str(path) for path in paths]}, stream, indent=2)
+    os.replace(temporary, target)
 
 
 def check_dirs(value, where=DIRS_KEY):
@@ -350,12 +399,13 @@ def writable_trees():
     return trees
 
 
-def unsafe_dir(path, trees):
+def unsafe_dir(path, trees, accepted=False):
     """Why the preset directory PATH must not be used (None when it may): it lies in a folder sandboxes can write
-    (an agent must not write what it is started with), or it is sandbox-ai's own or your presets' folder."""
+    (an agent must not write what it is started with) - unless ACCEPTED, your yes to that -, or it is sandbox-ai's
+    own or your presets' folder (never accepted)."""
     literal = Path(os.path.normpath(os.path.abspath(path)))
     real = Path(os.path.realpath(path))
-    for candidate in dict.fromkeys([literal, real]):
+    for candidate in dict.fromkeys([literal, real]) if not accepted else ():
         for tree, why in trees:
             for form in dict.fromkeys([Path(os.path.normpath(tree)), Path(os.path.realpath(tree))]):
                 if candidate == form or form in candidate.parents:
@@ -384,9 +434,9 @@ def extra_dirs(out_problems=None):
         if out_problems is not None:
             out_problems.append(f"extra preset directories skipped: cannot tell where sandboxes write ({exc})")
         return []
-    usable = []
+    usable, accepted = [], writable_accepted()
     for directory in listed:
-        why = unsafe_dir(directory, trees)
+        why = unsafe_dir(directory, trees, directory in accepted)
         if why:
             if out_problems is not None:
                 out_problems.append(f"preset directory {directory} skipped: {why}")
@@ -941,7 +991,10 @@ def load(name):
         if why:
             raise ValueError(f"no preset {name!r} to start with: its file was skipped: "
                              + "; ".join(dict.fromkeys(why)))
-        raise ValueError(f"no preset {name!r}; see: sandbox-ai presets list")
+        # (a typo: the names that come close, said right here - not only a command that lists them; dead-end R11)
+        close = difflib.get_close_matches(str(name), list(presets), n=3, cutoff=0.6)
+        raise ValueError(f"no preset {name!r}" + (f"; did you mean {' or '.join(close)}?" if close else
+                                                  "; see: sandbox-ai presets list"))
     LOADED = presets[name]
     return presets[name]
 
@@ -1753,9 +1806,26 @@ def origin_text(preset):
     return f"from {preset['_dir']}" if preset["_origin"] == "extra" else preset["_origin"]
 
 
+FIELD_LINE = LazyRegex(r"  ([A-Za-z][\w' .-]{0,25}): (.*)")  # (compiled at its first use: test_performance_core_r2)
+
+
 def describe(preset, out=print):
-    say = out
-    out = lambda line: say(printable(line))  # noqa: E731 - every line of it holds the preset's own texts
+    """What `presets show` says of PRESET: its title, its description, then its fields (agents, options, values,
+    notes ...) with the keys aligned and each value wrapped under itself."""
+    lines = []
+    describe_lines(preset, lambda line: lines.append(printable(line)))  # (every line holds the preset's own texts)
+    t = textout()
+    out(lines[0])
+    for part in t.wrap(lines[1].strip(), max(20, t.width() - 2)):
+        out(f"  {part}")
+    items = []
+    for line in lines[2:]:
+        found = FIELD_LINE.fullmatch(line)
+        items.append((found.group(1), found.group(2)) if found else ("", line.strip()))
+    t.fields(items, out=out)
+
+
+def describe_lines(preset, out):
     out(f"{preset['id']}: {preset['title']}  ({category_text(category_of(preset))}, {origin_text(preset)})")
     out(f"  {preset['description']}")
     out(f"  agents: {', '.join(preset.get('agents', AGENTS))}")
@@ -1977,16 +2047,19 @@ def list_hosts(args, out):
     if args.json:
         out(json.dumps(presets, indent=2))
     else:
-        width = max([22, *(len(preset["id"]) for preset in presets)])
+        t = textout()
         for category in CATEGORIES:
             group = [preset for preset in presets if category_of(preset) == category]
             if group:
-                out(f"{category_text(category)} ({category}):")
+                t.section(f"{category_text(category)} ({category}):", out=out)
+                rows = []
                 for preset in sorted(group, key=lambda x: x["id"]):
                     where = ", ".join(f"{place['host']}" + ("" if place["origin"] == "built-in" else
                                                             f" ({place_text(place)})")
                                       for place in preset.get("hosts") or [{**preset, "host": args.host}])
-                    out(printable(f"  {preset['id']:<{width}} {str(preset.get('title', ''))[:80]}  [{where}]"))
+                    rows.append([printable(preset["id"]), printable(" ".join(str(preset.get("title", "")).split())[:80]),
+                                 printable(where)])
+                t.table(["PRESET", "TITLE", "HOSTS"], rows, out=out)
     for problem in problems_:
         print(f"sandbox-ai presets: {printable(problem)}", file=sys.stderr)
     return 0
@@ -2001,9 +2074,11 @@ def dirs_report():
         trees, problem = writable_trees(), None
     except Exception as exc:  # noqa: BLE001
         trees, problem = [], f"cannot tell where sandboxes write ({exc})"
-    report = []
+    report, accepted = [], writable_accepted()
     for directory in listed:
-        why = problem or unsafe_dir(directory, trees)
+        why = problem or unsafe_dir(directory, trees, directory in accepted)
+        # (used although sandboxes can write it: your yes, said in the list - never a silent difference)
+        writable = why is None and directory in accepted and unsafe_dir(directory, trees) is not None
         if why is None and not directory.is_dir():
             why = "it does not exist (or is not a directory)"
         count = 0
@@ -2012,7 +2087,8 @@ def dirs_report():
                 count = sum(1 for p in directory.glob("*.json") if not p.name.endswith(".rules.json"))
             except OSError as exc:
                 why = exc.strerror
-        report.append({"path": str(directory), "state": "skipped" if why else "used", "why": why, "presets": count})
+        report.append({"path": str(directory), "state": "skipped" if why else "used", "why": why, "presets": count,
+                       **({"writable": True} if writable else {})})
     return report
 
 
@@ -2032,24 +2108,46 @@ def change_dirs(change, out):
     return path
 
 
-def dirs_add(value, out):
+WRITABLE_OPTION = "--writable"  # (app and web read the refusal's way on by it: tests/test_deadend_r14.py)
+
+
+def dirs_add(value, out, writable=False, read=None, terminal=None):
+    """`presets dirs add DIR`: one in a folder sandboxes can write is the human's choice (dead-end R14: it was only
+    refused, after the app had asked its own question) - WRITABLE (--writable) or a yes on a terminal (No first: an
+    agent there could change what a preset of it starts with) keeps it as accepted; else refused with that option.
+    sandbox-ai's own folder and yours are never taken. READ, TERMINAL: for tests."""
     path = os.path.normpath(os.path.abspath(os.path.expanduser(value)))
     if not os.path.isdir(path):
         raise ValueError(f"{value}: not a directory")
     if os.path.islink(path):
         out(f"note: {path} is a symlink to {os.path.realpath(path)}; both are checked, now and at every use")
-    why = unsafe_dir(path, writable_trees())
-    if why:
-        raise ValueError(f"{path} cannot hold presets: {why} (an agent must not write what it is started with)")
+    trees = writable_trees()
+    fixed = unsafe_dir(path, trees, accepted=True)
+    if fixed:
+        raise ValueError(f"{path} cannot hold presets: {fixed}")
+    why = unsafe_dir(path, trees)
+    if why and not writable:
+        writable = _module("fixes").choice_asked(
+            f"{path} {why.removeprefix('it ')}: an agent there could change what a preset of it starts with. Read "
+            "presets from it all the same", read, terminal)
+    if why and not writable:
+        raise ValueError(f"{path} cannot hold presets: {why} (an agent must not write what it is started with); "
+                         f"to read presets from it all the same: sandbox-ai presets dirs add {WRITABLE_OPTION} "
+                         f"{shlex.quote(path)}")
+    accepted = writable_accepted()
+    marked = bool(why) and Path(path) not in accepted
 
     def add(current):
-        if path in current:
+        if path in current and not marked:
             raise ValueError(f"{path} is listed already")
-        return current + [path]
+        return current if path in current else current + [path]
     where = change_dirs(add, out)
+    if marked:
+        save_writable([*accepted, Path(path)])
     count = sum(1 for p in Path(path).glob("*.json") if not p.name.endswith(".rules.json"))
-    out(f"preset directory {path} added ({count} preset file(s)) in {where}; your own presets still win over it, "
-        "it over the built-in ones")
+    out(f"preset directory {path} added ({count} preset file(s)) in {where}"
+        + ("; sandboxes can write it: used as you chose" if why else "")
+        + "; your own presets still win over it, it over the built-in ones")
     return 0
 
 
@@ -2061,13 +2159,16 @@ def dirs_remove(value, out):
             raise ValueError(f"{path} is not listed; see: sandbox-ai presets dirs list")
         return [p for p in current if p != path]
     where = change_dirs(remove, out)
+    accepted = writable_accepted()
+    if Path(path) in accepted:
+        save_writable([other for other in accepted if other != Path(path)])
     out(f"preset directory {path} removed from {where}")
     return 0
 
 
 def dirs_main(args, out):
     if args.dirs_command == "add":
-        return dirs_add(args.directory, out)
+        return dirs_add(args.directory, out, writable=args.writable)
     if args.dirs_command == "remove":
         return dirs_remove(args.directory, out)
     report = dirs_report()
@@ -2075,13 +2176,17 @@ def dirs_main(args, out):
         out(json.dumps({"key": DIRS_KEY, "file": str(defaults_path()), "builtin": str(BUILTIN), "yours": str(user_dir()),
                         "dirs": report}, indent=2))
         return 0
-    out(f"yours (win over all): {user_dir()}")
+    t = textout()
+    rows = [["yours", t.state("used"), "-", t.home_short(user_dir()), "wins over all"]]
     for number, entry in enumerate(report, 1):
-        state = f"{entry['presets']} preset(s)" if entry["state"] == "used" else f"skipped: {entry['why']}"
-        out(f"{number}. {entry['path']}  ({state})")
+        rows.append([str(number), t.state(entry["state"]), entry["presets"] if entry["state"] == "used" else "-",
+                     t.home_short(printable(entry["path"])),
+                     ("sandboxes can write it: used as you chose" if entry.get("writable") else "-")
+                     if entry["state"] == "used" else f"skipped: {printable(entry['why'])}"])
+    rows.append(["built-in", t.state("used"), "-", t.home_short(BUILTIN), "-"])
+    t.grid(["ORDER", "STATE", "PRESETS", "DIRECTORY", "NOTE"], rows, right=(2,), out=out, indent=0)
     if not report:
         out("no extra preset directories; add one with: sandbox-ai presets dirs add DIR")
-    out(f"built-in: {BUILTIN}")
     return 0
 
 
@@ -2125,7 +2230,11 @@ def main(argv, out=print):
     dirs_list = dirs_commands.add_parser("list", help="the directories, in order, and whether each is used")
     for listing_parser in (dirs, dirs_list):
         listing_parser.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
-    dirs_commands.add_parser("add", help="add a directory (after the others)").add_argument("directory")
+    adding = dirs_commands.add_parser("add", help="add a directory (after the others)")
+    adding.add_argument("directory")
+    adding.add_argument(WRITABLE_OPTION, action="store_true",
+                        help="one in a folder sandboxes can write: read presets from it all the same (your choice: an "
+                             "agent there could change what a preset of it starts with; asked on a terminal)")
     dirs_commands.add_parser("remove", help="remove a directory").add_argument("directory")
     args = p.parse_args(argv)
     try:
@@ -2135,8 +2244,9 @@ def main(argv, out=print):
             if args.json:
                 out(json.dumps(categories(), indent=2, ensure_ascii=False))
             else:
-                for entry in categories():
-                    out(f"{entry['id']:<12} {entry['title']['en']}: {entry['description']['en']}")
+                textout().table(["CATEGORY", "TITLE", "WHAT"], [[entry["id"], entry["title"]["en"],
+                                                                 entry["description"]["en"]] for entry in categories()],
+                                out=out, indent=0)
             return 0
         if args.command == "list":
             if args.host not in (None, LOCAL) or args.all_hosts:
@@ -2146,11 +2256,15 @@ def main(argv, out=print):
             if args.json:
                 out(json.dumps([public(preset) for preset in presets.values()], indent=2))
             else:
-                width = max([22, *(len(preset["id"]) for preset in presets.values())])  # (a long id: still a space)
+                t = textout()
+                # (each category its own table, its first column as wide as the longest id of all: the titles start
+                # in one column over the whole list)
+                width = max([len("PRESET"), *(len(printable(preset["id"])) for preset in presets.values())])
                 for category in CATEGORIES:
                     group = [preset for preset in presets.values() if category_of(preset) == category]
                     if group:
-                        out(f"{category_text(category)} ({category}):")
+                        t.section(f"{category_text(category)} ({category}):", out=out)
+                        rows = []
                         for preset in sorted(group, key=lambda x: x["id"]):
                             mine = ("  (yours)" if preset["_origin"] == "yours" else
                                     f"  (from {preset['_dir']}"
@@ -2158,7 +2272,9 @@ def main(argv, out=print):
                                     if preset["_origin"] == "extra" else "")
                             live = live_light(preset)  # the live check's result: nothing without one
                             shown = f"  {live['symbol']} live {live['date']}" if live else ""
-                            out(printable(f"  {preset['id']:<{width}} {preset['title']}{mine}{shown}"))
+                            rows.append([printable(preset["id"]).ljust(width),
+                                         printable(f"{preset['title']}{mine}{shown}")])
+                        t.table(["PRESET".ljust(width), "TITLE"], rows, out=out)
             for problem in damaged:
                 print(f"sandbox-ai presets: skipped {printable(problem)}", file=sys.stderr)
             return 0
@@ -2182,7 +2298,7 @@ def main(argv, out=print):
         agent = args.agent or preset.get("agents", AGENTS)[0]
         start = ["sandbox-ai", agent, "--preset", preset["id"], *(word for v in args.value for word in ("--preset-value", v))]
         if found:
-            for line in found:
+            for line in found:  # (one line each: the web reads them - presetProblems in web/app.js)
                 out(printable(f"missing: {line}"))
             # (what it lacks - an MCP server, a value, an image - its start offers itself, in one question: asked
             # here once on a terminal, not a dead end)

@@ -7,8 +7,8 @@ import re
 import shlex
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QPushButton, QVBoxLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
 )
 from PySide6.QtCore import Qt
 
@@ -253,6 +253,22 @@ class NetworkDialog(QDialog):
         return "--keep" in self.supported and self.keep.isChecked()
 
 
+def metadata_risks(arguments):
+    """The warnings of ARGUMENTS (net allow's: --allow-net/--allow NETWORK, --allow-tcp ADDRESS:PORT, each one or
+    more items) that name a cloud's metadata service or a network that holds one: sandbox-ai opens it as you name it
+    and says what it hands the sandbox (the user, 2026-12-28: the human decides) - so does this question."""
+    found = []
+    for option, value in zip(arguments, arguments[1:]):
+        for item in backend.list_items(value) if option in ("--allow", "--allow-net", "--allow-tcp") else []:
+            if option == "--allow-tcp" and backend.metadata_target(item):
+                found.append(tr("Warning: {target} is a cloud's metadata service: the sandbox can take this host's "
+                                "cloud credentials there (its instance role, tokens).", target=printable(item)))
+            elif option != "--allow-tcp" and backend.metadata_held(item):
+                found.append(tr("Warning: {target} holds a cloud's metadata service: the sandbox can take this host's "
+                                "cloud credentials there (its instance role, tokens).", target=printable(item)))
+    return found
+
+
 def DNS_ONLY_NOTE():  # noqa: N802 - a text, translated when said
     """What allowing real DNS does and does not open (user 2026-12-10: "Auflösen freigeben", yet the agent said it did
     not work): names resolve, nothing else opens."""
@@ -378,6 +394,26 @@ class DeviceDialog(QDialog):
         return kind if isinstance(kind, str) and kind and self.path() == kind else None
 
 
+class AddedList(QListWidget):
+    """What a run got already, one line each: read-only, at most ADDED_ROWS rows high (then it scrolls)."""
+    ADDED_ROWS = 4.5
+
+    def __init__(self, lines=()):
+        super().__init__()
+        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.addItems([str(line) for line in lines])
+        row = self.sizeHintForRow(0) if self.count() else 0
+        row = max(row, self.fontMetrics().height() + 4)
+        shown = min(float(self.count()), self.ADDED_ROWS)
+        self.setFixedHeight(int(row * max(shown, 1)) + 2 * self.frameWidth() + 2)
+
+    def text(self):
+        return "\n".join(self.item(index).text() for index in range(self.count()))
+
+
 class WorkspaceDialog(QDialog):
     """A host folder or a single file for a running sandbox (sandbox-ai workspace add): the path, a name under
     /workspaces (optional; checked as sandbox-ai checks --name), read-only or not. For a sandbox on another HOST the
@@ -393,10 +429,17 @@ class WorkspaceDialog(QDialog):
                             else tr("Add workspace to {run}", run=printable(run)))
         form = QFormLayout(self)
         added = [entry for entry in added or () if isinstance(entry, dict)]
-        self.given = plain_label(tr("Added during this run already: {list}", list=", ".join(map(workspace_label, added)))
-                                 if added else "", role="notice", selectable=True)
+        # What it got during this run: a list of its own under a heading, at most ADDED_ROWS rows high - it scrolls,
+        # the window never grows with it (user 2026-12-28: "das Fenster zu klein wenn man schon mehrere Ordner
+        # hinzugefügt hat").
+        self.given = AddedList([workspace_label(entry) for entry in added])
+        self.given.setAccessibleName(tr("Already added"))
+        self.given_heading = plain_label(tr("Already added"), role="secondary")
+        form.addRow(self.given_heading)
         form.addRow(self.given)
-        self.given.setVisible(bool(added))
+        for widget in (self.given_heading, self.given):
+            widget.setVisible(bool(added))
+        self.added_paths = {str(entry.get(key)) for entry in added for key in ("host", "remote") if entry.get(key)}
         self.edit = QLineEdit()
         self.edit.setPlaceholderText(tr("/path/to/a/folder or /path/to/a/file or sshfs://user@machine/path"))
         self.edit.setAccessibleName(tr("Folder or file"))
@@ -446,6 +489,12 @@ class WorkspaceDialog(QDialog):
         self.resize(560, 0)
         self.draft = None if draft is None else drafts.Draft(self, draft, {
             "path": self.edit, "name": self.name_edit, "read_only": self.read_only})
+        if self.directory() in self.added_paths:
+            # (a draft that holds a folder the run has by now - added since, from here or elsewhere: no draft of it)
+            self.edit.clear()
+            self.name_edit.clear()
+            if self.draft is not None:
+                self.draft.empty()
 
     def browse(self):
         path = RC.choose_folder(self, self.host, tr("Folder for the sandbox"), key="workspace",
@@ -568,6 +617,7 @@ class LiveMcpDialog(QDialog):
         # What the server has as /work for this start (--mcp-mount NAME:/work=...): the server's own (the exchange
         # folder), the exchange folder, an empty one only it sees, the project, or a folder of yours - for a server only
         self.folder = MF.WorkFolderRow("")
+        self.folder.set_host(host)  # (… lists the folders of the start's host)
         self.folder.setToolTip(safe_tooltip(tr("What the server has as /work in this start: its own (by default the "
                                                "exchange folder: empty, you have it as /mcp/NAME in the sandbox), an "
                                                "empty folder only it sees, the project, or a folder of yours")))
@@ -634,10 +684,12 @@ def size_text(size):
 
 
 def limit_texts(current):
-    """{"memory", "cpus", "pids"} as the limits dialog shows them ("" for none) from limits_shown()."""
+    """{"memory", "swap", "cpus", "pids"} as the limits dialog shows them ("" for none; swap "0": no swap allowed)
+    from limits_shown()."""
     current = current or {}
-    cpus = current.get("cpus")
+    cpus, swap = current.get("cpus"), current.get("swap")
     return {"memory": size_text(current["memory"]) if current.get("memory") else "",
+            "swap": size_text(swap) if isinstance(swap, int) and not isinstance(swap, bool) and swap >= 0 else "",
             "cpus": "" if not cpus else str(int(cpus)) if float(cpus).is_integer() else f"{cpus:g}",
             "pids": str(current["pids"]) if current.get("pids") else ""}
 
@@ -646,23 +698,31 @@ class LimitsDialog(QDialog):
     """The limits of a running sandbox for the rest of its run, filled with what they are now (CURRENT, from
     `sandbox-ai limits RUN --show --json`; None: not known, NOTE says why)."""
 
-    def __init__(self, parent, run, host="local", current=None, note=None):
+    def __init__(self, parent, run, host="local", current=None, note=None, suggested=None):
         super().__init__(parent)
         self.setWindowTitle(tr("Limits of {run} on {host}", run=printable(run), host=printable(host)) if host != "local"
                             else tr("Limits of {run}", run=printable(run)))
         form = QFormLayout(self)
         form.addRow(explanation(tr("For the rest of the run; empty: unchanged, none: no limit.")))
-        self.memory, self.cpus, self.pids = QLineEdit(), QLineEdit(), QLineEdit()
-        for label, edit in ((tr("Memory (e.g. 8g)"), self.memory), (tr("CPUs (e.g. 2 or 1.5)"), self.cpus),
-                            (tr("Processes"), self.pids)):
+        self.memory, self.swap, self.cpus, self.pids = QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit()
+        for label, edit in ((tr("Memory (e.g. 8g)"), self.memory), (tr("Swap (e.g. 2g; 0: none)"), self.swap),
+                            (tr("CPUs (e.g. 2 or 1.5)"), self.cpus), (tr("Processes"), self.pids)):
             form.addRow(label, edit)
-        self.initial = limit_texts(current) if current is not None else {"memory": "", "cpus": "", "pids": ""}
-        for key, edit in (("memory", self.memory), ("cpus", self.cpus), ("pids", self.pids)):
+        self.swap.setToolTip(tr("The swap it may use beside its memory (sandbox-ai limits --swap). Left empty, a new "
+                                "memory limit brings as much swap, unless it has a swap of its own."))
+        self.initial = limit_texts(current) if current is not None else {"memory": "", "swap": "", "cpus": "",
+                                                                          "pids": ""}
+        if current is not None and current.get("swap_used"):
+            form.addRow(plain_label(tr("Swap in use now: {size}.", size=size_text(current["swap_used"])),
+                                    role="secondary"))
+        for key, edit in (("memory", self.memory), ("swap", self.swap), ("cpus", self.cpus), ("pids", self.pids)):
             edit.setText(self.initial[key])
             # A field emptied keeps its limit: the field says so ("none" removes it, asked first).
             edit.setPlaceholderText(tr("none") if current is not None and not self.initial[key] else
                                     tr("unchanged (none: no limit)"))
             edit.textChanged.connect(lambda _="": self.show_unchanged())
+            if (suggested or {}).get(key):  # (Raise limit… of a start at its limits: the suggestion, yours to change)
+                edit.setText(str(suggested[key]))
         self.unchanged = plain_label(role="secondary")
         form.addRow(self.unchanged)
         if current is not None and current.get("memory_high"):
@@ -680,13 +740,20 @@ class LimitsDialog(QDialog):
                                                                                            self.pids))
 
     def values(self):
-        """What to change: a value as it was shown is left out (empty: unchanged)."""
+        """What to change of memory, CPUs and processes: a value as it was shown is left out (empty: unchanged).
+        The swap: swap_value."""
         return tuple("" if edit.text().strip() == self.initial[key] else edit.text().strip()
                      for key, _, edit in self.edits())
 
+    def swap_value(self):
+        """The swap to set ("" unchanged; 0: no swap; none: no limit), as values() says the others."""
+        text = self.swap.text().strip()
+        return "" if text == self.initial["swap"] else text
+
     def cleared(self):
         """The limits whose field was emptied: they stay as they are (only "none" removes one)."""
-        return [label for key, label, edit in self.edits() if self.initial[key] and not edit.text().strip()]
+        return [label for key, label, edit in (*self.edits(), ("swap", tr("swap"), self.swap))
+                if self.initial[key] and not edit.text().strip()]
 
     def show_unchanged(self):
         cleared = self.cleared()

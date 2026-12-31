@@ -166,7 +166,8 @@ def test_the_policy_binds_it_like_the_hosts_it_stands_for(m):
 
 # --- during the run: sandbox-ai net allow / revoke ---------------------------------------------------------------
 
-def test_net_allow_opens_the_name_and_the_names_below_it(sandbox):  # noqa: F811
+def test_net_allow_opens_the_name_and_the_names_below_it(sandbox, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode only)
     record = tn.wildcard_sandbox(sandbox)
     status, lines = tn.run_net(["allow", "--allow-domain", "Example.org"])
     assert status == 0, lines

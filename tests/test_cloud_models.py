@@ -166,11 +166,14 @@ def test_models_command_lists_and_prints_json(capsys):
     assert document["agents"]["claude"] == TABLE["agents"]["claude"]
     assert cm.main(["--agent", "dsh"]) == 0
     text = capsys.readouterr().out
-    assert "DeepSeek Harness (dsh) - effort: --effort is refused" in text and "deepseek-v4-pro" in text
+    assert "DeepSeek Harness (dsh)\n  effort: --effort is refused" in text and "deepseek-v4-pro" in text
     assert cm.main([]) == 0
     text = capsys.readouterr().out
     assert all(f"({agent})" in text for agent in AGENTS)
-    assert "    claude-opus-4-6" in text and "effort: low, medium, high, max (default high)" in text
+    # (a table per provider - MODEL, NAME, CONTEXT, EFFORT; a model that takes every level: only its default)
+    assert re.search(r"^    claude-opus-4-6 +Claude Opus 4\.6 +200k +low, medium, high, max \(default high\)$", text, re.M)
+    assert re.search(r"^    claude-opus-5-5 +Claude Opus 5\.5 +1M +all \(default medium\)$", text, re.M), text
+    assert re.search(r"^    MODEL +NAME +CONTEXT +EFFORT$", text, re.M)
     assert cm.main(["--agent", "nobody"]) == 2
     assert "no agent 'nobody'" in capsys.readouterr().err
 

@@ -1554,7 +1554,7 @@ def test_a_session_is_copied_to_a_host_checked_first_with_its_folders_mapped(tmp
     status = m.copy_to_host("work", "ct1", maps=["/srv=/home/me/srv"], run=run, out=lines.append)
     assert status == 0
     asked, check, login, start = calls
-    assert login == ("ct1", ["login", "--status"]), "the host's own login of the agent: said when missing"
+    assert login == ("ct1", ["login", "--status", "--json"]), "the host's own login of the agent: said when missing"
     assert asked == ("ct1", ["session", "plan", "work", "--json"]), "is there a session of that name already?"
     assert check == ("ct1", ["codex", "--dry-run", "--no-config", "--workspace", "/home/me/srv/w", "--mount",
                              "/home/me/srv/data:/mnt/data:ro", "--backend", "podman", "--allow-host", "pypi.org"])
@@ -1567,7 +1567,7 @@ def test_a_copy_takes_the_projects_ruleset_along_over_ssh(monkeypatch):
     """User 2026-11-29 (the Board): 'Es gilt nur für Starts auf diesem Rechner ... warum kann das auf einem anderen
     host nicht gestartet werden'. A copy of a session whose project file has its own ruleset sends it to the host
     (`rules receive --json` there, the ruleset on standard input) and starts there with --rules on that file; an
-    export (no host to send it to) still says that it does not go along."""
+    export (no host to send it to) carries it in its archive (user 2026-12-28)."""
     make_session("work")
     rules = {"version": 1, "http": [{"id": "x", "host": "pastebin.com", "methods": ["*"], "path": "/**",
                                      "decision": "deny"}]}
@@ -1586,7 +1586,7 @@ def test_a_copy_takes_the_projects_ruleset_along_over_ssh(monkeypatch):
     start = calls[-1][0]
     assert start[:2] == ["codex", "--session"] and start[start.index("--rules") + 1].endswith("/abc.json"), start
     assert any("the project's ruleset was copied to ct1" in line for line in lines), lines
-    assert "holds only on this machine" in " ".join(m.transfer_plan("work")[3])
+    assert m.transfer_plan("work")[3] == [], "an export carries it (transfer_mcp.packed): no problem any more"
 
 
 def test_a_copy_of_a_board_start_sends_its_rules_file_not_this_machines_path(tmp_path):
@@ -1686,7 +1686,7 @@ def test_move_stops_the_session_here_and_check_starts_nothing(monkeypatch):
     calls.clear()
     assert m.copy_to_host("work", "ct1", start=False, run=run, out=lambda _l: None) == 0
     assert len(calls) == 3 and calls[0][:2] == ["session", "plan"] and "--dry-run" in calls[1]
-    assert calls[2] == ["login", "--status"]
+    assert calls[2] == ["login", "--status", "--json"]
 
 
 class Remote:
@@ -1695,8 +1695,9 @@ class Remote:
 
     def __init__(self, sessions=None, check=(0, "{}", ""), start=(0, "", ""), logins=None):
         self.sessions, self.check, self.start, self.calls = dict(sessions or {}), check, start, []
-        self.logins = logins or ("claude    host         logged in  (/h/.claude/.credentials.json)\n"
-                                 "codex     login store  logged in  (/s/codex/auth.json)\n")
+        # (its `login --status --json`: {"agents": {AGENT: {"problem": ...}}}; a str: an older sandbox-ai's lines)
+        self.logins = logins or {"agents": {"claude": {"where": "host", "problem": None, "logged_in": True},
+                                            "codex": {"where": "store", "problem": None, "logged_in": True}}}
 
     def __call__(self, host, args, timeout=120):
         self.calls.append(list(args))
@@ -1710,8 +1711,8 @@ class Remote:
                 return 1, "", f"sandbox-ai session: No session named {args[2]}\n"
             del self.sessions[args[2]]
             return 0, "", ""
-        if args == ["login", "--status"]:
-            return 0, self.logins, ""
+        if args == ["login", "--status", "--json"]:
+            return 0, self.logins if isinstance(self.logins, str) else json.dumps(self.logins), ""
         if "--dry-run" in args:
             return self.check
         if "--session" in args:
@@ -1738,6 +1739,7 @@ def test_a_session_of_that_name_there_is_refused_unless_replaced(monkeypatch):
     assert m.copy_to_host("work", "ct1", maps=["/srv=/home/me"], run=remote, out=lines.append, replace=True) == 0
     assert [c[:2] for c in remote.calls] == [["session", "plan"], ["codex", "--dry-run"], ["login", "--status"],
                                              ["session", "delete"], ["codex", "--session"]]
+    assert remote.calls[2] == ["login", "--status", "--json"]
     assert remote.calls[3] == ["session", "delete", "work", "--yes"]
     assert remote.sessions["work"][:4] == ["work", "--no-config", "--workspace", "/home/me/w"]
 
@@ -1760,14 +1762,19 @@ def test_a_start_there_that_fails_leaves_no_session_there(monkeypatch):
 def test_the_check_says_a_missing_login_there_and_the_launchers_warnings():
     """Regression: the check said it can start, then the start said "the host has no claude login"."""
     make_session("work")
-    remote = Remote(check=(0, "{}", "agent-sandbox: warning: something to know\n"),
-                    logins="claude    host         no login  (/h/.claude/.credentials.json)\n"
-                           "codex     host         no login  (/h/.codex/auth.json)\n")
-    lines = []
-    assert m.copy_to_host("work", "ct1", start=False, run=remote, out=lines.append) == 0
-    assert any("ct1 has no codex login" in line and "sandbox-ai hosts run ct1 login codex" in line for line in lines)
-    assert any(line.endswith("warning: something to know") for line in lines)
-    assert "can start on ct1" in lines[-1]
+    missing = {"agents": {"claude": {"where": "host", "problem": "missing", "logged_in": False},
+                          "codex": {"where": "host", "problem": "missing", "logged_in": False}}}
+    # (its JSON since 0.2.91 - the table of every login has no line per agent; an older sandbox-ai's lines still read)
+    older = ("claude    host         no login  (/h/.claude/.credentials.json)\n"
+             "codex     host         no login  (/h/.codex/auth.json)\n")
+    for logins in (missing, older):
+        remote = Remote(check=(0, "{}", "agent-sandbox: warning: something to know\n"), logins=logins)
+        lines = []
+        assert m.copy_to_host("work", "ct1", start=False, run=remote, out=lines.append) == 0
+        assert any("ct1 has no codex login" in line and "sandbox-ai hosts run ct1 login codex" in line
+                   for line in lines)
+        assert any(line.endswith("warning: something to know") for line in lines)
+        assert "can start on ct1" in lines[-1]
     # Logged in there, or a start that brings its own login (--no-auth): nothing to say, not even asked.
     for logins, options in ((None, []), (remote.logins, ["--no-auth"])):
         data = m.load("work")
@@ -1776,7 +1783,7 @@ def test_the_check_says_a_missing_login_there_and_the_launchers_warnings():
         remote, lines = Remote(logins=logins), []
         assert m.copy_to_host("work", "ct1", start=False, run=remote, out=lines.append) == 0
         assert not any("login" in line for line in lines)
-        assert (["login", "--status"] in remote.calls) == (not options)
+        assert (["login", "--status", "--json"] in remote.calls) == (not options)
 
 
 def test_every_folder_of_the_options_is_mapped():
@@ -1799,14 +1806,16 @@ def test_what_cannot_go_along_is_said_and_bad_input_refused(monkeypatch, tmp_pat
     project.mkdir()
     data = m.load("work")
     data["cwd"] = str(project)
+    data["options"] = [*data["options"], "--mcp", "mine"]
     m.save("work", data)
     monkeypatch.setattr(m.launcher(), "load_project_config",
                         lambda a: (project / ".sandbox-ai.json", {"version": 1, "mcp_servers": {"mine": {}},
                                                                   "rules": {"x": 1}}))
     monkeypatch.setattr(m.launcher(), "merge_config", lambda argv, a, document: argv)
     lines = []
+    # (the project's own servers go along - transfer_mcp.py -; one whose definition cannot be carried is said)
     assert m.copy_to_host("work", "ct1", run=lambda *a, **k: pytest.fail("nothing runs"), out=lines.append) == 1
-    assert any("own MCP servers (mine)" in line for line in lines)
+    assert any("the project's MCP server mine cannot go along" in line for line in lines), lines
     # (the project's ruleset goes along over SSH - test_a_copy_takes_the_projects_ruleset_along_over_ssh -, but only
     # for a copy that can go: here nothing is sent)
     with pytest.raises(ValueError, match="LOCAL=REMOTE"):
@@ -2122,7 +2131,8 @@ def test_attach_waits_for_a_session_still_starting(tmp_path, monkeypatch, capsys
 
 def test_session_list_is_a_readable_table(tmp_path, capsys, monkeypatch):
     """`session list` as `docker ps`: running first, then the newest; STARTED and CREATED as how long ago; your HOME
-    as ~; a workspace too long for the terminal cut from the left with an ellipsis (whole with --no-trunc)."""
+    as ~; a workspace too long for the terminal cut in its middle with an ellipsis, ~/ and its last folder kept, as
+    sandbox-ai list cuts it (cli review R5: it was cut from the left, "…ess-the-awesome-way"; whole with --no-trunc)."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("COLUMNS", "80")
     now = time.time()
@@ -2140,7 +2150,8 @@ def test_session_list_is_a_readable_table(tmp_path, capsys, monkeypatch):
     assert [line.split()[0] for line in lines[1:]] == ["newer", "older"], "the newest first"
     assert re.search(r"  -  +2 hours ago  +podman  ", lines[1]) and re.search(r"  3 days ago  ", lines[2])
     assert all(len(line) <= 80 for line in lines), lines
-    assert lines[1].endswith("/app") and ("\u2026" in lines[1] or "..." in lines[1]) and "~/src/" not in lines[1]
+    assert lines[1].endswith("/app") and ("\u2026" in lines[1] or "..." in lines[1]) and \
+        lines[1].split()[-1].startswith("~/")
     assert m.cli(["list", "--no-trunc"]) == 0
     whole = capsys.readouterr().out
     assert "~/src/a-very-long-folder-name-" in whole.replace("\n", " ")

@@ -1,0 +1,17 @@
+{
+  "spec": "port=9200,port=9300,ready-timeout=180,user=1000:1000,env=OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m,env=DISABLE_SECURITY_PLUGIN=true,env=DISABLE_INSTALL_DEMO_CONFIG=true,env=DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI=true,data=/usr/share/opensearch/data,data=/usr/share/opensearch/logs,memory=1536m,pids=1024",
+  "about": "search engine, one node, no login",
+  "version": "3.10.0",
+  "connect": {
+    "passwords": [],
+    "listen": {
+      "env": {
+        "OPENSEARCH_HTTP_PORT": "{port}",
+        "OPENSEARCH_TRANSPORT_PORT": "{port2}"
+      }
+    },
+    "variables": {
+      "OPENSEARCH_URL": "http://localhost:{port}"
+    }
+  }
+}

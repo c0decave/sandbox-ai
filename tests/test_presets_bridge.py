@@ -162,9 +162,9 @@ def test_presets_show_lists_the_bridge_part(capsys):
     preset = {**bridged({"allow": ["watch"], "observer_actions": ["alert", "pause"], "until": "2h"}), "id": "o",
               "_origin": "built-in", "_path": "/x/o.json"}
     p.describe(preset, out.append)
-    text = "\n".join(out)
-    assert "value peer: The session to watch [session] (optional)" in text
-    assert "bridge: proposed once the start runs, made only when you confirm it: this start -> {peer} " \
+    text = " ".join(" ".join(out).split())  # (its fields aligned, the values wrapped)
+    assert "value peer The session to watch [session] (optional)" in text
+    assert "bridge proposed once the start runs, made only when you confirm it: this start -> {peer} " \
            "(watch; observer actions alert,pause; --ask first; until 2h)" in text
 
 
@@ -321,7 +321,7 @@ def test_through_sandbox_ai_a_foreground_start_says_the_command(tmp_path):
     assert "proposes a bridge" in result.stderr, result.stderr
     assert "sandbox-ai bridge add rev web --allow ask,files:ro:src --ask first" in result.stderr
     shown = host.run("presets", "show", "pair-reviewer")
-    assert shown.returncode == 0 and "bridge: proposed once the start runs" in shown.stdout
+    assert shown.returncode == 0 and "\n  bridge " in shown.stdout and "proposed once the start runs" in shown.stdout
 
 
 # --- the built-in presets with a bridge -------------------------------------------------------------------------

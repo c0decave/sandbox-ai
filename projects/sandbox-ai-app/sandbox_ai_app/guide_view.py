@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from . import applog
+from . import applog, widgets
 from . import board as B
 from . import board_icons, theme
 from . import guide, tours
@@ -396,7 +396,7 @@ class NodeGuide(QDialog):
         if question.key == "--toolchain" and isinstance(widget, LF.ListFields):
             # What each chosen toolchain needs of the network (its package registries), as the properties show it.
             self.needs_note = plain_label("", role="secondary", selectable=True)
-            layout.addWidget(self.needs_note)
+            layout.addWidget(widgets.bounded(self.needs_note, lines=widgets.BOUNDED_LINES))  # (many: they scroll)
             widget.changed.connect(lambda _key, _values: self.show_needs())
             self.show_needs()
         if question.key == "effort":  # an effort the model chosen does not take was reset: said here

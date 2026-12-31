@@ -160,7 +160,7 @@ def test_defaults_set_checks_the_folder_and_privacy_check_uses_it(tmp_path, isol
     subprocess.run([*git, "init", "-q"], check=True)
     (repo / "notes.txt").write_text("deploy to harbor.example.invalid\n")
     check = subprocess.run([*sandbox_ai, "privacy-check", str(repo)], env=env, capture_output=True, text=True)
-    assert check.returncode == 1 and "[harbor-host] block" in check.stdout, check.stdout + check.stderr
+    assert check.returncode == 1 and "  block  harbor-host  " in check.stdout, check.stdout + check.stderr
     # A folder that went away is a refusal, never a pass.
     gone = tmp_path / "gone"
     (isolated_host / ".config" / "sandbox-ai" / "defaults.json").write_text(
@@ -234,9 +234,12 @@ def test_privacy_check_text_checks_a_text_as_an_issue_is(tmp_path, isolated_host
     found = subprocess.run(command, input="Release notes\nnow on harbor.example.invalid\r\nsee TCK-1234\n",
                            env=env, capture_output=True, text=True, cwd=tmp_path)
     assert found.returncode == 1, found.stderr
-    assert "-: 1 blocking, 1 warning(s)" in found.stdout
-    assert "  2: [harbor-host] block: an invented internal host | now on harbor.example.invalid" in found.stdout
-    assert "  3: [ticket] warn: an invented internal ticket | see TCK-1234" in found.stdout
+    lines = found.stdout.splitlines()  # (a heading with the counts, the findings a table)
+    assert lines[0].startswith("-  1 blocking, 1 warning(s)") and lines[1].split() == ["WHERE", "LEVEL", "RULE", "WHAT"]
+    assert lines[2].split() == ["line", "2", "block", "harbor-host", "an", "invented", "internal", "host", "|", "now",
+                                "on", "harbor.example.invalid"]
+    assert lines[3].split() == ["line", "3", "warn", "ticket", "an", "invented", "internal", "ticket", "|", "see",
+                                "TCK-1234"]
     clean = subprocess.run(command, input="nothing here\n", env=env, capture_output=True, text=True, cwd=tmp_path)
     assert clean.returncode == 0 and "0 blocking, 0 warning(s)" in clean.stdout
     text = tmp_path / "comment.md"

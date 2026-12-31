@@ -540,8 +540,10 @@ def test_hosts_list_says_why_a_host_is_unreachable_and_what_fixes_it(tmp_path, m
     assert h.cli(["list", "--refresh"], said.append) == 0
     row = next(index for index, line in enumerate(said) if line.startswith("box"))
     assert "unreachable" in said[row]
-    assert said[row + 1] == ("  the SSH host key of box changed: this can be an attack - sandbox-ai hosts test box "
-                             "fixes it (trust-key)"), said
+    # (below the table, NAME: first, wrapped at the terminal's width: cli review R3)
+    note = " ".join(line.strip() for line in said[row + 1:])
+    assert note == ("box: the SSH host key of box changed: this can be an attack - sandbox-ai hosts test box "
+                    "fixes it (trust-key)"), said
 
 
 def test_a_host_without_sandbox_ai_is_not_an_ssh_failure(tmp_path, monkeypatch):

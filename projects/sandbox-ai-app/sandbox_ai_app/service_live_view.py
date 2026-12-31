@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QVBoxLayout
 
 from . import applog
@@ -39,10 +40,20 @@ def added_services(instance):
             if isinstance(item, dict) and item.get("live") and isinstance(item.get("name"), str)]
 
 
-class AddDialog(QDialog):
-    """Which service: one of the session's own, or NAME[:image=IMAGE,port=PORT,...] typed."""
+def start_services(instance):
+    """The names of the services of its start (run.json services, not added while it runs)."""
+    return [str(item["name"]) for item in (getattr(instance, "record", None) or {}).get("services") or []
+            if isinstance(item, dict) and not item.get("live") and isinstance(item.get("name"), str)]
 
-    def __init__(self, parent, start, specs):
+
+OTHER = "\x00other"  # (the chooser's Other…: a NAME[:KEY=VALUE,...] typed in)
+
+
+class AddDialog(QDialog):
+    """Which service: one of the session's own, a ready service (postgres 17.11 · relational SQL database …: READY,
+    their --service values and rows), or Other… - NAME[:image=IMAGE,port=PORT,...] typed."""
+
+    def __init__(self, parent, start, specs, ready=()):
         super().__init__(parent)
         self.setWindowTitle(tr("Add a service to {start}", start=printable(start)))
         layout = QVBoxLayout(self)
@@ -51,7 +62,16 @@ class AddDialog(QDialog):
         self.spec.setEditable(True)
         for spec in specs:
             self.spec.addItem(printable(spec), spec)
-        self.spec.setCurrentText(specs[0] if specs else "")
+        if ready:
+            from .ready_services import label, tooltip
+            for spec, row in ready:
+                self.spec.addItem(label(row), spec)
+                self.spec.setItemData(self.spec.count() - 1, tooltip(row), Qt.ItemDataRole.ToolTipRole)
+        self.spec.addItem(tr("Other…"), OTHER)
+        self.spec.activated.connect(self.other)
+        self.spec.setCurrentText(specs[0] if specs else ready[0][0] if ready else "")
+        if not specs and ready:
+            self.spec.setCurrentIndex(0)
         self.spec.lineEdit().setPlaceholderText(tr("NAME:image=IMAGE,port=PORT"))
         form.addRow(tr("Service"), self.spec)
         layout.addLayout(form)
@@ -64,8 +84,19 @@ class AddDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def other(self, index):
+        if self.spec.itemData(index) == OTHER:
+            self.spec.setCurrentIndex(-1)
+            self.spec.setEditText("")
+            self.spec.lineEdit().setFocus()
+
     def value(self):
-        return self.spec.currentText().strip()
+        """The --service value: a chosen entry's own (a ready service's label stands for its value), else the text."""
+        index, text = self.spec.currentIndex(), self.spec.currentText().strip()
+        data = self.spec.itemData(index) if index >= 0 else None
+        if isinstance(data, str) and data != OTHER and text == self.spec.itemText(index).strip():
+            return data
+        return "" if data == OTHER and text == self.spec.itemText(index).strip() else text
 
 
 class Services:
@@ -73,6 +104,17 @@ class Services:
 
     def __init__(self, page):
         self.page, self.sai = page, page.sai
+
+    def ready_offered(self, host, taken):
+        """[(--service value, row)] of the ready services of HOST (postgres, redis …), a second of a kind named apart
+        from the names TAKEN (postgres2:postgres). None where the host's list cannot be read (an older host: none)."""
+        from .ready_services import ready_line, ready_rows
+        try:
+            rows = ready_rows(self.sai.service_templates(host)) if hasattr(self.sai, "service_templates") else []
+        except Exception as _exc:  # noqa: BLE001 - not offered then; the free spec still is
+            applog.swallowed("service_live_view", "ready_offered: the host's ready services", _exc)
+            rows = []
+        return [(ready_line(row["template"], taken), row) for row in rows]
 
     def start_of(self, instance):
         host = getattr(instance, "host", LOCAL)
@@ -90,10 +132,22 @@ class Services:
             # and its workbench (Debian, ssh bench: the agent installs anything there), built on first use too
             offered = [*specs, *[builtin for builtin in ("pcap", "bench") if builtin not in running and not any(
                 spec.partition(":")[0] == builtin for spec in specs)]]
-            dialog = AddDialog(self.page, instance.name, offered)
-            if not exec_dropped(dialog):
-                return None
-            spec = dialog.value()
+            # (the host's ready services - `images templates` there, over SSH on a host - read in the background,
+            # then the dialog: never on the GUI thread)
+            return background(self.ready_offered, host, running | {spec.partition(":")[0] for spec in specs},
+                              owner=self.page, what="the ready services of a host",
+                              done=lambda ready, _error: self.add_chosen(instance, offered, ready or [], done))
+        return self.add_spec(instance, spec, done, again, asked)
+
+    def add_chosen(self, instance, offered, ready, done=None):
+        """Add a service…'s dialog with OFFERED and the host's READY services (ready_offered), then its add."""
+        dialog = AddDialog(self.page, instance.name, offered, ready)
+        if not exec_dropped(dialog):
+            return None
+        return self.add_spec(instance, dialog.value(), done, False, True)
+
+    def add_spec(self, instance, spec, done=None, again=False, asked=False):
+        host, start = self.start_of(instance)
         if not spec:
             return None
         from . import service_tools
@@ -157,15 +211,18 @@ class Services:
 
     def remove(self, instance, name=None, done=None):
         host, start = self.start_of(instance)
-        names = added_services(instance)
+        names, own = added_services(instance), start_services(instance)
         if name is None:
-            if not names:
-                inform(self.page, tr("Services"), tr("No service was added to {name} while it runs (a service of its "
-                                                     "start ends with it).", name=printable(instance.name)))
+            if not names and not own:
+                inform(self.page, tr("Services"), tr("{name} runs no service.", name=printable(instance.name)))
                 return None
+            # (a service of its start too - dead-end round R08: it could not be chosen; sandbox-ai there answers with
+            # the restart without it, and that is the one restart question - answered())
             name = choose(self.page, tr("Services"), tr("Which service of {name} ends now?",
                                                         name=printable(instance.name)),
-                          [(item, printable(item)) for item in names])
+                          [(item, printable(item)) for item in names] +
+                          [(item, tr("{service} (of its start: with a restart)", service=printable(item)))
+                           for item in own])
             if name is None:
                 return None
         return background(self.sai.service_remove, host, start, name, owner=self.page, work=True,

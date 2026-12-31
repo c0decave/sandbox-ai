@@ -587,7 +587,27 @@ def test_an_allowlist_entry_is_added_with_only_its_hosts(home):
     assert opened["allow_private"] == ["192.168.1.0/24"] and opened["allow_tcp"] == ["10.0.0.7:8080"]
 
 
+def test_an_add_that_works_says_its_one_line_and_its_notes_only_in_debug_mode(home, monkeypatch):
+    """Quiet on success (dead-end round R01, the user 2026-12-28: "nur noch wenn es fehler oder probleme gibt"): what
+    the network, the limits and the folders of a server added mean, and the risk of a network or folder you chose, are
+    notes - in launcher.log, said only in debug mode; `mcp set` alike. (`mcp list`, the app's and the web page's rows
+    keep showing a server's state - its network's reach, a risky folder - which is no note of an action.)"""
+    for name in ("SANDBOX_AI_DEBUG", "SANDBOX_AI_NOTES"):
+        monkeypatch.delenv(name, raising=False)
+    path = home / "catalog.json"
+    path.write_text(json.dumps({"schema": "axross-mcp-catalog", "version": 1, "entries": [ALLOWLIST, FULL]}))
+    sources = [("t", str(path))]
+    said = []
+    m.add("web-fetch", local="lanfetch", network="lan", catalogs=sources, pull=False, out=said.append, unsigned=True)
+    assert [line for line in said if "unsigned" not in line] == [
+        f"sandbox-ai mcp: lanfetch added ({FULL['image']}@{DIGEST}); use it with --mcp lanfetch"], said
+    said.clear()
+    m.set_server("lanfetch", {"network": "internet"}, out=said.append)
+    assert len(said) == 1 and said[0].startswith("MCP server lanfetch: network set"), said
+
+
 def test_what_add_says_of_each_network(home, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (notes of what worked: debug mode - the app's, the web page's)
     path = home / "catalog.json"
     path.write_text(json.dumps({"schema": "axross-mcp-catalog", "version": 1, "entries": [ALLOWLIST, FULL]}))
     sources = [("t", str(path))]

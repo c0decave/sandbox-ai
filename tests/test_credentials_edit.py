@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -85,7 +86,9 @@ def test_git_logins_edit_changes_the_user_the_secret_and_the_server_in_place(hos
     (["https://nope.example.org", "--user", "bob"], "no login for https://nope.example.org"),
     (["https://git.example.org"], "nothing to change: give --url NEW, --user USER or --secret NAME"),
     (["https://git.example.org", "--user", "not a user"], "--user is letters, digits, ._-"),
-    (["https://git.example.org", "--secret", "9bad"], "--secret is a secret's name"),
+    # (R25: why, and the nearest valid name)
+    (["https://git.example.org", "--secret", "9bad"], "'9bad' is not a valid secret name: a secret's name becomes an "
+                                                      "environment variable"),
     (["https://git.example.org", "--url", "ftp://x"], "http"),
     (["https://git.example.org", "--url", "https://other.example.org"],
      "a login for https://other.example.org is there already"),
@@ -229,7 +232,7 @@ def test_secrets_rename_keeps_an_encrypted_secret_encrypted(tmp_path):
         store = host.home / ".local/share/sandbox-ai/secrets"
         assert not (store / "OLD_TOKEN").exists()
         assert VALUE.encode() not in (store / "NEW_TOKEN").read_bytes(), "kept encrypted"
-        assert "https://git.example.org: ok" in ok(host.run("git-logins", "check"))
+        assert re.search(r"^https://git\.example\.org +NEW_TOKEN +ok$", ok(host.run("git-logins", "check")), re.M)
     finally:
         host.run("secrets", "lock")
 

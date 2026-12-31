@@ -125,6 +125,18 @@ LOADING = threading.RLock()  # the lazily loaded helper modules below
 HERE = Path(__file__).resolve().parent
 
 
+def textout():
+    """textout.py beside this file (tables, aligned fields, state colours; colour only for a terminal): the one copy
+    of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
+
+
 def cached_script(name):
     """[python, -I, runcached.py, SCRIPT]: the command that runs this folder's script NAME as `python -I NAME` does,
     from its cached bytecode - Python compiles a script it is started with at every start (runtime.py 0.45 s, mcp.py
@@ -151,7 +163,11 @@ KEYS = {"command", "options", "agent", "workspace", "description", "tool_timeout
 IMAGE_KEYS = {"image", "network", "mounts", "env", "memory", "cpus", "pids", "tmp", "description", "source", "vpn",
               "signed_by", "rootfs", "catalog", "env_optional", "env_values", "env_secrets", "tool_timeout", "pid1",
               "hosts", "allow_private", "allow_tcp", "allow_hosts", "built", "tmp_exec", "endpoint", "burp",
-              "endpoint_token", "endpoint_entry", "own_rules", "service_link", "ssh_key", "session", "scope", "tls_check"}
+              "endpoint_token", "endpoint_entry", "own_rules", "service_link", "ssh_key", "session", "scope", "tls_check",
+              "remote"}
+# "remote": a remote MCP server hosted on the internet (mcp_remote.py: {"url", "transport", "login", "client_id",
+# "scope", "preset"}), reached by the relay from this host at its "endpoint" (the same URL: mcp_http.py --remote), its
+# OAuth login's token sent by the relay alone (mcp_oauth.py); no image, no container, network none.
 # "scope": "session" - an egress-all server kept to what its session may reach whatever your default
 # mcp_egress_default says (mcp add|set --network session; absent: it follows your default). "tls_check": true or false -
 # the TLS name check of its connections for this server (mcp add|set --tls-check on|off; absent: your default
@@ -182,7 +198,8 @@ BUILT_KEYS = ("commit", "repository", "path", "archive_sha256", "at")
 #              warning): never your local network nor this host (private, carrier-grade NAT, loopback, link-local
 #              with the clouds' metadata service, IPv6 unique-local and link-local, multicast)
 #   allowlist  only "hosts" (NAME:PORT, its catalog entry's), pinned when each connection begins; no DNS of its own
-#   lan        the internet and your local network (said with a warning); a metadata service only named (allow_tcp)
+#   lan        the internet and your local network (said with a warning); a metadata service only as you name it
+#              (allow_tcp, allow_private: with a warning)
 #   targets    only what you released for it: "allow_tcp", "allow_private" and "allow_hosts" (NAME:PORT, pinned when
 #              each connection begins, answers in your network too); no DNS of its own, nothing else - a server whose
 #              target is your own (a device, your Gitea, your cluster): docs/design/mcp-targets.md
@@ -342,6 +359,8 @@ if __name__ == "__main__":
         sys.exit(watch_main(sys.argv[2:]))
     try:
         sys.exit(cli(sys.argv[1:]))
+    except BrokenPipeError:
+        raise  # (the reader of the output went - mcp catalog | head: the dispatcher ends it without a word)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"sandbox-ai mcp: {exc}" + full_text(exc), file=sys.stderr)
         sys.exit(1)

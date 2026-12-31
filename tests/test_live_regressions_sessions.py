@@ -82,7 +82,7 @@ def guard_script(tmp_path, agent, shell="true"):
     assert command[:2] == ["sh", "-c"]
     script = command[2].replace(" -c /work ", f" -c {shlex.quote(str(work))} ")
     script = script.replace(f"{shlex.quote(str(work))} bash", f"{shlex.quote(str(work))} {shell}")
-    script = script.replace("/sandbox/runtime.py", str(ROOT / "sandbox" / "runtime.py"))
+    script = script.replace("/sandbox/runtime", str(ROOT / "sandbox" / "runtime"))  # (runtime.py, its relays' part)
     return ["sh", "-c", script.replace(rt.TMUX_DIR, str(tmux_dir))], tmux_dir
 
 
@@ -360,7 +360,7 @@ def test_an_agent_with_sixty_mcp_servers_starts_in_its_tmux_window(tmp_path, com
     command = rt.tmux_command(agent, detached=True, confine=True, companions=companions)
     script = command[2].replace(" -c /work ", f" -c {shlex.quote(str(work))} ")
     script = script.replace(f"{shlex.quote(str(work))} bash", f"{shlex.quote(str(work))} true")
-    script = script.replace("/sandbox/runtime.py", str(ROOT / "sandbox" / "runtime.py"))
+    script = script.replace("/sandbox/runtime", str(ROOT / "sandbox" / "runtime"))  # (runtime.py, its relays' part)
     script = script.replace(str(rt.SESSION_CONFIG), str(config)).replace(rt.TMUX_DIR, str(tmux_dir))
     try:
         with open(tmp_path / "guard.log", "wb") as log:

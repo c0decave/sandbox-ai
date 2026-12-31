@@ -261,7 +261,8 @@ def test_at_stop_asks_on_a_terminal_and_does_what_the_answer_says(keep, run):
     asked, lines = [], []
     assert keep.at_stop("codex-1234abcd", out=lines.append, read=lambda q: asked.append(q) or "n", tty=True) is None
     assert "Save the ticked ones into" in asked[0] and "[Y/n/choose]" in asked[0]
-    assert any("[x] device /dev/ttyUSB0" in line for line in lines) and project(run)["options"] == []
+    assert any(line.lstrip().startswith("[x]") and "device /dev/ttyUSB0" in line for line in lines)
+    assert project(run)["options"] == []
     result = keep.at_stop("codex-1234abcd", out=lines.append, read=lambda q: "", tty=True)  # Enter: yes
     assert result["saved"] == ["device:/dev/ttyUSB0"] and "saved into" in lines[-1]
 
@@ -341,7 +342,7 @@ def test_also_kept_in_the_session_is_said(keep, run, monkeypatch):
     assert data["items"][0]["session"] is True
     lines = []
     keep.show(data, lines.append)
-    assert "also kept in the session" in lines[1]
+    assert "also kept in the session" in lines[2] and lines[1].split() == ["SAVE", "ID", "WHAT"]
 
 
 def test_approval_scopes_take_the_widest_answer_and_a_human_over_ask_allow(run):

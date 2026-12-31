@@ -99,12 +99,12 @@ def test_a_service_part_with_no_image_or_an_unknown_one_is_refused(board, home, 
     assert "Choose the image of the service db" in said("Not started")[-1] and not board.started
     widgets.SHOWN.clear()
     node = board.board.first("service")
-    board.set_prop(node.id, "image", "mariadb")
+    board.set_prop(node.id, "image", "cockroachdb")
     board.start()
     assert wait(lambda: said("Not started"), 30)
     text = said("Not started")[-1]
-    assert "The service db: mariadb is none of your images (your images: redis)" in text and not board.started
-    assert [p.text for p in board.errors() if "mariadb" in p.text], "an error of the board, not only a finding"
+    assert "The service db: cockroachdb is none of your images (your images: redis)" in text and not board.started
+    assert [p.text for p in board.errors() if "cockroachdb" in p.text], "an error of the board, not only a finding"
 
 
 @needs_sai
@@ -156,11 +156,11 @@ def test_the_start_page_refuses_a_service_of_no_image_of_yours(home, wait):
     assert page.services_unchecked("Not started", lambda: None) is False, "checked just now: on at once"
     widgets.SHOWN.clear()
     page.set_option("--service", [])
-    # (postgres and redis are sandbox-ai's own templates since 0.2.53: a foreign image is mariadb)
-    page.preset_images = lambda: [("Your MariaDB image (sandbox-ai images list)", "mariadb")]
+    # (postgres, redis, mariadb, ... are sandbox-ai's own templates (0.2.53, 0.2.91): a foreign image is cockroachdb)
+    page.preset_images = lambda: [("Your CockroachDB image (sandbox-ai images list)", "cockroachdb")]
     page.services_unchecked("Not started", lambda: went_on.append(True))
     assert wait(lambda: said("Not started"), 30), "a sandbox-ai preset's image value is checked too"
-    assert "mariadb, none of your images" in said("Not started")[-1] and went_on == [True]
+    assert "cockroachdb, none of your images" in said("Not started")[-1] and went_on == [True]
     page.deleteLater()
 
 
@@ -283,7 +283,7 @@ def test_the_opened_image_list_stays_open_when_it_is_read_again(board, home, wai
     combo = next(c for c in board.inspector_holder.findChildren(QtWidgets.QComboBox) if c.findData("\x00other") >= 0
                  and c.isVisible())
     if added:
-        record_images(home / "config", ["redis", "valkey"])
+        record_images(home / "config", ["redis", "keydb"])
     board.user_images_read_at = 0.0
     combo.showPopup()
     assert board.user_images_loading
@@ -293,7 +293,7 @@ def test_the_opened_image_list_stays_open_when_it_is_read_again(board, home, wai
         board.inspect_timer.isActive() and board.inspect_timer.timeout.emit()
     assert board_view.alive(combo), "the opened list was deleted under the mouse"
     assert combo.view().isVisible(), "the opened list closed by itself"
-    assert (combo.findData("valkey") >= 0) is added
+    assert (combo.findData("keydb") >= 0) is added
     combo.hidePopup()
     for _ in range(20):
         qapp.processEvents()

@@ -85,9 +85,10 @@ def mounts_of(name):
     return {mount["target"]: mount for mount in json.loads(m.config_file().read_text())[name]["mounts"]}
 
 
-def test_add_without_mount_gives_every_folder_its_default(tmp_path, capsys):
+def test_add_without_mount_gives_every_folder_its_default(tmp_path, capsys, monkeypatch):
     """binwalk (requires /work, takes /out): added without --mount - /work is the start's workspace (read-only, as its
-    entry says), /out a folder of its own, made 0700 and named in what add prints."""
+    entry says), /out a folder of its own, made 0700 and named in what add prints (its notes: debug mode)."""
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")
     status, said = add(tmp_path, capsys, "binwalk")
     assert status == 0, said
     folders = mounts_of("binwalk")
@@ -319,7 +320,7 @@ def test_mcp_add_through_sandbox_ai_needs_no_mount(tmp_path):
     from live_fakes import Host
     host = Host(tmp_path / "h")
     path = catalog(tmp_path, [BINWALK])
-    added = host.run("mcp", "add", "binwalk", "--catalog", path, "--no-pull", "--unsigned")
+    added = host.run("--debug", "mcp", "add", "binwalk", "--catalog", path, "--no-pull", "--unsigned")  # (notes)
     assert added.returncode == 0, added.stderr
     text = " ".join((added.stdout + added.stderr).split())
     folder = host.home / ".local/share/sandbox-ai/mcp-folders/binwalk/out"

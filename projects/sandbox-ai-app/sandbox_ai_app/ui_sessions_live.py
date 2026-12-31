@@ -17,7 +17,8 @@ from .lazy import lazy
 
 from .ui_common import alive, LOCAL
 from .ui_dialogs import (
-    blocked_copy, DNS_ONLY_NOTE, given_network, HELPER_TITLES, LiveMcpDialog, ResumeDialog, workspace_label,
+    blocked_copy, DNS_ONLY_NOTE, given_network, HELPER_TITLES, LiveMcpDialog, metadata_risks, ResumeDialog,
+    workspace_label,
 )
 from .ui_sessions_data import ACTION_TITLES, ACTIVE_STATES, BULK_ACTIONS
 from .ui_hooks import ask_first, background, inform, report, short_notice, warn, late
@@ -25,6 +26,17 @@ from .ui_hooks import ask_first, background, inform, report, short_notice, warn,
 lazy(globals(), "McpCopyDialog", ".mcp_copy_view")
 lazy(globals(), "copy_question", ".mcp_copy_view")
 
+
+
+def net_said(out):
+    """(output,) of `net allow|revoke --json`'s answer OUT ({"ok": true, "output"}): its words, as the command without
+    --json says them; OUT itself when it is not that answer."""
+    import json
+    try:
+        found = json.loads((str(out or "").strip().splitlines() or [""])[-1])
+    except (ValueError, RecursionError):
+        return (out,)
+    return (str(found.get("output") or ""),) if isinstance(found, dict) and found.get("ok") is True else (out,)
 
 class SessionLiveMixin:
     """The Sessions page's live additions and removals (devices, toolchains, workspaces, MCP servers), limits, network and Resume."""
@@ -422,12 +434,16 @@ class SessionLiveMixin:
             return
         lacking = backend.toolchains_lacking(f"{err}\n{out}") if status != 0 and not offered else []
         restart = backend.toolchain_restart(f"{err}\n{out}") if status != 0 else None
+        # (a Bubblewrap sandbox this host's C library cannot run it in: the restart with Podman - its words, checked)
+        words = getattr(refused, "restart", None) or []
+        options = ("--backend", "podman") if refused is not None and getattr(refused, "code", None) == "restart" and \
+            list(words) == ["resume", restart, "--restart", "--backend", "podman"] else ()
         if restart and ask_first(self, "start-restart", title, (out + err).strip() + "\n\n" + tr(
                 "Restart {start} now so that it has {name}? Its sandbox ends and starts again with it; its HOME and "
                 "conversation are kept.", start=printable(restart), name=printable(value)),
                 tr("Restart the start (its sandbox starts again)")):
             self.update_buttons()
-            self.restart_agent(host, restart, title)  # (a host where only a new start takes it: a Mac)
+            self.restart_agent(host, restart, title, options)  # (a host where only a new start takes it: a Mac)
             return
         if not lacking:
             self.device_done(title, result, error)
@@ -477,27 +493,49 @@ class SessionLiveMixin:
         if error is not None:
             warn(self, title, printable_text(str(error)))
             return
-        added = [row["name"] for row in found if row.get("source") == "added"]
-        if not added:
-            short_notice(self, title, tr("No toolchain was attached to {run} during its run (toolchains given at "
-                                         "the start stay).", run=printable(run)))
+        # (one given at the start too: it leaves the session's options and the restart without it is offered -
+        # dead-end R05: it was "toolchains given at the start stay")
+        names = [str(row["name"]) for row in found if row.get("source") in ("added", "start")]
+        if not names:
+            short_notice(self, title, tr("No toolchain is attached to {run}.", run=printable(run)))
             return
-        name = added[0]
-        if len(added) > 1:
-            name, ok = QInputDialog.getItem(self, title, tr("Toolchain"), added, 0, False)
-            if not ok or name not in added:
+        name = names[0]
+        if len(names) > 1:
+            name, ok = QInputDialog.getItem(self, title, tr("Toolchain"), names, 0, False)
+            if not ok or name not in names:
                 return
         self.detach_toolchain(host, run, name, title)
 
-    def detach_toolchain(self, host, run, name, title, force=False):
+    def detach_toolchain(self, host, run, name, title, force=False, then=()):
+        """`toolchain detach RUN NAME` on HOST, then THEN (the ones whose detach waited for it). What stands in the
+        way is offered: --force while it is in use, the toolchains that require it detached first, the restart
+        without one given at the start."""
         def done(result, error):
             status, out, err = outcome(result, error)
+            text = f"{err}\n{out}"
             if status != 0 and not force and "--force" in (out + err) and ask_first(
                     self, "toolchain-force", title, tr("{name} is still in use in {run}: a program of it runs or has "
                                                        "one of its files open. Detach it anyway? What is open stays "
                                                        "usable until it is closed.", name=name, run=printable(run)),
                     tr("Detach anyway")):
-                self.detach_toolchain(host, run, name, title, force=True)
+                self.detach_toolchain(host, run, name, title, force=True, then=then)
+                return
+            needing = backend.toolchains_needing(text) if status != 0 else []
+            if needing and ask_first(self, "toolchain-detach", title, tr(
+                    "{names} requires {name}. Detach {names} first, then {name}?", names=printable(", ".join(needing)),
+                    name=printable(name)), tr("Detach them")):
+                self.detach_toolchain(host, run, needing[0], title, then=(*needing[1:], name, *then))
+                return
+            restart = backend.toolchain_restart(text) if status != 0 else None
+            if restart and ask_first(self, "start-restart", title, (out + err).strip() + "\n\n" + tr(
+                    "Restart {start} now without {name}? Its sandbox ends and starts again; its HOME and conversation "
+                    "are kept.", start=printable(restart), name=printable(name)),
+                    tr("Restart the start (its sandbox starts again)")):
+                self.update_buttons()
+                self.restart_agent(host, restart, title)
+                return
+            if status == 0 and then:
+                self.detach_toolchain(host, run, then[0], title, then=then[1:])
                 return
             self.device_done(title, result, error)
         background(lambda: self.sai.toolchain_detach(run, name, host=host, force=force), owner=self,
@@ -571,12 +609,13 @@ class SessionLiveMixin:
                                           done=lambda r, e: self.workspace_added(title, r, e, draft=key)))))
 
     def workspace_added(self, title, result, error, draft=None, host=None, again=None):
-        """The outcome of `sandbox-ai workspace add`: added with a warning (a folder you chose with a risk: HOME,
-        sandbox-ai's own folders, a kernel tree...) is shown as a warning that stays, with what the launcher said;
-        else as any change of a running sandbox (device_done)."""
-        from . import board as B
+        """The outcome of `sandbox-ai workspace add`: as any change of a running sandbox (device_done) - in debug mode
+        only, added with the launcher's notes (a folder you chose with a risk: HOME, sandbox-ai's own folders, a
+        kernel tree...: what it means) is shown as a box that stays, with what the launcher said (user 2026-12-28:
+        it worked - no box)."""
+        from . import applog, board as B
         status, out, err = outcome(result, error)
-        said = B.launcher_warnings(f"{err}\n{out}") if status == 0 else []
+        said = B.launcher_warnings(f"{err}\n{out}") if status == 0 and applog.notes_shown() else []
         if not said:
             self.device_done(title, result, error, draft=draft, host=host, again=again)
             return
@@ -824,7 +863,7 @@ class SessionLiveMixin:
             return
         short_notice(self, title, text)
 
-    def restart_agent(self, host, start, title):
+    def restart_agent(self, host, start, title, options=()):
         """`sandbox-ai resume START --restart` on HOST: the whole start again (its sandbox ends and starts anew, its HOME
         and conversation kept), then attached in the app again - the tab that showed it ended with its sandbox (exit
         status 143), and a restart from here is no tab's own, so nothing else brings it back."""
@@ -841,7 +880,7 @@ class SessionLiveMixin:
         def restart_with(again):
             if self.secrets_first(host, start, lambda: restart_with(again)):
                 return  # (the secrets its saved options name that the host lacks: asked about first)
-            args = backend.resume_args(start, restart=True, again=again)
+            args = backend.resume_args(start, restart=True, options=options, again=again)
             from . import fix_step  # (what its new start lacks: asked once and made there first, then the restart)
             fix_step.before(self, self.sai, [(host, lambda: self.sai.resume_fix_plan(host, start, args))],
                             lambda: background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self,
@@ -978,34 +1017,38 @@ class SessionLiveMixin:
             return
         short_notice(self, title, "\n\n".join([result.get("message") or "", *result.get("notes", [])]).strip())
 
-    def limits(self):
-        """The limits dialog, filled with the limits now (read in the background first)."""
-        target = self.target()
+    def limits(self, target=None, suggested=None):
+        """The limits dialog, filled with the limits now (read in the background first). TARGET: (host, run) - the
+        System monitor's Limits… for its run - else the selected sandbox. SUGGESTED ({"memory": "12g", ...}: Raise
+        limit… of a start at its limits) put into their fields as the change, for the human to keep or change."""
+        target = target or self.target()
         if not target:
             return
         host, run = target
         background(self.sai.limits_shown, run, host, owner=self, source=self.run_buttons, timeout=90,
-                   done=lambda current, error: self.limits_known(host, run, current, error))
+                   done=lambda current, error: self.limits_known(host, run, current, error, suggested))
 
-    def limits_known(self, host, run, current, error):
+    def limits_known(self, host, run, current, error, suggested=None):
         self.update_buttons()
         note = None if error is None else tr("The limits it has now could not be read: {error}",
                                              error=printable_text(error)[:300])
-        dialog = late("LimitsDialog")(self, run, host=host, current=current if error is None else None, note=note)
+        dialog = late("LimitsDialog")(self, run, host=host, current=current if error is None else None, note=note,
+                                      **({"suggested": suggested} if suggested else {}))
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return
         memory, cpus, pids = dialog.values()
+        swap = getattr(dialog, "swap_value", lambda: "")()
         title = tr("Limits of {run} on {host}", run=printable(run), host=printable(host)) if host != "local" else \
             tr("Limits")
-        if not (memory or cpus or pids):
+        if not (memory or cpus or pids or swap):
             if getattr(dialog, "cleared", lambda: [])():
                 inform(self, title, tr("Nothing changed: an empty field leaves its limit as it is. To remove a limit, "
                                        "type none."), modal=False)
             return  # nothing changed
         # More than now (or no limit, or not known what it has now): asked first, saying what grows.
-        values = {"memory": memory, "cpus": cpus, "pids": pids}
+        values = {"memory": memory, "cpus": cpus, "pids": pids, **({"swap": swap} if swap else {})}
         known = current if error is None else None
-        labels = {"memory": tr("memory"), "cpus": tr("CPUs"), "pids": tr("processes")}
+        labels = {"memory": tr("memory"), "swap": tr("swap"), "cpus": tr("CPUs"), "pids": tr("processes")}
         raised = backend.raised_limits(known, values)
         changes = ", ".join(tr("{limit}: no limit", limit=labels[key]) if str(values[key]).strip().lower() == "none"
                             else tr("{limit}: {value}", limit=labels[key], value=printable(values[key]))
@@ -1015,8 +1058,11 @@ class SessionLiveMixin:
             text += " " + tr("The limits it has now are not known: this may be more than now.")
         if not ask_first(self, "limits-raise", title, text, tr("Raise"), detail={"current": known, "values": values}):
             return
-        background(self.on_host(host, self.sai.set_limits, run, memory, cpus, pids), owner=self, work=True,
-                   source=self.run_buttons, timeout=150, done=lambda result, error: self.reported(title, result, error))
+        def change():  # (--swap only when given: a host's sandbox-ai before 0.2.91 has none)
+            return self.sai.set_limits(run, memory, cpus, pids, **({"swap": swap} if swap else {}),
+                                       **({} if host == "local" else {"host": host}))
+        background(change, owner=self, work=True, source=self.run_buttons, timeout=150,
+                   done=lambda result, error: self.reported(title, result, error))
 
     def reported(self, title, result, error, draft=None):
         """What a change of a running sandbox did; once it was taken, the DRAFT it was typed in is done with."""
@@ -1104,17 +1150,40 @@ class SessionLiveMixin:
                               ("net", op, host, run))
         background(read, owner=self, source=self.run_buttons, timeout=150, done=known)
 
+    def network_run(self, host, run, op, title, words, key, as_json):
+        """`sandbox-ai net OP RUN WORDS` on HOST in the background, said as it ends. AS_JSON (the sandbox-ai there takes
+        --json): what it refused comes with what gives it - a paused sandbox resumed, the restart that gives it -
+        offered here (live_fixes, dead-end round R06), never the line to copy."""
+        from . import live_fixes
+
+        def done(result, error_):
+            if as_json and error_ is None and isinstance(result, tuple) and len(result) == 3:
+                refused = live_fixes.refusal(result)
+                if refused is not None:
+                    if live_fixes.handled(self, self.sai, host, refused, lambda: self.network_run(
+                            host, run, op, title, words, key, as_json), title, start=run):
+                        self.update_buttons()
+                        return
+                    result = (result[0] or 1, "", str(refused))
+                else:
+                    result = (result[0], *net_said(result[1]), result[2])[:3] if result[0] == 0 else result
+            self.reported(title, result, error_, draft=key)
+        background(self.sai.host_run, host, "net", op, run, *words, *(["--json"] if as_json else []), owner=self,
+                   work=True, source=self.run_buttons, timeout=150, done=done)
+
     def network_send(self, host, run, op, title, arguments, keep, supported, key):
-        done = lambda result, error_: self.reported(title, result, error_, draft=key)  # noqa: E731
+        as_json = "--json" in (supported or ())
         if op != "allow":  # a revoke narrows: sent at once
-            background(self.sai.host_run, host, "net", "revoke", run, *arguments, owner=self, work=True,
-                       source=self.run_buttons, timeout=150, done=done)
+            self.network_run(host, run, "revoke", title, list(arguments), key, as_json)
             return
         where = tr("on {host}", host=printable(host)) if host != LOCAL else tr("on this machine")
         question = tr("Let {run} ({where}) reach this until it ends, at once?\n\n{what}", run=printable(run),
                       where=where, what=printable(" ".join(arguments)))
         if "--dns" in arguments or "--nameserver" in arguments:  # (what "allow DNS" does, and does not)
             question += "\n\n" + DNS_ONLY_NOTE()
+        risks = metadata_risks(arguments)  # (a cloud's metadata service: opened as you name it, its risk said)
+        if risks:
+            question += "\n\n" + "\n".join(risks)
         if keep:  # and into the project's file: every later start of that project gets it
             question += "\n\n" + tr("It is also kept for the later starts of its project: written into its trusted "
                                      ".sandbox-ai.json.")
@@ -1155,8 +1224,7 @@ class SessionLiveMixin:
             send(confirmed)
 
         def send(arguments):
-            background(self.sai.host_run, host, "net", "allow", run, *arguments, *(["--keep"] if keep else []),
-                       owner=self, work=True, source=self.run_buttons, timeout=150, done=done)
+            self.network_run(host, run, "allow", title, [*arguments, *(["--keep"] if keep else [])], key, as_json)
 
         if wildcards and "--allow-shared-wildcard" in (supported or ()):
             # Below a shared service (anyone can rent a name there): its risk read in the background, then asked;
@@ -1356,8 +1424,13 @@ class SessionLiveMixin:
                                                        "cannot be undone.", name=printable(name)), tr("Delete")):
             return
         from .ui_sessions_actions import ask_artex_data, has_artex
-        artex = ask_artex_data(self, [printable(name)]) if action == "delete" and has_artex(instance) else []
         title = tr(ACTION_TITLES.get(action, action))
+        if action == "delete" and instance.state == "damaged":  # (its session.json cannot be read: dead-end round R12)
+            background(self.sai.call, "delete", name, "--damaged", "--yes", owner=self, work=True,
+                       source=[self.stop_button, *self.session_buttons.values()], timeout=150,
+                       done=lambda result, error: self.command_done(title, result, error))
+            return
+        artex = ask_artex_data(self, [printable(name)]) if action == "delete" and has_artex(instance) else []
 
         def go(again=()):
             if action == "resume" and instance.state in ("stopped", "orphaned") and self.secrets_first(

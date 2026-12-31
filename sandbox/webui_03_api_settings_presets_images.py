@@ -301,13 +301,19 @@ class ApiSettings:
         if body.get("for") not in (None, ""):
             start = start_name(body["for"])
             confirmed(body, "mcp-restart" if restart else "mcp-attach", f"{name} to {start}")
-            return self.answered(self.json_of, params["host"], [*args, f"--for={start}", "--json",
-                                                                *(["--restart"] if restart else []),
-                                                                *restart_words(body, restart), name], 300)
+            # (its refusal with its fixes, offered on the page - never a line to copy: dead-end round R01)
+            return self.answered(self.live_json, params["host"], [*args, f"--for={start}", "--json",
+                                                                 *(["--restart"] if restart else []),
+                                                                 *restart_words(body, restart), name], 300)
         if restart:
             raise Refused(400, "restart goes with for (a start)")
         restart_words(body, False)  # (an answer to a restart's question, without a start to restart: refused)
-        return self.done(params["host"], [*args, name], 300)
+        try:  # (--json: its refusal with its fixes, offered on the page - dead-end round R01)
+            return self.live_json(params["host"], [*args, "--json", name], 300)
+        except Refused as exc:
+            if "--json go with --for START" not in str(exc):
+                raise
+            return self.done(params["host"], [*args, name], 300)  # (a host before 0.2.91: --json only with --for)
 
     def mcp_copy(self, params, body):
         """sandbox-ai mcp copy NAME... --from HOST --to THIS --json, run on the service's machine (it reaches both
@@ -389,6 +395,14 @@ class ApiSettings:
         confirmed(body, "mcp-stop", name)
         return self.done(params["host"], ["mcp", "stop", name], 120)
 
+    def mcp_remove(self, params, body):
+        """sandbox-ai mcp remove NAME --yes --json, asked first (mcp-remove): taken out of that host's mcp.json, its
+        running instances stopped, the starts that name it detached (dead-end round R01: there was no way but
+        editing the file)."""
+        name = self.mcp_server(params["name"])
+        confirmed(body, "mcp-remove", name)
+        return self.json_of(params["host"], ["mcp", "remove", name, "--yes", "--json"], 300, ok=(0,))
+
     def mcp_allow(self, params, body):
         """sandbox-ai mcp allow NAME --allow-tcp|--allow-host|--allow-private VALUE [--keep] --json, asked first: the
         target {"kind": tcp|host|network, "value", "keep"} reached by the running server now (keep: at every start);
@@ -405,6 +419,86 @@ class ApiSettings:
         confirmed(body, "mcp-allow", f"{name}: {value.strip()}")
         return self.json_of(params["host"], ["mcp", "allow", name, f"{options[kind]}={value.strip()}", "--json",
                                              *(["--keep"] if body.get("keep") else [])], 120, ok=(0,))
+
+    def mcp_set(self, params, body):
+        """sandbox-ai mcp set NAME ... --json: a server of that host's mcp.json changed for every later start (dead-end
+        round R30: the page had no way but `mcp set` on that host). Each key left out (or empty) stays as it is:
+        "memory", "cpus", "pids", "tmp" (a value or "default"), "tool_timeout" (seconds or "default"), "network"
+        (asked first for lan and internet: mcp-lan, mcp-internet), "allow_tcp", "allow_private", "allow_hosts" (all of
+        them, asked first: mcp-allow) or "no_allow", "env" (all of its variables: NAME, NAME=VALUE, NAME@SECRET) or
+        "no_env", "mounts" ([{target, host, mode}], all of its folders; a writable folder of yours asked first:
+        mcp-writable-mount) or "no_mounts", "vpn" or "no_vpn", "recommended" (its catalog's limits), "stop" (its
+        running instances stopped: mcp-stop). {"server", "changed", "definition", "running", "stopped", "message"}."""
+        name = self.mcp_server(params["name"])
+        args = ["mcp", "set", name]
+        for key in ("memory", "tmp"):
+            if body.get(key) not in (None, ""):
+                value = str(body[key]).strip()
+                if value != "default" and not SIZE_VALUE.fullmatch(value):
+                    raise Refused(400, f"{key} is a size (512m, 2g) or default")
+                args.append(f"--{key}={value}")
+        if body.get("cpus") not in (None, ""):
+            value = str(body["cpus"]).strip()
+            if value != "default" and not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,3})?", value):
+                raise Refused(400, "cpus is a number of CPUs (2, 0.5) or default")
+            args.append(f"--cpus={value}")
+        for key, option, high in (("pids", "--pids", 1000000), ("tool_timeout", "--tool-timeout", 86400)):
+            if body.get(key) not in (None, ""):
+                value = body[key]
+                args.append(f"{option}={'default' if value == 'default' else whole(value, key, 1, high)}")
+        if body.get("network") not in (None, ""):
+            network = MCP_NETWORK_ALIASES.get(body["network"], body["network"]) if isinstance(body["network"], str) \
+                else body["network"]
+            if network not in ("none", "full", "session", "internet", "allowlist", "lan", "targets"):
+                raise Refused(400, "network is offline, egress-all, session, internet, allowlist, lan or targets")
+            if network in ("lan", "internet"):
+                confirmed(body, "mcp-" + network, name)
+            args.append(f"--network={network}")
+        opened = []
+        for key, option in (("allow_tcp", "--allow-tcp"), ("allow_private", "--allow-private"),
+                            ("allow_hosts", "--allow-host")):
+            for value in strings(body.get(key, []), key, 32):
+                if not MCP_TARGET.fullmatch(value.strip()):
+                    raise Refused(400, f"{key}: IP:PORT, [IPV6]:PORT, NAME:PORT or a network such as 192.168.1.0/24")
+                args.append(f"{option}={value.strip()}")
+                opened.append(value.strip())
+        if opened:
+            confirmed(body, "mcp-allow", f"{name}: {', '.join(opened)}")
+        writable = []
+        if body.get("mounts") not in (None, []):
+            mounts = body["mounts"]
+            if not isinstance(mounts, list) or len(mounts) > 16:
+                raise Refused(400, "mounts is a list of {target, host, mode}")
+            for mount in mounts:
+                if not isinstance(mount, dict) or set(mount) - {"target", "host", "mode"}:
+                    raise Refused(400, "a mount is {target, host, mode: ro or rw}")
+                default = mount.get("host") in MCP_WORK_WORDS + ("default",)
+                target = clean_path(mount.get("target"), "a mount's target")
+                source = mount["host"] if default else clean_path(mount.get("host"), "a mount's host directory")
+                mode = mount.get("mode") or "ro"
+                if mode not in ("ro", "rw") or "=" in target + source or ":" in target + source:
+                    raise Refused(400, "a mount is TARGET=HOST with ro or rw (no '=' or ':' in the paths)")
+                if source in MCP_WORK_WORDS and target != "/work":
+                    raise Refused(400, f"{source} is a folder of the session for /work only")
+                args.append("--mount=" + mcp_mount_word(target, source, mode))
+                if mode == "rw" and not default:
+                    writable.append(source)
+        if writable:
+            confirmed(body, "mcp-writable-mount", ", ".join(writable))
+        for value in strings(body.get("env", []), "env", 64):
+            args.append(f"--env={mcp_env_spec(value)}")
+        if body.get("vpn") not in (None, ""):
+            args.append(f"--vpn={vpn_name(body['vpn'])}")
+        for key, option in (("no_allow", "--no-allow"), ("no_env", "--no-env"), ("no_mounts", "--no-mounts"),
+                            ("no_vpn", "--no-vpn"), ("recommended", "--recommended"), ("stop", "--stop")):
+            if flag(body, key):
+                args.append(option)
+        if flag(body, "stop"):
+            confirmed(body, "mcp-stop", name)
+        if len(args) == 3:
+            raise Refused(400, "give what to change: memory, cpus, pids, tmp, tool_timeout, network, allow_*, env, "
+                               "mounts, vpn, recommended")
+        return self.json_of(params["host"], [*args, "--json"], 300, ok=(0,))
 
     def mcp_restart(self, params, body):
         """sandbox-ai mcp restart NAME [--older] --json, asked first: each running instance stopped and started again
@@ -579,6 +673,45 @@ class ApiSettings:
             raise self.failed(params["host"], args, status, out, err)
         return {"output": printable(out.strip()[-4000:])}
 
+    def mcp_add_remote(self, params, body):
+        """sandbox-ai mcp add NAME [--url URL] [--sse] [--no-login] [--oauth-client-id ID] [--oauth-scope SCOPE]
+        [--oauth-client-document URL]: a remote MCP server hosted on the internet (its relay reaches it from that
+        host, nothing is pulled) - without "url" a preset of that host's sandbox-ai (elevenlabs). A name it has is
+        replaced only when confirmed (mcp-replace). {"output", "server", "login"}: "login" true when its OAuth login
+        follows (the page opens it in a terminal: mcp-login). Dead-end round R20: neither the page nor the app could
+        add one - only `mcp add NAME --url URL` on that host."""
+        name = self.mcp_server(body.get("name"))
+        args = ["mcp", "add"]
+        url = body.get("url")
+        if url not in (None, ""):
+            if not (isinstance(url, str) and MCP_REMOTE_URL.fullmatch(url.strip())):
+                raise Refused(400, "url is the https URL of the remote MCP server (https://HOST/PATH)")
+            args.append(f"--url={url.strip()}")
+        for key, option in (("sse", "--sse"), ("no_login", "--no-login")):
+            if flag(body, key):
+                args.append(option)
+        for key, option, pattern, what in (
+                ("client_id", "--oauth-client-id", MCP_CLIENT_ID, "the OAuth client id: visible characters"),
+                ("scope", "--oauth-scope", MCP_SCOPE, "the OAuth scopes, separated by single blanks"),
+                ("client_document", "--oauth-client-document", MCP_REMOTE_URL, "an https URL")):
+            value = body.get(key)
+            if value in (None, ""):
+                continue
+            value = " ".join(value.split()) if isinstance(value, str) else value
+            if not (isinstance(value, str) and pattern.fullmatch(value)):
+                raise Refused(400, f"{key} is {what}")
+            if url in (None, ""):
+                raise Refused(400, f"{key} goes with url (a preset has its own)")
+            args.append(f"{option}={value}")
+        if body.get("confirm") is not True:
+            defined = self.json_of(params["host"], ["mcp", "list", "--json"], 60, ok=(0,))
+            if any(isinstance(server, dict) and server.get("name") == name for server in defined or []):
+                confirmed(body, "mcp-replace", name)
+        result = self.done(params["host"], [*args, name], 120)
+        output = result.get("output") or ""
+        return {**result, "server": name,
+                "login": not flag(body, "no_login") and "sandbox-ai mcp login" in output}
+
     def mcp_build_words(self, host, args, entry, body):
         """The words `mcp add ARGS ENTRY` gets to build ENTRY from its source (mcp add --build) - once asked: without
         the "commit" and "source_sha256" to build, what would be built is read on HOST (--build-plan: nothing built)
@@ -726,11 +859,27 @@ class ApiSettings:
     def schedule_resume(self, params, body):
         return self.done(params["host"], ["schedule", "resume", self.schedule_name(params)], 30)
 
+    # (schedule.remove_main: a run of it runs now - its start named when its mark says it)
+    SCHEDULE_RUNNING = re.compile(r"a run of (\S+) runs now(?: \(its start ([A-Za-z0-9][A-Za-z0-9_.-]{0,79})\))?: let "
+                                  r"it end, or remove it with --stop")
+
     def schedule_remove(self, params, body):
+        """schedule remove NAME [--keep-history] [--stop] (asked first: schedule-remove). A run of it that runs now:
+        refused as schedule-running with its start, and with {"stop": true} (the page's Stop the run and remove it,
+        its own question) that start is stopped first, its end waited for - dead-end R18."""
         name = self.schedule_name(params)
-        confirmed(body, "schedule-remove", name)
-        return self.done(params["host"], ["schedule", "remove", name, *(["--keep-history"]
-                                                                         if flag(body, "keep_history") else [])], 60)
+        stop = flag(body, "stop")
+        confirmed(body, "schedule-remove", name + (", stopping the run that runs now" if stop else ""))
+
+        def running(status, out, err):
+            found = self.SCHEDULE_RUNNING.search(f"{err}\n{out}")
+            if not found or found[1] != name:
+                return None
+            return Refused(409, f"a run of {name} runs now", code="schedule-running",
+                           params={"host": host_name(params["host"]), "name": name, "start": found[2] or ""})
+        return self.done(params["host"], ["schedule", "remove", name,
+                                          *(["--keep-history"] if flag(body, "keep_history") else []),
+                                          *(["--stop"] if stop else [])], 900 if stop else 60, refusal=running)
 
     def schedule_timer(self, params, body):
         """schedule enable ({"on": true}) or disable: the user-level timer of that host; asked first."""
@@ -790,14 +939,16 @@ class ApiSettings:
         return self.done(params["host"], ["git-logins", "remove", url], 30)
 
     def git_login_edit(self, params, body):
-        """git-logins edit [--url=NEW] [--user=USER] [--secret=NAME] -- URL (asked first: login-edit): the login for
-        URL changed in place. With {"check_only": true} only what is sent is checked: nothing runs on the host."""
+        """git-logins edit [--url=NEW [--replace]] [--user=USER] [--secret=NAME] -- URL (asked first: login-edit): the
+        login for URL changed in place (replace: a login NEW has already goes). With {"check_only": true} only what is sent is checked: nothing runs on the host."""
         url = git_url(body.get("url"))
         args = ["git-logins", "edit"]
         if body.get("new_url") not in (None, ""):
             new = git_url(body.get("new_url"))
             self.login_server_checked(new)
             args.append(f"--url={new}")
+            if flag(body, "replace"):  # (a login the new address has already: replaced, after the page's question)
+                args.append("--replace")
         if body.get("user") not in (None, ""):
             if not (isinstance(body["user"], str) and LOGIN_USER.fullmatch(body["user"])):
                 raise Refused(400, "user is 1-64 letters, digits, '.', '_' or '-'")
@@ -841,15 +992,95 @@ class ApiSettings:
             args.append(body["agent"])
         if body.get("from_session") not in (None, ""):
             args.append(f"--from-session={start_name(body.get('from_session'))}")
+        if flag(body, "setup_token"):  # (Claude Code's setup token, kept by login claude --setup-token)
+            if body.get("from_session") not in (None, "") or body.get("agent") not in (None, "", "claude"):
+                raise Refused(400, "setup_token is Claude Code's: agent claude, no from_session")
+            args.append("--setup-token")
+        if body.get("login") not in (None, "", "default"):  # (a named login: sandbox-ai login AGENT --name NAME)
+            if not (isinstance(body["login"], str) and re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,31}", body["login"])
+                    and ".." not in body["login"]) or body.get("from_session") not in (None, ""):
+                raise Refused(400, "login is the name of a login kept with sandbox-ai login AGENT --name NAME "
+                                   "(1-32 of a-z, 0-9, '_', '.', '-'), no from_session with it")
+            args.append(f"--name={body['login']}")
+        missing = functools.partial(self.give_lacks, host_name(params["host"]), body.get("agent") or "claude")
         if flag(body, "check_only"):
-            return self.json_of(params["host"], [*args, "--dry-run", "--json"], 120, ok=(0,))
+            return self.json_of(params["host"], [*args, "--dry-run", "--json"], 120, ok=(0,), refusal=missing)
         fingerprint = body.get("fingerprint")
         if not (isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{8}", fingerprint)):
             raise Refused(400, "fingerprint is the 8 hex characters the login was shown with")
         confirmed(body, "login-give", f"the login {fingerprint} to {run}")
         return self.json_of(params["host"], [*args, "--yes", f"--expect={fingerprint}",
                                              *(["--restart"] if flag(body, "restart") else []), "--json"], 300,
-                            ok=(0,))
+                            ok=(0,), refusal=missing)
+
+    def unshadow_session_login(self, params, body):
+        """sandbox-ai login give RUN [AGENT] --unshadow --yes [--restart] --json on that host (asked first:
+        login-unshadow): what in RUN's HOME wins over its login file taken out - never a value shown."""
+        run = start_name(body.get("run"))
+        args = ["login", "give", run]
+        if body.get("agent") not in (None, ""):
+            if body["agent"] not in LOGIN_AGENTS:
+                raise Refused(400, agent_words(LOGIN_AGENTS))
+            args.append(body["agent"])
+        confirmed(body, "login-unshadow", f"what wins over the login file of {run}")
+        return self.json_of(params["host"], [*args, "--unshadow", "--yes", *(["--restart"] if flag(body, "restart")
+                                                                              else []), "--json"], 300, ok=(0,))
+
+    # (session_login.give_source: no central login of that agent, one that is not usable, no Claude setup token)
+    GIVE_LACKS = re.compile(r"no Claude setup token is kept|no central (?P<none>[a-z0-9-]{1,20}) login is stored|"
+                            r"the central (?P<bad>[a-z0-9-]{1,20}) login is not usable")
+
+    @staticmethod
+    def give_lacks(host, agent, status, out, err):
+        """The refusal of a `login give` whose login is not there on HOST (dead-end round R18: its words named
+        `sandbox-ai login claude --setup-token` to type): login-missing with the AGENT and whether it is the setup
+        token - the page makes it right there (a login terminal there, the token typed or made) and shows the give
+        again. None: it failed of something else."""
+        found = ApiSettings.GIVE_LACKS.search(f"{err}\n{out}")
+        if not found:
+            return None
+        token = not (found["none"] or found["bad"])
+        agent = found["none"] or found["bad"] or agent
+        if agent not in LOGIN_AGENTS:
+            return None
+        return Refused(409, "no Claude setup token is kept there" if token else
+                       f"no usable central {agent} login is kept there", code="login-missing",
+                       params={"host": host, "agent": agent, "setup_token": "1" if token else ""})
+
+    def claude_setup_token(self, params, body):
+        """sandbox-ai login claude --setup-token on that host: {"token": TEXT} kept (on its standard input, never an
+        argument), {"from_secret": NAME} taken from a secret there, {"forget": true} forgotten (asked first:
+        setup-token-forget). A token kept already is replaced only after a yes (setup-token-replace)."""
+        args = ["login", "claude", "--setup-token"]
+        if flag(body, "forget"):
+            confirmed(body, "setup-token-forget", "the Claude setup token")
+            return self.done(params["host"], [*args, "--logout"], 60)
+        token = body.get("token")
+        if isinstance(token, str) and token.strip().startswith("sk-ant-api"):
+            # (an API key of the Claude Console where the setup token was asked for: the page offers to keep it as a
+            # secret - the name free there - with one button, the value it has; dead-end round R25: before, "secrets
+            # set ANTHROPIC_KEY, then --api-key ..." to type)
+            taken = {entry["name"] for entry in self.secret_names(params["host"])}
+            name = next(name for name in ("ANTHROPIC_KEY", *(f"ANTHROPIC_KEY_{n}" for n in range(2, 100)))
+                        if name not in taken)
+            raise Refused(400, f"this is an API key of the Claude Console, not a setup token: keep it as the secret "
+                               f"{name}, then a start uses it with --api-key api.anthropic.com=ANTHROPIC_API_KEY={name}",
+                          code="api-key-not-setup-token", params={"host": params["host"], "name": name})
+        if body.get("confirm") is not True:  # (a yes given already: no read first, the one command)
+            status, out, _err = self.run(params["host"], ["login", "--status", "--json"], 60)
+            try:
+                kept = json.loads(out).get("claude_setup_token") if status == 0 else None
+            except (ValueError, RecursionError, AttributeError):
+                kept = None  # (a status not read: that host's login asks nothing more, it replaces what it keeps)
+            if kept:
+                confirmed(body, "setup-token-replace",
+                          f"the Claude setup token {printable(str(kept.get('fingerprint')))}")
+        if body.get("from_secret") not in (None, ""):
+            return self.done(params["host"], [*args, f"--from-secret={secret_name(body['from_secret'])}"], 60)
+        if not (isinstance(token, str) and 16 <= len(token.strip()) <= 4096
+                and not any(ord(c) < 33 or ord(c) > 126 for c in token.strip())):
+            raise Refused(400, "a setup token is one word of 16-4096 printable characters (claude setup-token prints it)")
+        return self.done(params["host"], args, 60, input=token.strip() + "\n")
 
     def git_login_check(self, params, body):
         url = body.get("url")
@@ -861,6 +1092,26 @@ class ApiSettings:
     def login_status(self, params, body):
         """sandbox-ai login --status: which login each agent's sandboxes get on that host."""
         return self.done(params["host"], ["login", "--status"], 30)
+
+    def login_overview(self, params, body):
+        """sandbox-ai login --status --json on that host: {"agents", "claude_setup_token", "logins": [every login of
+        every agent: where, account as its file says, kind, expiry, fingerprint, use - never a token]}."""
+        found = self.json_of(params["host"], ["login", "--status", "--json"], 120, ok=(0,))
+        if not isinstance(found, dict):
+            raise Refused(502, "sandbox-ai login --status --json: not an object", code="answer-unreadable",
+                          params={"command": "sandbox-ai login --status", "host": params["host"]})
+        if not isinstance(found.get("logins"), list):  # (an older sandbox-ai there: its agents only, its update offered)
+            return {**found, "logins": [], "older": True}
+        return found
+
+    def all_login_overview(self, params, body):
+        """sandbox-ai login --status --all-hosts --json here: {"hosts": [{host, older, error, code}], "logins": [each
+        with its "host"]} - every host asked at once; one that does not answer is named with why."""
+        found = self.json_of("local", ["login", "--status", "--all-hosts", "--json"], 300, ok=(0,))
+        if not isinstance(found, dict) or not isinstance(found.get("logins"), list):
+            raise Refused(502, "sandbox-ai login --status --all-hosts: no list of logins", code="answer-unreadable",
+                          params={"command": "sandbox-ai login --status --all-hosts", "host": "local"})
+        return found
 
     def session_logins(self, params, body):
         """sandbox-ai login --status --sessions --json: which login each running or kept session uses (its account as
@@ -1146,10 +1397,22 @@ class ApiSettings:
         return self.json_of(params["host"], ["presets", "dirs", "list", "--json"], 30)
 
     def preset_dir_add(self, params, body):
-        """presets dirs add DIR: later starts read presets from there too (asked first, as preset_dirs is)."""
+        """presets dirs add DIR: later starts read presets from there too (asked first, as preset_dirs is). One that
+        sandboxes can write is refused there without --writable: that refusal is the page's question of its own
+        (preset-dir-writable: {"confirm_writable": true} adds it all the same - dead-end R14)."""
         directory = clean_path(body.get("directory"), "directory")
         confirmed(body, "defaults-lower", f"preset_dirs: later starts read presets from {directory} too")
-        return self.done(params["host"], ["presets", "dirs", "add", directory], 30)
+        writable = body.get("confirm_writable") is True
+
+        def refusal(status, out, err):
+            if writable or "sandbox-ai presets dirs add --writable" not in f"{err}\n{out}":
+                return None
+            said = printable(f"{err}\n{out}".strip().splitlines()[-1].removeprefix("sandbox-ai presets: ")
+                             .split("; to read presets from it all the same", 1)[0])[:600]
+            # (asked only on the host's refusal, so not in NEEDS_CONFIRM: the request alone weakens nothing)
+            return Refused(400, f"{said}: send {{\"confirm_writable\": true}}", confirm="preset-dir-writable")
+        return self.done(params["host"], ["presets", "dirs", "add", *(["--writable"] if writable else []), directory],
+                         30, refusal=refusal)
 
     def preset_dir_remove(self, params, body):
         return self.done(params["host"], ["presets", "dirs", "remove", clean_path(body.get("directory"), "directory")],
@@ -1398,7 +1661,9 @@ class ApiSettings:
                             ok=(0,))
 
     def images(self, params, body):
-        return self.json_of(params["host"], ["images", "--json"], 120)
+        # (a host without Podman answers its refusal as JSON with its fix: the page offers that fix - the list read
+        # as a refusal, never as "No images yet" - dead-end R09)
+        return self.live_json(params["host"], ["images", "--json"], 120)
 
     def demo_status(self, params, body):
         return self.checked(params["host"], ["demo-device", "status"], 30)

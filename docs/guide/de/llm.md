@@ -312,7 +312,8 @@ nächsten Befehl `sandbox-ai llm` oder `sandbox-ai hosts` erneut versucht
 Entfernung und jeder geschickte oder gelöschte Schlüssel ist eine Zeile in
 `launcher.log` (nur Namen). Nicht geteilt wird ein Server auf dem Loopback
 dieser Maschine (auf einem anderen Host ist `127.0.0.1` dieser Host selbst:
-tragen Sie ihn mit seiner LAN-Adresse ein); ein mit `--vpn` eingetragener
+tragen Sie ihn mit seiner LAN-Adresse ein - im Terminal bietet `llm share` das an, wenn der Server dort antwortet, und
+`--fix` tut es); ein mit `--vpn` eingetragener
 Server braucht dieses VPN-Profil auch auf dem Host (seine Prüfung dort sagt
 es). Die Seite LLM-Server der App hat eine Spalte und einen Dialog "Für alle
 Hosts" (je Host ein Haken für den Schlüssel, der Zustand jedes Hosts), die
@@ -373,7 +374,7 @@ sandbox-ai llm limits [NAME] [--json] [--poll]   # was das Konto oder der Schlü
 sandbox-ai llm loaded NAME [--json]                # geladene Modelle: Instanz, Kontext, Speicher, JIT oder ausdrücklich, Nutzer
 sandbox-ai llm load NAME MODELL [--context TOKENS] [--ttl SEKUNDEN] [--force]
 sandbox-ai llm unload NAME MODELL|INSTANZ [--force]
-sandbox-ai llm detect [--address IP]... [--json]   # Server auf dem Loopback dieses Hosts (und an den genannten Adressen)
+sandbox-ai llm detect [--address IP]... [--json]   # Server auf dem Loopback dieses Hosts (und an den genannten Adressen); fragt, ob jeder neue angelegt wird
 sandbox-ai llm set NAME [--model MODELL] [--param KEY=WERT]... [--force-param KEY=WERT]... [--unset KEY]... \
     [--reset] [--loop-guard on|off|SCHICHT=WERT]... [--evict never|allow] [--memory GB]
 sandbox-ai llm params [NAME] [--kind ART] [--json]  # die Sampling-Parameter, ihre Bereiche, welcher Server sie nimmt

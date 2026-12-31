@@ -184,7 +184,7 @@ veröffentlicht werden, steht in [RELEASING.md](../../../RELEASING.md).
 | `./install.sh --from .` (ein Checkout, installiert) | `sandbox-ai update` nimmt das nächste Release; wieder aus dem Checkout: `git pull && ./install.sh --from .` | dasselbe | dasselbe |
 | `sandbox-ai.pyz` | `./sandbox-ai.pyz update` | `sandbox-ai.pyz` (ersetzt die Datei, aus der sie gestartet wurde) | bleibt in `~/.cache/sandbox-ai/update-previous`: `update --rollback` |
 | AppImage | die App oder `./sandbox-ai-x86_64.AppImage cli update` | `sandbox-ai-x86_64.AppImage` oder `sandbox-ai-aarch64.AppImage` (ersetzt die Datei) | dasselbe |
-| `sandbox-ai.app` (macOS) | die App oder `/Applications/sandbox-ai.app/Contents/MacOS/sandbox-ai update` | `sandbox-ai-arm64.dmg` oder `sandbox-ai-x86_64.dmg` (die App darin ersetzt `sandbox-ai.app`) | dasselbe |
+| `sandbox-ai.app` (macOS) | die App oder `/Applications/sandbox-ai.app/Contents/MacOS/sandbox-ai update` | `sandbox-ai-arm64.dmg` oder `sandbox-ai-x86_64.dmg` (die App darin ersetzt `sandbox-ai.app`; eine vom Disk-Image gestartete wird vorher nach Programme kopiert, einmal gefragt) | dasselbe |
 | pip, pipx | `sandbox-ai update` (auch die App) | `sandbox_ai_app-X.Y.Z-py3-none-any.whl`, installiert mit dem pip der Umgebung | `update --rollback` installiert das Release davor erneut |
 | ein anderer Host | `sandbox-ai hosts update NAME` startet das eigene Update dieses Hosts | was seine Art lädt | auf dem Host |
 | ein Git-Checkout (nicht installiert) | `git pull` (`./sandbox-ai update --check` zeigt das neueste Release) | nichts | git |
@@ -255,7 +255,7 @@ sandbox-ai uninstall --purge --mcp-data   # auch die eigenen Ordner der MCP-Serv
 - Secrets und Logins bleiben, außer Sie fügen `--secrets` hinzu: die Einträge des Schlüsselbunds (macOS: Keychain) und der Dateispeicher, Git- und Registry-Logins, die Logins der Agenten, VPN-Profile und -Schlüssel, der Login-Browser der App.
 - Laufende Starts lehnen die Deinstallation ab (sie werden aufgelistet), außer `--stop-running` stoppt sie zuerst; ein Terminal fragt einmal, ob es sie stoppen soll.
 - Nie angefasst: Ihre Workspaces und gemounteten Ordner, alles außerhalb von sandbox-ais Ordnern (einer, der einen gemounteten Ordner enthält oder ein Link anderswohin ist, bleibt und wird genannt) und andere Hosts (`sandbox-ai hosts` listet sie; dort deinstallieren).
-- Eine pip- oder pipx-Installation und die Pakete (AppImage, macOS-App, `.pyz`) entfernt es nicht: schlicht sagt es wie und entfernt nichts; mit `--purge` entfernt es die Daten (eine daneben liegende install.sh-Installation bleibt) und nennt, wie das Programm selbst geht (`/pfad/python -m pip uninstall sandbox-ai-app`, `pipx uninstall sandbox-ai-app`, `rm` des Pfads von AppImage oder `.pyz` und der Links darauf); ein Terminal fragt einmal und entfernt es. Ein Checkout sagt, was zu tun ist, und entfernt nichts, auch mit `--purge` nicht.
+- Eine pip- oder pipx-Installation und die Pakete (AppImage, macOS-App, `.pyz`) entfernt es nicht: schlicht sagt es wie und entfernt nichts; mit `--purge` entfernt es die Daten (eine daneben liegende install.sh-Installation bleibt) und nennt, wie das Programm selbst geht (`/pfad/python -m pip uninstall sandbox-ai-app`, `pipx uninstall sandbox-ai-app`, `rm` des Pfads von AppImage oder `.pyz` und der Links darauf); ein Terminal fragt einmal und entfernt es. Ein Git-Checkout oder ein loser Ordner: schlicht entfernt es nichts; mit `--purge` gehen die Daten ebenso, und den Ordner selbst löschen Sie, wenn Sie wollen.
 
 - **Quelle:** `https://github.com/c0decave/sandbox-ai`, außer `--source URL` oder `SANDBOX_AI_SOURCE` nennt ein anderes Gitea-, Forgejo- oder GitHub-Repository.
 - Der Installer lädt `sandbox-ai-bundle-X.Y.Z.tar.gz`, `SHA256SUMS` und `SHA256SUMS.sig`, prüft die Signatur, lehnt eine abweichende Prüfsumme ab, entpackt nur reguläre Dateien unterhalb eines Verzeichnisses und schaltet den Link `current` atomar um; die vorherige Version bleibt für ein Zurückrollen.
@@ -310,7 +310,8 @@ Nie ein Downgrade, nie unsigniert, nie an `require_signed_updates` vorbei: Ein U
     - Nur die Agent-Images, Varianten und das Image von ARTEX, die ein aufbewahrter oder laufender Start nutzt und die `sandbox-ai outdated` nennt (Build-Hash, Erweiterung, Basis); nie `build all`, nie `--newest`, im geprüften Release.
     - Höchstens einmal am Tag je Image, nie während es gerade gebaut wird; jeder Schritt in `~/.local/state/sandbox-ai/image-refresh.log`.
     - Ein gescheiterter Build lässt das alte Image stehen und wird einmal gesagt; `doctor`, `outdated`, die App und das Web zeigen ihn.
-    - Das ersetzte Image wird entfernt, sobald kein Container es mehr nutzt.
+    - Das ersetzte Image behält den Namen `IMAGE:previous`, bis das neue einmal gestartet ist (`podman tag localhost/codex-sandbox:previous localhost/codex-sandbox:latest` holt es zurück); danach wird es entfernt, sobald kein Container es mehr nutzt - nie eines, das ein Container oder Pod nutzt.
+    - Nie mit `SANDBOX_AI_NO_AUTO_BUILD=1` (eine Testkopie, nichts gebaut oder entfernt); ein Start mit `--image` oder `--offline` stößt keinen Neubau an.
     - Eine laufende Sitzung behält ihr Image bis zu ihrem Neustart: `sandbox-ai list` sagt „runs on an older image“ (`older_image` in `--json`), App und Web haben **Damit neu starten**.
   - `update mode off` beendet das Nachsehen nach Releases; der Timer bleibt für diese Auffrischungen, außer `packages_sync` und `images_refresh` sind aus.
   - Ohne Timer (`notify` nie gesetzt) laufen die Tagesprüfung und diese Auffrischungen, wenn sandbox-ai in einem Terminal benutzt wird oder die App startet.
@@ -341,7 +342,10 @@ Kataloge lesen soll. `--only mcp,toolchain,image` nimmt nur diese Arten; `--host
 andere Hosts (jeder über `hosts run`, einmal für alle gefragt; einem zu alten Host wird zuerst sein Update angeboten).
 Alle aktualisieren… in der App (Einstellungen > Updates, darüber ein Host gewählt; auf der Seite Hosts Aktualisieren,
 was dort läuft…, auf der Seite Images Veraltete neu bauen (N)…) und in der Weboberfläche (Seite Doctor; Hosts, Images)
-tun dasselbe und zeigen den Fortschritt jedes Images (Image 3 von 14) und das Gescheiterte zuerst. Zwei Einstellungen
+tun dasselbe und zeigen den Fortschritt jedes Images (Image 3 von 14) und das Gescheiterte zuerst. Es läuft immer nur
+ein Update: ein zweites folgt dem laufenden und nimmt danach, was übrig ist. App und Weboberfläche lassen es im
+Hintergrund laufen (`--background`): Fenster oder Terminal schließen beendet es nie, die Zeile des Hosts sagt, was es
+gerade tut, und wieder geöffnet zeigt es sich (`outdated --follow`; Abbrechen: `outdated --stop`). Zwei Einstellungen
 entscheiden, was von selbst geschieht, `mcp_update_mode` und `toolchain_update_mode` in Ihren Defaults
 (`sandbox-ai defaults set mcp_update_mode auto`; die App: Einstellungen > Updates; die Weboberfläche: die Seite
 Doctor):
@@ -367,6 +371,7 @@ sandbox-ai outdated --refresh                # vorher die Kataloge jetzt lesen
 sandbox-ai outdated --update                 # alles nehmen, die aufgeführten Images neu gebaut (vorher gefragt)
 sandbox-ai outdated --update --hosts all     # hier und auf jedem Host von sandbox-ai hosts (einmal gefragt)
 sandbox-ai outdated --update --only image    # nur die veralteten Images
+sandbox-ai outdated --follow                 # das Update, das hier gerade läuft (eines anderen Terminals, der App)
 sandbox-ai update --all                      # auch sandbox-ai, die genutzten Images neu gebaut, Sitzungen neu gestartet
 sandbox-ai defaults set mcp_update_mode auto # MCP-Server nachts aktualisiert, sobald keine Instanz läuft
 0 */6 * * *  sandbox-ai outdated --check     # (crontab) die Prüfung im Hintergrund ohne die App
@@ -419,7 +424,7 @@ Bridges (`bridge show|revoke|resume`, eine Seite von `bridge add`: ein Start
 oder `HOST:`), Identitäten, Git-Logins, Web-Benutzer, die Schlüssel von
 `defaults`, die Modi von `net cut`, die Läufe von `workspace` und `devices`, die
 Agenten und Varianten von `images`, die Modelle, die `llm profiles` kennt, und
-`--color`/`--no-color` nach jedem Befehl. Ein Test geht jeden Parser jedes
+`--color`/`--no-color`/`--debug` nach jedem Befehl. Ein Test geht jeden Parser jedes
 Befehls durch und verlangt für jedes Argument und jeden Optionswert eine
 Vervollständigung oder einen Grund, warum es keine geben kann (eine Größe, eine
 Adresse, ein eigener Text; Secrets werden nie gelistet, ein Tab darf den
@@ -468,12 +473,12 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai wizard [new\|edit\|trust\|forget\|models] …` | | Projekt einrichten, bearbeiten und vertrauen |
 | `sandbox-ai login claude\|codex\|opencode\|hermes\|qwen\|pi` | | in einer Sandbox anmelden; das Login gilt für alle Sandboxen dieses Agenten ([Login-Speicher](workspace.md#login-speicher-für-sandboxen)) |
 | `sandbox-ai login --status [--json] [--host HOST]`, `sandbox-ai login AGENT --logout` | | welches Login die Sandboxen jedes Agenten bekommen (`--json`: je Agent `where` - store oder host -, `problem` - missing, expired oder keines -, die Datei); gespeichertes Login vergessen |
-| `sandbox-ai login --status --sessions [--json] [--host HOST]`, `sandbox-ai login AGENT --from-session NAME [--yes] [--replace] [--dry-run] [--expect FINGERPRINT] [--json] [--host HOST]`, `sandbox-ai login give LAUF [AGENT] [--from-session NAME] [--yes] [--restart] [--dry-run] [--expect FINGERPRINT] [--json] [--host HOST]` | | welches Login jede laufende oder behaltene Sitzung nutzt (nie ein Token, ein Fingerabdruck); das Login einer Sitzung als zentrales Login importiert, sein Konto gezeigt und vorher gefragt ([Logins der Sitzungen](workspace.md#logins-der-sitzungen-aus-einer-sitzung-in-den-login-speicher-oder-einen-neuen-start)) |
+| `sandbox-ai login --status --sessions [--json] [--host HOST]`, `sandbox-ai login AGENT --from-session NAME [--yes] [--replace] [--dry-run] [--expect FINGERPRINT] [--json] [--host HOST]`, `sandbox-ai login give LAUF [AGENT] [--from-session NAME] [--setup-token] [--yes] [--restart] [--dry-run] [--expect FINGERPRINT] [--json] [--host HOST]`, `sandbox-ai login claude --setup-token [--from-secret NAME \| --make] [--logout] [--host HOST]` | | welches Login jede laufende oder behaltene Sitzung nutzt (nie ein Token, ein Fingerabdruck); das Login einer Sitzung als zentrales Login importiert, sein Konto gezeigt und vorher gefragt ([Logins der Sitzungen](workspace.md#logins-der-sitzungen-aus-einer-sitzung-in-den-login-speicher-oder-einen-neuen-start)) |
 | `sandbox-ai plugins claude\|codex\|opencode2\|all [--update] [--marketplaces-only]`, `sandbox-ai plugins --status`, `sandbox-ai plugins marketplaces [MARKTPLATZ] [--agent A] [--json]`, `sandbox-ai plugins claude -- ARGS`, `sandbox-ai plugins claude\|codex\|opencode2 trust-hooks PLUGIN` | | die Plugins installieren, die die Kits für Claude, Codex oder OpenCode 2 deklarieren (ein Speicher) ([Plugins](workspace.md#kits-projekt-memory-und-plugins)) |
 | `sandbox-ai kits [list\|show\|new\|add-skill\|new-skill\|add-plugin\|enable-plugin\|disable-plugin\|add-marketplace\|remove-marketplace\|import-marketplace\|remove-skill\|remove-plugin\|add-hook\|remove-hook\|trust-hooks\|host-list\|host-show\|host-import\|delete] …` | | jedes Kit und was es bringt (`--json` für Programme); Kits anlegen, Skills kopieren oder schreiben, Plugins und Marktplätze deklarieren, ein- und ausschalten, Hooks hinzufügen und bestätigen ([Kits](workspace.md#kits-verwalten-sandbox-ai-kits), [Hooks in Kits](workspace.md#hooks-in-kits)) |
 | `sandbox-ai build [--pin V] [--extension-only] AGENT\|all\|VARIANTE\|NAME@AGENT`, `sandbox-ai build --variant NAME`, `sandbox-ai build team [--with AGENT,...]\|cairn\|artex\|vpn\|tor\|browser\|torbrowser` | | die Images und ihre Erweiterungen bauen ([Erweiterungen](#erweiterungen-und-varianten)), das Team-Image für `--with` ([Andere Agenten in derselben Sandbox](mcp.md#andere-agenten-in-derselben-sandbox)), Cairns, ARTEXs ([ARTEX](start.md#artex-eine-ki-pentest-plattform-neben-dem-agenten)), den VPN-Container ([VPN](network.md#vpn)), den Tor-Container ([Tor](network.md#tor)) oder den eigenen Browser der Sandbox |
 | `sandbox-ai install [--list] [--plan] [--all] [--groups G] [--only N] [--skip N] [--accept-license N] [--progress json] [ITEM...] [--dry-run] [--json]` | | Agenten-Images, MCP-Server, Toolchains und was ein Preset braucht: alles, nichts oder einen Teil ([Installieren](#installieren-alles-nichts-oder-einen-teil)) |
-| `sandbox-ai doctor [--backend podman\|bwrap\|both] [--plain] [--no-color] [--json] [--fix]` | | eine Tabelle nach Abschnitt (System, Engine, Agenten, Projekt), im Terminal farbig (`--no-color` oder `NO_COLOR` ohne; `--plain` eine Zeile je Prüfung). Zuerst sandbox-ai selbst (Version, wo und wie installiert, sein Python; in `--json` der erste Eintrag `"id": "sandbox-ai-version"`), dann der Host: Benutzer, Python, User-Namespaces, Podman (rootless), pasta, catatonit, subuid/subgid, Images mit Agent-Versionen, Bubblewrap-Werkzeuge, TIOCSTI, Host-Logins (nur Ablauf), Kits, Claude-Plugins, Projektgedächtnis, Git-Identität, Projektvertrauen, beschädigte Einstellungsdateien und behaltene Sitzungen. Jedes Problem kommt mit dem Befehl, der es behebt, und alle als ein Block zum Kopieren (ein fehlendes Host-Paket als Befehl Ihrer Distribution, nie für Sie installiert); `--fix` (`-f`) baut die nicht gebauten Images ohne Rückfrage (in `--json` hat eine solche Prüfung ein `"fix"`); Exit 1 bei einem Fehler |
+| `sandbox-ai doctor [--backend podman\|bwrap\|both] [--plain] [--no-color] [--json] [--fix]` | | eine Tabelle nach Abschnitt (System, Engine, Agenten, Projekt), im Terminal farbig (`--no-color` oder `NO_COLOR` ohne; `--plain` eine Zeile je Prüfung). Zuerst sandbox-ai selbst (Version, wo und wie installiert, sein Python; in `--json` der erste Eintrag `"id": "sandbox-ai-version"`), dann der Host: Benutzer, Python, User-Namespaces, Podman (rootless), pasta, catatonit, subuid/subgid, Images mit Agent-Versionen, Bubblewrap-Werkzeuge, TIOCSTI, Host-Logins (nur Ablauf), Kits, Claude-Plugins, Projektgedächtnis, Git-Identität, Projektvertrauen, beschädigte Einstellungsdateien und behaltene Sitzungen. Jedes Problem kommt mit dem, was es behebt: im Terminal fragt der Doctor und erledigt es (ein fehlendes Host-Paket mit dem Befehl Ihrer Distribution unter sudo, das selbst nach dem Passwort fragt) und fragt gleich danach, was dadurch möglich wurde (Podman, dann seine Machine auf einem Mac, dann die Images); ohne Terminal ein Block zum Kopieren; `--fix` (`-f`) baut die nicht gebauten Images ohne Rückfrage (in `--json` hat eine solche Prüfung ein `"fix"`); Exit 1 bei einem Fehler |
 | `sandbox-ai logs [VERZ\|--project P] [--json]` | | blockierte Verbindungen und Dateizugriffe eines Log-Verzeichnisses (jeder Start hat eines) zusammenfassen und je blockiertem Ziel die passende Option vorschlagen (`--allow-pypi`, `--allow-host`, `--allow-tcp`, `--allow-host-port` …) |
 | `sandbox-ai logs NAME --supervisor\|--launcher\|--mcp-calls [--errors] [-f\|--follow] [-n\|--lines N] [--since BYTES] [--json]`, `sandbox-ai logs [VERZ] --connections [--wire\|--parsed\|--as-sent\|--upstream\|--response\|--proxy] [--part P] [--grep TEXT] [--host H] [--method M] [--status S] [-n N]`, `sandbox-ai logs [VERZ] --connections --as curl\|python\|ruby [--id ID]`, `sandbox-ai logs NAME --list [--json]` | | eines der eigenen Logs eines Starts: sein supervisor.log, das launcher.log dieses Rechners oder seine MCP-Tool-Aufrufe als Zeilen - die neuesten Zeilen der letzten 8 MiB, Geheimnisse maskiert, Steuerzeichen maskiert dargestellt, beim Wachsen verfolgt ([die eigenen Logs eines Starts](observe.md#die-eigenen-logs-eines-starts)) |
 | `sandbox-ai activity [LAUF\|--session NAME\|--project P\|--log-dir VERZ] [-f] [--since Z] [-k ART] [--json]` | | was die Agenten getan haben: Eingaben, Antworten, Tool-Aufrufe, Befehle, Dateiänderungen, Netzwerk, Rückfragen, Tokens ([Aktivität der Agenten](observe.md#aktivität-der-agenten)) |
@@ -483,6 +488,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai agents list\|add\|remove START [AGENT] [--helper] [--dry-run]`, `agents swap START AGENT [--yes] [--dry-run]` | | mehr Agenten für einen laufenden Start: in seiner Sandbox (jeder in einem eigenen Terminal: `attach START --agent AGENT`) oder als Helfer ([Mehr Agenten, während eine Sitzung läuft](mcp.md#mehr-agenten-während-eine-sitzung-läuft)); der eigene Agent eines aufbewahrten Starts ersetzt, sein altes HOME für den Rücktausch aufbewahrt ([Andere Agenten in derselben Sandbox](mcp.md#andere-agenten-in-derselben-sandbox)) |
 | `sandbox-ai artex console [RUN] [--json]` | | die Konsole eines laufenden ARTEX: Adresse, Benutzer und Passwort, oder dass es startet bzw. warum sie nicht weitergeleitet ist; `--json`: das Objekt von RUN, ohne RUN eine Liste ([ARTEX](start.md#artex-eine-ki-pentest-plattform-neben-dem-agenten)) |
 | `sandbox-ai artex data list\|delete [VOLUME...] [--json] [--yes]` | | die behaltenen Daten von ARTEX (seine Funde): jedes Volume mit Größe und Sitzung; eines einer gelöschten Sitzung entfernen ([ARTEX](start.md#artex-eine-ki-pentest-plattform-neben-dem-agenten)) |
+| `sandbox-ai artex data send\|receive SESSION` | | die Daten von ARTEX einer Sitzung auf die Standardausgabe, oder von der Standardeingabe in das eigene Volume einer gestoppten Sitzung (was Kopieren, Verschieben und Duplizieren tun) |
 | `sandbox-ai models [--agent AGENT] [--json]` | | die Cloud-Modelle jedes Agenten und ihre Effort-Stufen ([Cloud-Modelle](start.md#cloud-modelle-und-ihr-effort-sandbox-ai-models)) |
 | `sandbox-ai devices list\|add\|remove [LAUF] PFAD\|usb:VID:PID`, `sandbox-ai limits [LAUF] …` | | Geräte und Limits einer laufenden Sandbox ([Hardware](environment.md#hardware-geräte-und-gpus), [Limits](security.md#ressourcenlimits)) |
 | `sandbox-ai usage [LAUF\|--all] [--json] [--follow]` | | was eine laufende Sandbox gerade verbraucht: CPU, Speicher, Prozesse, ihre größten Prozesse ([Limits](security.md#ressourcenlimits)) |
@@ -701,6 +707,37 @@ Fehler verhindern Speichern und Bauen, Warnungen werden angezeigt.
 | `user`, `workdir`, `shell`, `env` | Warnung | `USER`, `WORKDIR`, `SHELL`; `ENV PATH`, `HOME`, Proxy- und CA-Variablen, die der Launcher setzt |
 | `masked`, `add-local`, `no-effect`, `unknown-flag` | Warnung | Dateien nach `/work`, `/root`, `/tmp` … (beim Start überdeckt); `ADD` einer lokalen Datei; `EXPOSE`, `HEALTHCHECK` …; unbekannte Optionen |
 
+### Fertige Dienste: eine Datenbank mit einem Wort
+
+```bash
+sandbox-ai service list                          # die fertigen Dienste: Version, Ports, Variablen des Agenten, hier gebaut?
+sandbox-ai claude --service postgres             # PostgreSQL neben dem Agenten: DATABASE_URL, PGHOST ... in seiner Umgebung
+sandbox-ai claude --service postgres --service db2:postgres   # ein zweiter: Port 5433, DB2_DATABASE_URL ...
+sandbox-ai claude --service postgres:env=POSTGRES_DB=app,keep=yes   # ein Standard ersetzt, Daten mit dem Start behalten
+```
+
+- **Arten:** `postgres`, `mariadb`, `mysql`, `redis`, `valkey`, `mongodb`, `clickhouse`, `opensearch`, `rabbitmq`,
+  `minio`: sandbox-ais eigene Containerfiles (`sandbox/service-images/ART`), jedes `FROM` ein genaues Release, per
+  Digest fixiert, UNGEPRÜFT wie jedes Image; aus seiner Registry geholt, nie weitergegeben (MinIO: aus dem Quelltext
+  gebaut, seine Community-Ausgabe liefert kein Image). Beim ersten Gebrauch gebaut, vorher gefragt (App, Web,
+  Terminal, ein entfernter Host).
+- **Jeder läuft** als numerischer Benutzer seines Images, Root nur lesbar, ohne Capabilities, Daten im Speicher;
+  `keep=yes` behält sie mit dem Start (ein Podman-Volume, entfernt von `sandbox-ai delete`).
+- **Kleine Vorgaben** für die Daten eines Agenten im Speicher: MySQL ohne Performance Schema, MySQL/MariaDB/MongoDB
+  mit kleinen Redo-Logs und Journalen, das WAL von PostgreSQL höchstens 64 MB, ClickHouse ohne seine sekündlichen
+  Systemtabellen; Ihr `cmd=` ersetzt die Befehlszeile (`postgres:cmd=postgres -c max_wal_size=1GB`).
+- **Der Agent bekommt** die Variablen der Art (`sandbox-ai service list` nennt sie): `DATABASE_URL` und `PG*`,
+  `MYSQL_*` (Host `127.0.0.1`), `REDIS_URL`, `VALKEY_URL`, `MONGODB_URI`, `CLICKHOUSE_*`, `OPENSEARCH_URL`,
+  `AMQP_URL`, `S3_*`; alle auch in `/sandbox/session/services.env` (`. /sandbox/session/services.env`; von
+  `service add` neu geschrieben). Eine Variable, die Sie mit `--env` geben, gewinnt.
+- **Passwort:** für den Lauf erzeugt (in jedem seiner Prozesse dasselbe; ein behaltener Start behält es für seine
+  Daten); Ihres mit `secret=POSTGRES_PASSWORD=NAME` oder `env=...`. Redis, Valkey und OpenSearch haben keins: nur die
+  Sandbox erreicht sie.
+- **Ein zweiter** (`NAME:ART`, kurz für `NAME:image=ART`) nimmt die nächsten freien Ports und seine Variablen mit
+  seinem Namen davor (`DB2_DATABASE_URL`); `mongodb` und `rabbitmq` laufen einmal je Start (ihre Ports sind fest).
+- **App:** Fertige Dienste im „+“ von `--service` im Startformular, in der Image-Liste des Boards und bei Add a
+  service…; Web: die Karte des laufenden Starts.
+
 ### Eigene Images: Services neben dem Agenten, Basis von Varianten
 
 Images aus einer Registry (Docker Hub, quay.io, ghcr.io, jede Registry) oder
@@ -787,7 +824,7 @@ den options einer Projektdatei und auf dem Board):
 
 | Schlüssel | Bedeutung |
 |---|---|
-| `image=IMAGE` | eines Ihrer Images (Standard: NAME) |
+| `image=IMAGE` | eines Ihrer Images (Standard: NAME); eine Registry-Referenz (`postgres:16`) wird einmal als Ihr Image ihres Namens geholt, nach einer Frage |
 | `port=PORT` | ein TCP-Port, auf dem es lauscht (wiederholbar); der Agent erreicht es unter `localhost:PORT` |
 | `ready=PORT\|none`, `ready-timeout=S` | der Agent startet, sobald PORT Verbindungen annimmt (Standard: der erste Port, 60 s) |
 | `env=KEY=WERT`, `env=KEY` | eine Variable (sichtbar auf dem Board und in der Projektdatei: nichts Geheimes), oder Ihre Variable KEY weitergereicht |

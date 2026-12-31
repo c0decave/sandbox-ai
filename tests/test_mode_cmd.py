@@ -4,6 +4,7 @@ to a stricter mode closes at once, that a laxer one is asked and what it opens, 
 (run.json, the start's history, the approvals history), the runs that only a restart changes, and the restart
 itself (in process: sandbox-ai resume NAME --restart --mode MODE). The supervisor's own side: tests/test_mode_live.py;
 a real sandbox: the live check mode-live (docs/LIVE_CHECK.md, tests/test_live_gaps.py)."""
+import re
 import importlib.util
 import json
 import os
@@ -57,7 +58,7 @@ class World:
         self.record = {"run": "run-web", "name": "web", "agent": "claude", "backend": "podman", "pid": os.getpid(),
                        "workspace": str(self.root / "ws"), "session_dir": str(self.root / "session"),
                        "proxy_dir": str(self.root / "proxy"), "started": "2026-11-24T10:00:00Z", "session": "web",
-                       "start": "web1", "proxy": True, "mode_live": 1, "ask": "on", "net_cut": 1, "host_relay": True,
+                       "start": "web1", "proxy": True, "mode_live": 1, "privacy_live": 1, "ask": "on", "net_cut": 1, "host_relay": True,
                        "mode": modes.runtime_record(L, a), **(record or {})}
         (self.directory / "run.json").write_text(json.dumps(self.record))
         if session:
@@ -80,10 +81,13 @@ class World:
         base = (config or {}).get("mode_base") or {}
         self.run_mode = rt.RunMode(self.mode, self.network, None, self.rules, policy or {}, "always", self.directory,
                                    started=base.get("mode"), floor=base.get("floor"))
+        # The run's decisions per kind and its pentest profile (the mode open puts them on and takes them back).
+        self.decisions = rt.RunDecisions({}, None, None)
         if supervisor:
             self.thread = threading.Thread(
                 target=rt.control_server, args=(self.directory / "control.sock", self.network, self.stop),
-                kwargs={"mode": self.mode, "run_mode": self.run_mode, "rules": self.rules}, daemon=True)
+                kwargs={"mode": self.mode, "run_mode": self.run_mode, "rules": self.rules,
+                        "decisions": self.decisions}, daemon=True)
             self.thread.start()
             deadline = time.monotonic() + 5
             while not (self.directory / "control.sock").exists() and time.monotonic() < deadline:
@@ -135,10 +139,10 @@ def test_show_names_the_mode_and_what_it_can_change_to(world):
     assert status == 0 and (found["name"], found["mode"], found["started"]) == ("web", "medium", "medium")
     assert found["live"] is True and found["restartable"] is True and found["pending"] == []
     assert [(m["name"], m["direction"]) for m in found["modes"]] == [
-        ("lax", "laxer"), ("low", "laxer"), ("medium", "same"), ("high", "stricter"), ("paranoid", "stricter")]
+        ("open", "laxer"), ("lax", "laxer"), ("low", "laxer"), ("medium", "same"), ("high", "stricter"), ("paranoid", "stricter")]
     assert all(m["refused"] is None for m in found["modes"])
     text = w.cli("mode").stdout  # the only running sandbox
-    assert text.splitlines()[0] == "web: security mode medium" and "* medium" in text
+    assert text.splitlines()[0] == "web: security mode medium" and re.search(r"\n +\* +medium +same ", text)
     assert "sandbox-ai mode web MODE --restart" in text
 
 
@@ -228,6 +232,32 @@ def test_a_laxer_mode_opens_its_default_as_net_allow_does_and_a_stricter_one_tak
     assert not w.reaches("8.8.8.8", 22) and w.network.state["nets"] == set() and w.network.state["dns"] == set()
 
 
+def test_open_while_it_runs_and_back(world):
+    """The mode open (0.2.90): every destination, no request filtering and its decisions per kind at once; this host's
+    loopback, no questions and no privacy check after the restart (named). Back to medium takes all of it back."""
+    w = world(options=())
+    status, change, _ = w.mode_json("web", "open", "--dry-run")
+    assert change["confirm"] is True and change["opens"][0]["kind"] == "everything"
+    live = [item["key"] for item in change["live"]]
+    assert "pentest_all" in live and "decide" in live and "network" in live
+    assert "privacy_check" in live  # (off at once: the proxy's SSH block, push and publish checks - review P1)
+    restart = {item["key"]: item for item in change["restart"]}
+    assert {"ask", "addresses"} <= set(restart) and restart["addresses"]["value"] == "open"
+    assert "privacy_check" not in restart
+    status, change, err = w.mode_json("web", "open", "--yes")
+    assert status == 0 and change["applied"]["live"] is True and change["notes"] == [], (change, err)
+    assert w.reaches("169.254.169.254", 80) and w.reaches("192.168.1.10", 22) and w.mode["name"] == "open"
+    assert w.decisions.profile["all"] is True and w.decisions.profile["scope"] == []
+    assert w.decisions.decide["exfil"] == "allow" and w.decisions.decide["young-packages"] == "allow"
+    # (the privacy check off at once: what the proxy reads beside the rulesets - ProxyServer.mode_settings)
+    assert json.loads((w.root / "rules.json").read_text())["settings"]["privacy_check"] == "off"
+    status, change, _ = w.mode_json("web", "medium")  # stricter: at once
+    assert status == 0 and change["applied"]["live"] is True and not w.reaches("169.254.169.254", 80)
+    assert json.loads((w.root / "rules.json").read_text())["settings"].get("privacy_check") != "off"
+    assert w.decisions.profile is None and "exfil" not in w.decisions.decide
+    assert w.decisions.decide.get("young-packages", "ask") == "ask"
+
+
 def test_the_terminal_question_of_a_laxer_mode(world):
     w = world(options=())
     record = mode_cmd  # in process: the question needs a terminal, here its answer is given
@@ -259,7 +289,7 @@ def test_floors_refuse_a_laxer_mode_with_the_reason(world):
     status, found, _ = w.mode_json("web")
     assert found["floor"] == floor
     assert {m["name"]: bool(m["refused"]) for m in found["modes"]} == {
-        "lax": True, "low": True, "medium": True, "high": False, "paranoid": False}
+        "open": True, "lax": True, "low": True, "medium": True, "high": False, "paranoid": False}
     status, change, _ = w.mode_json("web", "medium", "--yes")
     assert status == 1 and "below the floor of this start, high (the preset's mode high)" in change["refused"]
     assert w.mode["name"] == "high"
@@ -344,7 +374,7 @@ def test_a_run_without_the_proxy_and_a_task_without_a_kept_start(world):
 def test_what_is_no_mode_and_what_does_not_run(world):
     w = world()
     done = w.cli("mode", "web", "strict")
-    assert done.returncode == 1 and "one of lax, low, medium, high, paranoid" in done.stderr
+    assert done.returncode == 1 and "one of open, lax, low, medium, high, paranoid" in done.stderr
     done = w.cli("mode", "other", "high")
     assert done.returncode == 1 and "other" in done.stderr
     done = w.cli("mode", "web", "high", "--drop-option", "gui")
@@ -507,3 +537,16 @@ def test_the_starts_host_wildcards_go_with_a_strict_mode_and_come_back(world):
         assert rt.WILDCARDS == {"example.net"} and w.run_json()["allow_wildcards"] == ["*.example.net"]
     finally:
         rt.WILDCARDS.clear()
+
+
+def test_the_privacy_check_goes_off_at_once_only_where_the_runs_proxy_takes_it(world):
+    """Review P1 (2026-12-29): the mode open takes the privacy check off while the run goes on (its proxy's SSH block, push
+    and publish checks); a run of an older sandbox-ai ("privacy_live" missing in run.json) still names it as a restart."""
+    w = world(options=())
+    change = w.mode_json("web", "open", "--dry-run")[1]
+    assert "privacy_check" in [item["key"] for item in change["live"]]
+    assert "privacy_check" not in [item["key"] for item in change["restart"]]
+    older = world(options=(), record={"privacy_live": None})
+    change = older.mode_json("web", "open", "--dry-run")[1]
+    assert "privacy_check" not in [item["key"] for item in change["live"]]
+    assert "privacy_check" in [item["key"] for item in change["restart"]]

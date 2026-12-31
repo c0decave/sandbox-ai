@@ -26,6 +26,9 @@ ROWS = [
     ("mode", "q1", "paranoid", "--fix"),
     ("mode", "q1", "lax", "--yes", "--fix"),
     ("mode", "q1", "high", "--restart", "--yes", "--fix"),
+    ("pentest", "q1", "--yes", "--fix"),
+    ("pentest", "q1", "--yes", "--restart", "--fix"),
+    ("pentest", "q1", "off", "--fix"),
     ("limits", "q1", "--memory", "2g", "--fix"),
     ("devices", "add", "q1", "/dev/zero", "--fix"),
     ("net", "allow", "q1", "--allow-host", "example.org", "--fix"),
@@ -72,6 +75,7 @@ ROWS = [
     ("team", "add-member", "t1", "codex", "--yes"),
     # (--json: the refusal carries the canary's code, for the app's and the web's own question)
     ("mode", "q1", "paranoid", "--json", "--fix"),
+    ("pentest", "q1", "--yes", "--json", "--fix"),
     ("agents", "add", "q1", "codex", "--json", "--fix"),
     ("browser", "start", "q1", "--json", "--fix"),
     ("mcp", "attach", "fetch", "q1", "--live", "--json", "--fix"),

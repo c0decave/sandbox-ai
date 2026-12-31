@@ -418,14 +418,16 @@ def inner_bootstrap():
             # give no verdict: an nft that refuses them must not stop the sandbox - once more without them (nft -f
             # applies all or nothing), said; only a ruleset that still fails ends here. They are in the table's own
             # call (0): where nft took it and a later call failed (the elements), nft did not refuse them - kept.
-            less = None
+            # The same for RAW_DIRECT (optional_less: P4-B2).
+            less, said = None, []
             if getattr(refused, "firewall_call", 0) == 0:
                 with contextlib.suppress(OSError):
-                    less = gate_record_less(FIREWALL_FILE.read_text())
+                    less, said = optional_less(FIREWALL_FILE.read_text())
             if less is None:
                 raise
             load_firewall(less)
-            print(GATE_RECORD_WARNING, file=sys.stderr)
+            for warning in said:
+                print(warning, file=sys.stderr)
     except subprocess.CalledProcessError as exc:
         # nft's own words (in the log too), and the cause as ONE short sentence: the human sees it first.
         if isinstance(exc.stderr, str) and exc.stderr.strip():
@@ -461,6 +463,10 @@ def inner_bootstrap():
     # A strict security mode (the launcher's modes.py): it caps answers and refuses what `sandbox-ai net` would open.
     # (always a dict, changed in place when `sandbox-ai mode` changes the mode during the run: RunMode)
     mode = dict(cfg["mode"]) if isinstance(cfg.get("mode"), dict) else {}
+    # (a start in the mode open: HTTP/3 goes out directly - the launcher's firewall says so already, every later change
+    # of the NAT chain "udp_relay" keeps it: udp_relay_parts)
+    network.quic_direct = (mode.get("name") or ((cfg.get("mode_base") or {}).get("mode")
+                                                if isinstance(cfg.get("mode_base"), dict) else None)) == "open"
     if isinstance(cfg.get("mode_base"), dict):  # what the firewall's mode chain can narrow the start's own to
         try:
             network.start_base = mode_base(cfg["mode_base"])
@@ -493,7 +499,10 @@ def inner_bootstrap():
                       artex_uid=(proxy_config.get("artex") or {}).get("uid")
                       if isinstance(proxy_config.get("artex"), dict) else None)
     canaries = Canaries.load(who=who) if CONTROL_DIR.is_dir() else None  # decoy files of the run (canary.py)
-    loggers = start_loggers(broker, cfg.get("ask_quiet", []), who, canaries, network) if LOG_DIR.is_dir() else None
+    started_mode = (cfg.get("mode_base") or {}).get("mode") if isinstance(cfg.get("mode_base"), dict) else None
+    # (the mode open, at the start or since `sandbox-ai mode`/`pentest`: the DNS stub forwards what it cannot read)
+    loggers = start_loggers(broker, cfg.get("ask_quiet", []), who, canaries, network,
+                            opened=lambda: (mode.get("name") or started_mode) == "open") if LOG_DIR.is_dir() else None
     network.dns_stub = loggers is not None  # `sandbox-ai net allow --dns` needs it (resolv.conf names it)
     # `sandbox-ai net allow --allow-host-port`: the host relays listen in the control directory; with the proxy
     # the relayed ports go through it (the relay chain of the firewall).
@@ -1010,9 +1019,10 @@ def safeguard_event(kind, what, why, directory=None, **fields):
             stream.write(json.dumps(entry) + "\n")
 
 
-def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None):
+def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None, opened=None):
     # Runs in PID 1 outside Firejail; the agent cannot see LOG_DIR. WHO (an Attribution) names the process
-    # behind a refused lookup or a dropped packet; CANARIES (Canaries) checks the names looked up.
+    # behind a refused lookup or a dropped packet; CANARIES (Canaries) checks the names looked up. OPENED() -> whether
+    # the run is in the security mode open now (Pentest Mode): the DNS stub's OPENED.
     cfg = json.loads(SESSION_CONFIG.read_text())
     set_activity_redaction(cfg.get("redact_activity"))  # (the supervisor's records: processes, MCP calls)
     stop = threading.Event()
@@ -1033,13 +1043,15 @@ def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None):
     blocklists = DnsBlocklists(cfg["dns_lists"]) if isinstance(cfg.get("dns_lists"), dict) else None
     hints = DnsHints()  # what the stub answers: the SYN gate's questions name it (a hint)
     dns = (set(cfg["pinned"]), 53, stop, broker, quiet, who, canaries, network.nameservers if network else None, 53,
-           wildcards, HostsPins(), lambda: pending_hosts, blocklists, hints, getattr(network, "follow", None))
+           wildcards, HostsPins(), lambda: pending_hosts, blocklists, hints, getattr(network, "follow", None), opened)
 
     def syn_loop():
         SynWatch(network, broker, who, hints=hints).run(stop)
     loggers = [(denied_loop, ()), (dns_logger, dns), (process_logger, (stop, 0.5, Path("/proc"),
                                                                      [cfg.get("env", {})[k] for k in cfg.get("secret_names", [])
                                                                       if k in cfg.get("env", {})]))]
+    # (the stub over TCP too: a truncated answer's retry, dig +tcp, a zone transfer - dns_tcp_front)
+    loggers.append((dns_tcp_front, (53, stop, dns[7], opened, canaries, blocklists, who)))
     if network is not None and network.gated and who is not None:  # the SYN gate's questions and resets
         loggers.append((syn_loop, ()))
     if cfg["watch"]:  # file access only with an explicit --log-dir
@@ -1829,7 +1841,7 @@ class SynWatch:
         found = {}
         mark = SKUID_MARK.fullmatch(str(getattr(self.network, "vpn_mark", None) or ""))
         own = {PROXY_UID, *([int(mark[1])] if mark else [])}
-        for candidate in self.who.sockets():
+        for candidate in self.who.sockets(protocols=("tcp",), states=(2,)):  # (SYN_SENT: TCP_STATES)
             if candidate["protocol"] != "tcp" or candidate["state"] != "SYN_SENT" or candidate.get("uid") in own:
                 continue
             address, port = candidate["remote"]
@@ -2523,7 +2535,12 @@ class HostsPins:
 
 
 def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, canaries=None, forward=None,
-               upstream_port=53, wildcards=None, pins=None, pending=None, blocklists=None, hints=None, follow=None):
+               upstream_port=53, wildcards=None, pins=None, pending=None, blocklists=None, hints=None, follow=None,
+               opened=None):
+    # OPENED (() -> bool): the run is in the security mode open now (Pentest Mode: "everything passes"). A query the
+    # stub cannot read as one plain question (dns_query_fault: several questions, an UPDATE or NOTIFY, a TSIG record, a
+    # compressed name) is then forwarded as it came to the nameservers DNS was allowed to - logged with its fault, each
+    # name it holds looked at for a canary token and a DNS blocklist (telemetry stays off) - instead of FORMERR.
     # FOLLOW (NameFollow): a name that follows its addresses is answered with them too (all open already), and the
     # addresses a forwarded answer gives such a name are opened before the answer goes out.
     # HINTS (DnsHints): told what the stub answers with addresses (a pinned name, one below a wildcard, a forwarded lookup),
@@ -2570,6 +2587,18 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
         finally:
             workers.release()
 
+    def forwarded_as_is(query, peer, names, fault, servers, found):
+        try:
+            answered = forward_dns(query, servers, port=upstream_port, failed=failed)
+            log_event("dns.jsonl", {"host": names[0] if names else None, **({"names": names} if len(names) > 1 else {}),
+                                    "forwarded": answered[1] if answered else None, "as_is": fault,
+                                    **({} if answered else {"error": "no nameserver answered"}), **found})
+            sock.sendto(answered[0] if answered else dns_refusal(query, 2), peer)
+        except (OSError, ValueError, RuntimeError, struct.error):
+            pass
+        finally:
+            workers.release()
+
     def held(query, peer, name, reply, found):
         """A name below an allowed wildcard: its question is answered on the host by the launcher (a second or
         so); the addresses go back to the client, which still waits, instead of a refusal it would not retry."""
@@ -2610,12 +2639,23 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
             if fault:  # never forwarded, never asked about: refused at once, every name it holds looked at
                 found = who.lookup("udp", peer[0], peer[1]) if who is not None else {}
                 names = dns_query_names(query)
+                held_back = [hit for hit in (canaries.lookup(each, found) for each in names) if hit] \
+                    if canaries is not None else []
+                listed = [each for each in names if blocklists.find(each)] if blocklists else []
+                servers = forward() if forward is not None and opened is not None and opened() else []
+                if servers and not held_back and not listed:
+                    # (the mode open: forwarded as it came, the fault in the log; no address of it is followed)
+                    if workers.acquire(blocking=False):
+                        try:
+                            threading.Thread(target=forwarded_as_is, args=(query, peer, names, fault, servers, found),
+                                             name="dns-forward", daemon=True).start()
+                        except RuntimeError:
+                            workers.release()
+                    continue  # (DNS_WORKERS wait for nameservers already: the client asks again)
                 log_event("egress-denied.jsonl", {**({"host": names[0]} if names else {}),
                                                   **({"names": names} if len(names) > 1 else {}),
-                                                  "reason": fault, **found})
-                if canaries is not None:
-                    for each in names:
-                        canaries.lookup(each, found)
+                                                  "reason": fault if not listed else blocklists.reason(
+                                                      blocklists.find(listed[0])), **found})
                 sock.sendto(dns_refusal(query), peer)
                 continue
             name, reply = dns_reply(query)

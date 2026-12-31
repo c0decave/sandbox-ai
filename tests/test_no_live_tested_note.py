@@ -86,7 +86,7 @@ def test_every_preset_is_listed_and_none_is_marked():
         lines = []
         assert p.main(["show", ident], out=lines.append) == 0
         assert not any("live-tested" in line for line in lines), ident
-        assert any(line.startswith("  agents:") for line in lines)
+        assert any(line.split()[:1] in (["agents"], ["agents:"]) for line in lines)  # (aligned fields: CLI tables C)
     lines = []
     assert p.main(["show", "--json", "hermes-claude"], out=lines.append) == 0
     shown = json.loads(lines[0])

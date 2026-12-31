@@ -197,10 +197,9 @@ def test_allow_everything_is_off_where_the_security_mode_refuses_it_and_says_why
                                                                                  mode):
     called = show(env, page, wait, monkeypatch, {"https": []}, mode=mode)
     button = page.allowed.everything
-    assert not button.isEnabled()
     assert f"The security mode {mode['name']} of this sandbox refuses it" in button.toolTip()
-    assert "start it again with a laxer mode" in button.toolTip()
-    page.allowed.allow_everything()  # (a click on a greyed button does nothing; the method checks as well)
+    assert button.property("fix"), "a click offers the laxer mode (test_deadend_r08_app): never only the words"
+    page.allowed.allow_everything()  # (its own action does nothing while the mode refuses it)
     assert not any(argv[:2] == ["net", "allow"] for argv in called)
 
 

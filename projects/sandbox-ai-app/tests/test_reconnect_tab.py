@@ -139,3 +139,35 @@ def test_its_texts_are_translated(language):
         shown = i18n.text_in(language, key, how="x", name="y")
         assert shown and shown != key.format(how="x", name="y"), (language, key)
     assert i18n.text_in("de", "Reconnect") == "Neu verbinden"
+
+
+def test_an_orphaned_session_s_tab_stops_and_reconnects_and_a_stopped_one_s_resumes_first(page, tmp_path, wait,
+                                                                                         monkeypatch):
+    """Dead-end round R16: the tab of an orphaned session (its supervisor gone, its pod on: sandbox-ai attach and
+    stop take it - R12) greyed Stop session ("The session does not run") and Reconnect ("Resume starts it again" -
+    the tab menu has no Resume); a stopped session's Reconnect was greyed the same. Now the orphaned one's both act;
+    the stopped one's Reconnect asks once, resumes it with the Sessions page's own Resume, then attaches again."""
+    from sandbox_ai_app import again, ui_sessions_actions, widgets
+    view = dropped(page, tmp_path, wait)
+    sessions = page.sessions
+    sessions.instances["session:web"].state = "orphaned"
+    shown = actions(page, page.index_of(view))
+    assert shown["Stop session"][0] is True, shown["Stop session"]
+    assert shown["Reconnect"][0] is True, shown["Reconnect"]
+    resumed = []
+    sessions.session = lambda action, instance: resumed.append((action, instance.name)) or setattr(
+        sessions.instances["session:web"], "state", "running")
+    sessions.runs_now = lambda instance: sessions.instances["session:web"].state == "running"
+    sessions.stopped_why = lambda instance, text: ui_sessions_actions.SessionActionsMixin.stopped_why(
+        sessions, instance, text)
+    sessions.instances["session:web"].state = "stopped"
+    enabled, why, callback = actions(page, page.index_of(view))["Reconnect"]
+    assert enabled is False and "does not run" in why
+    fix = widgets.entry_fix(page, "Reconnect", why, callback)
+    assert fix is not None, "greyed with nothing to press: " + why
+    monkeypatch.setattr(widgets, "choose", lambda parent, title, text, choices, **kw: "do")
+    monkeypatch.setattr(again, "after_resume", lambda name, host, then: then)
+    fix()
+    assert resumed == [("resume", "web")], "the Sessions page's own Resume"
+    assert wait(lambda: page.tabs.count() == 1 and page.tabs.widget(0) is not view, 10), "attached again in its place"
+    assert page.tabs.widget(0).argv == view.argv

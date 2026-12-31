@@ -40,7 +40,7 @@ ALLOWED = {
         ("packages.py", "no_copy_hint"): (3, NOTE + " and doctor's line"),
         ("packages.py", "refresh"): (1, "the daily update's own failure: it tries again by itself"),
         ("packages.py", "status_lines"): (5, LISTING),
-        ("packages.py", "sync_lines"): (1, LISTING),
+        ("packages.py", "sync_fields"): (1, LISTING),
         ("packages.py", "update_command"): (2, "the installation's and the timer's step: no terminal, tried again"),
         ("safeguards.py", "from_package"): (1, OTHER + " (the record has Fix in the app)"),
         ("supply_chain.py", "offline_findings"): (1, OTHER + " (a finding's fix field)"),
@@ -54,7 +54,7 @@ ALLOWED = {
     "approvals ask-again": {
         ("approvals_02_answers_notifications.py", "close_missing"): (1, LATER),
         ("approvals_03_browser_guard_profiles_cli.py", "blocked_reason"): (2, LISTING),
-        ("approvals_03_browser_guard_profiles_cli.py", "decide_again"): (2, LATER + "; or " + CHOICE),
+        # (decide_again: its ask-again and forget lines are refusals with their way on since dead-end R15)
         ("runtime_14_approvals_publish.py", "control"): (2, "the supervisor's refusal: approvals redecide offers it"),
         ("runtime_14_approvals_publish.py", "remembered"): (1, AGENT),
     },
@@ -62,14 +62,11 @@ ALLOWED = {
         ("approvals_02_answers_notifications.py", "answer"): (1, UNDO),
         ("approvals_02_answers_notifications.py", "kept_text"): (2, UNDO),
         ("approvals_02_answers_notifications.py", "release_from_question"): (2, UNDO),
-        ("approvals_03_browser_guard_profiles_cli.py", "decide_again"): (1, UNDO),
         ("keep.py", "offered_again"): (1, "why a release is not offered again (blocked always): the human's to lift"),
         ("runtime_01_terminal_shell_mcp.py", "decide_request"): (1, "a decision's reason in the log: " + UNDO),
     },
     "use: stop": {},
-    "start it again with --": {
-        ("net_01_runs_cut_orphans_resolve.py", "change_wildcards"): (1, CHOICE + " (the hosts one by one, or a restart "
-                                                                              "with another --address-by-name)"),
+    "start it again with --": {  # (net change_wildcards: its restart is offered since dead-end R06)
         ("runtime_13_mode_killswitch_control.py", "change"): (1, "the supervisor's refusal of a run started with "
                                                                  "--no-proxy (no DNS stub): a restart without it is the "
                                                                  "human's"),

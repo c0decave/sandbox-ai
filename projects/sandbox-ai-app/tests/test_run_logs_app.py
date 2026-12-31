@@ -363,3 +363,38 @@ def test_the_real_sandbox_ai_lists_a_sessions_folders(tmp_path, monkeypatch):
     assert {"kind": "workspace", "path": str(workspace), "why": None} in found, found
     assert {"kind": "home", "path": str(directory / "home"), "why": None} in found, found
     assert found[-1] == {"kind": "run-dir", "path": str(directory), "why": None}
+
+
+@pytest.mark.parametrize("host", ["local", "lab"])
+def test_a_packed_home_is_unpacked_from_its_entry_then_opened(window, monkeypatch, host):  # noqa: F811
+    """Dead-end round R16: Look inside › Open in the file manager › HOME of a session whose HOME is packed was greyed
+    ("Resume unpacks it": a whole start for a look at its files). Its entry now asks once, unpacks it on its host
+    (sandbox-ai gc --unpack NAME) and opens it on the Files page."""
+    instance = running(window)
+    instance.state, instance.host = "stopped", host
+    page = window.sandboxes
+    reads = []
+
+    def read(which):
+        reads.append(which.key)
+        page.folders_known[which.key] = (backend.time.monotonic(), [
+            {"kind": "home", "path": "/s/sessions/web/home", "why": None}], None)
+        for fill in page.folders_waiting.pop(which.key, []):
+            fill()
+    monkeypatch.setattr(page, "read_folders", read)
+    page.folders_known[instance.key] = (backend.time.monotonic(), [
+        {"kind": "home", "path": None, "why": "home-packed" if host == "local" else "home-host"}], None)
+    ran = []
+    monkeypatch.setattr(page.sai, "host_run", lambda h, *args, **kw: ran.append((h, *args)) or (0, "", ""))
+    from sandbox_ai_app import ui_sessions_actions
+    monkeypatch.setattr(ui_sessions_actions, "background", at_once)
+    monkeypatch.setattr(widgets, "choose", lambda parent, title, text, choices, **kw: "do")
+    opened = []
+    monkeypatch.setattr(page, "folder_request", lambda path, host="local", *rest: opened.append((host, path)))
+    group = page.folders_group(instance)
+    home = next(entry for entry in group.entries if entry[0] == "HOME")
+    fix = home[6] if len(home) > 6 else None
+    assert fix is not None, "greyed with nothing to press: " + str(home[2])
+    fix()
+    assert ran == [(host, "gc", "--unpack", "web")], ran
+    assert opened == [(host, "/s/sessions/web/home")], "then opened"

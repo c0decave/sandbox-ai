@@ -322,10 +322,26 @@ def set_debug(on):
     _debug = bool(on)
     if on:
         os.environ.setdefault("SANDBOX_AI_APP_DEBUG", "1")
+        # The commands of the app (and of its terminals) say their notes of what worked too: a risk you chose and
+        # what it means, where to look, what was kept (launchlog.note) - shown in debug mode only (notes_shown).
+        os.environ[NOTES_VARIABLE] = "1"
+    else:
+        os.environ.pop(NOTES_VARIABLE, None)
+
+
+NOTES_VARIABLE = "SANDBOX_AI_NOTES"  # (launchlog.NOTES_VARIABLE: sandbox-ai's commands say their notes with it)
 
 
 def debugging():
     return _debug or bool(os.environ.get("SANDBOX_AI_APP_DEBUG"))
+
+
+def notes_shown():
+    """Whether the launcher's notes of an action that worked (a risk you chose and what it means, where to look,
+    what was kept) are shown: in debug mode only (user 2026-12-28: "nur noch wenn es fehler oder probleme gibt") -
+    an older host says them always; they are left out then too. Errors, refusals, problems and questions are shown
+    either way."""
+    return debugging()
 
 
 def debug_wanted():

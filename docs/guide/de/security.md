@@ -19,14 +19,14 @@ Sicherheitsmodi, die Isolation der Sandbox, Köder-Dateien, Geheimnisse, Limits 
 
 **Auf einen Blick**
 
-- **Modi:** `lax`, `low`, `medium` (die Vorgabe), `high`, `paranoid` stellen die Optionen voreingestellt ein; in `high` und `paranoid` wird eine Option abgelehnt, die die Sandbox erweitern würde. `--mode high` setzt einen; `sandbox-ai mode` ändert eine laufende Sandbox ([Sicherheitsmodi](#sicherheitsmodi)).
+- **Modi:** `open` (alles erlaubt), `lax`, `low`, `medium` (die Vorgabe), `high`, `paranoid` stellen die Optionen voreingestellt ein; in `high` und `paranoid` wird eine Option abgelehnt, die die Sandbox erweitern würde. `--mode high` setzt einen; `sandbox-ai mode` ändert eine laufende Sandbox ([Sicherheitsmodi](#sicherheitsmodi)).
 - **Isolation:** ein Podman-Pod oder Bubblewrap, darin Firejail; ein Guard bestätigt Namespaces, Capabilities, NoNewPrivs und Seccomp, bevor der Agent startet, und jede fehlgeschlagene Prüfung bricht ab ([Die Isolation der Sandbox](#die-isolation-der-sandbox)).
 - **Geheimnisse** bleiben außerhalb der Sandbox (`sandbox-ai secrets set NAME`); **Köderdateien** schlagen Alarm, wenn ein Agent nach Zugangsdaten sucht ([Geheimnisse](#geheimnisse), [Köderdateien](#köderdateien-canaries)).
 - **Limits:** Speicher, CPU und Prozesse je Sandbox, mit einem Systemmonitor ([Ressourcenlimits](#ressourcenlimits)); **die Richtlinie des Administrators** gilt für jeden Benutzer eines Rechners ([Richtlinie des Administrators](#richtlinie-des-administrators)).
 
 ## Sicherheitsmodi
 
-Ein Sicherheitsmodus ist eine Voreinstellung der Optionen unten, von `lax`
+Ein Sicherheitsmodus ist eine Voreinstellung der Optionen unten, von `open`
 bis `paranoid`. Der Modus setzt Vorgaben; Optionen dürfen ihn nur enger
 machen. In `high` und `paranoid` wird eine Option abgelehnt, die die Sandbox
 über den Modus hinaus öffnen würde; die Meldung nennt den Modus, woher er
@@ -41,6 +41,7 @@ kommt und den lockereren Modus, der die Option erlaubt:
 
 | Modus | Netzwerk | Rückfragen | Workspaces, Mounts | Geräte, Anzeige | Weiteres |
 |---|---|---|---|---|---|
+| `open` (App: *Alles erlaubt*) | wie `lax`, dazu Raw-Sockets (`NET_RAW`) und eingehende Verbindungen (die Firewall nimmt sie an, pasta leitet die Ports des Agenten weiter, `-t auto`; Podman unter Linux - einen erst nach dem Start geöffneten Port leitet nicht jedes pasta weiter, das von podman machine tat es nicht), das Loopback dieses Hosts, Link-Local-Adressen und die Metadatendienste der Clouds (beim Start einmal gesagt); Namen führen in private und Link-Local-Netze, wer immer sie angab | aus (`--ask=off`) | wie angegeben | wie angegeben | wie `lax`, dazu keine Filterung der Anfragen (`--pentest-all`), `--decide` exfil, relays, proxy-requests, address-names, embedded-urls `allow`, canaries `report`, junge und neue Pakete ungefragt, der Geheimniswächter und eine bekannt bösartige Paketversion nur gemeldet, keine Datenschutzprüfung von Pushes und Schreibzugriffen (`--privacy-check=off`); Telemetrie bleibt aus |
 | `lax` | jedes Ziel nach außen (`--egress-all-allow`), jede Verbindung vom Proxy protokolliert | aus (`--ask=off`) | wie angegeben | wie angegeben | `--log-debug`; [Köderdateien](#köderdateien-canaries) nur gemeldet, ein abfließender Token wird nicht abgewiesen |
 | `low` | `--profile development --allow-npm`: Anbieter, PyPI, npm, GitHub, OpenAI- und Anthropic-APIs | an | wie angegeben | wie angegeben | |
 | `medium` (Vorgabe) | nur der Anbieter des Agenten | an | wie angegeben | wie angegeben | die Vorgaben des Launchers: genau ein Start ohne `--mode` (Köder: `credentials`, Lesen gemeldet, ein abfließender Token abgewiesen und der Lauf gestoppt) |
@@ -63,7 +64,8 @@ Was „enger" heißt, Option für Option (in `high` und `paranoid`):
 | Agent | | `-D` (`--dangerously-skip-permissions`) weitet `paranoid`; `--mcp NAME` weitet `paranoid`, wenn der Server Netz hat (ein Image-Server mit `"network": "full"`, ein Befehls-Server ohne `--offline`) |
 | HOME | `paranoid` behält nichts über den Lauf hinaus: Jeder Start verwirft sein HOME (wie `--no-keep`) | `--keep` und `--session`; ein behaltenes HOME eines früheren Starts lässt sich unter `paranoid` nicht zurückholen (`sandbox-ai resume` lehnt ab) |
 
-- In `lax` und `low` ersetzt eine Netzwahl (`--profile`, `--offline`, `--egress-all-allow`, `--no-provider-defaults`, `--local-config`) das Netz des Modus; andere Netzoptionen kommen hinzu.
+- **`open`** ist alles erlaubt mit einem Schalter (0.2.91): was kein anderer Modus öffnet - das Loopback dieses Hosts (Podman unter Linux: `169.254.1.3`, `--map-host-loopback` von pasta; Bubblewrap: das Gateway `10.0.2.2`, slirp4netns ohne `--disable-host-loopback`; ein Mac: sein eigenes `127.0.0.1` unter `192.168.127.254` über podman machine), Namen, die zu privaten, Link-Local- und Metadatenadressen führen, Namen, die der eigene Resolver dieses Hosts auflöst (auch LAN-Namen: [Netzwerk](network.md)), eine bekannt bösartige Paketversion (gemeldet, einmal gesagt) - neben allem, was `lax` und `--pentest-all` tun. Alles läuft weiter durch den Proxy und sein Protokoll; Kill-Switch und `net cut` wirken wie immer; Telemetrie bleibt aus. Nur die Richtlinie des Administrators hält einen Teil zurück (`forbid`, `forbid_decide`; `min_mode` lehnt ihn ab): der Start sagt, welchen, der Rest gilt. Keine Rückfrage über die hinaus, die jeder lockerere Modus bekommt. Der Plan zeigt es unter `mode` (`held`) und `host_loopback`.
+- In `open`, `lax` und `low` ersetzt eine Netzwahl (`--profile`, `--offline`, `--egress-all-allow`, `--no-provider-defaults`, `--local-config`) das Netz des Modus; andere Netzoptionen kommen hinzu.
 - `high` und die laxeren Modi behalten HOMEs standardmäßig ([jeder Start](sessions.md#jeder-start-namen-lösen-aufbewahren-fortsetzen)); die HOME-Prüfung vor jeder Wiedergeburt gilt, und ein behaltenes HOME behält seine Canary-Dateien (dieselben Dateien und Tokens) von Lauf zu Lauf.
 - **Taint:** Die strengen Modi eskalieren, sobald nicht vertrauenswürdiger Inhalt in den Lauf kam (siehe *der Taint des Laufs* unter [Regelwerke](approvals.md#regelwerke)). In `high` markiert Inhalt von jedem Host außer dem Anbieter den Lauf, und von da an fragt jeder MCP-Werkzeugaufruf. In `paranoid` markieren auch jedes MCP-Werkzeugergebnis und WebSearch und WebFetch des Agenten ihn (WebSearch läuft beim Anbieter und passiert nie den Proxy); dann fragen auch Shell, Dateiänderungen und Abrufe des Agenten, über seine Hooks. `sandbox-ai net untaint` nimmt den Taint zurück.
 
@@ -91,20 +93,25 @@ sandbox-ai mode web high --restart      # in den Optionen des Starts behalten, n
 ```
 
 `sandbox-ai mode [RUN] MODUS [--restart] [--drop-option OPTION[=WERT]] [--dry-run] [--yes] [--json]`; RUN wie bei
-`sandbox-ai net` (weggelassen: die einzige laufende Sandbox oder die dieses Ordners). Ein Modus wird von
+`sandbox-ai net` (weggelassen: die einzige laufende Sandbox oder die dieses Ordners; mehrere: ein Terminal fragt,
+welche). Die Liste Gesperrt der App und der Weboberfläche hat neben einer Ablehnung des Modus *Sicherheitsmodus…*.
+Ein Modus wird von
 verschiedenen Teilen eines Laufs gehalten; deshalb gilt ein Teil einer Änderung sofort, der Rest erst nach einem
 Neustart:
 
 | Teil des Modus | Ändert sich | Wie |
 |---|---|---|
-| Netzwerk: die Vorgabe des Modus (`lax`: jedes Ziel, `low`: die Entwicklungs-Hosts) und was die Optionen des Starts geöffnet haben, der neue Modus aber ablehnt (`--allow-host` … in `high`) | sofort | strenger: in Firewall und Proxy geschlossen, offene Verbindungen dorthin enden (wie beim [Kill-Switch](network.md#der-kill-switch-das-netz-einer-laufenden-sandbox-kappen)); lockerer: die Vorgabe des Modus wird geöffnet, wie `sandbox-ai net allow` öffnet |
+| Netzwerk: die Vorgabe des Modus (`open`, `lax`: jedes Ziel, `low`: die Entwicklungs-Hosts) und was die Optionen des Starts geöffnet haben, der neue Modus aber ablehnt (`--allow-host` … in `high`) | sofort | strenger: in Firewall und Proxy geschlossen, offene Verbindungen dorthin enden (wie beim [Kill-Switch](network.md#der-kill-switch-das-netz-einer-laufenden-sandbox-kappen)); lockerer: die Vorgabe des Modus wird geöffnet, wie `sandbox-ai net allow` öffnet |
 | Was während des Laufs erlaubt wurde (`net allow`, Antworten „für den Lauf“) | sofort | `high` und `paranoid` nehmen es zurück: sie fragen neu |
 | Was `net allow` öffnen darf, wie lange eine Antwort gelten darf (`run`, `once`) | sofort | der Supervisor und `sandbox-ai approvals` halten jede spätere Anfrage daran |
 | Das Regelwerk des Modus: HTTP-Regeln (`high` fragt vor Schreibzugriffen, `paranoid` lehnt alles außer dem Anbieter ab), welche Hosts dem Lauf einen Taint geben | sofort | der Proxy liest es neu |
 | Paketwächter, Geheimniswächter; was das Lesen einer Köderdatei und ein abfließender Köder-Token bewirken | sofort | der Proxy und die Wache des Launchers übernehmen die neuen Entscheidungen |
+| `open`: keine Filterung der Anfragen (`--pentest-all` für jeden Host) und seine Entscheidungen je Art | sofort | wie `sandbox-ai approvals all RUN on` und `approvals kinds RUN` (die eigenen `--decide` und `--pentest-all` des Starts bleiben); zurück aus `open` nimmt sie zurück |
+| `open`: das Loopback dieses Hosts, Namen, die zu privaten, Link-Local- und Metadatenadressen führen | Neustart | das Netz des Pods entsteht beim Start |
 | Rückfragen vor Aufrufen von MCP-Werkzeugen und den eigenen Werkzeugen des Agenten in einem Lauf mit Taint; MCP-Ergebnisse und die Web-Werkzeuge des Agenten als Taint-Quellen; später übergebene Geräte | Neustart | sie liegen in den MCP-Relays, den Hooks des Agenten und im Launcher |
-| Ob überhaupt gefragt wird (`lax`: aus) | Neustart | bis dahin bleiben die Rückfragen an, oder - ein Start ohne sie - wird abgelehnt, wonach der neue Modus fragen würde |
-| Datenschutzprüfung jedes Pushs, die ausgelegten Köderdateien, `--log-debug`, die Telemetrie-Stufe | Neustart | beim Start eingerichtet |
+| Ob überhaupt gefragt wird (`open`, `lax`: aus) | Neustart | bis dahin bleiben die Rückfragen an, oder - ein Start ohne sie - wird abgelehnt, wonach der neue Modus fragen würde |
+| Datenschutzprüfung jedes Pushs und Schreibzugriffs (`open`: aus), ihre SSH-Sperre | sofort (aus); wieder an sofort, wo der Start sie hatte, sonst Neustart | die Push- und Veröffentlichungsprüfung des Proxys |
+| Die ausgelegten Köderdateien, `--log-debug`, die Telemetrie-Stufe | Neustart | beim Start eingerichtet |
 | Limits (Speicher, CPUs, Prozesse) | Neustart | von Hand sofort: `sandbox-ai limits RUN …` |
 | Nur lesbare Workspaces | Neustart | Mounts |
 | Start-Optionen, die der neue Modus ablehnt (`--device`, `--gpu`, `--gui`, ein `rw`-Mount, ein MCP-Server mit Netz …) | Neustart, ohne sie | bis dahin bleiben sie, wie sie sind - die Änderung nennt jede; der Neustart braucht für jede `--drop-option NAME` |
@@ -117,6 +124,25 @@ Strenger wird sofort angewandt und nie gefragt. Laxer wird im Terminal gefragt, 
 - Ein Lauf eines älteren sandbox-ai, ein Lauf ohne den Verbindungs-Proxy und eine Aufgabe ohne behaltenen Start ändern sich nur mit einem Neustart (die Aufgabe: mit einem neuen Start).
 
 Die Änderung wird festgehalten: `sandbox-ai mode RUN`, `sandbox-ai list` (`--json`: `mode`, `mode_started`, `mode_pending`), `sandbox-ai net list` und `net show` nennen den Modus jetzt und "was MODE"; `sandbox-ai list --history NAME`, `sandbox-ai activity`, der Bericht und `sandbox-ai approvals history` haben sie mit ihrer Zeit. App: Rechtsklick auf einen laufenden Eintrag unter Sitzungen oder einen Terminal-Tab, *Sicherheitsmodus*; Weboberfläche: *Sicherheitsmodus…* auf der Karte des Laufs. Für Code, der darauf aufbaut: [docs/MODE_LIVE_API.md](../../../docs/MODE_LIVE_API.md) (englisch).
+
+### Pentest-Modus (`sandbox-ai pentest`)
+
+Ein Schritt, der jede Einschränkung einer laufenden Sandbox auf einmal aufhebt - Rechtsklick auf eine laufende Sitzung (Sitzungen) oder einen Terminal-Tab › **Pentest-Modus**; Weboberfläche: **Pentest-Modus** in der Zeile des Starts.
+
+```bash
+sandbox-ai pentest web            # an (eine Rückfrage; --yes für Skripte)
+sandbox-ai pentest web --restart  # an, und Neustart für das, was nur ein neuer Start setzt (der Agent macht weiter)
+sandbox-ai pentest web status     # an oder aus, was noch auf einen Neustart wartet
+sandbox-ai pentest web off        # zurück zu dem, was der Lauf vorher hatte
+```
+
+- **An:** der Sicherheitsmodus `open` sofort; jede Entscheidung je Art auf ihrem lockersten Wert (`untrusted-certs=allow-logins`, `revocation=off`, `parse-safety=off`, `proxy-requests=allow`, `exfil`, `relays`, `embedded-urls`, `address-names`, die Angriffsmuster, `pushes`, junge und neue Pakete: `allow`; `canaries=report`), auch jedes `KIND@HOST`, das mehr hielt; das Pentest-Profil *Pentest Mode* mit `--pentest-all` für jeden Host; jede Frage sofort mit "allow" beantwortet; die Helfer des Laufs (Agenten, die er als MCP-Server betreibt, jeder eine eigene Sandbox) gehen mit, an und aus (ein Helfer behält seinen Sicherheitsmodus: sein Netz wird geöffnet, seine Datenschutzprüfung bleibt - gesagt).
+- **Dann geht durch:** jeder Host, jedes Netz und jeder Port (TCP, UDP, IPv4, IPv6, echtes DNS), LAN- und Metadaten-Adressen, TLS mit selbst signiertem, abgelaufenem, falsch benanntem oder privatem Zertifikat (das Programm sieht das Zertifikat der Sitzungs-CA, Anmeldungen gehen mit), Proxy-Anfragen über ein Ziel zu jedem Host (CONNECT, absolute URLs), fehlerhafte Anfragen und Antworten Byte für Byte, Host-Header-Injektion (auch gegen ein nicht vertrautes Zertifikat), HTTP/2 Ende zu Ende (ungelesen weitergereicht), WebSocket-Erweiterungen, SSH, Pushs und Schreibzugriffe ohne Datenschutzprüfung, Scans einer Adresse, Exfiltrations-, Relay- und Callback-Dienste, Canary-Tokens (gemeldet); Namen unter den Wildcards des Starts, die ins LAN zeigen, DNS-Anfragen, die der Stub nicht lesen kann (mehrere Fragen, UPDATE, TSIG: so weitergeleitet, wie sie kamen); HTTP/3 (QUIC) zu jeder Adresse, direkt; die MCP-Server der Sitzung erreichen ebenfalls jede Adresse (auch die dieses Rechners) und lösen jeden Namen auf (LAN-Namen und -Antworten eingeschlossen), jede andere DNS-Anfrage von ihnen (TXT, MX, SRV, PTR, Namen ohne Punkt, Zonentransfers) geht so, wie sie kam, an die Nameserver dieses Rechners; ein Raw-SYN-Scan (`nmap -sS --send-ip`) eines Starts in `open` bekommt die Antworten der Ziele selbst (nicht die des Proxys); auch Ihre eigenen Hosts - eine Anfrage mit Ihrem Anbieter-Schlüssel oder Git-Login darf jeden Host nennen, Ihre Regeln für den Modell-Anbieter und die Code-Hosts gelten dort nicht, das nicht vertraute Zertifikat des Anbieters geht durch; ein Ziel, das ein Client-Zertifikat verlangt (mTLS), wird ungeprüft durchgereicht (protokolliert als `tls-passthrough`, für seine nächsten Verbindungen gemerkt); DNS über TCP (lange Antworten, Zonentransfers: `dig AXFR`); eine Browserseite, deren URL ein Canary-Token enthält, öffnet ohne Rückfrage (gemeldet); `--allow-tcp NAME:PORT` zu Link-Local- und Metadaten-Adressen; die Regeln Ihrer eigenen Regelsätze, die nur Hosts nennen (ein Verbot eines Hosts, eine Erlaubnisliste, ein Standard-Verbot), und was ein Regelsatz am Paketwächter strenger macht (gemeldet); ein `--no-inspect`-Name an jeder Adresse (ungeöffnet); Verbindungen, die länger als eine Stunde still sind (gehalten wie der Kernel eine direkte hält, 5 Tage).
+- **Neustart-Teil** (eine Rückfrage; `--restart` sagt ja): der Loopback dieses Hosts, Namen, die zu privaten, Link-Local- und Metadaten-Adressen führen, ein Lauf mit `--ask off`, die DNS-Sperrlisten, die Sie angehakt haben (nie die Telemetrie-Liste von sandbox-ai), Raw-Sockets (`NET_RAW`: `nmap -sS`/`-O`, scapy, arping) und eingehende Verbindungen (der Rückruf einer Reverse Shell) eines Laufs, der strenger als `open` startete. Ein Lauf ohne seinen Verbindungs-Proxy (`--no-proxy`, `--offline`) oder einer älteren sandbox-ai ändert sich nur durch einen neuen Start im Modus `open`: der Pentest-Modus bietet diesen Neustart an (bis dahin nicht an, Exit-Status 1).
+- **Zurückgehalten** nur durch die Richtlinie des Administrators (`min_mode`, `forbid_decide`, `max_approval_scope`): je eine Zeile. Telemetrie bleibt aus. Ein eingeschalteter Kill-Switch bleibt (zuerst genannt, mit `sandbox-ai net cut NAME off`). Ihre Ausgabenbudgets und `--llm-models` bleiben (Geld, keine Einschränkung des Ziels).
+- **Markierung:** `sandbox-ai list` (Zustand "Pentest Mode"; `--json`: `pentest`), die Zeile und das Tab-Menü der App, die Zeile im Web. Aus stellt Modus, Entscheidungen, Pentest-Profil und Fragen des Laufs wieder her (nach einem Neustart durch den Pentest-Modus: auch die gespeicherten Optionen des Starts).
+- **Brücken** (`sandbox-ai bridge`): ihre Fragen (`--ask first|each`, jedes Schreiben) und ihre Grenzen für Rate, Größe und Tag gehen nur ohne Frage durch, solange **beide** Sitzungen im Pentest-Modus sind, geprüft bei jeder Frage (`off` einer Seite fragt sofort wieder; eine Sitzung auf einem anderen Host: dessen Host sagt es). Im Log der Brücke vermerkt (`Pentest Mode: both sides`); ihre Zeile zeigt *Pentest-Modus*. Die Richtlinie hält sie mit `min_mode` über `open` oder einem `forbid` von `--ask`.
+- Auf einem Host: `sandbox-ai pentest HOST:NAME`.
 
 ## Die Isolation der Sandbox
 
@@ -217,18 +243,39 @@ Kill-Switch hielte, aber ein einziger Kernel-Fehler zeigte Ihre Adresse); in den
 
 ## Ressourcenlimits
 
-Jede Sandbox läuft mit Limits für Speicher, CPU und Prozesse (während des Laufs
-ändern Sie sie mit `sandbox-ai limits [LAUF] --memory 16g --cpus 4 --pids
+Jede Sandbox läuft mit Limits für Speicher, Swap, CPU und Prozesse (während des Laufs
+ändern Sie sie mit `sandbox-ai limits [LAUF] --memory 16g --swap 2g --cpus 4 --pids
 none`, das die systemd-Unit der Sandbox setzt oder, wo delegiert, ihre
-cgroup-Dateien):
+cgroup-Dateien; `limits [LAUF] --show` sagt, was sie jetzt hat, auch den belegten Swap):
 
 | Option | Standard | `none` |
 |---|---|---|
 | `-me`, `--memory GRÖSSE` | `8g` | kein Speicherlimit |
+| `-sp`, `--swap GRÖSSE` | so viel wie `--memory` (`0`: kein Swap) | kein Swap-Limit |
 | `-cu`, `--cpus N` | die Hälfte der CPUs des Hosts | kein CPU-Limit |
 | `-pi`, `--pids N` | `4096` | kein Prozesslimit |
 
-Podman gibt sie an den Container weiter (`--memory`, `--cpus`,
+**Swap.** `--swap` ist der Swap allein, neben dem Speicher. Eine Regel überall:
+
+| | ohne `--swap` | `--swap S` |
+|---|---|---|
+| Start, Podman (Linux, macOS) | `--memory-swap` = doppelter Speicher | `--memory-swap` = Speicher + S (`none`: -1) |
+| Start, Bubblewrap | `MemorySwapMax` = der Speicher | `MemorySwapMax` = S |
+| `limits`, Linux | ein neues `--memory` bringt ebenso viel Swap | `memory.swap.max` = S |
+| `limits`, macOS | `podman update --memory-swap` = doppelter Speicher | Speicher + S |
+
+Ein eigener Swap des Laufs (das `--swap` seines Starts oder ein früheres `limits --swap`) bleibt, wenn nur
+`--memory` sich ändert. Mit Podman braucht `--swap` ein Speicherlimit. Die Speicherüberwachung zählt nur den
+Speicher (der Swap getrennt: `resources.json` hat `swap_bytes` und `swap_limit_bytes`). Die eigene Sandbox eines
+MCP-Servers swappt nichts (ihr Speicher ist eine harte Grenze). Ein strenger Sicherheitsmodus hält `--swap` an
+seiner Speichergrenze.
+
+**macOS.** Mehr Speicher oder CPUs, als die VM von podman machine hat, wird sofort gesagt, mit ihrer
+Vergrößerung als Angebot: `podman machine stop; podman machine set --memory M --cpus C; podman machine start`.
+Das beendet jede Sandbox auf dem Mac, daher wird zuerst gefragt (Nein zuerst) und sie werden in der Frage
+genannt; nie durch `--fix`.
+
+Podman gibt sie an den Container weiter (`--memory`, `--memory-swap`, `--cpus`,
 `--pids-limit`). Bubblewrap läuft in einem vorübergehenden systemd-Scope
 (`systemd-run --user --scope`). Beides braucht eine systemd-Benutzersitzung
 mit delegierten cgroup-Controllern, wie auf jedem Desktop; ohne sie (in einem
@@ -452,7 +499,10 @@ unter macOS im Anmelde-Schlüsselbund, über `security`, der Wert auf dessen
 Standardeingabe, nie auf einer Befehlszeile), oder, wenn es keinen gibt, in
 privaten Dateien (`0600`) unter
 `~/.local/share/sandbox-ai/secrets` (`SANDBOX_AI_SECRETS=file` erzwingt die
-Dateien).
+Dateien). Ein Schlüsselbund, der ein Geheimnis abweist (kein Secret Service, ein
+gesperrter Schlüsselbund), hält `secrets set` nicht auf: Das Geheimnis kommt
+stattdessen in die Dateien, und die Ausgabe sagt es. `--plain` schreibt auch auf
+einem Rechner mit Schlüsselbund in die Dateien.
 
 ```sh
 sandbox-ai secrets set OPENROUTER_API_KEY        # Wert von stdin, nie als Argument
@@ -461,6 +511,15 @@ sandbox-ai secrets list                          # Namen und Ablageort, nie Wert
 sandbox-ai claude --secret-env OPENROUTER_API_KEY    # der Agent bekommt die Variable
 sandbox-ai claude --secret-env API_KEY=OPENROUTER_API_KEY --git-token-secret https://github.com=GH_PUSH
 ```
+
+Der Name eines Geheimnisses wird zu einer Umgebungsvariable: nur Buchstaben,
+Ziffern und `_`, höchstens 64 Zeichen, nicht mit einer Ziffer am Anfang. Für
+einen anderen Namen (`TOKEN_alice.example`) wird der nächste gültige angeboten
+(`TOKEN_alice_example`): einmal im Terminal gefragt, ein Klick in der App und
+der Weboberfläche, `"name"` in `secrets set --json` - auch wo ein Login oder
+eine Identität ein Geheimnis nennt (`git-logins add|edit`, `publish-logins
+add|edit`, `identities login|publish --secret`, `login claude --setup-token
+--from-secret`).
 
 Eine Sandbox bekommt ein Geheimnis nur, wenn es genannt wird:
 `--secret-env NAME[=GEHEIMNIS]` (eine Umgebungsvariable für den Agenten),
@@ -498,7 +557,8 @@ auf der Standardeingabe direkt in `sandbox-ai secrets set` dort - nie in einer
 Befehlszeile, einem Protokoll oder einer temporären Datei, hier oder dort - und
 bleibt im Geheimnisspeicher jenes Hosts (wer jenen Host kontrolliert, kann es
 nutzen; entfernen mit `sandbox-ai hosts run HOST -- secrets delete NAME`). Ein
-Geheimnis dieses Namens dort wird nur mit `--replace` ersetzt. Dann wird es
+Geheimnis dieses Namens dort wird nur mit `--replace` ersetzt, oder mit einem Ja
+auf die eine Rückfrage im Terminal (`--yes` allein ersetzt nie). Dann wird es
 dort übergeben wie jedes Geheimnis jenes Hosts. Warum das kein einziger stiller
 Schritt ist: Eine Zugangsinformation verlässt diesen Rechner und bleibt auf
 einem anderen, und das entscheiden Sie jedes Mal selbst.
@@ -609,7 +669,8 @@ HOST=NAME[=GEHEIMNIS]` gibt dem Agenten die Variable NAME mit einem Platzhalter
 (`sandbox-ai-api-key-placeholder-NAME`), nicht den Schlüssel. Der
 Verbindungs-Proxy setzt das Geheimnis GEHEIMNIS (Standard: NAME) erst auf der
 Leitung an die Stelle des Platzhalters, und nur in einem Anmelde-Header
-(`Authorization`, `X-API-Key`, `API-Key`) einer HTTPS-Anfrage an HOST auf Port
+(`Authorization`, `X-API-Key`, `API-Key`, GitLabs `PRIVATE-TOKEN`, ElevenLabs'
+`xi-api-key`) einer HTTPS-Anfrage an HOST auf Port
 443, dessen Zertifikat er geprüft hat. Überall sonst (ein anderer Host, reines
 http, ein Body, ein anderer Header) bleibt der Platzhalter ein Platzhalter.
 Eine Anfrage, deren `Host`-Header einen anderen Server nennt als den geprüften

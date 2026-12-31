@@ -106,36 +106,42 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
         f"; {m['target']}={m['host']}:{m.get('mode', 'ro')}" for m in definition.get("mounts", [])
         if m["target"] in (mounts or {})) + ")"
     # The relay is the gateway: its rules come from this run's rulesets and are part of what the server is.
-    gateway = launcher().mcp_gateway(a, name, directory / "approvals" if "image" in definition or "rootfs" in definition
+    gateway = launcher().mcp_gateway(a, name, directory / "approvals" if image_kind(definition)
                                      else launcher().MCP_APPROVALS_DIR, definition=servers[name])
     digest = definition_digest({**definition, "gateway": gateway["rules"]} if gateway else definition,
                                a.backend, a.podman_url)
     # Its network, decided in the one place for it (with VPN: behind that VPN, whatever the definition says).
     plan = server_network(instance, definition, vpn)  # (an instance: its own VPN container and pod)
-    for line in metadata_said({"allow_tcp": definition.get("allow_tcp") or []}):  # (said at each start too)
+    for line in metadata_said({"allow_tcp": definition.get("allow_tcp") or [],  # (said at each start too)
+                               "allow_private": definition.get("allow_private") or []}):
         LOG.warning("mcp", f"{label}: {line}")
         print(f"agent-sandbox: MCP server {label}: {line}", file=sys.stderr)
     if plan.get("tor_note"):  # behind Tor, what of it does not work there (TOR_LIMITS), said as it starts
         LOG.info("mcp", plan["tor_note"])
         print(f"agent-sandbox: {plan['tor_note']}", file=sys.stderr)
-    if "image" in definition or "rootfs" in definition:  # (the DNS blocklists see a command server's lookups only)
+    if image_kind(definition) and not is_remote(definition):  # (the DNS blocklists see a command server's lookups only)
         dns_note = dns_lists_image_note(name, a)
         if dns_note:
             LOG.info("mcp", dns_note)
             print(f"agent-sandbox: {dns_note}", file=sys.stderr)
-    machine = launcher().on_machine(a) and ("image" in definition or "rootfs" in definition)
+    machine = launcher().on_machine(a) and image_kind(definition)
     if machine:
         # Its bridge runs in podman machine's VM, its Linux host (mcp_machine.py): what does not run there yet is
         # refused now, before anything is made.
-        problem = machine_module().unsupported(name, definition, vpn=plan["vpn"] if plan.get("reaches") else None)
+        vpn_now = plan["vpn"] if plan.get("reaches") else None
+        problem = machine_module().unsupported(name, definition, vpn=vpn_now)
         if problem:
             LOG.warning("mcp", f"{label}: refused - {problem}")
-            raise ValueError(problem)
+            error = ValueError(problem)
+            offered = machine_module().unsupported_fixes(name, servers[name], vpn_now, launcher().FIXES.fix)
+            if offered:  # (its own VPN taken away: offered, never only named - dead-end round R01)
+                error.fixes = offered
+            raise error
     # What would end each of its connections before the server answers (its image gone, no init for its containers,
     # its rootfs gone), refused now with the fix - for every way it is started or reused, as a start's own check
     # refuses it (runnable_problems): a running one too, whose image was removed meanwhile.
     problems, fixes = runnable_problems(name, definition, a, servers[name], image_there_before(a))
-    if ("image" in definition or "rootfs" in definition) and plan.get("vpn") and plan.get("reaches") and \
+    if image_kind(definition) and plan.get("vpn") and plan.get("reaches") and \
             not plan.get("lent") and not plan.get("vpn_type"):
         # Its VPN profile cannot be read (gone, damaged): said now, as a start's own check says it - not as a VPN
         # container that never comes up. (A command server's launcher refuses it as any start does.)
@@ -187,7 +193,7 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
     sock = launcher().mcp_socket_dir(instance)
     definition = plan["definition"]
     variables = {}
-    if "image" in definition or "rootfs" in definition:
+    if image_kind(definition):
         # Its variables (required ones, optional ones there are, plain values, secrets), every problem at once; its
         # containers get exactly these, each --env=NAME with the value in the bridge's environment.
         variables, problems = run_variables(name, definition)
@@ -208,7 +214,7 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
     for path in (directory, sock, directory / "home", directory / "work", directory / "approvals"):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.chmod(0o700)
-    if "image" in definition or "rootfs" in definition:
+    if image_kind(definition):
         check_image_mounts(name, definition)
         check_image_policy(name, definition)
         # A container (or a Bubblewrap sandbox of the image's rootfs) per connection, started by a small bridge on
@@ -246,6 +252,8 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
             # address; its token from your secrets into mcp_http.py's environment (never an argument).
             cmd = [*bridge, sys.executable, "-I", str(HERE / "mcp_http.py"),
                    *(["--lan"] if endpoints_module().is_lan(definition) else []), definition["endpoint"]]
+            if is_remote(definition):  # (hosted on the internet: https to that host alone, its login's token)
+                cmd = [*bridge, *remote_module().relay_command(definition, sys.executable, HERE)]
         elif engine == "bwrap":
             if plan["vpn"]:
                 raise ValueError(f"MCP server {name}: no VPN under Bubblewrap")  # (server_network refused it before)
@@ -276,8 +284,29 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
                    *watched(directory, instance, definition, connection_command(plan))]
         environment = dict(os.environ)
         environment.update(variables)
-        for key in (endpoints_module().TOKEN_ENV, endpoints_module().HINT_ENV):
+        for key in (endpoints_module().TOKEN_ENV, endpoints_module().HINT_ENV, "SANDBOX_AI_MCP_HTTP_OAUTH",
+                    "SANDBOX_AI_MCP_HTTP_OAUTH_URL", "SANDBOX_AI_MCP_HTTP_BROKER", "SANDBOX_AI_MCP_HTTP_KEY",
+                    "SANDBOX_AI_MCP_HTTP_HEADER"):
             environment.pop(key, None)  # (only this server's own, below)
+        if engine == "host" and remote_module().needs_key(definition):
+            # Its API key (dead-end round R30): the relay's mcp_http.py reads it from your secrets as it starts (a
+            # name in its environment, never the key); on a Mac the relay runs in the VM, so the key goes there on
+            # the tether's standard input as an endpoint's token does (never an argument).
+            key = remote_module().key_value(name, ask=True)
+            if key is None:
+                raise ValueError(remote_module().start_problem(name, definition))
+            if machine:
+                environment[endpoints_module().TOKEN_ENV] = key
+            else:
+                environment["SANDBOX_AI_MCP_HTTP_KEY"] = name
+            if definition["remote"].get("header"):
+                environment["SANDBOX_AI_MCP_HTTP_HEADER"] = definition["remote"]["header"]
+        if engine == "host" and remote_module().needs_login(definition):
+            # Its OAuth login: the relay's mcp_http.py reads the tokens from your secrets for each request (a name,
+            # never a token, in its environment) and refreshes them.
+            environment["SANDBOX_AI_MCP_HTTP_OAUTH"] = name
+            if machine:  # (macOS: the relay runs in the VM, the login stays here - the tether's token broker)
+                environment[machine_module().OAUTH_URL_ENV] = definition["remote"]["url"]
         if engine == "host" and definition.get("endpoint_token"):
             token = secret_value(definition["endpoint_token"])
             if token is None:
@@ -334,7 +363,8 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
             waited(instance, lambda: wait_for_socket(sock / "server.sock", log, process, name=label, **ready), log)
             verified_or_stopped(instance, plan, a)
             form = (f"Bubblewrap, rootfs {definition['rootfs']['sha256'][:12]}" if engine == "bwrap"
-                    else f"reached at {definition['endpoint']} from this host" if engine == "host"
+                    else f"reached at {definition['endpoint']} from " + ("podman machine's VM" if machine else
+                                                                          "this host") if engine == "host"
                     else f"container {definition['image']}")
             # What it reaches (the start's summary): its network as this start runs it - a linked one's as targets.
             reach = "" if engine == "host" else f"; network: {network_label(plan['definition'])}"
@@ -749,7 +779,8 @@ def allow_running(name, wanted, keep=False, out=print, runs=None):
     opened for the running instances of server NAME now (their connections and the next ones), until each stops;
     KEEP also keeps it in its definition (mcp set) for every later start. {"server", "released": {...}, "instances",
     "kept", "message"}. ValueError for what cannot be released: a server that is no image server with network, a
-    value that is not valid (a metadata service, every address), a start it serves in the modes high and paranoid."""
+    value that is not valid (every address), a start it serves in the modes high and paranoid. A cloud's metadata
+    service you name, or a network that holds one, is released with a warning (metadata_said)."""
     wanted = {key: list(dict.fromkeys(str(value) for value in wanted.get(key) or [])) for key in RELEASE_OPTIONS}
     if not any(wanted.values()):
         raise ValueError("give what to release: --allow-tcp IP:PORT, --allow-private CIDR or --allow-host NAME:PORT")
@@ -764,38 +795,43 @@ def allow_running(name, wanted, keep=False, out=print, runs=None):
         words = [word for value in wanted["allow_tcp"] for word in ("--allow-tcp", value)] + \
             [word for value in wanted["allow_private"] for word in ("--allow-net", value)] + \
             [word for value in wanted["allow_hosts"] for word in ("--allow-host", value.rsplit(":", 1)[0])]
-        if keep or any(not value.endswith(":443") for value in wanted["allow_hosts"]):
-            raise ValueError(f"MCP server {name} runs a command in a sandbox of its own, the run mcp-{name}: open it "
-                             f"there with sandbox-ai net allow mcp-{name} --allow-tcp IP:PORT")
+        if any(not value.endswith(":443") for value in wanted["allow_hosts"]):
+            raise ValueError(f"MCP server {name} runs a command in a sandbox of its own (the run mcp-{name}), whose "
+                             "names are reached on TCP 443 only: give another port as its address (--allow-tcp "
+                             "IP:PORT)")
+        shown = ", ".join(v for vs in wanted.values() for v in vs)
+        if keep:
+            # (its own start options in your mcp.json, for every start of its sandbox - dead-end round R30: it named
+            # a net allow line to type, which keeps nothing)
+            own = read_config()[1].get(name)
+            if not isinstance(own, dict):
+                raise ValueError(f"MCP server {name} is not in {config_file()}: only a server of yours keeps what you "
+                                 "release (--keep)")
+            options, given = list(own.get("options", [])), launcher().canonical_options(words)
+            options += [word for pair in zip(given[::2], given[1::2]) if not any(
+                options[i:i + 2] == list(pair) for i in range(len(options))) for word in pair]
+            write_definition(name, validated({name: {**own, "options": options}}, config_file())[name])
         status, said = launcher().FIXES.run_one(["sandbox-ai", "net", "allow", f"mcp-{name}", *words])
-        if status != 0:
+        if status != 0 and not keep:
             raise ValueError(f"MCP server {name}: its sandbox mcp-{name} did not open it"
                              + (f": {said[-1]}" if said else f" (exit status {status})"))
-        message = (f"MCP server {name} reaches {', '.join(v for vs in wanted.values() for v in vs)} now (its sandbox "
-                   f"mcp-{name}), until it stops")
+        message = (f"MCP server {name} reaches {shown} now (its sandbox mcp-{name}), until it stops"
+                   if status == 0 else f"MCP server {name} reaches {shown} from its next start")
+        if keep:
+            message += "; kept in its options for every start"
         out(message)
         return {"server": name, "released": {key: values for key, values in wanted.items() if values},
-                "instances": [f"mcp-{name}"], "kept": False, "message": message}
+                "instances": [f"mcp-{name}"] if status == 0 else [], "kept": bool(keep), "message": message}
     if definition.get("endpoint"):
         raise ValueError(endpoint_refusal(name, definition, "sandbox-ai mcp allow"))
     if kind != "image":
         raise ValueError(f"MCP server {name} has no network of its own to open (a helper)")
     if network_value(definition.get("network", "none")) == "none":  # (a link of its start is no network either)
-        raise ValueError(f"MCP server {name} is offline (no network at all): sandbox-ai mcp set {name} --network "
-                         "targets --allow-tcp IP:PORT gives it what you release, from its next start")
-    rt = egress_module().runtime()
+        return offline_released(name, wanted, out, runs)
     for key, values in wanted.items():
         for value in values:
-            try:
-                checked_allowed(key, [value], RELEASE_OPTIONS[key])
-                # (a metadata service: only named exactly as ADDRESS:PORT - checked_allowed -, with a warning)
-                if key == "allow_private" and any(
-                        net.version == meta.version and net.overlaps(meta) for net in
-                        [ipaddress.ip_network(value, strict=False)] for meta in rt.EGRESS_METADATA):
-                    raise ValueError(f"{value} holds a cloud's metadata service: never released as a network (name it "
-                                     "exactly: --allow-tcp ADDRESS:PORT)")
-            except ValueError as exc:
-                raise ValueError(str(exc)) from None
+            # (a metadata service you name, or a network of it: released, with a warning - metadata_said below)
+            checked_allowed(key, [value], RELEASE_OPTIONS[key])
     refused = release_refusal(name, wanted, runs)
     if refused:
         raise ValueError(refused)
@@ -822,7 +858,8 @@ def allow_running(name, wanted, keep=False, out=print, runs=None):
         merged = {key: list(dict.fromkeys([*have.get(key, []), *wanted[key]])) for key in RELEASE_OPTIONS}
         write_private(path, {key: values for key, values in merged.items() if values})
     shown = ", ".join(value for values in wanted.values() for value in values)
-    for line in metadata_said({"allow_tcp": wanted["allow_tcp"]}):  # (what it hands the server: said first)
+    for line in metadata_said({"allow_tcp": wanted["allow_tcp"],  # (what it hands the server: said first)
+                               "allow_private": wanted["allow_private"]}):
         out(f"sandbox-ai mcp: {line}")
     result = {"server": name, "released": {key: values for key, values in wanted.items() if values},
               "instances": running, "kept": bool(keep)}
@@ -837,6 +874,51 @@ def allow_running(name, wanted, keep=False, out=print, runs=None):
     result["message"] = text
     out(text)
     return result
+
+
+def offline_released(name, wanted, out=print, runs=None):
+    """`mcp allow NAME ...` of an image server that is offline (no network at all: nothing to open while it runs):
+    on a terminal asked once - No first, it widens every later start - and done right here: the network targets with
+    WANTED kept in its definition (mcp set), its running instances restarted with it after a second question. No
+    terminal (--json: the app, the web page): the refusal with those commands as its fix, which they run in a terminal
+    of the host and then release it again (dead-end round R30: "sandbox-ai mcp set NAME --network targets ..." to
+    type). allow_running's result."""
+    for key, values in wanted.items():
+        for value in values:
+            checked_allowed(key, [value], RELEASE_OPTIONS[key])
+    refused = release_refusal(name, wanted, runs)
+    if refused:
+        raise ValueError(refused)
+    shown = ", ".join(value for values in wanted.values() for value in values)
+    said = f"MCP server {name} is offline (no network at all): nothing can be opened while it runs"
+    if not isinstance(read_config()[1].get(name), dict):
+        raise ValueError(f"{said}, and it is not in {config_file()}: only a server of yours takes a network")
+    old = read_config()[1][name]
+    # (what it keeps of these already, and what is released now: mcp set replaces each list)
+    changes = {"network": "targets", **{key: list(dict.fromkeys([*old.get(key, []), *values]))
+                                        for key, values in wanted.items() if values}}
+    words = [word for key, flag in (("allow_tcp", "--allow-tcp"), ("allow_private", "--allow-private"),
+                                    ("allow_hosts", "--allow-host")) for value in changes.get(key, [])
+             for word in (flag, value)]
+    command = ["sandbox-ai", "mcp", "set", name, "--network", "targets", *words]
+    running = instances(name)
+    F = launcher().FIXES
+    if not F.choice_asked(f"{said}: give it the network targets with {shown}, kept for every start"):
+        commands = [command, *([["sandbox-ai", "mcp", "restart", name]] if running else [])]
+        raise ValueError(F.refusal(said, [F.fix("mcp-network", name, said, f"give it the network targets with {shown}",
+                                                commands, duration="seconds", network=True,
+                                                security=f"{name} reaches {shown} at every start")],
+                                   flag=None, again="release it again"))
+    set_server(name, changes, out=lambda line: None)
+    text = f"MCP server {name} reaches {shown} from its next start (network targets, kept in its definition)"
+    restarted = []
+    if running and F.next_offered(f"restart {', '.join(running)} with it", ["sandbox-ai", "mcp", "restart", name]) == 0:
+        restarted = running
+        text = f"MCP server {name} reaches {shown} now ({', '.join(running)} restarted with the network targets)"
+    LOG.info("mcp", f"{name}: offline before, network targets with {shown} (kept)")
+    out(text)
+    return {"server": name, "released": {key: values for key, values in wanted.items() if values},
+            "instances": restarted, "kept": True, "message": text}
 
 
 def refused_records(name, limit=50):
@@ -1940,13 +2022,24 @@ def unknown_server(a, name, servers):
     mcp_fixes: from its signed catalog, or built here unsigned - as a start offers it, judged by the start A's
     security mode): offered by the command on a terminal (attach_offered)."""
     error = ValueError(f"Unknown MCP server: {name}; defined: {', '.join(sorted(servers))}")
+    error.fixes, error.mode = adding_fixes(a, [name])
+    return error
+
+
+def adding_fixes(a, names):
+    """([fix], mode): what adds the MCP servers NAMES that are not defined (the launcher's mcp_fixes: from a catalog,
+    built here unsigned, a remote server's preset), judged by the security mode of the start A - the user's default
+    mode for arguments no mode was resolved for yet (`mcp start NAME`, `mcp check NAME`: dead-end round R20, they named
+    `mcp add NAME` to type). ([], None) when nothing is found."""
     try:
         l = launcher()
-        error.fixes = l.mcp_fixes(a, l.load_mcp_module(), [name])
-        error.mode = getattr(a, "mode", None)
+        if getattr(a, "mode", None) is None:
+            a = l.MODES.apply(l.launcher_namespace(), [a.agent, "--backend", a.backend], a, None, None,
+                              l.load_user_defaults(a), l.load_policy())
+        return l.mcp_fixes(a, l.load_mcp_module(), list(names)), getattr(a, "mode", None)
     except Exception as exc:  # noqa: BLE001 - only for the offer: the refusal stands as it is without it
-        LOG.debug("mcp", f"what adds {name} was not found", exc)
-    return error
+        LOG.debug("mcp", f"what adds {', '.join(names)} was not found", exc)
+        return [], None
 
 
 def attach_offered(attach_once, about, as_json=False):
@@ -1991,6 +2084,26 @@ def stop_unreached(instance, name, record):
     return True
 
 
+def machine_refusal(entry, name, helper=None, extra=()):
+    """The refusal of a live attach to the running start ENTRY on macOS (attaching hands the server's socket folder to
+    the run: a descriptor does not cross podman machine's VM) - code "restart" with the restart's words: the server
+    NAME (or HELPER: resume's --helper, a helper's server is no server of mcp.json) given by a new start. The folders
+    chosen for it (EXTRA: --mcp-mount NAME:TARGET=HOST) go with the restart (r8 C8-12). The dry run of `agents add
+    --helper` says it too (dead-end round R07: it said nothing, then the add said the restart as words to type)."""
+    printable = shown_text
+    mounts = [str(word) for word in extra or () if str(word) != "--dry-run"]
+    words = ["resume", entry["name"], "--restart", "--helper", helper, *mounts] if helper else \
+        ["resume", entry["name"], "--restart", "--mcp", name, *mounts] if mounts else \
+        ["mcp", "attach", name, entry["name"], "--restart"]
+    how = " ".join(["sandbox-ai", *(printable(word) for word in words)])
+    error = ValueError(f"on macOS a running start cannot take an MCP server (podman machine's VM takes no socket "
+                       f"handed over): restart it with the server ({how})")
+    # (for programs and the question on a terminal: the restart as words - launcher.live_refusal's "restart")
+    error.code = "restart"
+    error.restart = words
+    return error
+
+
 def attach_live(name, start, helper=None, out=print, extra=(), ssh_key=None):
     """`sandbox-ai mcp attach NAME START --live` (HELPER: --helper AGENT instead of NAME): the server into the
     running sandbox of START now, without a restart. {"server", "start", "run", "state", "attached": "live" |
@@ -2004,26 +2117,18 @@ def attach_live(name, start, helper=None, out=print, extra=(), ssh_key=None):
         raise unknown_server(a, name, servers)
     shown = printable(entry["name"])
     if launcher().machine_record(record):
-        # (attaching hands the server's socket folder to the run: a descriptor does not cross podman machine's VM; a
-        # helper's server name is no server of mcp.json: its restart is resume's --helper)
-        # (the folders chosen for it - --mount, as --mcp-mount NAME:TARGET=HOST - go with the restart: resume's --mcp
-        # with them; r8 C8-12, the restart attached it without them)
-        mounts = [str(word) for word in extra or ()]
-        error_words = ["resume", entry["name"], "--restart", "--helper", helper, *mounts] if helper else \
-            ["resume", entry["name"], "--restart", "--mcp", name, *mounts] if mounts else \
-            ["mcp", "attach", name, entry["name"], "--restart"]
-        how = " ".join(["sandbox-ai", *(printable(word) for word in error_words)])
-        error = ValueError(f"on macOS a running start cannot take an MCP server (podman machine's VM takes no socket "
-                           f"handed over): restart it with the server ({how})")
-        # (for programs and the question on a terminal: the restart as words - launcher.live_refusal's "restart")
-        error.code = "restart"
-        error.restart = error_words
-        raise error
+        raise machine_refusal(entry, name, helper, extra)
     net = net_module()
     listed = net.ask(record["directory"], {"op": "mcp-list"})
     if not listed.get("live"):
-        raise ValueError(f"{shown} made no place for MCP servers attached while it runs (started by an older version): "
-                         f"restart it with the server (sandbox-ai mcp attach {name} {shown} --restart)")
+        # (only a restart gives it - code "restart" with its words: asked on a terminal, offered by the app and the
+        # web; dead-end round R07: it was a plain refusal with the command to type)
+        words = ["resume", entry["name"], "--restart", "--helper", helper] if helper else \
+            ["mcp", "attach", name, entry["name"], "--restart"]
+        error = restart_needed(f"{shown} made no place for MCP servers attached while it runs (started by an older "
+                               f"version): restart it with the server (sandbox-ai {' '.join(map(printable, words))})")
+        error.restart = words
+        raise error
     agent = record.get("agent") if isinstance(record.get("agent"), str) else "codex"
     result = {"server": name, "start": entry["name"], "run": record.get("run"), "state": "running",
               "server_started": False, "agent": agent, "agent_config": None,
@@ -2096,12 +2201,14 @@ def attach_live(name, start, helper=None, out=print, extra=(), ssh_key=None):
     # anything is restarted (reported live: Codex given a server while it ran, `resume --restart` ended its sandbox).
     result["restart_in_place"] = restart_in_place(record, agent)
     how = live_agent(agent)["attach"].format(name=name, start=shown, restart=restart_text(record, agent, shown))
+    # (that it is kept for its later starts: a note of what worked - result["kept"], launcher.log, debug mode)
     result["message"] = (f"{shown} reaches the MCP server {name} now"
-                         f"{' (it was attached already)' if result['attached'] == 'already' else ''}"
-                         f"{', kept for its later starts' if result['kept'] else ''}. {how}")
+                         f"{' (it was attached already)' if result['attached'] == 'already' else ''}. {how}")
     LOG.info("mcp", f"attach {helper and 'the helper ' + helper or name} to {entry['name']} --live: "
                     f"{result['attached']}" + ("" if result["kept"] else "; not kept for its later starts"))
     out(result["message"])
+    if result["kept"]:
+        LOG.note("  kept for its later starts", out)
     project_note(a, result, out)
     intro_refreshed(record, out)  # /sandbox/session/INTRO.md names it (a run with an intro)
     return result

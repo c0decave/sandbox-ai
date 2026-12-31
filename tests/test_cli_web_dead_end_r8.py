@@ -380,7 +380,7 @@ def test_a_registry_not_seen_by_the_package_guard_names_its_run_and_the_web_insp
     status, out = logged_in("POST", "/api/hosts/ct1/net/web", {"op": "revoke", "no_inspect": ["registry.npmjs.org"],
                                                                "confirm": True})
     assert status == 200 and logged_in.runner.calls[-1] == ("ct1", ["net", "revoke", "web",
-                                                                     "--no-inspect=registry.npmjs.org"]), out
+                                                                     "--no-inspect=registry.npmjs.org", "--json"]), out
     for bad in (["-x"], ["a;b"], "registry.npmjs.org"):
         assert logged_in("POST", "/api/hosts/ct1/net/web", {"op": "revoke", "no_inspect": bad})[0] == 400, bad
     # (a TLS passed unopened is given at the start or by net allow with its own checks - not from this row)

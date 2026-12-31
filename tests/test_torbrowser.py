@@ -878,7 +878,8 @@ if args[:2] == ["image", "inspect"]:
                             capture_output=True, text=True)
     assert result.returncode == 2 and "without --podman-url" in result.stderr
     help_text = subprocess.run([str(ROOT / "sandbox-ai"), "build", "--help"], capture_output=True, text=True).stdout
-    assert "torbrowser" in help_text and "EF6E 286D DA85 EA2A 4BA7  DE68 4E2C" in help_text
+    # (laid out anew within the terminal's 80 columns since the CLI review R2 of 0.2.91: read with its blanks joined)
+    assert "torbrowser" in help_text and "EF6E 286D DA85 EA2A 4BA7 DE68 4E2C" in " ".join(help_text.split())
 
 
 # -- ready at every Tor start (sandbox-ai browser start NAME torbrowser while it runs) ---------------------------------

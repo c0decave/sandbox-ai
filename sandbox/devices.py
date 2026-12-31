@@ -73,6 +73,12 @@ MNT_DETACH = 2
 _modules = {}
 
 
+def noted(out=print):
+    """OUT for a note of what worked (launchlog.note: always in launcher.log, said by OUT only in debug mode -
+    --debug, SANDBOX_AI_DEBUG; a front end's debug setting: SANDBOX_AI_NOTES)."""
+    return module("launchlog").load().noter(out)
+
+
 def module(name):
     if name not in _modules:
         spec = importlib.util.spec_from_file_location(f"sandbox_{name}_for_devices", HERE / f"{name}.py")
@@ -771,19 +777,22 @@ def scan(sys_root=None, launcher=None, udev_root=None):
 
 
 def scan_lines(found):
-    """`devices scan` as text: the devices grouped by kind, the value to give first."""
-    lines = []
+    """`devices scan` as text: the devices grouped by kind, each group a table - the value to give first."""
+    t, lines = module("textout"), []
     for kind in SCAN_KINDS:
         entries = [entry for entry in found["devices"] if entry["kind"] == kind]
         if not entries:
             continue
-        lines.append(SCAN_TITLES[kind])
-        width = max(len(entry["value"]) for entry in entries)
-        for entry in entries:
-            extra = f"  (refused: {entry['refused']})" if entry["refused"] else \
-                f"  ({entry['note']})" if entry["note"] else ""
-            lines.append(f"  {entry['value'].ljust(width)}  {entry['label']}{extra}")
-    lines += found["notes"]
+        if lines:
+            lines.append("")
+        t.section(SCAN_TITLES[kind], lines.append)
+        refused = any(entry["refused"] or entry["note"] for entry in entries)
+        t.grid(["GIVE AS", "DEVICE", *(["NOTE"] if refused else [])],
+                [[entry["value"], entry["label"], *([t.style(f"refused: {entry['refused']}", "bad") if entry["refused"]
+                                                     else entry["note"] or ""] if refused else [])]
+                 for entry in entries], out=lines.append)
+    if found["notes"]:
+        lines += ([""] if lines else []) + [t.style(note, "muted") for note in found["notes"]]
     return lines or ["no devices found that a sandbox could be given"]
 
 
@@ -1389,8 +1398,9 @@ def checked_device(value, launcher=None, fixes=None):
         except (OSError, AttributeError, KeyError):
             item = None
         if item is not None:
-            if fixes is not None:
+            if fixes is not None:  # (a program, or a terminal that is asked: not as lines to copy - round R03)
                 fixes.append(item)
+                continue
             notes.append(f"{item['title']} (copy these lines; they need root): "
                          + " && ".join(launcher.FIXES.command_text(command) for command in item["commands"]))
     return entries, notes, device
@@ -1401,7 +1411,9 @@ def active(grants):
 
 
 def add(record, value, out=print, runner=run_helper, finder=sandbox_processes, rules=None, wait=APPROVAL_SECONDS,
-        launcher=None, watcher=ensure_watcher, fixes=None):
+        launcher=None, watcher=ensure_watcher, fixes=None, ask=None):
+    """ASK(question) -> bool: a rule's question asked where the command runs (a terminal), else it waits WAIT seconds
+    for its answer in the app, the notification or `sandbox-ai approvals`."""
     entries, notes, device = checked_device(value, launcher) if fixes is None else checked_device(value, launcher,
                                                                                                   fixes)
     paths = [entry["path"] for entry in entries]
@@ -1427,9 +1439,18 @@ def add(record, value, out=print, runner=run_helper, finder=sandbox_processes, r
     asking = [v for _, v in allowed if v["decision"] == "ask"]
     if asking:
         ident = file_question(record, {**grant, "id": "-"}, entries, asking[0])
-        out(f"a rule asks about {shown(value)} ({asking[0]['rule']} of {asking[0]['ruleset']}): answer within "
-            f"{wait} s with sandbox-ai approvals allow {ident} (or deny), in the app or the notification")
-        answer = wait_answer(record, ident, wait)
+        about = f"a rule asks about {shown(value)} ({asking[0]['rule']} of {asking[0]['ruleset']})"
+        if ask is not None:
+            # (on a terminal: asked right here, No first - it said "answer within 120 s with sandbox-ai approvals
+            # allow ID" and waited for a second terminal; an answer the app gave meanwhile counts - dead-end R29)
+            said = ask(f"{about}{': ' + shown(asking[0]['reason'], 300) if asking[0].get('reason') else ''}: "
+                       "allow it for this run")
+            answer = read_answer(record, ident) or {"decision": "allow" if said else "deny", "scope": "run",
+                                                    "reason": "answered on the terminal"}
+        else:
+            out(f"{about}: answer within {wait} s with sandbox-ai approvals allow {ident} (or deny), in the app or "
+                "the notification")
+            answer = wait_answer(record, ident, wait)
         close_question(record, ident, answer)
         log(record, "answer", {**grant, "id": "-"}, question=ident, answer=answer["decision"], scope=answer["scope"],
             reason=answer["reason"])
@@ -1454,8 +1475,8 @@ def add(record, value, out=print, runner=run_helper, finder=sandbox_processes, r
     log(record, "attach", grant, nodes=done)
     for note in notes:
         out(f"  {shown(note, 1000)}")
-    out(f"added {', '.join(done)} to {record.get('run')} (until it ends, or: sandbox-ai devices remove "
-        f"{record.get('run')} {shown(value)})")
+    out(f"added {', '.join(done)} to {record.get('run')}")
+    noted(out)(f"  until it ends, or: sandbox-ai devices remove {record.get('run')} {shown(value)}")
     if grant["track"]:
         watcher(record)
     module("intro").refreshed(record, out)  # /sandbox/session/INTRO.md names it (a run with an intro)
@@ -1502,33 +1523,45 @@ def listing(record):
 def list_lines(record, entries):
     if not entries:
         return [f"no devices given to {record.get('run')}"]
-    rows = [["ID", "STATE", "NODES", "DEVICE", "RULE", "GIVEN"]]
+    t, rows, lines = module("textout"), [], []
     for entry in entries:
         device = entry["device"]
-        what = " ".join(filter(None, [device.get("usb"), device.get("product") and repr(device["product"]),
+        what = " ".join(filter(None, [device.get("usb"), device.get("product") and f"'{device['product']}'",
                                       device.get("serial") and f"serial {device['serial']}",
                                       device.get("port") and f"port {device['port']}"])) or "-"
         rule = f"{entry['rule']} ({entry['ruleset']})" if entry.get("rule") else "-"
-        rows.append([str(entry["id"]), entry["state"] + (f", {entry['replugs']} replugs" if entry["replugs"] else ""),
-                     ", ".join(entry["nodes"]) or "-", shown(what, 200), shown(rule, 120),
-                     f"{entry['value']} ({entry['source']})"])
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
-    return ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)) + "  " + row[-1] for row in rows]
+        # (the device last: it is the longest, and wraps at the terminal's width with the nodes it has)
+        rows.append([str(entry["id"]), t.state(entry["state"]) + (f", {entry['replugs']} replugs" if entry["replugs"]
+                                                                  else ""),
+                     f"{entry['value']} ({entry['source']})", shown(rule, 120),
+                     shown(what, 200) + (f" at {', '.join(entry['nodes'])}" if entry["nodes"] else "")])
+    t.grid(["ID", "STATE", "GIVEN", "RULE", "DEVICE"], rows, out=lines.append, indent=0)
+    return lines
 
 
 # --- limits ---------------------------------------------------------------------------------------------
 
 
-def limit_properties(memory=None, cpus=None, pids=None):
-    """systemd properties and cgroup files of the new limits (validated as --memory/--cpus/--pids)."""
+def limit_properties(memory=None, cpus=None, pids=None, swap=None, kept_swap=None):
+    """systemd properties and cgroup files of the new limits (validated as --memory/--swap/--cpus/--pids at the
+    start). SWAP is the swap alone (cgroup v2 memory.swap.max, MemorySwapMax): given, it is set; else a new MEMORY
+    gives as much swap again - the start's rule (swap_limit) - unless the run has a swap of its own (KEPT_SWAP: its
+    start's --swap or an earlier `limits --swap`), which stays."""
     l = module("agent_sandbox")
-    a = argparse.Namespace(memory=memory or "none", cpus=cpus or "none", pids=pids or "none")
+    a = argparse.Namespace(memory=memory or "none", cpus=cpus or "none", pids=pids or "none", swap=swap)
     values = l.resource_limits(a)  # validated as at the start
     properties, files = [], {}
     if memory:
         size = values.get("memory", memory).upper() if memory != "none" else "infinity"
-        properties += [f"MemoryMax={size}", f"MemorySwapMax={size}"]
-        files["memory.max"] = files["memory.swap.max"] = bytes_of(size) if size != "infinity" else "max"
+        properties.append(f"MemoryMax={size}")
+        files["memory.max"] = bytes_of(size) if size != "infinity" else "max"
+        if swap is None and kept_swap is None:
+            properties.append(f"MemorySwapMax={size}")
+            files["memory.swap.max"] = files["memory.max"]
+    if swap is not None:
+        size = values["swap"]
+        properties.append(f"MemorySwapMax={'infinity' if size == 'none' else size.upper()}")
+        files["memory.swap.max"] = "max" if size == "none" else bytes_of(size)
     if cpus:
         if cpus == "none":
             properties.append("CPUQuota=")
@@ -1549,22 +1582,32 @@ def bytes_of(size):
 
 
 LIMITS_LIVE = "limits-live.json"  # in the run's directory: the limits set while it runs (sandbox-ai keep offers them)
+LIMIT_KEYS = ("memory", "swap", "cpus", "pids")
 
 
 def limits_live(record):
-    """{"memory", "cpus", "pids": the value given} of what `sandbox-ai limits` set during the run RECORD."""
+    """{"memory", "swap", "cpus", "pids": the value given} of what `sandbox-ai limits` set during the run RECORD."""
     try:
         data = json.loads((Path(record["directory"]) / LIMITS_LIVE).read_text()[:4096])
     except (OSError, ValueError, RecursionError, KeyError, TypeError):
         return {}
-    return {key: value for key, value in data.items() if key in ("memory", "cpus", "pids") and isinstance(value, str)
+    return {key: value for key, value in data.items() if key in LIMIT_KEYS and isinstance(value, str)
             and re.fullmatch(r"[0-9A-Za-z.]{1,20}", value)} if isinstance(data, dict) else {}
 
 
-def note_limits(record, memory=None, cpus=None, pids=None):
+def kept_swap(record):
+    """The swap of the run RECORD's own - an earlier `limits --swap`, else its start's --swap - or None: as much as
+    its memory limit (the rule a new --memory keeps then)."""
+    value = limits_live(record).get("swap") if record.get("directory") else None
+    value = value if value is not None else record.get("swap")
+    return str(value).lower() if isinstance(value, str) and re.fullmatch(r"none|0|[1-9][0-9]{0,6}[kmgKMG]?", value) \
+        else None
+
+
+def note_limits(record, memory=None, cpus=None, pids=None, swap=None):
     """Keep what was set (best effort: the limits hold either way), written whole and renamed into place."""
-    known = {**limits_live(record), **{k: str(v) for k, v in (("memory", memory), ("cpus", cpus), ("pids", pids))
-                                        if v}}
+    known = {**limits_live(record), **{k: str(v) for k, v in (("memory", memory), ("swap", swap), ("cpus", cpus),
+                                                               ("pids", pids)) if v}}
     target = Path(record["directory"]) / LIMITS_LIVE
     try:
         temporary = target.with_name(f".{LIMITS_LIVE}.{os.getpid()}")
@@ -1575,27 +1618,29 @@ def note_limits(record, memory=None, cpus=None, pids=None):
 
 
 def set_limits(record, memory=None, cpus=None, pids=None, out=print, finder=sandbox_processes, runner=None,
-               cgroup_root=CGROUP_ROOT):
-    how = apply_limits(record, memory, cpus, pids, out, finder, runner, cgroup_root)
+               cgroup_root=CGROUP_ROOT, swap=None, room=None):
+    how = apply_limits(record, memory, cpus, pids, out, finder, runner, cgroup_root, swap=swap, room=room)
     if record.get("directory"):
-        note_limits(record, memory, cpus, pids)
+        note_limits(record, memory, cpus, pids, swap=swap)
     return how
 
 
 def apply_limits(record, memory=None, cpus=None, pids=None, out=print, finder=sandbox_processes, runner=None,
-                 cgroup_root=CGROUP_ROOT):
-    if not (memory or cpus or pids):
-        raise ValueError("give --memory, --cpus or --pids")
+                 cgroup_root=CGROUP_ROOT, swap=None, room=None):
+    if not (memory or cpus or pids or swap):
+        raise ValueError("give --memory, --swap, --cpus or --pids")
     # A strict security mode caps the limits at the start; a change during the run keeps to the same cap.
     mode = record.get("mode") if isinstance(record.get("mode"), dict) else {}
     modes = module("modes")
     if mode.get("name") in modes.MODES:
-        wider = modes.limit_widening(argparse.Namespace(memory=memory, cpus=cpus, pids=pids), mode["name"])
+        wider = modes.limit_widening(argparse.Namespace(memory=memory, cpus=cpus, pids=pids, swap=swap), mode["name"])
         if wider:
-            raise ValueError("; ".join(f"{given}: {why} (security mode {mode['name']})" for given, why in wider))
-    properties, files = limit_properties(memory, cpus, pids)
+            error = ValueError("; ".join(f"{given}: {why} (security mode {mode['name']})" for given, why in wider))
+            error.laxer = limits_laxer(mode, memory, cpus, pids, swap)  # (the human's choice: offered, never taken)
+            raise error
+    properties, files = limit_properties(memory, cpus, pids, swap=swap, kept_swap=kept_swap(record))
     if sys.platform == "darwin" and module("agent_sandbox").machine_record(record):
-        return machine_set_limits(record, memory, cpus, pids, out=out, runner=runner)
+        return machine_set_limits(record, memory, cpus, pids, out=out, runner=runner, swap=swap, room=room)
     group = limits_cgroup(record, finder)
     unit = group.rsplit("/", 1)[-1]
     runner = runner or subprocess.run
@@ -1611,25 +1656,237 @@ def apply_limits(record, memory=None, cpus=None, pids=None, out=print, finder=sa
             if (directory / name).exists():
                 (directory / name).write_text(value)
     except OSError as exc:
-        raise ValueError(f"could not change the limits in {directory}: {exc.strerror} (is the cgroup delegated to "
-                         "you? a systemd user session does that)") from None
+        error = ValueError(f"could not change the limits in {directory}: {exc.strerror} (the cgroup is not delegated "
+                           "to your user)")
+        # (root writes them: asked on a terminal and run with sudo there; the block for the app and the web UI -
+        # dead-end round R10: "is the cgroup delegated to you? a systemd user session does that" ended it)
+        error.fixes = [cgroup_root_fix(record, directory, files)] if exc.errno in (errno.EACCES, errno.EPERM) else []
+        raise error from None
     out(f"limits of {record.get('run')}: {', '.join(f'{k}={v}' for k, v in files.items())} (cgroup {directory})")
     return "cgroup"
 
 
-def machine_set_limits(record, memory=None, cpus=None, pids=None, out=print, runner=None):
-    """macOS: the limits of the run's container in podman machine's VM, through `podman update` (its cgroups are the
-    VM's, not this host's). NONE: no limit (-1; --cpus 0)."""
+def limits_laxer(mode, memory=None, cpus=None, pids=None, swap=None):
+    """The strictest security mode laxer than the run's MODE ({"name", "floor"}: run.json's) - never below its floor -
+    whose caps take the limits given, or None."""
+    modes = module("modes")
+    floor = mode.get("floor") if isinstance(mode.get("floor"), dict) else {}
+    lowest = floor.get("mode") if floor.get("mode") in modes.NAMES else modes.NAMES[0]
+    given = argparse.Namespace(memory=memory, cpus=cpus, pids=pids, swap=swap)
+    for candidate in reversed(modes.NAMES[modes.rank(lowest):modes.rank(mode["name"])]):
+        if not modes.limit_widening(given, candidate):
+            return candidate
+    return None
+
+
+def cgroup_root_fix(record, directory, files):
+    """The fix that writes the limits FILES ({name: value}) into the cgroup DIRECTORY of the run RECORD as root - for a
+    cgroup that is not delegated to your user: one `sudo sh -c` line (its values are numbers or "max", its path the
+    run's cgroup), asked about on a terminal (fixes.with_root) and run there, where sudo asks for the password."""
+    fixes = module("fixes")
+    import shlex
+    script = " && ".join(f"printf %s {shlex.quote(str(value))} > {shlex.quote(str(Path(directory) / name))}"
+                         for name, value in files.items())
+    return fixes.fix("host", "cgroup-limits", f"the cgroup of {record.get('run')} is not delegated to your user",
+                     "write the limits into it as root", [["sudo", "sh", "-c", script]], duration="seconds",
+                     manual=fixes.ROOT_WHY)
+
+
+def limits_set(record, args, out=print, read=None, terminal=None, run_command=None, running=None):
+    """`sandbox-ai limits RUN --memory ...` with what stands in its way offered and done right here (dead-end round
+    R10): a security mode whose cap the limits pass - its laxer mode, through `sandbox-ai mode RUN MODE` (which asks
+    its own question), then the limits again; a cgroup not delegated to your user - written as root (sudo asks for
+    the password); on a Mac a podman machine smaller than the limits - enlarged after a yes that names every sandbox
+    its stop ends (No first, never by --fix), the start resumed and its limits set again. Without a terminal each
+    refusal says its commands as fixes.refusal's block (the app and the web UI run it). RUNNING: net.running (tests).
+    The exit status."""
+    net, fixes = module("net"), module("fixes")
+    asked = fixes.on_terminal() if terminal is None else terminal
+    values = {"memory": args.memory, "cpus": args.cpus, "pids": args.pids, "swap": args.swap}
+    room, name = [], str(record.get("start") or record.get("run") or "")
+    given = [word for key in ("memory", "swap", "cpus", "pids") if values[key] is not None
+             for word in (f"--{key}", str(values[key]))]
+    try:
+        try:
+            set_limits(record, values["memory"], values["cpus"], values["pids"], out=out, swap=values["swap"],
+                       room=room)
+        except ValueError as exc:
+            memory = memory_asked(exc, read, asked)
+            if memory is None:
+                raise
+            values["memory"] = memory
+            given = ["--memory", memory, *given]
+            set_limits(record, values["memory"], values["cpus"], values["pids"], out=out, swap=values["swap"],
+                       room=room)
+        failed = None
+    except ValueError as exc:
+        found = [item for item in getattr(exc, "fixes", None) or [] if item.get("id") == "engine:machine-size"]
+        if not found:
+            return limits_refused(record, exc, given, out, asked, read, run_command)
+        room, failed = found, exc
+    if not room:
+        return 0
+    item, what = room[0], str(failed).split(": this sandbox asks")[0] if failed else ""
     l = module("agent_sandbox")
-    values = l.resource_limits(argparse.Namespace(memory=memory or "none", cpus=cpus or "none", pids=pids or "none"))
+    block = l.machine_room_block(item, "start the sandbox again")
+    if item.get("verdict") != "offered" or not asked or not fixes.choice_asked(
+            f"{item['missing']}: {item['title']} ({item['security']})", read, True):
+        print(f"sandbox-ai limits: {what}\n{block}" if failed else f"sandbox-ai limits: warning: {block}",
+              file=sys.stderr)
+        return 1 if failed else 0
+    for command in item["commands"]:
+        status = (run_command or fixes.run_one)(command, True)[0]
+        if status != 0:
+            print(f"sandbox-ai limits: {fixes.command_text(command)} ended with status {status}", file=sys.stderr)
+            return 1
+    if not name or not fixes.resume_offered(name, "stopped", "set its limits", read=read, terminal=True,
+                                            run_command=run_command):
+        return 1 if failed else 0
+    again = net.appearing(name, net.RESUME_SECONDS, running)
+    if again is None:
+        print(f"sandbox-ai limits: {shown(name)} does not run again yet: set its limits once it runs",
+              file=sys.stderr)
+        return 1
+    set_limits(again, values["memory"], values["cpus"], values["pids"], out=out, swap=values["swap"])
+    return 0
+
+
+def memory_asked(error, read=None, terminal=False):
+    """The memory limit a --swap ERROR needs (a sandbox in podman machine without one: error.memory_needed), asked
+    on a terminal - the size is the human's to say - and checked as --memory is at a start: the size, or None
+    without a terminal, for another refusal or nothing typed. Before, "give --memory too" ended it: the command to
+    type again (dead-end round R19)."""
+    if not getattr(error, "memory_needed", False) or not terminal:
+        return None
+    fixes = module("fixes")
+    for _ in range(3):
+        said = fixes.answer(f"{error}\nthe memory limit to set with it (e.g. 8g; empty: none, nothing changed): ",
+                            read) or ""
+        if not said:
+            return None
+        try:
+            module("agent_sandbox").resource_limits(argparse.Namespace(memory=said, cpus="none", pids="none",
+                                                                       swap=None))
+        except ValueError as exc:
+            print(f"sandbox-ai limits: {exc}", file=sys.stderr)
+            continue
+        if said != "none":
+            return said
+    return None
+
+
+def limits_refused(record, error, given, out, asked, read=None, run_command=None):
+    """limits_set's refusal ERROR of the limits GIVEN (their words): a laxer mode (error.laxer) or root's write
+    (error.fixes) offered on a terminal and the limits set after it, else said with the commands as the block. The
+    exit status; ValueError for any other refusal (said by the caller)."""
+    fixes, net = module("fixes"), module("net")
+    name = str(record.get("start") or record.get("run") or "")
+    laxer = getattr(error, "laxer", None)
+    if laxer and name:
+        command = ["sandbox-ai", "mode", name, laxer]
+        # (`mode` asks its own question for a laxer mode: never --fix's yes; the limits follow in its mode)
+        if asked and fixes.next_offered(f"make the security mode of {shown(name)} {laxer} (laxer)", command,
+                                        read, True, run_command) == 0:
+            memory, cpus, pids, swap = limit_args(given)
+            set_limits(net.choose(net.running(), name, command="limits"), memory, cpus, pids, out=out, swap=swap)
+            return 0
+        item = fixes.fix("mode", name, str(error), f"make its security mode {laxer}", [command])
+        print(f"sandbox-ai limits: {fixes.refusal(error, [item], flag=None, again='run it again')}", file=sys.stderr)
+        return 1
+    items = getattr(error, "fixes", None) or []
+    if not items:
+        raise error
+    try:
+        fixes.resolve(str(error), items, terminal=asked, read=read, about="these limits", again="run it again",
+                      flag=None, **({"run_command": run_command} if run_command else {}))
+    except ValueError as exc:
+        print(f"sandbox-ai limits: {exc}", file=sys.stderr)
+        return 1
+    out(f"limits of {record.get('run')}: {' '.join(given)} (written as root)")
+    if record.get("directory"):
+        note_limits(record, *limit_args(given))
+    return 0
+
+
+def limit_args(given):
+    """(memory, cpus, pids, swap) of GIVEN, the words --memory 8g --cpus 2 ... of limits_set."""
+    found = dict(zip(given[::2], given[1::2]))
+    return found.get("--memory"), found.get("--cpus"), found.get("--pids"), found.get("--swap")
+
+
+def machine_inspect(record, runner=None):
+    """macOS: `podman inspect`'s HostConfig of the run's container, or ValueError."""
+    l = module("agent_sandbox")
+    container = l.run_container(record)
+    command = ["podman", *(["--remote", "--url", record["podman_url"]] if record.get("podman_url") else []),
+               "inspect", "--format", "json", container]
+    try:
+        result = (runner or subprocess.run)(command, capture_output=True, text=True, timeout=60)
+        data = json.loads(result.stdout or "null") if result.returncode == 0 else None
+        host = data[0]["HostConfig"]
+        if not isinstance(host, dict):
+            raise TypeError
+        return host
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, RecursionError):
+        raise ValueError(f"the sandbox's container {container} was not found (has it ended?)") from None
+
+
+# What "none" is for `podman update` in podman machine's VM: it refuses --memory -1 ("invalid size") and leaves the
+# swap limit as it was for --memory-swap -1 (Podman 6.1, live on the Mac 2026-12-28) - so a limit of an EiB, which
+# nothing reaches; one from MACHINE_NO_LIMIT_FROM on is read back as none.
+MACHINE_NO_LIMIT = 1 << 60
+MACHINE_NO_LIMIT_FROM = 1 << 59
+
+
+def machine_swap(host):
+    """The swap alone of a container's HostConfig HOST: MemorySwap (memory and swap together) less Memory; None for
+    no swap limit (-1, MACHINE_NO_LIMIT, or no memory limit); MemorySwap 0 (not set): Podman's default, as much as
+    the memory."""
+    memory, total = host.get("Memory"), host.get("MemorySwap", 0)  # (no MemorySwap: not set, as 0)
+    if not isinstance(memory, int) or isinstance(memory, bool) or not 0 < memory < MACHINE_NO_LIMIT_FROM or \
+            not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        return None
+    swap = memory if total == 0 else max(0, total - memory)
+    return None if swap >= MACHINE_NO_LIMIT_FROM else swap
+
+
+def machine_set_limits(record, memory=None, cpus=None, pids=None, out=print, runner=None, swap=None, room=None):
+    """macOS: the limits of the run's container in podman machine's VM, through `podman update` (its cgroups are the
+    VM's, not this host's). NONE: no limit (-1; --cpus 0). Its swap keeps the start's rule: Podman's --memory-swap is
+    memory and swap together, the swap alone is --swap, else the run's own (kept_swap), else as much as the memory."""
+    l = module("agent_sandbox")
+    values = l.resource_limits(argparse.Namespace(memory=memory or "none", cpus=cpus or "none", pids=pids or "none",
+                                                  swap=swap))
     args = []
-    if memory:
-        size = "-1" if memory == "none" else str(values.get("memory", memory))
-        args += ["--memory", size, "--memory-swap", size]  # no swap beyond it, as MemorySwapMax on Linux
+    if memory or swap:
+        if memory == "none":
+            if swap not in (None, "none"):
+                raise ValueError(f"--swap {swap} needs a memory limit (Podman's swap limit counts memory and swap "
+                                 "together): give --memory too")
+            args += ["--memory", str(MACHINE_NO_LIMIT), "--memory-swap", str(2 * MACHINE_NO_LIMIT)]
+        else:
+            if memory:
+                size = int(bytes_of(values["memory"]))
+            else:
+                size = machine_inspect(record, runner).get("Memory")
+                if not isinstance(size, int) or isinstance(size, bool) or not 0 < size < MACHINE_NO_LIMIT_FROM:
+                    error = ValueError(f"--swap {swap} needs a memory limit (Podman's swap limit counts memory and "
+                                       "swap together), and the sandbox has none: give --memory too")
+                    error.memory_needed = True  # (limits_set asks for one on a terminal: memory_asked)
+                    raise error
+            alone = swap if swap is not None else kept_swap(record)
+            alone = values.get("swap", alone) if swap is not None else alone
+            alone = MACHINE_NO_LIMIT if alone == "none" else size if alone is None else int(bytes_of(alone))
+            args += [*(["--memory", str(size)] if memory else []), "--memory-swap", str(size + alone)]
     if cpus:
-        args += ["--cpus", "0" if cpus == "none" else str(values.get("cpus", cpus))]
+        # (none: all the CPUs of the VM - podman update keeps the limit for --cpus 0 and --cpu-quota -1)
+        args += ["--cpus", str(l.engine_cpus(argparse.Namespace(podman_url=record.get("podman_url"))))
+                 if cpus == "none" else str(values.get("cpus", cpus))]
     if pids:
         args += ["--pids-limit", "-1" if pids == "none" else str(values.get("pids", pids))]
+    # More memory than podman machine's VM has: its limit does not hold - said, with the VM's enlargement to run.
+    short = l.machine_room(memory=int(bytes_of(values["memory"]))) \
+        if memory and memory != "none" and not record.get("podman_url") else None
     container = l.run_container(record)
     command = ["podman", *(["--remote", "--url", record["podman_url"]] if record.get("podman_url") else []),
                "update", *args, container]
@@ -1641,27 +1898,38 @@ def machine_set_limits(record, memory=None, cpus=None, pids=None, out=print, run
         why = (result.stderr or "").strip().splitlines()[-1:] or [f"status {result.returncode}"]
         raise ValueError(f"podman update refused the limits of {container}: {l.printable(why[0][:300])}")
     out(f"limits of {record.get('run')}: {' '.join(args)} (podman update {container}, in podman machine)")
+    if short is not None and room is not None:
+        room.append(short)  # (the caller offers the enlargement: limits_set)
+    elif short is not None:
+        print("sandbox-ai limits: warning: " + l.machine_room_block(short, "start the sandbox again"), file=sys.stderr)
     return "podman"
+
+
+def machine_swap_used(record, runner=None):
+    """macOS: the swap the run's container uses now (its memory.swap.current, read in it), or None."""
+    l = module("agent_sandbox")
+    command = ["podman", *(["--remote", "--url", record["podman_url"]] if record.get("podman_url") else []),
+               "exec", l.run_container(record), "cat", "/sys/fs/cgroup/memory.swap.current"]
+    try:
+        result = (runner or subprocess.run)(command, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (result.stdout or "").strip()
+    return int(text) if result.returncode == 0 and text.isdigit() else None
 
 
 def machine_current_limits(record, runner=None):
     """macOS: the limits of the run's container as `podman inspect` reports them (None: no limit)."""
-    l = module("agent_sandbox")
-    container = l.run_container(record)
-    command = ["podman", *(["--remote", "--url", record["podman_url"]] if record.get("podman_url") else []),
-               "inspect", "--format", "json", container]
-    try:
-        result = (runner or subprocess.run)(command, capture_output=True, text=True, timeout=60)
-        data = json.loads(result.stdout or "null") if result.returncode == 0 else None
-        host = data[0]["HostConfig"]
-    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, RecursionError):
-        raise ValueError(f"the sandbox's container {container} was not found (has it ended?)") from None
+    host = machine_inspect(record, runner)
+
     def positive(value):
-        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value < MACHINE_NO_LIMIT_FROM \
+            else None
     nano, quota, period = positive(host.get("NanoCpus")), positive(host.get("CpuQuota")), positive(host.get("CpuPeriod"))
     cpus = nano / 1e9 if nano else (quota / period if quota and period else None)
     return {"memory": positive(host.get("Memory")), "memory_high": None,
-            "cpus": round(cpus, 3) if cpus is not None else None, "pids": positive(host.get("PidsLimit"))}
+            "cpus": round(cpus, 3) if cpus is not None else None, "pids": positive(host.get("PidsLimit")),
+            "swap": machine_swap(host), "swap_used": machine_swap_used(record, runner)}
 
 
 def limits_cgroup(record, finder=sandbox_processes):
@@ -1703,10 +1971,14 @@ def current_limits(record, finder=sandbox_processes, cgroup_root=CGROUP_ROOT):
     if not directory.is_dir():
         raise ValueError(f"the sandbox's cgroup {directory} was not found (has it ended?)")
     cpus = cgroup_value(directory, "cpu.max", cgroup_root)
+    used = (read(directory / "memory.swap.current", 64) or b"").decode("ascii", "replace").strip()
     return {"memory": cgroup_value(directory, "memory.max", cgroup_root),
             "memory_high": cgroup_value(directory, "memory.high", cgroup_root),
             "cpus": round(cpus, 3) if cpus is not None else None,
-            "pids": cgroup_value(directory, "pids.max", cgroup_root)}
+            "pids": cgroup_value(directory, "pids.max", cgroup_root),
+            # the swap alone (memory.swap.max; 0: none allowed) and what it holds now (memory.swap.current)
+            "swap": cgroup_value(directory, "memory.swap.max", cgroup_root),
+            "swap_used": int(used) if used.isdigit() else None}
 
 
 def size_shown(value):
@@ -1718,12 +1990,25 @@ def size_shown(value):
 
 
 def limits_line(limits):
-    """memory 8g, memory.high 7.4g, cpus 4, pids 4096 (none: no limit)."""
+    """memory 8g, swap 8g (12m used), memory.high 7.4g, cpus 4, pids 4096 (none: no limit)."""
+    return ", ".join(f"{label} {value}" for label, value in limits_fields(limits))
+
+
+def limits_fields(limits):
+    """[(label, value)] of LIMITS: ("memory", "8g"), ("swap", "8g (12m used)") ... ("none": no limit)."""
     def number(value):
         return f"{value:g}" if isinstance(value, float) else str(value)
-    return ", ".join(f"{label} {'none' if value is None else shown_as(value)}" for label, value, shown_as in (
-        ("memory", limits["memory"], size_shown), ("memory.high", limits["memory_high"], size_shown),
-        ("cpus", limits["cpus"], number), ("pids", limits["pids"], number)))
+
+    def swap_shown(value):
+        used = limits.get("swap_used")
+        return "0 (none allowed)" if value == 0 else size_shown(value) + (
+            f" ({size_shown(used) if used else '0'} used)" if isinstance(used, int) else "")
+    rows = [("memory", limits["memory"], size_shown)]
+    if "swap" in limits:
+        rows.append(("swap", limits["swap"], swap_shown))
+    rows += [("memory.high", limits["memory_high"], size_shown), ("cpus", limits["cpus"], number),
+             ("pids", limits["pids"], number)]
+    return [(label, "none" if value is None else shown_as(value)) for label, value, shown_as in rows]
 
 
 # --- command line -------------------------------------------------------------------------------------------
@@ -1746,6 +2031,9 @@ def main(argv, out=print, prog="devices", launcher=None):
         parser = argparse.ArgumentParser(prog="sandbox-ai limits", description="Change a running sandbox's limits.")
         parser.add_argument("run", nargs="?")
         parser.add_argument("-me", "--memory", metavar="SIZE", help="e.g. 8g, 512m; none: no limit")
+        parser.add_argument("-sp", "--swap", metavar="SIZE",
+                            help="the swap beside the memory, e.g. 2g; 0: no swap; none: no limit (without it a "
+                                 "new --memory brings as much swap, unless the run has a swap of its own)")
         parser.add_argument("-cu", "--cpus", metavar="N", help="e.g. 2 or 1.5; none: no limit")
         parser.add_argument("-pi", "--pids", metavar="N", help="processes and threads; none: no limit")
         parser.add_argument("--show", action="store_true", help="show the limits the sandbox runs with now")
@@ -1769,8 +2057,8 @@ def main(argv, out=print, prog="devices", launcher=None):
                                      help="the result as one JSON object on standard output, with what fixes a node "
                                           "your user cannot open, or the refusal (for programs)")
     args = parser.parse_args(argv)
-    if prog == "limits" and args.show and (args.memory or args.cpus or args.pids):
-        parser.error("--show changes nothing: give it without --memory, --cpus and --pids")
+    if prog == "limits" and args.show and (args.memory or args.cpus or args.pids or args.swap):
+        parser.error("--show changes nothing: give it without --memory, --swap, --cpus and --pids")
     if prog == "limits" and args.json and not args.show:
         parser.error("--json goes with --show")
     try:
@@ -1778,10 +2066,15 @@ def main(argv, out=print, prog="devices", launcher=None):
             record = net.choose(net.running(), args.run, command="limits")
             if args.show:
                 limits = current_limits(record)
-                out(json.dumps(limits) if args.json else limits_line(limits))
+                if args.json:
+                    out(json.dumps(limits))
+                else:  # (one field a line, the keys aligned - before: one line "memory 8g, swap none, ...")
+                    t = module("textout")
+                    t.section(f"limits of {shown(str(record.get('run')))}", out)
+                    t.pairs([(label, t.style(value, "muted") if value == "none" else value)
+                             for label, value in limits_fields(limits)], out)
                 return 0
-            set_limits(record, args.memory, args.cpus, args.pids, out=out)
-            return 0
+            return limits_set(record, args, out=out)
         if args.command == "scan":
             found = scan(launcher=launcher)
             out(json.dumps(found, indent=2) if args.json else "\n".join(scan_lines(found)))
@@ -1807,9 +2100,30 @@ def main(argv, out=print, prog="devices", launcher=None):
             plan = (launcher or module("agent_sandbox")).FIXES.plan_json(fixes, "medium", "all")["fixes"]
             out(json.dumps({"ok": True, "device": value, "fixes": plan}))
             return 0
-        (add if args.command == "add" else remove)(record, value, out=out)
+        if args.command == "add":
+            fixes_ = (launcher or module("agent_sandbox")).FIXES
+            # On a terminal the udev rule of a node your user cannot open is asked about once and its sudo lines run
+            # right here (fixes.with_root), not said as lines to copy (dead-end round R03)
+            offered = [] if fixes_.on_terminal() else None
+            add(record, value, out=out, launcher=launcher, **({} if offered is None else {
+                "fixes": offered, "ask": fixes_.choice_asked}))  # (a rule's question asked here too: R29)
+            if offered:
+                try:
+                    fixes_.resolve(f"{shown(value)} was added, but the agent cannot open it yet",
+                                   [{**item, "needed": True} for item in offered], about="this device",
+                                   again="replug it")
+                except ValueError as exc:  # (declined: added all the same; the lines said once)
+                    print(f"sandbox-ai {prog}: {exc}", file=sys.stderr)
+            return 0
+        remove(record, value, out=out)
         return 0
     except (ValueError, OSError) as exc:
+        room = [item for item in getattr(exc, "fixes", None) or [] if item.get("id") == "engine:machine-size"]
+        if prog == "limits" and room:
+            # (macOS: more CPUs than podman machine's VM has - its enlargement as the block to run, else fewer)
+            print(f"sandbox-ai {prog}: {str(exc).split(': this sandbox asks')[0]}\n"
+                  + module("agent_sandbox").machine_room_block(room[0], "start the sandbox again"), file=sys.stderr)
+            return 1
         print(f"sandbox-ai {prog}: {exc}", file=sys.stderr)
         if prog != "limits" and args.command == "add" and args.json:
             return (launcher or module("agent_sandbox")).live_refused(exc, out=out)

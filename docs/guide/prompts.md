@@ -50,9 +50,9 @@ sandbox-ai prompts agents                                      # which agents ca
 ## Your own, templates, import and export
 
 - Yours are files: `~/.config/sandbox-ai/prompts/NAME.md`, the folder `0700` and each file `0600`. A small front matter (`name`, `description`, `kind`, `replace: true|false`) between two `---` lines, then the text.
-- `sandbox-ai prompts save NAME --kind instructions|task [--description D] [--replaces-builtin | --appends] (--text T | --file F | stdin)`, `edit`, `delete`, `copy NAME NEW`, `save NAME --from TEMPLATE`.
-- The templates are read-only: copy one (`prompts copy "Code review" "My review"`), then edit the copy.
-- `prompts export NAME [FILE]` writes the `.md`; `prompts import FILE [--name N] [--force]` reads one: checked strictly (no key twice, no unknown key, no control or invisible character, at most 64 KiB) and **never executed**.
+- `sandbox-ai prompts save NAME --kind instructions|task [--description D] [--replaces-builtin | --appends] (--text T | --file F | stdin)` (on a terminal without one: your `$EDITOR` opens for the text), `edit`, `delete`, `copy NAME NEW`, `save NAME --from TEMPLATE`.
+- The templates are read-only: copy one (`prompts copy "Code review" "My review"`), then edit the copy; `prompts edit` of a template offers that copy itself ("Code review (mine)") on a terminal. A name you keep already is asked about before it is replaced (`--force`: unasked).
+- `prompts export NAME [FILE] [--force]` writes the `.md` (a file that is there: asked on a terminal, `--force` replaces it); `prompts import FILE [--name N] [--force]` reads one: checked strictly (no key twice, no unknown key, no control or invisible character, at most 64 KiB) and **never executed**.
 
 ## In the app and in teams
 

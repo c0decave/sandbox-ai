@@ -152,6 +152,7 @@ def test_a_kept_profile_folder_of_another_user_is_refused(tmp_path, monkeypatch)
 
 
 def test_check_edges(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SANDBOX_AI_DEBUG", "1")  # (a risk you chose: a note of what worked, said in debug mode)
     # a profile of yours: a folder outside the agent's reach (not a workspace, not in one)
     folder = tmp_path / "profiles" / "chromium"
     a = start("--browser", "--browser-profile", str(folder), "--workspace", str(tmp_path / "work"))
@@ -526,6 +527,7 @@ def test_paranoid_refuses_the_browser_and_high_its_folder_for_the_agent(capsys, 
     monkeypatch.chdir(tmp_path / "work")
     with pytest.raises(ValueError, match="paranoid"):
         s.main(["claude", "--dry-run", "--mode", "paranoid", "--browser"])
+    capsys.readouterr()  # (a dry run's refusal with fixes: its plan as one JSON line - dead-end round R02)
     plan, _ = dry_run(capsys, "--mode", "high", "--browser")
     assert plan["browser"]["control"] == "human"
     plan, _ = dry_run(capsys, "--mode", "high", "--browser", "--browser-control", "agent")
@@ -533,6 +535,7 @@ def test_paranoid_refuses_the_browser_and_high_its_folder_for_the_agent(capsys, 
     with pytest.raises(ValueError, match="folder of yours through its profile"):
         s.main(["claude", "--dry-run", "--mode", "high", "--browser", "--browser-control", "agent",
                 "--browser-profile", str(tmp_path / "p")])
+    capsys.readouterr()
     plan, _ = dry_run(capsys, "--mode", "high", "--browser", "--browser-profile", str(tmp_path / "p"))
     assert plan["browser"]["profile"]["kind"] == "dir"  # you drive it: your folder, your browser
     for option in ("--browser", "--browser-control", "--browser-profile"):

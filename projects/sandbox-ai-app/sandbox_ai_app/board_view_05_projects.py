@@ -1394,6 +1394,27 @@ class BoardProjectsMixin:
         start on another host (its folders are that host's)."""
         return B.missing_workspaces(self.board) if self.host() == LOCAL else []
 
+    def workspace_asked(self, title):
+        """The board's workspace chosen right now on its host (this computer's file dialog, another host's folders;
+        TITLE: what waits for it): an empty workspace part of the board takes it, else a new one is added - one step of
+        Undo. True when one was chosen."""
+        folder = str(RC.choose_folder(self, self.host(), tr("{title}: which folder does the agent work on (/work)?",
+                                                            title=title), "project", sai=self.sai) or "").strip()
+        if not folder:
+            applog.log("INFO", "board", f"{title}: no workspace chosen")
+            return False
+        empty = next((node for node in self.board.of_kind("workspace") if node in self.board.included()
+                      and not str(node.props.get("path") or "").strip()), None)
+
+        def add():
+            if empty is not None:
+                empty.props["path"] = folder
+            else:
+                self.board.add("workspace", path=folder, readonly=B.workspaces_read_only(self.board))
+        self.change(tr("Add {name}", name=tr(B.KINDS["workspace"].title)), add)
+        applog.log("INFO", "board", f"{title}: the workspace {printable(folder)} was chosen")
+        return True
+
     def create_missing(self, then=None, ask=False):
         """Create the board's workspace folders that are not there (the launcher's checks first: refused with the
         reason where a start would refuse it). ASK: after a short question (Start and Apply), THEN once they are
@@ -1410,10 +1431,14 @@ class BoardProjectsMixin:
 
         def made(result, error):
             if error is not None:
-                warn(self, tr("Not created"), printable_text(error))
+                from . import root_fix  # (below a folder of root's: made with sudo after one question, then on)
+                if not root_fix.offered_for(self, self.sai, LOCAL, error, tr("Create the folder"),
+                                            lambda: (self.refresh(), then() if then is not None else None)):
+                    warn(self, tr("Not created"), printable_text(error))
                 return
             self.show_notice(tr("Created: {list}", list=", ".join(printable(folder) for folder in result)))
-            if said:
+            from . import applog
+            if said and applog.notes_shown():  # (what a risky folder means: a note of what worked, debug mode only)
                 warn(self, tr("Created, with a warning"), B.path_warnings(said), modal=False)
             self.refresh()
             if then is not None:
@@ -1505,8 +1530,9 @@ class BoardProjectsMixin:
             warn(self, tr("Not written"), "\n".join(p.text for p in errors))
             return False
         document, main = B.project_document(self.sai, self.board)
+        if not main and self.workspace_asked(tr("Project configuration")):
+            document, main = B.project_document(self.sai, self.board)  # (chosen right here: dead-end round R02)
         if not main:
-            inform(self, tr("Project configuration"), tr("Add a workspace first: the file is written there."))
             return False
         if host != LOCAL:  # its folders are that host's: the file is written and trusted there, never one here
             return self.apply_on_host(host, main, document, lead, then)
@@ -1706,9 +1732,11 @@ class BoardProjectsMixin:
             applog.log("INFO", "board", "the start waits: the board's missing folders are made first (or were not)")
             return False  # (its folders made first, after a yes: the start goes on then)
         if not any(n.props.get("path") for n in self.board.of_kind("workspace") if n in self.board.included()):
-            # Without one the launcher takes the folder the app (or the SSH login) runs in, often HOME, as /work.
-            warn(self, tr("Not started"), tr("Add a workspace first: without one the sandbox would get the folder the "
-                                             "app runs in - often your HOME - as its writable /work."))
+            # Without one the launcher takes the folder the app (or the SSH login) runs in, often HOME, as /work: the
+            # folder is chosen right here (the chooser of the board's host), and the start begins again with it - not
+            # a box that says "Add a workspace first" (dead-end round R02). Cancelled: nothing started.
+            if self.workspace_asked(tr("Not started")):
+                return self.start(embedded, session)
             return False
         untrusted = self.untrusted.get(self.key_of(self.directory))
         if untrusted and self.host() != LOCAL:

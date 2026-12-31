@@ -29,7 +29,7 @@ import threading
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QProgressBar,
-    QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget,
+    QPushButton, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import applog
@@ -39,7 +39,8 @@ from .files import printable, printable_text
 from .host_choice import HostChooser, follow_hosts
 from .i18n import tr
 from .name_fields import alive
-from .widgets import ask_first, background, confirm, output_text, outcome, plain_label, safe_tooltip, set_enabled
+from .widgets import (BOUNDED_LINES, ask_first, background, bounded, confirm, output_text, outcome, plain_label,
+                      safe_tooltip, set_enabled)
 
 OUTPUT_LINES = 400  # lines of the command's output the dialog keeps (the last ones)
 PROGRESS_STEPS = 1000  # the bar's resolution
@@ -195,18 +196,13 @@ class SessionTransferDialog(QDialog):
         # (each path above its field: beside it, a long path was a column a few letters wide in a large font - lower
         # than its text, most of it cut)
         self.folders_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.folders)
-        scroll.setMaximumHeight(220)
-        scroll.setAccessibleName(tr("Folders of the session"))
-        layout.addWidget(scroll)
+        layout.addWidget(bounded(self.folders, rows=4, name=tr("Folders of the session")))  # (many: they scroll)
         self.status = plain_label(tr("Reading the session's folders…"), role="secondary", selectable=True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         # (the dialog has its own "Update sandbox-ai on HOST" below the line: the line adds no second one - live
         # audit r6, low 14: two Update buttons)
         self.status.too_old_fix = False
-        layout.addWidget(self.status)
+        layout.addWidget(bounded(self.status, lines=BOUNDED_LINES))  # (a place proposed per folder: many scroll)
         # The command read a secret (the session's, or what it takes along) and they are locked: Unlock… right here,
         # then the same check, copy or move runs once more (this machine's secrets: where the command reads them).
         self.unlock_button = unlock_offer.UnlockButton(self, lambda: self.run(check=self.last_check), host="local")
@@ -233,6 +229,15 @@ class SessionTransferDialog(QDialog):
         self.canary_button.clicked.connect(lambda *_: self.canary_ask is not None and self.canary_ask())
         self.canary_ask = None
         layout.addWidget(self.canary_button, 0, Qt.AlignmentFlag.AlignLeft)
+        # "Start it on HOST (and finish the move)": it was imported there and its start there failed (or the
+        # connection ended and whether it was kept could not be told) - started there now, then a move stops it here
+        # (`session move NAME HOST --finish`): never two sessions running, never the half of a move to type.
+        self.finish_button = QPushButton(tr("Start it there"))
+        self.finish_button.setObjectName("finish_button")
+        self.finish_button.hide()
+        self.finish_button.clicked.connect(lambda *_: self.finish_there())
+        self.finish_target = None
+        layout.addWidget(self.finish_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.room_button = QPushButton(tr("Optimize…"))
         self.room_button.setObjectName("room_button")
         self.room_button.hide()
@@ -334,7 +339,8 @@ class SessionTransferDialog(QDialog):
             self.status.setText(tr("The session's folders could not be read: {error}",
                                    error=printable_text(error)[:400]))
             return
-        paths, self.problems = result
+        paths, self.problems, *rest = result
+        self.along = list(rest[0]) if rest else []  # (the project's MCP servers, its ruleset: they go along)
         self.paths = [path for path in paths if isinstance(path, str)]
         applog.log("INFO", "session transfer", f"session {printable(self.name)}: {len(self.paths)} folders and files "
                    "named" + (f"; cannot go along: {applog.redact('; '.join(map(str, self.problems)))[:600]}"
@@ -360,6 +366,7 @@ class SessionTransferDialog(QDialog):
             edit.textEdited.connect(lambda _text, p=path: self.typed.add(p))  # (typed: never replaced by a proposal)
         lines = [tr("No folder or file of this machine is named.") if not self.paths else
                  tr("Folders and files: {count}", count=len(self.paths))]
+        lines += [tr("Goes along: {what}", what=printable_text(line)[:400]) for line in self.along]
         lines += [tr("Cannot be taken along: {problem}", problem=printable_text(problem)[:400]) for problem in self.problems]
         self.status.setText("\n".join(lines))
         self.propose()
@@ -546,6 +553,7 @@ class SessionTransferDialog(QDialog):
             self.unlock_button.hide()
             self.room_button.hide()
             self.replace_button.hide()
+            self.finish_button.hide()
             self.canary_button.hide()
             self.update_button.show_for(None)
             self.cancel_event.clear()
@@ -736,6 +744,12 @@ class SessionTransferDialog(QDialog):
         self.room_button.setVisible(fix is not None and fix[0] == "room")
         self.update_button.show_for(fix[2] if fix is not None and fix[0] == "older" else None, True)
         self.replace_button.setVisible(fix is not None and fix[0] == "taken")
+        self.finish_target = fix[2] if fix is not None and fix[0] == "finish" else None
+        self.finish_button.setVisible(self.finish_target is not None)
+        if self.finish_target is not None:
+            self.finish_button.setText(
+                tr("Start it on {host} and finish the move", host=printable(host)) if self.moving else
+                tr("Start it on {host}", host=printable(host)))
         self.canary_ask = fix[2] if fix is not None and fix[0] == "canary" else None
         self.canary_button.setVisible(self.canary_ask is not None)
         if fix is not None and fix[0] == "taken":
@@ -794,11 +808,59 @@ class SessionTransferDialog(QDialog):
         if taken and not self.replace.isHidden():
             return "taken", tr("{host} has a session {name} already: replace it, or give this one another name "
                                "there.", host=printable(host), name=printable(taken[1] or taken[2]))
+        landed, untold = IMPORTED_ON.search(said), UNTOLD_ON.search(said)
+        if (landed or untold) and _finish_supported(self.sai):
+            target = (landed or untold)[1]
+            if untold and not landed:
+                return "finish", tr("The connection to {host} ended: whether it kept {name} is not known yet. Look "
+                                    "again: if it is there, it is started.", host=printable(host),
+                                    name=printable(target)), (host, target)
+            return "finish", (tr("Imported on {host} as {name}, but not started there: start it there and finish the "
+                                 "move.", host=printable(host), name=printable(target)) if self.moving else
+                              tr("Imported on {host} as {name}, but not started there.", host=printable(host),
+                                 name=printable(target))), (host, target)
         if NO_ROOM.search(said):
             return "room", (tr("Not moved: {host} has too little room for its state.", host=printable(host))
                             if self.moving else
                             tr("Not copied: {host} has too little room for its state.", host=printable(host)))
         return None
+
+    def finish_there(self):
+        """Start it on HOST (and finish the move): `session copy|move NAME HOST --as NEW --finish` - what the copy or
+        move imported there is started there, a move then stops the session here (deleted with the box ticked)."""
+        if self.running or self.finish_target is None:
+            return
+        host, target = self.finish_target
+        delete_here = bool(self.moving and not self.delete_here.isHidden() and self.delete_here.isChecked())
+        # (a move's finish stops it where it was - and deletes it there with the box ticked meanwhile: asked as the
+        # move itself is; a copy's only starts it there. --finish sends nothing: no replacement, no approvals granted)
+        if self.moving and not ask_first(
+                self, "session-move", tr("Move to host"),
+                tr("Start {new} on {host} and finish the move? Once it runs there, {name} is deleted where it was, its "
+                   "HOME too (logins and caches that were not copied go with it).", new=printable(target),
+                   host=printable(host), name=printable(self.name)) if delete_here else
+                tr("Start {new} on {host} and finish the move? Once it runs there, {name} is stopped where it was; its "
+                   "HOME stays there until it is deleted.", new=printable(target), host=printable(host),
+                   name=printable(self.name)), tr("Move")):
+            return
+        self.finish_button.hide()
+        function = functools.partial(self.sai.session_move if self.moving else self.sai.session_copy, finish=True,
+                                     **({"delete_source": True} if delete_here else {}))
+        applog.log("INFO", "session transfer", f"finish of the {'move' if self.moving else 'copy'} of session "
+                                               f"{printable(self.name)} on {printable(host)} as {printable(target)}")
+        self.running, self.cancelling, self.said = True, False, ""
+        self.cancel_event.clear()
+        self.status.setText(tr("Starting it on {host}… (this can take minutes)", host=printable(host)))
+        self.begin_progress()
+        self.update_buttons()
+
+        def watched():
+            with self.sai.watching(output=self.feed, cancelled=self.cancel_event.is_set):
+                return function(self.name, host, target, self.maps(), False)
+        background(watched, owner=self.owner, work=True, what=f"sandbox-ai session {'move' if self.moving else 'copy'} "
+                   f"{self.name} {host} --finish", source=[self.finish_button],
+                   timeout=backend.TRANSFER_SECONDS + 60,
+                   done=lambda result, error: self.ran(host, False, result, error, target))
 
     def canary_answered(self):
         """The canary was answered with yes (the mark is off on the session's host): the copy or move itself."""
@@ -837,6 +899,9 @@ class SessionTransferDialog(QDialog):
 # for a host that cannot hold the state (session_state: "... it cannot hold the state that is coming - free space").
 NOT_REACHED = re.compile(r"([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) was not reached over SSH \(exit status (\d{1,3})\)")
 NO_ROOM = re.compile(r"cannot hold the state that is coming")
+# (transfer_finish: imported there, its start failed; the connection ended and whether it was kept is not known)
+IMPORTED_ON = re.compile(r"was imported on \S+ as ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}), but its start there failed")
+UNTOLD_ON = re.compile(r"whether it kept ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) cannot be told yet")
 # (session_state: "the sandbox-ai on HOST is older and cannot send|take a session's state" - the web interface's words too)
 # (transfer_folders.settle_name, session_state.import_archive: a session of that name is there)
 TAKEN_ON = re.compile(r"has a session ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) already|there is a session "
@@ -875,6 +940,15 @@ def _state_supported(sai):
         return bool(sai.session_state_supported())
     except Exception as _exc:  # noqa: BLE001 - not known: only its configuration, as before
         applog.swallowed("session_transfer", "_state_supported: not known: only the configuration", _exc)
+        return False
+
+
+def _finish_supported(sai):
+    """Whether this sandbox-ai's session copy|move takes --finish (0.2.91)."""
+    try:
+        return bool(sai.session_finish_supported())
+    except Exception as _exc:  # noqa: BLE001 - not known: not offered
+        applog.swallowed("session_transfer", "_finish_supported: not known: not offered", _exc)
         return False
 
 

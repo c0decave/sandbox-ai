@@ -237,6 +237,30 @@ def procinfo():
     return _procinfo
 
 
+def sibling(name):
+    """NAME.py beside this file, loaded once (fixes.py: what a command asks on a terminal; launchlog.py: notes)."""
+    import importlib.util
+    key = f"sandbox_ai_{name}_for_demo_device"
+    if key not in sys.modules:
+        spec = importlib.util.spec_from_file_location(key, Path(__file__).resolve().parent / f"{name}.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        sys.modules[key] = loaded
+    return sys.modules[key]
+
+
+def moved(port, error, read=None, terminal=None):
+    """The device runs on another port than PORT (ERROR, start's refusal): on a terminal asked once (--fix: yes) -
+    stopped and started on PORT - its record; None where nobody was asked or it was declined: ERROR stands, with
+    the stop as the block to run (dead-end round R10: "stop it first" was a command to type, then start again)."""
+    fixes = sibling("fixes")
+    if not fixes.step_asked(f"{error}: stop it and start it on {port}", ["sandbox-ai", "demo-device", "stop"],
+                            read=read, terminal=terminal):
+        return None
+    stop()
+    return start(port)
+
+
 def running():
     """{"pid", "port"} of the demo device this user runs, or None: the recorded PID, when it is still the process
     that was started (its start time, "pid_start"; a record without one: its arguments decide) and runs this file's
@@ -255,7 +279,9 @@ def start(port=DEFAULT_PORT, wait=5.0):
     current = running()
     if current:
         if current["port"] != port:
-            raise ValueError(f"the demo device runs already on port {current['port']}; stop it first")
+            error = ValueError(f"the demo device runs already on port {current['port']}")
+            error.moved = True
+            raise error
         return current
     # The child says itself that it listens (a pipe): a port that answers may be another service's, which the
     # preset would then hand to the agent.
@@ -337,14 +363,28 @@ def main(argv, out=print):
                     os.close(args.ready_fd)
             return serve(args.port, ready=ready)
         if args.command == "start":
-            current = start(args.port)
-            out(f"demo device SB-42 on 127.0.0.1:{current['port']} (PID {current['pid']}); in a sandbox started with "
-                f"--allow-host-port {current['port']}: socket://127.0.0.1:{current['port']} "
-                f"(or: sandbox-ai claude --preset hardware-analysis)")
+            try:
+                current = start(args.port)
+            except ValueError as exc:
+                current = moved(args.port, exc) if getattr(exc, "moved", False) else None
+                if current is None and getattr(exc, "moved", False):
+                    fixes = sibling("fixes")
+                    stopping = fixes.fix("demo-device", "stop", str(exc), "stop it", [["sandbox-ai", "demo-device",
+                                                                                       "stop"]])
+                    raise ValueError(fixes.refusal(exc, [stopping], flag=None, again="run it again")) from None
+                if current is None:
+                    raise
+            out(f"demo device SB-42 on 127.0.0.1:{current['port']} (PID {current['pid']})")
+            # (how a sandbox reaches it: a note, said in debug mode only - quiet on success, user 2026-12-28)
+            sibling("launchlog").load().noter(out)(
+                f"in a sandbox started with --allow-host-port {current['port']}: socket://127.0.0.1:{current['port']} "
+                "(or: sandbox-ai claude --preset hardware-analysis)")
             return 0
         if args.command == "status":
             current = running()
-            out(f"running on 127.0.0.1:{current['port']} (PID {current['pid']})" if current else "not running")
+            t = sibling("textout")
+            out(f"{t.state('running')} on 127.0.0.1:{current['port']} (PID {current['pid']})" if current else
+                t.style("not running", "muted"))
             return 0 if current else 1
         current = stop()
         out("stopped" if current else "was not running")

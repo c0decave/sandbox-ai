@@ -101,7 +101,8 @@ def runtime_reasons():
 
 # The reasons the proxy logs that are no refusal of a request or connection (or are a resource limit of its own): the only
 # ones that may stay "other".
-NOT_REFUSALS = ("asking is off", "records not written", "more than example.org connections")
+NOT_REFUSALS = ("asking is off", "records not written", "more than example.org connections",
+                "the server asks for a client certificate: passed through")  # (Pentest Mode's mTLS: it passes, P3)
 
 
 def test_every_reason_the_proxy_can_log_has_a_kind_other_than_other():

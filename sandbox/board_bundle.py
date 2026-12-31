@@ -630,7 +630,13 @@ def add_server(e, name, definition, project=False, run=subprocess.run):
             e.withhold("mcp", "--mcp", f"MCP server {name}: {exc}")
             return
     else:
-        document = server_document(name, definition)
+        try:
+            document = server_document(name, definition)
+        except ValueError as exc:
+            if not m.is_remote(definition):
+                raise
+            e.notes.append(str(exc))
+            return
     if project:
         document["project"] = True
     for path in document.get("paths", []):
@@ -647,36 +653,7 @@ def add_server(e, name, definition, project=False, run=subprocess.run):
 
 def server_document(name, definition):
     """The `mcp export` document of a server the project file defines (not in mcp.json): as export() makes one."""
-    mc, m = mcp_copy(), mcp()
-    if not re.fullmatch(launcher().MCP_NAME, name):
-        raise ValueError(f"the project's MCP server {shown(name, 40)} has no valid name")
-    definition = m.validated({name: definition}, "the project's mcp_servers")[name]
-    if "image" in definition or "rootfs" in definition:
-        if "rootfs" in definition and not isinstance(definition.get("source"), str):
-            raise ValueError(f"the project's MCP server {name}: a Bubblewrap rootfs of this machine's cannot go along")
-        kind = "catalog" if isinstance(definition.get("source"), str) else "image"
-        secrets = mc.image_secrets(definition)
-        paths = [{"kind": "mount", "target": mount["target"], "path": mount["host"], "mode": mount.get("mode", "ro")}
-                 for mount in definition.get("mounts", [])]
-    else:
-        kind = "command"
-        reason = mc.credential_in([*definition["command"], *definition.get("options", []),
-                                   definition.get("workspace", "")])
-        if reason:
-            raise ValueError(f"the project's MCP server {name}: its definition holds what looks like a credential "
-                             f"({reason})")
-        secrets, paths = mc.command_secrets(definition), mc.command_paths(definition)
-    document = {"schema": mc.SCHEMA, "version": mc.VERSION, "name": name, "kind": kind,
-                "sandbox_ai": getattr(launcher(), "__version__", None), "definition": definition,
-                "secrets": secrets, "paths": paths, "network": mc.network_of(definition)}
-    if kind == "catalog":
-        document["catalog"] = {"source": definition["source"], "catalog": definition.get("catalog"),
-                               "signed": None if "signed_by" not in definition else bool(definition["signed_by"]),
-                               "image": definition.get("image"),
-                               "rootfs": (definition.get("rootfs") or {}).get("sha256")}
-    if "image" in definition:
-        document["image"] = {"ref": definition["image"], "present": None, "size": None}
-    return document
+    return mcp_copy().export_definition(name, definition)
 
 
 def add_llm(e, name):
@@ -1362,9 +1339,12 @@ def plan_parts(plan, bundle, received, choices, names, secrets, here):
         server["notes"] = [n for n in server["notes"] if not n.startswith("replaces the server")]
         runs = (server.get("definition") or document["definition"])
         # (what is confirmed says what the server is: its image, or its command - run in its own sandbox)
-        plan["notes"].append(f"MCP server {new}: runs " + shown(
+        plan["notes"].append(f"MCP server {new}: " + (shown(
+            f"a remote server at {runs['remote'].get('url')}" + (", its login made here once it is there (sandbox-ai "
+                                                                 f"mcp login {new})" if server.get("login") else ""),
+            300) if isinstance(runs.get("remote"), dict) else "runs " + shown(
             runs.get("image") or " ".join(str(word) for word in runs.get("command") or []) or
-            (runs.get("rootfs") or {}).get("sha256") or "?", 300))
+            (runs.get("rootfs") or {}).get("sha256") or "?", 300)))
         plan["warnings"] += [f"MCP server {new}: {text}" for text in server.get("warnings", [])]
         plan["notes"] += [f"MCP server {new}: {text}" for text in server.get("notes", [])
                           if "secrets-later" not in text]
@@ -2200,10 +2180,13 @@ def export_from_host(a, out):
 def import_main(a, out=print, stdin=None):
     if a.host and a.host != "local":
         return import_on_host(a, out)
-    choices = Choices(a.as_name, a.map, a.value, a.rename, a.replace, a.images, a.pull, a.unsigned)
     received = read_bundle(a.file, stdin)
     try:
-        plan = plan_import(received, choices)
+        for _ in range(8):  # (what the human can answer on a terminal is asked, then planned again - round R03)
+            choices = Choices(a.as_name, a.map, a.value, a.rename, a.replace, a.images, a.pull, a.unsigned)
+            plan = plan_import(received, choices)
+            if not plan["problems"] or a.check or a.json or not problems_asked(plan, a):
+                break
         say = (lambda text: print(text, file=sys.stderr)) if a.json else out
         if plan["problems"] or a.check:
             if a.json:
@@ -2232,6 +2215,63 @@ def import_main(a, out=print, stdin=None):
     return 0
 
 
+def typed(question, secret=False):
+    """What the human types on the terminal for QUESTION (stripped; SECRET: not shown); None at the end of input."""
+    try:
+        if secret:
+            import getpass
+            return getpass.getpass(question).strip()
+        print(question, end="", file=sys.stderr, flush=True)
+        return input().strip()
+    except EOFError:
+        print(file=sys.stderr)
+        return None
+
+
+def problems_asked(plan, a, ask=typed):
+    """The problems of PLAN that only the human can resolve - a board's name (taken, or no name), a folder (--map), a
+    value withheld from the bundle (--value), a part defined otherwise here (--rename, --replace) - asked one by one on
+    a terminal and added to A's choices, instead of "resolve: --as ..." to type again (dead-end round R03). True when
+    every one of them was answered (plan again); False without a terminal, at an empty answer (nothing is imported),
+    or when a problem is none of these."""
+    if not launcher().FIXES.on_terminal():
+        return False
+    answered = False
+    for item in plan.get("problems") or []:
+        text, fix = printable(str(item.get("text", ""))), str(item.get("fix") or "")
+        folder = re.match(r"--map (\S+?)=FOLDER", fix)
+        value = re.match(r"--value (\S+?)=VALUE", fix)
+        rename = re.search(r"--(?:as|rename ([a-z]+):(\S+?)=)(?: ?NEWNAME| NAME)", fix)
+        replace = re.search(r"--replace ([a-z]+):(\S+)", fix)
+        if folder:
+            said = ask(f"agent-sandbox: {text}: the folder to use (an absolute path; Enter: nothing is imported): ")
+            if not said or not os.path.isabs(os.path.expanduser(said)):
+                return False
+            a.map.append(f"{folder[1]}={os.path.expanduser(said)}")
+        elif value:
+            said = ask(f"agent-sandbox: {text}: its value (not shown; Enter: nothing is imported): ", secret=True)
+            if not said:
+                return False
+            a.value.append(f"{value[1]}={said}")
+        elif rename or replace:
+            said = ask(f"agent-sandbox: {text}: " + ("[r]eplace it, " if replace else "")
+                       + "a new name (type it), or Enter: nothing is imported: ")
+            if not said:
+                return False
+            if replace and said.lower() in ("r", "replace"):
+                a.replace.append(f"{replace[1]}:{replace[2].rstrip(',;')}")
+            elif rename and rename[1]:
+                a.rename.append(f"{rename[1]}:{rename[2]}={said}")
+            elif rename:
+                a.as_name = said
+            else:
+                return False
+        else:
+            return False
+        answered = True
+    return answered
+
+
 def import_on_host(a, out):
     """`board import FILE --host HOST`: the bundle sent there, its plan made there (a check), asked here, then
     imported there."""
@@ -2255,6 +2295,14 @@ def import_on_host(a, out):
                              f"{shown((done.stderr or done.stdout).decode(errors='replace').strip()[-600:], 600)}")
         return done.returncode, plan
     status, plan = there(["--check"])
+    for _ in range(8):  # (asked here, planned there again - round R03)
+        if not plan["problems"] or a.check or a.json or not problems_asked(plan, a):
+            break
+        words = ["board", "import", "-", "--json", *[f"--map={v}" for v in a.map], *[f"--value={v}" for v in a.value],
+                 *[f"--rename={v}" for v in a.rename], *[f"--replace={v}" for v in a.replace],
+                 *([f"--as={a.as_name}"] if a.as_name else []), *(["--images"] if a.images else []),
+                 *(["--pull"] if a.pull else []), *(["--unsigned"] if a.unsigned else [])]
+        status, plan = there(["--check"])
     if a.check or plan["problems"]:
         print(json.dumps(plan, indent=2)) if a.json else out(plan_text_received(plan, a.host))
         return 1 if plan["problems"] else 0
@@ -2288,10 +2336,11 @@ def list_main(a, out=print):
     elif not rows:
         out("No boards imported here yet (sandbox-ai board import FILE).")
     else:
-        for row in rows:
-            source = row["from"] or {}
-            out(f"{row['name']:<24} {row['agent']:<10} from {source.get('kind', '?')} "
-                f"{shown(source.get('name', '?'), 40)}  {row['at'] or ''}")
+        module("textout").grid(
+            ["NAME", "AGENT", "FROM", "IMPORTED"],
+            [[shown(row["name"], 80), shown(row["agent"], 40),
+              f"{shown((row['from'] or {}).get('kind', '?'), 20)} {shown((row['from'] or {}).get('name', '?'), 40)}",
+              shown(row["at"] or "-", 16).replace("T", " ")] for row in rows], out=out, indent=0)
     return 0
 
 

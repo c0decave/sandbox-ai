@@ -1484,6 +1484,7 @@ def summary(node, agent=None, access=None):
         choice = B.login_choice(props)
         login = tr("login from session {name}", name=elide(str(props.get("--auth-from-session") or "?"), 24)) \
             if choice == "session" else tr("no login") if choice == "none" else \
+            tr("the Claude setup token") if choice == "token" else \
             tr("login file {path}", path=elide(str(props.get("--auth-file") or "?"), 30)) if choice == "file" else \
             tr("the automatic login")
         return printable(" · ".join(filter(None, [login, tr("HOME in {path}", path=elide(str(props["--state-dir"]), 30))

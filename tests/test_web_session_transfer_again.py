@@ -101,7 +101,9 @@ def test_a_start_that_failed_after_the_import_is_said_whole(two_hosts):
             + "  start it there: sandbox-ai resume web\n")
     two_hosts.runner.answers[("session", "copy")] = (1, "", said)
     status, out = two_hosts("POST", "/api/hosts/ct1/starts/web/transfer", {"to": "local", "confirm": True})
-    assert status == 502 and out["code"] == "command-failed", out
+    # (Start it there on the page: transfer_finish, copy review 2026-12-29 C6)
+    assert status == 502 and out["code"] == "imported-not-started", out
+    assert out["params"] == {"host": "local", "name": "web"}, out
     assert "web was imported on this machine as web, but its start there failed" in out["error"], out["error"]
     assert out["error"].rstrip().endswith("start it there: sandbox-ai resume web"), out["error"]
     assert len(out["error"]) < 4200

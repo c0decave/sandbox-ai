@@ -25,6 +25,9 @@ from .i18n import N_, tr
 from .name_fields import alive
 from .widgets import background, explanation, plain_label, set_enabled
 
+# (sandbox-ai's refusal of `approvals all RUN on` without a scope: approvals ALL_NO_SCOPE)
+NO_SCOPE_SAID = "pentest-all not turned on: no scope"
+
 JSON_FILES = "JSON (*.json)"  # (the file dialogs' filter: the same in every language)
 FILE_LIMIT = 256 << 10  # bytes of a profile file the app sends to a host (sandbox-ai's own limit)
 PREVIEW_MS = 450        # how long after the last change the diff is asked for
@@ -404,8 +407,9 @@ class ProfilePanel(QWidget):
                 found.append(item.data(Qt.ItemDataRole.UserRole))
         return found
 
-    def send(self, args, done, work=True):
-        """Run `sandbox-ai ARGS` on the run's host; DONE(stdout) on success, else the error is said."""
+    def send(self, args, done, work=True, refused=None):
+        """Run `sandbox-ai ARGS` on the run's host; DONE(stdout) on success, else the error is said - unless
+        REFUSED(text) deals with it (True: asked about and done here)."""
         self.busy = True
         self.owner.say(tr("Working…"))
         self.update_buttons()
@@ -416,6 +420,9 @@ class ProfilePanel(QWidget):
                 return
             if error is not None or not result or result[0] != 0:
                 text = printable_text((error if error is not None else (result[2] or result[1] if result else "")) or "?").strip()
+                if refused is not None and refused(text):
+                    self.update_buttons()
+                    return
                 self.owner.say(tr("Not done: {error}", error=text[-400:]))
             else:
                 done(result[1])
@@ -449,7 +456,23 @@ class ProfilePanel(QWidget):
         """--pentest-all on or off in the running sandbox: `approvals all RUN on|off`."""
         self.all_box.setChecked(not on)  # (the run's answer sets it: show_state)
         self.send(["approvals", "all", self.owner.run_name, "on" if on else "off", "--json"],
-                  lambda out: self.all_switched(out, on))
+                  lambda out: self.all_switched(out, on), refused=self.all_unscoped if on else None)
+
+    def all_unscoped(self, text):
+        """`approvals all RUN on` refused for want of a scope (the run has no target of its own): every host is the
+        human's word - asked here, then sent with --scope all; never a command to type (dead-end round R06). True when
+        it was asked."""
+        if NO_SCOPE_SAID not in text:
+            return False
+        if widgets.confirm(self, tr("Pentest: no request filtering (everything allowed)"), tr(
+                "{run} has no target of its own. Lift every restriction of the connection proxy for every host? "
+                "Which targets it reaches stays as it is; each request is logged.", run=printable(self.owner.run_name)),
+                tr("For every host")):
+            self.send(["approvals", "all", self.owner.run_name, "on", "--scope", "all", "--json"],
+                      lambda out: self.all_switched(out, True))
+        else:
+            self.owner.say(tr("Not done: no scope was chosen."))
+        return True
 
     def all_switched(self, out, on):
         try:

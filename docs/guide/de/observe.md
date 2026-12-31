@@ -979,6 +979,7 @@ sandbox-ai schedule history nightly         # seine Läufe: warum, Status, Dauer
 sandbox-ai schedule report nightly          # Zusammenfassung und Bericht des letzten Laufs (Markdown); oder ein RUN
 sandbox-ai schedule pause nightly           # resume macht weiter (was inzwischen fällig war, wird nicht nachgeholt)
 sandbox-ai schedule remove nightly --keep-history
+sandbox-ai schedule remove nightly --stop         # ein Lauf, der gerade läuft: sein Start zuerst gestoppt (im Terminal gefragt)
 sandbox-ai schedule disable                 # der Timer aus; die Zeitpläne bleiben
 ```
 

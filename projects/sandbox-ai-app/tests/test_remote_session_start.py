@@ -505,6 +505,26 @@ def test_a_start_without_the_agents_login_asks_to_log_in_first(fleet, monkeypatc
     assert not asked("Log in to codex") and session_of(page.started[-1][0]) == "c2"
 
 
+@pytest.mark.parametrize("host", ["ct1", "local"])
+def test_a_start_with_a_named_login_asks_for_that_login(fleet, monkeypatch, host):
+    """Auth review R3: a start with --login work on a host whose unnamed codex login is there was not asked (the
+    unnamed one counted) and got none; one without the unnamed login was offered `sandbox-ai login codex`. Now that
+    named login is checked and made (sandbox-ai login codex --name work)."""
+    log_in(fleet, host)  # the unnamed login is there
+    page = with_login_terminal(make_board(fleet, monkeypatch, "codex", host, options=["--login", "work"]))
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", "login")
+    assert page.start(embedded=True, session="c1") is False
+    assert asked("Log in to codex"), "the named login is not there: asked"
+    (argv, title, ended), = page.logins
+    assert argv == page.sai.login_argv(host, "codex", name="work") and "--name" in " ".join(argv), argv
+    side = fleet.of(host)
+    store = side.home / ".local/share/sandbox-ai/auth/named/codex/work/.codex"
+    store.mkdir(parents=True)
+    store.joinpath("auth.json").write_text(json.dumps(LOGIN))
+    ended(0)
+    assert session_of(page.started[-1][0]) == "c1"
+
+
 def test_start_without_a_login_is_said_and_not_asked_again(fleet, monkeypatch):
     page = with_login_terminal(make_board(fleet, monkeypatch, "codex"))
     monkeypatch.setattr(widgets, "AUTO_CHOICE", "without")
@@ -584,6 +604,9 @@ def test_login_status_of_a_host_and_of_an_older_one(fleet, monkeypatch):
     def older(host, *args, **kw):
         if args[:3] == ("login", "--status", "--json"):
             return 2, "", "usage: sandbox-ai login\nsandbox-ai login: error: --json goes with --status --sessions"
+        if args[:2] == ("login", "--status"):  # (its lines, as such a sandbox-ai says them: no table yet)
+            return 0, ("codex     login store  logged in (/home/alice/.local/share/sandbox-ai/auth/codex/.codex/auth.json)\n"
+                       "claude    host         no login (/home/alice/.claude/.credentials.json)\n"), ""
         return real(host, *args, **kw)
     monkeypatch.setattr(sai, "host_run", older)
     assert sai.host_logins("ct1")["codex"] == {"where": "store", "problem": None}

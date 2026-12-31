@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -589,7 +590,7 @@ def test_end_to_end(tmp_path):
     assert done.returncode == 0, done.stderr
     assert "as the central login" in done.stdout
     status = sandbox_ai("login", "--status", env=env)
-    assert "claude    login store" in status.stdout
+    assert re.search(r"claude +central +me@example\.com +subscription .* in use: new starts", status.stdout)
     again = sandbox_ai("login", "--status", "--sessions", env=env)
     assert "alpha  claude  stopped  login: central login" in again.stdout
     wrong = sandbox_ai("login", "--sessions", env=env)

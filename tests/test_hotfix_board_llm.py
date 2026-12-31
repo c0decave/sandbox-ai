@@ -381,4 +381,6 @@ def test_e2e_the_plan_shows_the_effective_values_of_a_local_server(host):
 def test_e2e_llm_params_names_what_only_the_server_sets(host):
     done = host.run("llm", "params", "--kind", "llamacpp")
     assert done.returncode == 0, done.stderr
-    assert "set on the server only: KV cache type: llama-server --cache-type-k" in done.stdout
+    assert "set on the server only\n" in done.stdout  # (a table of the settings under it)
+    assert any(line.split()[:5] == ["KV", "cache", "type", "llama-server", "--cache-type-k"]
+               for line in done.stdout.splitlines())

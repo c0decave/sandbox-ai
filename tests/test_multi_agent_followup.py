@@ -186,8 +186,13 @@ def test_a_refusal_no_fix_lifts_comes_before_the_fixes(tmp_path):
     first (refusal_ahead), never a plan of minutes for a start refused once it is there."""
     a = s.parse_args(["opencode", "--workspace", str(tmp_path), "--with", "opencode2"])
     assert "one of them per sandbox" in str(s.refusal_ahead(a))
+    # (a helper in an --offline run carries its ways on since dead-end R02 - without --offline, without the helper:
+    # fixes of the plan, no refusal ahead of it)
     a = s.parse_args(["claude", "--workspace", str(tmp_path), "--helper", "codex", "--offline"])
-    assert "--helper codex: this run is --offline" in str(s.refusal_ahead(a))
+    assert s.refusal_ahead(a) is None
+    with pytest.raises(ValueError, match="--helper codex: this run is --offline") as caught:
+        s.add_helpers(a)
+    assert {item["name"] for item in caught.value.fixes} == {"without---offline", "without---helper"}, caught.value.fixes
     assert s.refusal_ahead(s.parse_args(["claude", "--workspace", str(tmp_path), "--with", "codex"])) is None
 
 
@@ -246,3 +251,35 @@ def test_the_helpers_dry_run_runs_its_own_start_checks(running, monkeypatch):  #
         ["the image of codex (localhost/codex-sandbox:latest) is not built on this host"], {}, []))
     answer = refusal("add", "web", "codex", "--helper", "--dry-run")
     assert answer["error"].startswith("Codex cannot help web now: the image of codex"), answer
+
+
+# --- dead-end round R26: a team refused for a paused start or a run of an older sandbox-ai carries its way on ------
+
+@pytest.mark.parametrize("reason, state, code, way", [
+    ("paused", "paused", "paused", {"resume": "web"}),
+    ("too-old", "running", "too-old", {"restart": ["resume", "web", "--restart"]}),
+])
+def test_team_from_session_json_refusal_names_what_gives_it(running, monkeypatch, reason, state, code, way):  # noqa: F811
+    """`team from-session --json` said "resume it (sandbox-ai resume web), then: sandbox-ai team from-session web" -
+    lines to copy for the app and the web. Its refusal now carries the resume or the restart, as `agents add` and
+    `net allow` do: the app and the web offer it in place (live_fixes, liveFixes)."""
+    running.make(record={"mcp_live": reason != "too-old"})
+    monkeypatch.setattr(m, "live_target", lambda start: (_ for _ in ()).throw(m.NotLive("x", reason, state)))
+    out = []
+    assert team.main(["from-session", "web", "--json"], out=out.append) == 1
+    answer = json.loads(out[-1])
+    assert answer["ok"] is False and answer["code"] == code, answer
+    for key, value in way.items():
+        assert answer[key] == value, answer
+
+
+def test_agents_list_names_the_restart_that_lets_an_older_run_lead_a_team(running, monkeypatch):  # noqa: F811
+    """A run of an older sandbox-ai (no live MCP): `agents list` says why it cannot lead a team now and - new - the
+    restart's words after which it can (can.team_restart): the Board's Team part offers that restart (R26)."""
+    running.make()
+    monkeypatch.setattr(m, "live_target", lambda start: (_ for _ in ()).throw(m.NotLive("x", "too-old", "running")))
+    out = []
+    assert al.main(["list", "web", "--json"], out=out.append) == 0
+    can = json.loads(out[-1])["can"]
+    assert can["team"] is False and "older sandbox-ai" in can["why_team"], can
+    assert can["team_restart"] == ["resume", "web", "--restart"], can

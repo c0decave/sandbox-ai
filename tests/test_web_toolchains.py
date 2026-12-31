@@ -49,7 +49,10 @@ const STORE = __STORE__, HELD = __HELD__;
   button(card, "Add toolchain").fire("click");
   result.question = card.all().map(n => n.textContent).find(text => text.startsWith("Mount go 1.27.3 read-only into web"));
   button(card, "Yes, mount it").fire("click"); await settle();
-  const remove = card.all().filter(n => n.tagName === "button" && n.textContent === "Remove").pop();
+  const jdkRow = card.all().find(n => n.tagName === "tr" && n.children[0] && n.children[0].textContent === "jdk");
+  const zigRow = card.all().find(n => n.tagName === "tr" && n.children[0] && n.children[0].textContent === "zig");
+  result.startRemovable = zigRow.all().some(n => n.tagName === "button" && n.textContent === "Remove");
+  const remove = jdkRow.all().find(n => n.tagName === "button" && n.textContent === "Remove");
   remove.fire("click"); await settle();
   result.force = card.all().map(n => n.textContent).find(text => text.startsWith("jdk is still in use in web"));
   button(card, "Yes, detach it").fire("click"); await settle();
@@ -73,6 +76,7 @@ def test_the_resources_card_lists_attaches_and_detaches_toolchains(tmp_path):
     assert "at /opt/toolchains/go" in result["question"]
     assert "Its registries are opened for the run: proxy.golang.org, --allow-github" in result["question"]
     assert "stays usable until it is closed" in result["force"]
+    assert result["startRemovable"], "one given at the start has its Remove too (dead-end R05)"
     assert result["posts"] == [
         ["/api/hosts/ct1/toolchains/web", {"toolchain": "go", "confirm": True}],
         ["/api/hosts/ct1/toolchains/web/remove", {"toolchain": "jdk"}],

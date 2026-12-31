@@ -269,6 +269,24 @@ def listing(fixes):
 LETTERS = "abcdefgh"
 
 
+def show_listing(fixes, stream=None):
+    """The plan's lines (listing) on standard error - on a terminal each wrapped at its width under its text
+    (textout.fitted): a line of what is not done for you, with its reason and command, went far past the right edge."""
+    stream = stream or sys.stderr
+    lines = "\n".join(listing(fixes))
+    if not lines:
+        return
+    try:
+        if getattr(stream, "isatty", lambda: False)():
+            spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_fixes", HERE / "textout.py")
+            shown = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(shown)
+            lines = shown.fitted(lines, shown.stream_columns(stream), own=True)
+    except (OSError, ImportError, AttributeError, ValueError):
+        pass
+    print(lines, file=stream, flush=True)
+
+
 def block(fixes):
     """The commands that fix FIXES, one per line, to copy: those sandbox-ai would run and those only you can, of
     what the start needs (a refused one is no command here: its mode does not take it)."""
@@ -657,7 +675,29 @@ def recognised(message):
                          % ((re.escape(name),) * 4), text[:match.start()])
         if said and name not in {item["name"] for item in found}:
             found.append(secret_fix(name))
+    if SETUP_TOKEN_MISSING in text:  # (--auth-setup-token: claude_token.check_start - dead-end round R15)
+        found.append(setup_token_fix())
     return found
+
+
+SETUP_TOKEN_MISSING = "no Claude setup token is kept; keep one with: sandbox-ai login claude --setup-token"
+
+
+def setup_token_fix():
+    """The fix for a start with --auth-setup-token while no Claude setup token is kept: kept now, the token (what
+    `claude setup-token` printed) typed in this terminal, never shown - `sandbox-ai login claude --setup-token` asks
+    for it, or reads it from standard input (the app's and the web's terminal alike)."""
+    return fix("login", "claude-setup-token", "no Claude setup token is kept (--auth-setup-token)",
+               "keep it now: the token claude setup-token printed is asked in this terminal, never shown",
+               [["sandbox-ai", "login", "claude", "--setup-token"]], duration="seconds", terminal=True)
+
+
+def unlock_fix():
+    """The fix for secrets that are locked (encrypted with the primary password) where a start or a command reads
+    one: unlocked now, the password asked in this terminal, never shown (`sandbox-ai secrets unlock`)."""
+    return fix("secret", "unlock", "the secrets are locked (encrypted with the primary password)",
+               "unlock them now: the primary password is asked in this terminal, never shown",
+               [["sandbox-ai", "secrets", "unlock"]], duration="seconds", terminal=True, ident="secrets:unlock")
 
 
 def on_terminal():
@@ -695,8 +735,7 @@ def ask(fixes, questions="all", read=None, out=say, about="this start"):
     plain = [item for item in offered if not item.get("choice")]
     needed = [item for item in plain if item["needed"]]
     out(f"{about} needs what is not there yet:")
-    for line in listing(fixes):
-        print(line, file=sys.stderr, flush=True)
+    show_listing(fixes)
     if not offered:
         return []
     each, chosen = questions == "each", []
@@ -893,8 +932,7 @@ def resolve(message, fixes, mode="medium", questions="all", fix_all=False, only=
         raise ValueError(said_on_terminal(said) if declined else said)
     if fix_all or only:
         out(f"{about} needs what is not there yet ({flag}{'' if fix_all else '-only'}: done now, without asking):")
-        for line in listing(fixes):
-            print(line, file=sys.stderr, flush=True)
+        show_listing(fixes)
     done = run(chosen, out=out, run_command=run_command, printable=printable, again=again)
     answered = {item["choice"] for item in fixes if item.get("choice") and item["id"] in done}
     # (a way you chose for a missing thing settles it: the start without its project file needs the file trusted no more)

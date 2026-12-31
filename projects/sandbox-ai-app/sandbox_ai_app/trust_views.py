@@ -74,8 +74,8 @@ def review_detail(review, change):
              f"{tr('Why it matters')}: {printable(change.get('why'))}",
              f"{tr('Decision')}: {decision_text(change)}"]
     if not change.get("restorable"):
-        lines.append(tr("Restore: not possible here - {why}; the start's checkpoint may have it (Sessions › "
-                        "Checkpoints…)", why=printable(change.get("why_not") or tr("no before-state recorded"))))
+        lines.append(tr("Restore: not possible here - {why}; Restore… opens the start's checkpoints",
+                        why=printable(change.get("why_not") or tr("no before-state recorded"))))
     lines.append("")
     lines += [printable(line) for line in change.get("diff") or []]
     findings = change.get("findings") or []
@@ -226,9 +226,33 @@ class WorkspaceReviewView(QWidget):
             set_enabled(self.restore_button, False, tr("Restored already"))
         elif not change.get("restorable"):
             set_enabled(self.restore_button, False, tr("No before-state recorded: {why}. Keep it, or restore the "
-                                                       "start's checkpoint", why=printable(change.get("why_not") or "")))
+                                                       "start's checkpoint", why=printable(change.get("why_not") or "")),
+                        fix=self.checkpoints_fix())
         else:
             set_enabled(self.restore_button, True)
+
+    def checkpoints_fix(self):
+        """A change without a before-state: Restore… opens the checkpoints of its start on the review's host (the
+        window that restores one after a preview) - was a pointer to Sessions › Checkpoints… elsewhere. None: no
+        valid run name."""
+        review, _ = self.current()
+        run = str((review or {}).get("run") or "")
+        from .backend import valid_run
+        if not valid_run(run):
+            return None
+        return lambda: self.open_checkpoints(run)
+
+    def open_checkpoints(self, run):
+        from . import checkpoints_dialog, update_offer
+        window = update_offer.window_of(self)
+        instances = getattr(getattr(window, "sandboxes", None), "instances", None) or []
+        state = next((getattr(i, "state", None) for i in instances if getattr(i, "host", "local") == self.host
+                      and run in (getattr(i, "run", None), getattr(i, "name", None), getattr(i, "session", None))),
+                     None)
+        dialog = checkpoints_dialog.CheckpointsDialog(self, self.sai, run, host=self.host, owner=self, state=state)
+        dialog.exec()
+        dialog.deleteLater()
+        self.refresh()
 
     def decide(self, decision):
         review, change = self.current()
@@ -502,7 +526,22 @@ class McpPinsView(QWidget):
         background(self.sai.mcp_pin_change, entry["project"], entry["server"], action, self.host, owner=self,
                    source=self.tree, timeout=90, done=lambda result, error: self.changed(entry, action, error))
 
-    def changed(self, entry, action, error):
+    def changed(self, entry, action, error, forced=False):
+        from . import backend  # (no Qt there)
+        if isinstance(error, backend.PinFindings) and not forced:
+            # the hidden-text checker found something in it: shown, and the human decides - Cancel first (R30b)
+            names = {"server": printable(entry["server"]), "project": printable(entry["project"])}
+            if not ask_first(self, "mcp-pin-findings", tr("Pin {server} anyway", **names),
+                             tr("The list MCP server {server} gave last for {project} holds text that may hide "
+                                "instructions:\n\n{findings}\n\nPin it anyway? What it says is trusted from then on.",
+                                findings="\n".join(error.findings), **names), tr("Pin anyway"),
+                             details="\n".join(error.findings)):
+                self.status.setText(tr("Not pinned: the list seen last holds text that may hide instructions"))
+                return
+            background(self.sai.mcp_pin_change, entry["project"], entry["server"], "repin", self.host, True,
+                       owner=self, source=self.tree, timeout=90,
+                       done=lambda result, failed: self.changed(entry, action, failed, forced=True))
+            return
         if error is not None:
             self.status.setText(tr("Not done: {error}", error=printable_text(error)))
             return

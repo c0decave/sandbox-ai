@@ -177,7 +177,9 @@ def test_a_push_with_invisible_characters_is_a_privacy_warning(tmp_path):
     subprocess.run([*git, "commit", "-qm", "add"], check=True)
     status, out = sai(env, "privacy-check", str(repo))
     assert status == 0, out  # a warning, not a refusal
-    assert "[hidden-unicode] warn" in out and "\\u202e" in out and "access.js:1" in out and "access.js:2" in out, out
+    rows = [line.split() for line in out.splitlines() if "hidden-unicode" in line]  # (privacy-check's table)
+    assert [row[0] for row in rows] == ["access.js:1", "access.js:2"] and all("warn" in row for row in rows), out
+    assert "\\u202e" in out, out
 
 
 # --- the workspace's agent instruction files at a start --------------------------------------------------------------

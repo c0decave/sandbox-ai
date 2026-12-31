@@ -843,7 +843,10 @@ class FilesPageTransfersMixin:
         a terminal window of its own; without any terminal, the command to run."""
         import shlex
         from PySide6.QtCore import QProcess
-        in_tab = getattr(self.window(), "in_terminal", None)
+        from . import update_offer
+        # (the main window's tabs also for a Files page of another window - the Operator window's: before, its ssh
+        # went to a terminal emulator, and without one ended in "Run this in a terminal: ..." - dead-end round R17)
+        in_tab = getattr(update_offer.window_of(self), "in_terminal", None)
         if callable(in_tab) and in_tab(argv, f"ssh {title}", ended=ended):
             return True
         command = getattr(self.sai, "in_terminal", lambda *_a, **_k: None)(argv, f"ssh {title}")

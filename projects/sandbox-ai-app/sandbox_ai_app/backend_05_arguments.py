@@ -1602,9 +1602,10 @@ def board_import_args(path, host="local", as_name=None, maps=(), values=(), rena
 
 
 def session_transfer_args(command, name, host, new_name=None, maps=(), check=False, replace=False, state=None,
-                          progress=False, source=None, delete_source=False, **extra):
+                          progress=False, source=None, delete_source=False, finish=False, **extra):
     """The words after `sandbox-ai` of `session copy|move NAME HOST [--as NEW] [--map=LOCAL=REMOTE]... [--check]
-    [--replace]`, checked: COMMAND copy or move, NAME and NEW session names, HOST one of sandbox-ai hosts (never this
+    [--replace]` (FINISH: `--finish` - what an earlier one imported there started, nothing sent), checked: COMMAND
+    copy or move, NAME and NEW session names, HOST one of sandbox-ai hosts (never this
     machine), MAPS [(local, remote)] absolute paths (a local one without '='); a pair that does not move anything is
     left out. REPLACE: a session of that name there is deleted first. PROGRESS: `--progress json` (the phases and
     counts as lines of standard error: session_progress_supported). ValueError says what is wrong."""
@@ -1646,6 +1647,8 @@ def session_transfer_args(command, name, host, new_name=None, maps=(), check=Fal
             args.append(f"--map={local}={remote}")
     if moved > TRANSFER_MAPS:
         raise ValueError("too many folders at once")
+    if finish:  # (nothing is sent again: no check, no state, no replacement)
+        return args + ["--finish"] + (["--delete-source"] if delete_source else [])
     return (args + (["--check"] if check else []) + (["--replace"] if replace else []) + state_words(state, **extra)
             + (["--delete-source"] if delete_source else []) + (["--progress", "json"] if progress else []))
 
@@ -1988,9 +1991,34 @@ MCP_HOST_PORT = r"(?=.{1,253}:)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\
     r"[A-Za-z0-9])?)+:[0-9]{1,5}"  # (vpn_runtime.EGRESS_HOST: a DNS name with a dot, a port)
 
 
+MCP_REMOTE_URL = r"https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?(?:/[\x21-\x7e]{0,400})?"
+MCP_SCOPE = r"[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+){0,99}"
+
+
+def mcp_remote_args(name, url="", no_login=False, sse=False, client_id="", scope=""):
+    """The words of `sandbox-ai mcp add` for a remote MCP server NAME at URL (empty: a preset of that host), each
+    value's form checked (that host's sandbox-ai checks the rest: a public name, a plain path); ValueError says
+    what is wrong."""
+    name, url, client_id, scope = str(name or "").strip(), str(url or "").strip(), str(client_id or "").strip(), \
+        " ".join(str(scope or "").split())
+    if not re.fullmatch(MCP_NAME, name):
+        raise ValueError("a name: 1-32 letters, digits, '_' or '-', starting with a letter or digit")
+    if url and not re.fullmatch(MCP_REMOTE_URL, url):
+        raise ValueError("its URL: https://HOST/PATH")
+    if (client_id or scope) and not url:
+        raise ValueError("a client id and scopes go with a URL (a preset has its own)")
+    if client_id and not re.fullmatch(r"[\x21-\x7e]{1,500}", client_id):
+        raise ValueError("the client id: visible characters only")
+    if scope and not re.fullmatch(MCP_SCOPE, scope):
+        raise ValueError("the scopes: OAuth scopes separated by blanks")
+    return ["mcp", "add", *([f"--url={url}"] if url else []), *(["--sse"] if sse else []),
+            *(["--no-login"] if no_login else []), *([f"--oauth-client-id={client_id}"] if client_id else []),
+            *([f"--oauth-scope={scope}"] if scope else []), name]
+
+
 def mcp_allow_option(kind, value):
     """The option of `mcp allow` for KIND (MCP_ALLOW_KINDS) and VALUE, its form checked (sandbox-ai checks the
-    rest: a metadata service only as ADDRESS:PORT, with a warning; never every address). ValueError says what is wrong."""
+    rest: a metadata service as you name it, with a warning; never every address). ValueError says what is wrong."""
     text = str(value or "").strip()
     if kind == "tcp":
         match = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\]:([0-9]{1,5})|([0-9.]+):([0-9]{1,5})", text)
@@ -2014,6 +2042,36 @@ def mcp_allow_option(kind, value):
             raise ValueError("every address is never released")
         return f"--allow-private={text}"
     raise ValueError("release an address and port, a name and port, or a network")
+
+
+# The clouds' metadata services (sandbox-ai's EGRESS_METADATA, runtime.FOLLOW_METADATA): opened only as the human names
+# them - an address and port, a network that holds one -, said with a warning (the user, 2026-12-28: agent and MCP).
+METADATA_ADDRESSES = ("169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200", "fd00:ec2::254",
+                      "fd00:ec2::23")
+
+
+def metadata_held(value):
+    """The metadata services (METADATA_ADDRESSES) the network or address VALUE holds, in any notation (an IPv4-mapped
+    one as its IPv4 network): [address]; [] for none or what is no network."""
+    try:
+        net = ipaddress.ip_network(str(value or "").strip(), strict=False)
+    except ValueError:
+        return []
+    if net.version == 6 and net.subnet_of(ipaddress.ip_network("::ffff:0:0/96")):
+        net = ipaddress.ip_network((int(net.network_address) & 0xFFFFFFFF, net.prefixlen - 96))
+    return [address for address in METADATA_ADDRESSES
+            if ipaddress.ip_address(address).version == net.version and ipaddress.ip_address(address) in net]
+
+
+def metadata_target(value):
+    """Whether VALUE (ADDRESS:PORT, [IPV6]:PORT) names a metadata service, in any notation."""
+    match = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\]:[0-9]{1,5}|([0-9.]+):[0-9]{1,5}", str(value or "").strip())
+    if not match:
+        return False
+    try:
+        return bool(metadata_held(str(ipaddress.ip_address(match[1] or match[2]))))
+    except ValueError:
+        return False
 
 
 MCP_DEFAULT_FOLDER = "default"  # --mount TARGET=default: the folder's default (sandbox-ai's mcp.DEFAULT_HOST)
@@ -2226,6 +2284,23 @@ def burp_text(definition):
     return tr("{title}, host mode ({where})", title=title, where=printable(where)[:80])
 
 
+def is_remote_server(definition):
+    """Whether DEFINITION is a remote MCP server hosted on the internet (sandbox-ai's mcp_remote.py: "remote")."""
+    return isinstance(definition, dict) and isinstance(definition.get("remote"), dict) and \
+        isinstance(definition["remote"].get("url"), str)
+
+
+def remote_text(definition):
+    """What the MCP page and the board show of a remote server: where it is hosted and whether it takes a login -
+    "remote https://api.elevenlabs.io/v1/mcp, OAuth login"."""
+    from .i18n import tr  # (no Qt)
+    remote = definition["remote"]
+    url = printable(str(remote["url"]))[:200]
+    login = remote.get("login", "oauth")
+    return tr("remote {url}, OAuth login", url=url) if login == "oauth" else \
+        tr("remote {url}, API key", url=url) if login == "key" else tr("remote {url}", url=url)
+
+
 def is_endpoint_server(definition):
     """Whether DEFINITION is an endpoint entry's server on a machine of yours (sandbox-ai's endpoints.py: x64dbg in
     your Windows VM, "endpoint_entry")."""
@@ -2359,7 +2434,12 @@ def outdated_data(data):
                                 for row in rows("images") if row.get("status") in ("updated", "failed", "left")][:100],
                      "running": [{"name": printable(row["name"])[:120], "kind": printable(str(row.get("kind") or ""))[:20],
                                   "restartable": row.get("restartable") is True} for row in rows("running")][:200]},
-            "waiting": [printable_text(str(why))[:300] for why in data.get("waiting") or []][:50]}
+            "waiting": [printable_text(str(why))[:300] for why in data.get("waiting") or []][:50],
+            # the update that runs there now (outdated --update elsewhere: another window, a terminal, the web page)
+            "running": {"line": printable_text(str(running.get("line") or ""))[:300],
+                        "started": running["started"] if isinstance(running.get("started"), (int, float))
+                        and not isinstance(running["started"], bool) else None}
+            if isinstance(running := data.get("running"), dict) else None}
 
 
 UPDATE_ALL_STEPS = ("self", "catalogs", "images", "restart", "hosts")  # update_all.py's steps
@@ -2453,7 +2533,14 @@ def mcp_start_args(name, engine=None, vpn=None, for_start=None, restart=False, a
         args += [f"--for={for_start}", "--json"] + (["--restart", *again_args(again)] if restart else [])
     elif restart:
         raise ValueError("a restart goes with a start (--for)")
+    else:  # (its refusal as JSON, with the fixes the page offers - dead-end round R01; an older host: START_JSON_OLDER)
+        args.append("--json")
     return args + [name]
+
+
+# What a sandbox-ai before 0.2.91 says to `mcp start NAME --json` (it took --json only with --for): the start is run
+# again without it there.
+START_JSON_OLDER = "--json go with --for START"
 
 
 def privacy_check_args(paths, rules_dir=None, project=None, every=False):

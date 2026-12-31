@@ -1,0 +1,15 @@
+# MariaDB 11.8.9 LTS (the official Ubuntu image): a MySQL-compatible SQL database beside the agent
+#
+# Build it once: sandbox-ai images build-image mariadb --builtin mariadb (a start with --service mariadb offers it).
+# Added is one configuration file (sandbox-ai.cnf: smaller defaults for one agent's database in memory); the FROM
+# below names an exact release (MariaDB 11.8.9 on Ubuntu 24.04, its image of 2026-11-20) pinned by its digest.
+# Like every image of yours it is marked UNCHECKED: sandbox-ai has not reviewed MariaDB's image (GPLv2; pulled from
+# Docker Hub, never redistributed).
+#
+# As a service (--service mariadb) it runs beside the agent in the sandbox's pod: no capabilities, a read-only root,
+# user 999:999 (the mysql user of this image), its data and socket folder in memory, its network the sandbox's. The
+# agent gets DATABASE_URL and MYSQL_HOST, MYSQL_TCP_PORT, MYSQL_USER, MYSQL_PWD, MYSQL_DATABASE (127.0.0.1: a MySQL
+# client takes "localhost" for its socket); the password (also root's) is made for the run.
+FROM docker.io/library/mariadb:11.8.9-noble@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+COPY sandbox-ai.cnf /etc/mysql/conf.d/sandbox-ai.cnf
+USER 999:999

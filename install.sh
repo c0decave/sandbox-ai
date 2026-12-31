@@ -824,6 +824,9 @@ def cmd_copy(checkout, target):
             # Regular files only: a socket or FIFO (a test's leftover) cannot be copied and is no part of it.
             names += [os.path.relpath(os.path.join(root, f), checkout) for f in files
                       if os.path.isfile(os.path.join(root, f))]
+        # A ready-made package's own marker (PACKAGING: the .pyz, the AppImage, the macOS app) and the .pyz's extract
+        # record: an installation made from its tree is install.sh's, never the package (its update, its uninstall).
+        names = [n for n in names if n not in ("PACKAGING", ".sandbox-ai-extract.json")]
     app = os.path.join("projects", "sandbox-ai-app")
     if os.path.isfile(os.path.join(checkout, app, "sandbox_ai_app", "__main__.py")):
         # Its own repository inside the checkout (git lists it as one directory): its tracked and new files.
@@ -1082,6 +1085,35 @@ full_setup() {
     python3 -I "$tree/sandbox/main.py" install --all ${args[@]+"${args[@]}"} </dev/null 1>&2
   fi || note "--full: not everything was installed (listed above): run sandbox-ai install --all ${args[*]} again; it does what is left"
   return 0
+}
+
+# No Podman on this host: on a terminal the installed doctor checks the host right away and asks about what is missing
+# - Podman's package (sudo asks for the password itself), on a Mac its machine, then the images - and does it (dead-end
+# round R04: "Podman not found; install it ..., then build the images: sandbox-ai build all" was all there was). As
+# root (a system installation) only Podman's package is asked about: the images are each user's own. Without a
+# terminal (curl | bash, a script) the line as before.
+podman_setup() {
+  local tree="$data_dir/current"
+  command -v podman >/dev/null && return 0
+  if [[ -t 0 && -t 2 && -f "$tree/sandbox/main.py" ]]; then
+    say note "Podman not found: checking this host (sandbox-ai doctor), which offers what is missing"
+    if [[ $mode == user ]]; then
+      python3 -I "$tree/sandbox/main.py" doctor 1>&2 || true
+    else
+      # (fixes.need_tools: the package line asked about, then run - standard input stays this terminal)
+      python3 -I -c 'import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sandbox_ai_fixes", sys.argv[1])
+fixes = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixes)
+try:
+    fixes.need_tools(["podman"], "Podman is not installed on this host; the sandboxes run in it", about="install.sh",
+                     again="go on")
+except ValueError as exc:
+    print(exc, file=sys.stderr)' "$tree/sandbox/fixes.py" 1>&2 || true
+    fi
+    command -v podman >/dev/null && return 0
+  fi
+  note "Podman not found; install it (or Bubblewrap and Firejail): sandbox-ai doctor offers it and builds the images"
 }
 
 # The end of an installation: what may still keep the human on another version (2026-11-18: "I ran install.sh --from .
@@ -1541,4 +1573,4 @@ packages_setup
 full_setup
 end_notes
 running_shell_hint
-command -v podman >/dev/null || note "Podman not found; install it (or Bubblewrap and Firejail), then build the images: sandbox-ai build all"
+podman_setup

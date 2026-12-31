@@ -126,9 +126,6 @@ TEXTS = {
     'Which service of {name} ends now?': {
         'en': 'Which service of {name} ends now?',
         'de': 'Welcher Service von {name} endet jetzt?'},
-    'No service was added to {name} while it runs (a service of its start ends with it).': {
-        'en': 'No service was added to {name} while it runs (a service of its start ends with it).',
-        'de': '{name} wurde im Lauf kein Service hinzugefügt (ein Service seines Starts endet mit ihm).'},
     'The service did not start: {why}': {
         'en': 'The service did not start: {why}',
         'de': 'Der Service ist nicht gestartet: {why}'},
@@ -144,9 +141,6 @@ TEXTS = {
     'Remove a service…': {
         'en': 'Remove a service…',
         'de': 'Service entfernen…'},
-    'End a service added while the selected session runs (sandbox-ai service remove)': {
-        'en': 'End a service added while the selected session runs (sandbox-ai service remove)',
-        'de': 'Einen im Lauf der gewählten Sitzung hinzugefügten Service beenden (sandbox-ai service remove)'},
     'A service (--service) beside this sandbox now: one of its own options, or one you name (sandbox-ai service add)': {
         'en': 'A service (--service) beside this sandbox now: one of its own options, or one you name (sandbox-ai service add)',
         'de': 'Ein Service (--service) jetzt neben dieser Sandbox: einer ihrer eigenen Optionen oder einer, den Sie nennen (sandbox-ai service add)'},
@@ -350,9 +344,6 @@ TEXTS = {
     'Choose one in the list first.': {
         'en': 'Choose one in the list first.',
         'de': 'Zuerst einen Eintrag in der Liste wählen.'},
-    'No session runs there now: a running session is restarted with it (a sandbox without a kept start keeps nothing to restart).': {
-        'en': 'No session runs there now: a running session is restarted with it (a sandbox without a kept start keeps nothing to restart).',
-        'de': 'Dort läuft jetzt keine Sitzung: Eine laufende Sitzung wird damit neu gestartet (eine Sandbox ohne aufbewahrten Start hat nichts zum Neustarten).'},
     'Which running session gets {value}?': {
         'en': 'Which running session gets {value}?',
         'de': 'Welche laufende Sitzung bekommt {value}?'},

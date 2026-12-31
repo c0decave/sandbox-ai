@@ -259,6 +259,9 @@ def build_parser(agent=None):
                         "/dev/kfd). Weakens isolation like --device")
     p.add_argument("--memory", default="8g", metavar="SIZE",
                    help="Memory limit of the sandbox, e.g. 4g or 512m (default: 8g; none: no limit)")
+    p.add_argument("--swap", default=None, metavar="SIZE",
+                   help="Swap the sandbox may use beside its memory limit, e.g. 2g (default: as much as --memory; 0: "
+                        "no swap; none: no limit)")
     p.add_argument("--cpus", default=None, metavar="N",
                    help="CPU limit, e.g. 2 or 1.5 (default: half of this host's CPUs; none: no limit)")
     p.add_argument("--pids", default="4096", metavar="N",
@@ -688,6 +691,16 @@ def build_parser(agent=None):
                         "refreshing one login outside the central store can log each other out (safer: sandbox-ai "
                         "login AGENT --from-session NAME). A refresh goes back into NAME's kept HOME at the end only "
                         "when NAME does not run then; a running session's HOME is never written")
+    p.add_argument("--auth-setup-token", action="store_true",
+                   help="Claude Code: log in with the setup token kept by sandbox-ai login claude --setup-token "
+                        "(claude setup-token's long-lived OAuth token). The sandbox gets a placeholder as "
+                        "CLAUDE_CODE_OAUTH_TOKEN (in its managed settings), the connection proxy puts the token in "
+                        "for api.anthropic.com. Claude Code takes it before its login file; a running session: "
+                        "sandbox-ai login give NAME claude --setup-token")
+    p.add_argument("--login", type=login_name, metavar="NAME",
+                   help="Use the named login NAME of the agent (kept with sandbox-ai login AGENT --name NAME; "
+                        "default: the unnamed one); its refreshes go back into it. Also \"login\" in the project "
+                        "file and the defaults")
     p.add_argument("--import-codex-auth", type=Path, metavar="FILE", help="OpenCode only: import a Codex ChatGPT auth.json as a private OAuth copy")
     p.add_argument("--copy", action="append", default=[], metavar="SRC:HOME_RELATIVE_DEST", help="Copy individual config/credential file; repeatable")
     p.add_argument("--state-dir", type=Path, metavar="DIR", help="Private persistent sandbox home in DIR; default: a HOME kept per start (sandbox-ai resume NAME), with --no-keep deleted after exit")
@@ -773,7 +786,7 @@ def build_parser(agent=None):
                    help="An API key that stays out of the sandbox: the agent gets the variable NAME with a "
                         "placeholder, the connection proxy puts the secret SECRET (default: NAME) of sandbox-ai "
                         "secrets in its place on the wire, only in a credential header (Authorization, X-API-Key, "
-                        "API-Key) of an HTTPS request to HOST. Opens HOST (TCP/443); repeatable")
+                        "API-Key, PRIVATE-TOKEN, xi-api-key) of an HTTPS request to HOST. Opens HOST (TCP/443); repeatable")
     p.add_argument("--publish", action="append", default=[], metavar="KIND[,KIND]",
                    help="Publish with your logins of sandbox-ai publish-logins (npm, pypi, testpypi, crates, gitlab, "
                         "github): opens that kind's upload and API hosts, gives the agent's tools their usual variables "
@@ -1457,18 +1470,22 @@ def variant_base(a):
 
 def load_services_module():
     """services.py: your images from registries and Containerfiles, and the services (--service) of a start."""
-    spec = importlib.util.spec_from_file_location("sandbox_services", HERE / "services.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    def load():
+        spec = importlib.util.spec_from_file_location("sandbox_services", HERE / "services.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return once_per_run("services", load)  # (once per run: a start asked for it four times)
 
 
 def load_browser_module():
     """browser.py: the sandbox's own browser (--browser), a container of sandbox-ai's browser image in the pod."""
-    spec = importlib.util.spec_from_file_location("sandbox_browser", HERE / "browser.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    def load():
+        spec = importlib.util.spec_from_file_location("sandbox_browser", HERE / "browser.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return once_per_run("browser", load)  # (once per run: a start asked for it four times)
 
 
 _toolchains_module = None
@@ -1502,14 +1519,36 @@ def plan_toolchains(a):
     if not getattr(a, "toolchain", None):
         return []
     if a.podman_url:
-        raise ValueError("--toolchain mounts a folder of this host's store, which another Podman service "
-                         "(--podman-url) does not have")
+        # (the two ways, one question - this host's Podman, or the start without its toolchains; dead-end R24: it was
+        # only refused)
+        said = ("--toolchain mounts a folder of this host's store, which another Podman service (--podman-url) does "
+                "not have")
+        raise FIXES.Missing(said, [
+            without_options_fix(a, {"--podman-url": 1}, said, "toolchain-podman-url",
+                                title="start it on this host's Podman instead (without --podman-url)"),
+            without_options_fix(a, {"--toolchain": None}, said, "toolchain-podman-url",
+                                title="start it on that Podman service without the toolchains")])
     try:
         plan = load_toolchains_module().start_plan(
             a.toolchain, a.backend, own_image=own_image(a), strict=strict_mode(a),
             offline=bool(getattr(a, "toolchain_offline", False) or a.offline), mode=getattr(a, "mode", None),
-            presets=tuple(PRESETS), policy_refuses=lambda kind, value: policy_refuses_registry(a, kind, value))
+            presets=tuple(PRESETS), policy_refuses=lambda kind, value: policy_refuses_registry(a, kind, value),
+            probe=toolchain_image_probe(a))
     except ValueError as exc:
+        # What the agent's image or this host lacks for it: offered - the image extended with the Debian packages
+        # that bring the libraries, then built; Podman instead of Bubblewrap - never only refused (dead-end R05).
+        if getattr(exc, "libraries", ()):
+            fixes = toolchain_image_fixes(a, exc.libraries)
+            if fixes:
+                raise FIXES.Missing(str(exc), fixes) from None
+        if getattr(exc, "podman", False) and not getattr(a, "probe", False) and (
+                shutil.which("podman") or sys.platform.startswith("linux")):
+            # (Podman not installed here: installed first, then the start with it - dead-end R14, it was only
+            # "use Podman")
+            raise FIXES.Missing(str(exc), [*([] if shutil.which("podman") else [FIXES.tool_fix(
+                ["podman"], "Podman, which runs it in sandbox-ai's own image, is not installed on this host")]),
+                FIXES.fix("option", "backend-podman", str(exc), "start it with Podman instead: its image has what it "
+                          "needs", options={"add": ["--backend", "podman"], "remove": ["--backend"]})]) from None
         # One that is not in the store: offered to be added from the signed catalog (fixes.py), not only refused.
         toolchains = load_toolchains_module()
         lacking = toolchains.missing(a.toolchain)
@@ -1528,6 +1567,38 @@ def plan_toolchains(a):
     LOG.info("toolchains", f"mounted read-only: {mounted}; registries opened: {opened or 'none'}"
                            + (f"; left closed: {', '.join(plan['closed'])}" if plan["closed"] else ""))
     return plan["notes"]
+
+
+def toolchain_image_probe(a):
+    """toolchains.needs_problem's PROBE for a Podman start with the agent's own image: the libraries its image (with
+    its extension) really lacks, read in a throwaway container of it; None where nothing is looked at."""
+    if a.backend != "podman" or getattr(a, "probe", False) or not shutil.which("podman") or not own_image(a):
+        return None
+    return lambda libraries: toolchain_image_lacks(a, libraries)
+
+
+def toolchain_image_lacks(a, libraries):
+    return load_toolchains_module().image_lacks(podman_command(a), str(a.image), libraries)
+
+
+def toolchain_image_fixes(a, libraries):
+    """The fix for LIBRARIES the agent's image (or its variant) lacks for a toolchain: its extension gets the Debian
+    packages that bring them (toolchains.debian_package), then the image is built - the start goes on with it. []
+    when a library's package is not known (the refusal says what it needs)."""
+    toolchains = load_toolchains_module()
+    packages = list(dict.fromkeys(toolchains.debian_package(library) for library in libraries))
+    if not packages or None in packages:
+        return []
+    build = str(image_fix(a, a.agent, str(a.image)) or "").split()
+    if build[:2] != ["sandbox-ai", "build"]:
+        return []
+    target = build[-1]  # (the agent, or the variant as its build names it: NAME or NAME@AGENT)
+    return [FIXES.fix("image", target, f"the image of {target} lacks {', '.join(libraries)}",
+                      f"add the Debian package{'s' if len(packages) > 1 else ''} {', '.join(packages)} to the image "
+                      "and build it",
+                      [["sandbox-ai", "images", "extend", target, *(word for package in packages
+                                                                    for word in ("--add-os", package))], build],
+                      duration="minutes", network=True, ident=f"image-libraries:{target}")]
 
 
 def policy_refuses_registry(a, kind, value):
@@ -1579,10 +1650,12 @@ def toolchain_entries(a):
 def load_cairn_module():
     """cairn.py: Cairn's board (--cairn), a container of sandbox-ai's Cairn image in the pod; its workers the
     session's agents through cairn_relay.py."""
-    spec = importlib.util.spec_from_file_location("sandbox_cairn", HERE / "cairn.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    def load():
+        spec = importlib.util.spec_from_file_location("sandbox_cairn", HERE / "cairn.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return once_per_run("cairn", load)  # (once per run: every start asks for it twice)
 
 
 def load_artex_module():
@@ -2165,17 +2238,31 @@ SAFER_READ_ONLY = "read-only (--ro, a --mount with :ro) is the safer choice"
 _WARNED = set()
 
 
+class Problem(str):
+    """The text of a warning about something that did not work (a file not read, a guard not enforced, a folder that
+    is not what was set up): warner() says it always, not only as a note. A str: what collects warnings reads it as
+    any text."""
+
+
 def warner(warn=None):
     """WARN, else the launcher's own way of saying a warning about a host path you chose: one line "agent-sandbox:
-    warning: TEXT" on standard error (and with it in launcher.log), each text once per process - a start checks some
-    paths more than once (the trust store, the defaults file)."""
+    warning: TEXT" in launcher.log, each text once per process - a start checks some paths more than once (the trust
+    store, the defaults file). A risk you chose is a note of what worked (launchlog.note): on standard error only in
+    debug mode (--debug, SANDBOX_AI_DEBUG; a front end's debug setting: SANDBOX_AI_NOTES). A Problem text: something
+    did not work - always on standard error too."""
     if warn is not None:
         return warn
 
     def say(text):
+        problem = isinstance(text, Problem)
         if text not in _WARNED:
             _WARNED.add(text)
-            print(f"agent-sandbox: warning: {printable(text)}", file=sys.stderr)
+            line = f"agent-sandbox: warning: {printable(text)}"
+            if problem:
+                print(line, file=sys.stderr)
+                LOG.warning("warning", printable(text))
+            else:
+                LOG.note(text, lambda _text: print(line, file=sys.stderr), "WARNING", "warning")
     return say
 
 

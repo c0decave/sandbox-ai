@@ -7,7 +7,7 @@ import os
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
-from sandbox_ai_app import backend, i18n, update_all_view, updates_view  # noqa: E402
+from sandbox_ai_app import backend, i18n, update_all_view, updates_view, widgets  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -121,7 +121,8 @@ def test_the_plan_one_question_the_progress_the_end_and_the_restart_in_one_dialo
     assert "step 3 of 4: images: building claude" in dialog.task.output.toPlainText(), "each step's progress"
     assert dialog.failed.text() == "Failed: radare2 (radare2: pulling failed)" and dialog.failed.isVisibleTo(dialog)
     assert dialog.failed.property("role") == "notice-error", "what failed is an error, not a line among others"
-    assert dialog.layout().indexOf(dialog.failed) < dialog.layout().indexOf(dialog.summary), "and comes first"
+    assert dialog.layout().indexOf(widgets.room_of(dialog.failed)) < \
+        dialog.layout().indexOf(widgets.room_of(dialog.summary)), "and comes first"
     assert dialog.summary.text() == "Updated: sandbox-ai (0.2.86 -> 0.2.87 installed); image claude"
     assert dialog.height() >= dialog.sizeHint().height(), "nothing of it is cut off"
     assert ended == [("0.2.87", 0)], "the window offers Restart the app; nothing restarts by itself"

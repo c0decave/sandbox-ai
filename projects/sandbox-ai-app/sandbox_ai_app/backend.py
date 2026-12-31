@@ -121,13 +121,14 @@ GROUPS = {
               "--hermes-enable", "--qwen-enable", "--goose-enable", "--openhands-enable", "--nanobot-enable", "--letta-enable",
               "--opencode2-enable",
               "--pi-enable", "--omp-enable", "--vibe-enable", "--zcode-enable"],
-    "Login": ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--import-codex-auth"],
+    "Login": ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--auth-setup-token",
+              "--login", "--import-codex-auth"],
     "Display & terminal": ["--gui", "--gui-vnc", "--gui-screen", "--gui-wayland", "--browser", "--browser-control",
                            "--browser-profile", "--browser-tor-security", "--audio", "--tmux", "--no-tmux"],
     "Cairn": ["--cairn", "--cairn-workers", "--cairn-origin", "--cairn-goal", "--cairn-hint", "--cairn-board"],
     "ARTEX": ["--artex", "--artex-data", "--artex-port"],
     "Hardware": ["--device", "--gpu"],
-    "Limits": ["--memory", "--cpus", "--pids", "--tmp-size"],
+    "Limits": ["--memory", "--swap", "--cpus", "--pids", "--tmp-size"],
     "Engine": ["--backend", "--image", "--image-variant", "--nested-containers", "--podman-url", "--binary", "--runtime", "--config", "--no-config", "--probe",
                "--toolchain", "--toolchain-offline"],
 }
@@ -157,7 +158,7 @@ SCOPES = ("once", "run", "always")
 REMOTE_QUESTION_WAIT = 30  # seconds a host may take to list its open questions (over SSH)
 # The options of `approvals allow|deny` newer sandbox-ai versions brought: sent to another host only where its --help lists them.
 ANSWER_OPTIONS = ("--no-open", "--name", "--domain", "--address", "--yes", "--all-of-kind", "--host", "--keep", "--all",
-                  "--run", "--only", "--json")
+                  "--run", "--only", "--json", "--private")
 # The decisions per kind that "Block everything new" sets for a sandbox (approvals kinds RUN KIND=deny ...) and "Ask
 # again" takes back: the kinds a decision can cover whole (young-packages, new-packages, pushes). The URL guard's kinds
 # have values of their own and stay as they are.

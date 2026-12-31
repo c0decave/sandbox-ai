@@ -455,16 +455,19 @@ def test_limits_through_podman_update(monkeypatch):
         return SimpleNamespace(returncode=0, stdout="", stderr="")
     monkeypatch.setattr(devices, "limits_cgroup", lambda *a, **k: pytest.fail("no cgroup of the Mac"))
     assert devices.set_limits(record, memory="4g", cpus="2", pids="none", out=lines.append, runner=runner) == "podman"
-    assert calls == [["podman", "update", "--memory", "4g", "--memory-swap", "4g", "--cpus", "2", "--pids-limit", "-1",
-                      "agent-claude-1-agent"]]
+    # As much swap as memory, as the start gives (0.2.90; before: --memory-swap 4g, no swap after a change)
+    assert calls == [["podman", "update", "--memory", str(4 << 30), "--memory-swap", str(8 << 30), "--cpus", "2",
+                      "--pids-limit", "-1", "agent-claude-1-agent"]]
     assert "podman update agent-claude-1-agent" in lines[0]
     with pytest.raises(ValueError, match="refused the limits"):
         devices.set_limits(record, memory="none", runner=lambda c, **k: SimpleNamespace(returncode=125, stdout="",
                                                                                       stderr="Error: no such container"))
     inspect = [{"HostConfig": {"Memory": 4 << 30, "NanoCpus": 1_500_000_000, "PidsLimit": 0}}]
     monkeypatch.setattr(devices.subprocess, "run", lambda command, **k: SimpleNamespace(
-        returncode=0, stdout=json.dumps(inspect)) if command[1] == "inspect" else pytest.fail(command))
-    assert devices.current_limits(record) == {"memory": 4 << 30, "memory_high": None, "cpus": 1.5, "pids": None}
+        returncode=0, stdout=json.dumps(inspect)) if command[1] == "inspect" else SimpleNamespace(
+            returncode=0, stdout="1048576\n") if command[1:3] == ["exec", "agent-claude-1-agent"] else pytest.fail(command))
+    assert devices.current_limits(record) == {"memory": 4 << 30, "memory_high": None, "cpus": 1.5, "pids": None,
+                                              "swap": 4 << 30, "swap_used": 1 << 20}  # (MemorySwap not set: as much)
 
 
 # --- stage 2 and 3: what a start on a Mac asks Podman for -------------------------------------------------------
@@ -559,3 +562,16 @@ def test_runtime_network_relays_to_the_mac_during_the_run():
         SimpleNamespace(close=lambda: None)
     network.change({"op": "allow", "host_ports": [8080]})
     assert made == [(8080, ("192.168.127.254", 8080))]
+
+
+def test_a_run_without_the_token_offers_its_restart(machine_run, monkeypatch):
+    """Dead-end round R25: "it was started by an older sandbox-ai; start it again" named the way only - now the
+    refusal carries the restart (asked once on a terminal, code "restart" for the app and the web)."""
+    monkeypatch.setattr(net.subprocess, "run", machine_run.podman)
+    record = json.loads((machine_run.run / "run.json").read_text())
+    (machine_run.run / "run.json").write_text(json.dumps({**record, "start": "web"}))
+    (machine_run.run / rt.EXEC_TOKEN).unlink()
+    with pytest.raises(ValueError, match="a restart gives it one") as refused:
+        net.ask(machine_run.run, {"op": "show"})
+    assert refused.value.restart == ["resume", "web", "--restart"]
+    assert machine_run.applied == []

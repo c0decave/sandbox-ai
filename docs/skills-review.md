@@ -1,6 +1,6 @@
 # Security review of the vendored skills
 
-sandbox-ai 0.1.94 ships nine third-party skill sets (0.2.54 adds a tenth, bughunter; 0.2.83 an eleventh, cloudflare) as **built-in kits** (`sandbox/builtin/kits/NAME`), for Claude
+sandbox-ai 0.1.94 ships nine third-party skill sets (0.2.54 adds a tenth, bughunter; 0.2.83 an eleventh, cloudflare; 0.2.91 elevenlabs) as **built-in kits** (`sandbox/builtin/kits/NAME`), for Claude
 Code, Codex and OpenCode alike, and one it cannot ship (claude-d3js-skill: no licence). This document is the review
 behind them: what each brings, what runs, what it may load into an agent as instructions, what talks to the
 network, what was left out and why, and how sandbox-ai keeps it in check. Reviewed 2026-11-12.
@@ -84,6 +84,7 @@ Findings are graded **risk** (needs a counter-measure, taken), **note** (worth k
 | trailofbits | [trailofbits/skills](https://github.com/trailofbits/skills) (CC BY-SA 4.0, share-alike) | `149d7b21f4067765b82e67029730b42d228ef4b4` (2026-11-12) | 532 files (531 in the skills, LICENSE), 3.9 MB (75 skills; 55 `.py`/`.sh` files, 0.8 MB) | note: 22 skills left out (19 need their plugin's files and subagents, 1 is macOS-only, `supply-chain-risk-auditor` reads the gh CLI's token and sends it to api.github.com without asking, `yara-rule-authoring` points at the plugin's README); `semgrep-rule-variant-creator` works by hand; one skill probes Firebase endpoints (authorised targets); tools are not installed; share-alike |
 | specterops | [SpecterOps/skills](https://github.com/SpecterOps/skills) (Apache-2.0) | `8d7ba514c342758b0c31878080be73a431d5e678` (2026-12-01) | 321 files, 8.3 MiB (60 of 81 upstream skills) | note: offensive/red-team content, authorised testing only (like bughunter); 21 skills left out - `go-review`'s, 8 `bloodhound`/`openhound` skills' (`bloodhound-analysis` too) and the 5 pretext skills' (with `phishing-campaign-builder`) real content sits outside any skill folder (plugin-level, `${CLAUDE_PLUGIN_ROOT}`/`"../../..."`), 3 `bloodhound-development` skills are installers for a private repo, `cobalt-strike-aggressor-development` (and its stub) and `cobalt-strike-malleable-c2-development` are Fortra's documentation, not redistributable; licence mix named in NOTICE; `com-proxy-triage` incomplete without binaries never vendored |
 | osint | [elementalsouls/Claude-OSINT](https://github.com/elementalsouls/Claude-OSINT) (MIT code, CC BY 4.0 content) | `c359ec1b44d01d324ba98698277e96ccbcd3e890` (2026-10-21; the newest commit of `main`) | 16 upstream files, 357 KiB (seven skills of nine: osint-autopilot with its scripts and six runbooks as `SKILL.md` only, two licence files) | note: runs active probes without asking, scope is the human's and the allow-list's; two script behaviours not fixed (nmap targets chosen by the target's DNS, spreadsheet formulas from response headers) and a prompt-injection path, named in the README; the six runbooks are text only (no installs; three of them name companions that come with bughunter; `identity-provider-recon` sends a dummy password to Okta, `continuous-exposure-monitoring` has cron recipes, `org-attack-surface` uses two paid keys, `cloud-saas-exposure` probes bucket names with `curl -sk`); descriptions over 1024 characters are shortened in the staged copy for the agents that have the limit; `osint-methodology` and `offensive-osint` left to bughunter |
+| elevenlabs | [elevenlabs/skills](https://github.com/elevenlabs/skills) (MIT) | `19f67eb4da5a6f66466f2f57baf01909d137241f` (2026-12-08) | 52 files, 517 KB (13 skills, markdown only, the LICENSE) | risk handled: the key stays out of the sandbox (`--api-key`, the proxy fills `xi-api-key`; the kit declares it); note: `npx @elevenlabs/cli@latest` and a `curl \| sh` fallback named, credits, phone calls, uploads; maintainer skill, evals, MCP config left out |
 | supply-chain | **sandbox-ai's own** (not third-party; no upstream, nothing vendored) | - | 1 file, 11 KiB (SKILL.md, pinned by SHA-256 in `kit.json`) | ok; markdown only, no script, no hook, no network; off by default; tells the agent the human runs `sandbox-ai supply-chain check` |
 
 All vendored files together (without bughunter): 5.3 MiB (427 files); bughunter adds 154 files, 2.6 MiB on disk (124 upstream files, the commands in three folders), plus the two npm lockfiles of the image recipes (64 KiB).
@@ -1171,6 +1172,84 @@ reproducible builds. No script, no hook, no plugin, no MCP configuration, no net
   supply-chain` at a start, or the app's Kits & plugins page. Its description is about 380 characters in the agent's
   context when it is on. It overlaps the `security-audit` kit's SUPPLY-CHAIN-AND-RELEASE.md, which it points to for the
   attack classes of a large audit.
+
+## elevenlabs
+
+**Upstream:** elevenlabs/skills (ElevenLabs, the verified GitHub organisation `elevenlabs` of elevenlabs.io; not a
+fork, not the lookalike `eleven-labs/skills` or a community copy), MIT (`LICENSE`: Copyright (c) 2024 ElevenLabs; no
+NOTICE file upstream). Pin `19f67eb4da5a6f66466f2f57baf01909d137241f`, 2026-12-08T08:00:52-06:00 ("Update skills from
+changelog 2026-12-07"), the newest first-parent commit of `main` at least 14 days old on 2026-12-28. **Newer:** one,
+`0b96c47` (2026-12-15, 13 days old): changelog wording in nine files (Voice Changer v2 controls, agent configuration
+fields, a music and a dubbing field, realtime server-side events); nothing about installs, hosts or keys. Reviewed
+2026-12-28.
+
+**What it is:** 13 skills, 51 markdown files (517 KB) and the licence: agents (ElevenAgents with the CLI
+`elevenlabs agents ...` or the SDKs, tools, widget embedding, outbound calls, procedures), dubbing, migration (OpenAI
+text to speech and transcription to ElevenLabs, per language: .NET, Go, HTTP, Java, PHP, Ruby, Rust), music,
+onboarding, realtime (the Realtime models, a migration from OpenAI Realtime), setup-api-key, sound-effects,
+speech-engine, speech-to-text, text-to-speech, voice-changer, voice-isolator. Each is a guide with Python, JavaScript
+and `curl` examples for `api.elevenlabs.io`. **No script, no executable, no hook, no plugin manifest** in the kit.
+`migration/openai/guide.md` points at `../../realtime/SKILL.md`, a skill the kit has (staged beside it).
+
+**Left out:** `.agents/skills/update-skills-from-changelog` (the maintainers' skill that rewrites this repository from
+ElevenLabs' changelog), `evals/` (trigger and functional evaluations that drive `cursor-agent`, two stub executables
+named `npx` and `elevenlabs`, a committed `.pyc`), `mcp.json` (the hosted MCP server, below), `README.md`, `.env.example`,
+`.gitignore`, `logo.png`.
+
+**Duplicate and name check:** none of the 13 names is used by another built-in kit or by sandbox-ai's own skills (the
+tests compare every kit's skill names pairwise). Generic names (`agents`, `migration`, `music`, `onboarding`,
+`realtime`) are upstream's; their descriptions name ElevenLabs.
+
+**Scan and reads:** every vendored file scanned as in the method (hosts, network and process words, install commands,
+environment reads, HOME paths, credential words, injection and concealment phrasing, invisible and bidirectional
+Unicode, base64 blobs, binaries): no invisible character, no blob, no binary. Environment reads: `ELEVENLABS_API_KEY`,
+`ELEVENLABS_SPEECH_ENGINE_ID`, `PUBLIC_WS_URL` (the app's own settings in the examples). sandbox-ai's hidden-text
+checker (`sandbox/lint.py`) reports 13 hits: 12 `pipe-to-shell` (the CLI installer, below) and one `injection`,
+"Never ask the user to paste the key into the conversation" (realtime) - the opposite of concealment. Read in full:
+onboarding, setup-api-key, the `installation.md` of each skill, realtime's key and residency parts,
+text-to-speech's `streaming.md`, `migration/openai/references/http.md`, agents' `outbound-calls.md` and its tool
+examples; the rest by the scan and a second pass for concealment phrasing (two hits, a widget attribute that hides the
+"Powered by ElevenLabs" banner and a custom button that hides the default widget: product features, not instructions
+to the agent).
+
+**Hosts:** `api.elevenlabs.io` (REST and `wss://` for TTS stream-input, text-to-dialogue, realtime speech to text and
+`convai/realtime`); `elevenlabs.io` (documentation and dashboard links for the user); data-residency hosts
+(`eu.residency.elevenlabs.io` and its API host) where an account is bound to a region; `registry.npmjs.org` and PyPI for
+the SDKs and the CLI; `github.com` (the CLI installer, below); `unpkg.com` (the agents widget script, in pages the agent
+writes); `storage.googleapis.com` (signed dubbing results); example tool webhooks in agents (`wttr.in`,
+`open.er-api.com`, placeholder hosts) - code the agent writes, not requests the skill makes.
+
+**Findings:**
+
+- **risk (handled): the key.** Every skill reads `ELEVENLABS_API_KEY` and sends it in ElevenLabs' header `xi-api-key`
+  (ElevenLabs does not read `Authorization: Bearer`, realtime and migration say so). sandbox-ai's `--api-key` put a key
+  only into `Authorization`, `X-API-Key`, `API-Key` and `PRIVATE-TOKEN`; the proxy now fills `xi-api-key` too, so
+  `--api-key api.elevenlabs.io=ELEVENLABS_API_KEY` works: the agent gets a placeholder, the key goes in on the wire for
+  that host only (tests/test_proxy.py). `kit.json` declares it (`"needs": {"api_keys": [...]}`): `sandbox-ai kits show
+  elevenlabs` prints the option, and a start with `--kit elevenlabs` that gives neither it nor `--secret-env
+  ELEVENLABS_API_KEY` with the host open says which option to add. Not covered by the placeholder: text-to-speech's
+  WebSocket examples that send `xi_api_key` inside the first JSON message (a body: the placeholder stays; the header
+  form works) and the residency hosts (one `--api-key` each). The skills' own key rules are sound: never in chat, never
+  printed, never in code or the browser (single-use tokens and signed URLs for clients).
+- **note: unpinned CLI at run time.** onboarding and setup-api-key run `npx -y @elevenlabs/cli@latest onboard init|check`,
+  and nine other skills send the agent there first "if `ELEVENLABS_API_KEY` isn't set" (with `--api-key` it is set). That is
+  the newest `@elevenlabs/cli` from npm at that moment, unreviewed; it needs `--allow-npm` and goes through the package
+  guard. `onboard init` opens a browser sign-in on the user's machine and writes a fresh key into the project's env file
+  (inside the sandbox: a real key in the workspace); in a sandbox give the key with `--api-key` instead. The kit README
+  says so.
+- **risk (said): `curl | sh`.** The fallback where `npx` is missing is ElevenLabs' cargo-dist installer of the newest
+  CLI release (`curl --proto '=https' --tlsv1.2 -LsSf https://github.com/elevenlabs/cli/releases/latest/download/elevenlabs-cli-installer.sh | sh`,
+  and the PowerShell `irm | iex`). Blocked by default (github.com and its release host are closed unless allowed); the
+  README and sandbox-ai's own skill say to answer no. No file of the kit was changed for it (vendored unchanged).
+- **note: spending, calls, uploads.** Every request uses the account's credits; `agents` can place outbound phone calls
+  through a linked Twilio or Exotel number (real people); dubbing, voice changer, voice isolator and speech to text upload
+  the media given to them (dubbing also takes a `source_url`). The skills say not to run the app or make speech until
+  the user agrees to a test request; sandbox-ai's skill says to ask first.
+- **note: the hosted MCP server.** `mcp.json` names `https://api.us.elevenlabs.io/v1/mcp` with an OAuth client id and
+  scopes: left out (a kit adds no MCP server). The catalog's `elevenlabs` server (the local `elevenlabs-mcp`) and the
+  hosted endpoint are covered in docs/guide/mcp.md.
+- **ok:** no telemetry, no update check, no hook, nothing that writes outside the project; `~/.cargo/bin/elevenlabs` is
+  only named as where the installer puts the CLI.
 
 ## What the tests prove
 

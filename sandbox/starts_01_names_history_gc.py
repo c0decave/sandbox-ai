@@ -36,6 +36,7 @@ STATE_ORDER = {"running": 0, "paused": 1, "orphaned": 1, "stopped": 2, "ended": 
 HISTORY_LIMIT = 256 << 10  # bytes of one name's history; beyond, the oldest entries go
 HISTORY_KEEP = 400         # entries kept when a history is trimmed
 _modules = {}
+_launcher_source = None  # the launcher() of the module that loaded this one (sessions.starts): one launcher for both
 
 
 def module(name):
@@ -43,9 +44,12 @@ def module(name):
     commands run with python -I: the script directory is not on sys.path). One launcher for all of them, loaded when
     the first needs it: a listing (`sandbox-ai list`, which the app asks every few seconds) loads none."""
     if name not in _modules:
-        spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_starts", HERE / f"{name}.py")
-        loaded = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(loaded)
+        if name == "agent_sandbox" and _launcher_source is not None:
+            loaded = _launcher_source()
+        else:
+            spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_starts", HERE / f"{name}.py")
+            loaded = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(loaded)
         if name == "agent_sandbox":
             for other in _modules.values():  # those loaded before it
                 if getattr(other, "_launcher", False) is None:
@@ -523,6 +527,12 @@ def mode_of(record_):
     return text(mode.get("name")) if isinstance(mode, dict) else None
 
 
+def pentest_of(record_):
+    """Whether a running sandbox is in Pentest Mode (run.json "pentest": {"on": true}, `sandbox-ai pentest`)."""
+    marked = record_.get("pentest") if isinstance(record_, dict) else None
+    return isinstance(marked, dict) and marked.get("on") is True
+
+
 def mode_started_of(record_):
     """The security mode a running sandbox started with (run.json "mode" -> "started": kept once `sandbox-ai mode`
     changed it while it runs; else the mode itself), or None."""
@@ -603,7 +613,8 @@ def start_entries(prune=True):
                 why = cause.explain(ended, stop=sessions.stop_reason(key, data), tmux=sessions.tmux_ended(key),
                                     facts=cause.read_record(directory, cause.END_FACTS, run=run) if run else None,
                                     words=cause.read_record(directory, cause.LAST_WORDS, run=run) if run else None,
-                                    boot=boot["time"])
+                                    boot=boot["time"], look=lambda seen, where=directory: module(
+                                        "lifesigns").diagnose(seen, where, platform="files"))
         orphan = None
         if state == "orphaned":  # what ended its supervisor, when, and what keeps it from happening again
             with contextlib.suppress(Exception):  # (an orphan whose cause cannot be found is listed orphaned without one: never the whole list lost)
@@ -984,7 +995,7 @@ def entries(include_all=False, prune=True):
                       "backend": text(record_.get("backend")), "state": "orphaned",
                       "home": "own" if record_.get("own_home") else "discarded", "keep": False,
                       "mode": mode_of(record_), "mode_started": mode_started_of(record_),
-                      "mode_pending": mode_pending_of(record_),
+                      "mode_pending": mode_pending_of(record_), "pentest": pentest_of(record_),
                       "ask": ask_of(record_), "attachable": False, "run": run, "pid": None,
                       "started": text(record_.get("started")), "workspace": text(record_.get("workspace")),
                       "mcp": record_mcp(record_) or [], "llm": record_llm(record_), "directory": None,
@@ -998,6 +1009,7 @@ def entries(include_all=False, prune=True):
             session["run"], session["run_dir"], session["mode"] = run, record_.get("directory"), mode_of(record_)
             # `sandbox-ai mode` changed it while it runs: the mode of its start, what still needs a restart
             session["mode_started"], session["mode_pending"] = mode_started_of(record_), mode_pending_of(record_)
+            session["pentest"] = pentest_of(record_)
             session["ask"] = ask_of(record_)
             running_mcp = record_mcp(record_)
             if running_mcp is not None:  # what it reaches now; its options say what it starts with next time
@@ -1021,7 +1033,7 @@ def entries(include_all=False, prune=True):
                       **(paused_by(record_.get("directory")) if paused else {}),
                       "home": "own" if record_.get("own_home") else "discarded", "keep": False,
                       "mode": mode_of(record_), "mode_started": mode_started_of(record_),
-                      "mode_pending": mode_pending_of(record_), "ask": ask_of(record_),
+                      "mode_pending": mode_pending_of(record_), "pentest": pentest_of(record_), "ask": ask_of(record_),
                       "attachable": False, "run": run, "pid": record_.get("pid"),
                       "started": text(record_.get("started")), "workspace": text(record_.get("workspace")),
                       "mcp": record_mcp(record_) or [], "llm": record_llm(record_), "directory": None,
@@ -1187,12 +1199,9 @@ def show_folders(found, out=print, as_json=False):
     if not found:
         out("No folders: nothing runs or is kept here.")
         return
-    printable = launcher_printable
-    rows = [("NAME", "KIND", "FOLDER")] + [(printable(entry["name"]), entry["kind"], printable(entry["path"]))
-                                           for entry in found]
-    widths = [max(len(row[index]) for row in rows) for index in range(2)]
-    for row in rows:
-        out(f"{row[0].ljust(widths[0])}  {row[1].ljust(widths[1])}  {row[2]}")
+    printable, t = launcher_printable, module("textout")
+    t.table(["NAME", "KIND", "FOLDER"], [[printable(entry["name"]), entry["kind"], printable(t.home_short(entry["path"]))]
+                                         for entry in found], out, indent=0, truncate="middle")  # (--json: whole)
 
 
 def orphaned_why(entry):
@@ -1368,8 +1377,10 @@ def rename(old, new=None, out=print):
     if entry["state"] == "damaged":
         # (as resume, attach and delete say it: `sandbox-ai delete` refuses a damaged one too)
         folder = entry.get("directory") or str(module("sessions").session_dir(entry["id"]))
+        if damaged_end_asked(printable(entry["id"]), folder, "rename"):  # (only its removal is left - round R03)
+            return module("sessions").delete_damaged(entry["id"], True)
         raise ValueError(f"{printable(entry['id'])} is damaged (see {printable(str(folder))}/session.json); repair "
-                         "that file, or remove that directory")
+                         f"that file, or remove it: sandbox-ai delete {printable(entry['id'])} --damaged --yes")
     if new == entry["name"]:
         out(f"{printable(new)}: already its name")
         return 0
@@ -1429,6 +1440,13 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
     if entry["kind"] == "mcp":
         if command == "stop":
             return module("mcp").stop(entry["id"][len("mcp-"):])
+        if command == "resume" and entry["state"] != "running":
+            # (one that does not run is started right here, asked once - dead-end round R22: it was "it starts with
+            # the agents that use it" and nothing to do)
+            started = module("fixes").step_offered(f"{shown} is an MCP server sandbox that does not run: start it",
+                                                   ["sandbox-ai", "mcp", "start", entry["id"][len("mcp-"):]])
+            if started is not None:
+                return started
         raise ValueError(f"{shown} is an MCP server sandbox: it starts with the agents that use it (--mcp) and "
                          f"ends with: sandbox-ai stop {shown}")
     if entry["state"] == "damaged":
@@ -1452,6 +1470,14 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
             return sessions.restore_home(key, list(paths), yes, as_json, out)
         if command == "stop":
             return sessions.stop(key) if wait is None else sessions.stop(key, wait)
+        if command == "resume" and (changing or last_config) and not restart and not as_json and \
+                entry["state"] in ("running", "paused") and module("fixes").choice_asked(
+                    f"{shown} is {entry['state']}: what you give is taken at a start - restart it with it now (the "
+                    "agent continues its conversation; what runs in it now ends)"):
+            # (asked on a terminal, No first, instead of "add --restart" - dead-end round R03)
+            return act(command, name, out=out, wait=wait, yes=yes, as_json=as_json, workspaces=workspaces,
+                       mounts=mounts, restart=True, mcp=mcp, options=options, dropped=dropped, again=again,
+                       last_config=last_config, take_kept=take_kept)
         if command == "resume" and changing:
             if restart and entry["state"] in ("running", "paused", "orphaned"):
                 # Its new start checked before it is stopped (options, MCP servers and their images, room on the
@@ -1572,7 +1598,10 @@ def shell(name, command=(), tty=None, out=print):
         raise ValueError(f"{shown} is an MCP server sandbox: no shell is opened in it (it runs only its server); "
                          "open one in an agent's start that uses it")
     if entry["state"] == "damaged":
-        raise ValueError(f"{shown} is damaged (see {entry['directory']}/session.json); remove that directory")
+        if damaged_end_asked(shown, entry["directory"], "shell"):  # (as act asks it - dead-end round R03)
+            return module("sessions").delete_damaged(entry["id"], True)
+        raise ValueError(f"{shown} is damaged (see {entry['directory']}/session.json); remove it with: sandbox-ai "
+                         f"delete {shown} --damaged --yes")
     if entry.get("directory"):
         return module("sessions").shell(entry["id"], list(command), tty)
     if entry["state"] == "orphaned":

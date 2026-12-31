@@ -18,9 +18,9 @@ NODE = pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 
 def test_the_terminal_takes_only_these_kinds():
     host, argv = w.terminal_command({"host": "local", "kind": "outdated-update", "only": "image"})
-    assert argv[-4:] == ["outdated", "--update", "--yes", "--only=image"], argv
+    assert argv[-5:] == ["outdated", "--update", "--yes", "--only=image", "--background"], argv
     host, argv = w.terminal_command({"host": "local", "kind": "outdated-update", "only": "mcp,toolchain"})
-    assert argv[-1] == "--only=mcp,toolchain"
+    assert argv[-2] == "--only=mcp,toolchain"
     for bad in ("image;rm", "--restart", "images"):
         with pytest.raises(w.Refused):
             w.terminal_command({"host": "local", "kind": "outdated-update", "only": bad})
@@ -78,6 +78,6 @@ def test_rebuild_outdated_and_the_hosts_way_there(tmp_path):
     assert result["opened"] == [{"host": "ct1", "kind": "outdated-update", "only": "image"}], result
     sent = {key: str(value) for key, value in result["opened"][0].items()}
     host, argv = w.terminal_command({**sent, "host": "local"})  # (ct1's argv is `hosts run ct1 -- ...` of the same)
-    assert argv[-4:] == ["outdated", "--update", "--yes", "--only=image"], argv
+    assert argv[-5:] == ["outdated", "--update", "--yes", "--only=image", "--background"], argv
     assert result["nothing"] == 0
     assert result["hostButtons"] == 2 and result["shown"] == [["doctor", "ct1"]], result

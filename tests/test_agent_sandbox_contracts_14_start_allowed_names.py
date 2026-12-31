@@ -999,7 +999,7 @@ def test_preset_values_asked(scenario, monkeypatch, capsys):
         argv = ["claude", "--preset", "web", "--fix-plan"]
         assert s.preset_values_asked(unset, argv) == (argv, 0)
         plan = json.loads(capsys.readouterr().out)
-        assert [item["id"] for item in plan["fixes"]] == ["value:host", "value:port"] and plan["mode"] == s.MODES.NAMES[2]
+        assert [item["id"] for item in plan["fixes"]] == ["value:host", "value:port"] and plan["mode"] == s.MODES.DEFAULT
         with pytest.raises(ValueError, match="needs values") as exc:
             s.preset_values_asked(unset, ["claude", "--preset", "web", "--dry-run"])
         assert exc.value is not None

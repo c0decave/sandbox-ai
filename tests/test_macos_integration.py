@@ -116,7 +116,8 @@ def test_a_keychain_that_refuses_says_so(mac):
         return subprocess.CompletedProcess(argv, 0 if argv[1:] == ["-i"] else 44, "",
                                            "security: SecKeychainItemCreateFromContent: User interaction is not allowed."
                                            if argv[1:] == ["-i"] else "")
-    with pytest.raises(ValueError, match="Keychain refused.*SANDBOX_AI_SECRETS=file"):
+    # (StoreRefused: `secrets set` keeps it in sandbox-ai's own files then - dead-end R06, test_dead_end_090_r06)
+    with pytest.raises(ss.StoreRefused, match="Keychain refused it: .*User interaction is not allowed"):
         ss.KeychainStore(refusing).set("TOKEN", "v")
 
 

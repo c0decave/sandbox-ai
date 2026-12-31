@@ -30,6 +30,7 @@ import os
 import posixpath
 import re
 import shlex
+import sys
 import types
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QSize, QTimer, Qt
@@ -41,13 +42,13 @@ from . import applog, browser_tabs, button_icons, shell_menu, terminal_panes, th
 from .files import printable, printable_text
 from .i18n import tr
 from .widgets import (TAB_CLOSE_SIZE, ask_first, background, context_menu, exec_dropped, plain_label, safe_tooltip,
-                      tab_close_button)
+                      set_tab_button, tab_close_button)
 
 LOCAL = "local"  # this machine, as sandbox-ai hosts names it
 PANE_SECONDS = 30  # the read of the sandbox process's folder: a paused sandbox answers later than that
 PATH_LIMIT = 4096
 PANE_LIMIT = 64 << 10  # bytes of what the read of the folder may print: the agent chooses them (its tmux may be any program)
-CLOSE_MS = 2000  # after a shell that ended well: its tab or window goes
+CLOSE_MS = 2000  # after a shell that ended well: its tab or window goes (without a countdown: terminal.close_seconds)
 DIRECTORY_FORMAT = "#{pane_current_path}"
 # The tmux session of the agent's window, and of an agent beside it (agents_live.TMUX_SESSION).
 AGENT_PANE = "sandbox:agent"
@@ -358,6 +359,15 @@ class Frame(QWidget):
         self.resize(960, 640)
         from .widgets import close_controls
         close_controls(self)  # an [x] at its top right, Esc closes it (the shell ends, as its own close does)
+        # Ctrl+W (macOS: Cmd+W) closes it once its shell has ended (sync_close_key); while it runs the key is the
+        # shell's.
+        from PySide6.QtGui import QKeySequence, QShortcut
+        self.close_key = QShortcut(QKeySequence("Ctrl+W"), self)
+        self.close_key.activated.connect(self.close)
+        self.sync_close_key()
+
+    def sync_close_key(self):
+        self.close_key.setEnabled(sys.platform == "darwin" or not getattr(self.view, "running", True))
 
     def closeEvent(self, event):  # noqa: N802 - Qt's name
         if not self.returning:
@@ -534,11 +544,19 @@ class HostShells:
         """Why a shell cannot open for INSTANCE (a Sessions start) now: a sentence, or None when it can."""
         if instance is None or getattr(instance, "kind", None) != "session":
             return tr("Not a session the app knows (yet): see Sessions")
-        if instance.state != "running":
-            return tr("Only while the session runs (a session the app knows: see Sessions)")
         if getattr(page, "sai", None) is None:
             return tr("Not a session the app knows (yet): see Sessions")
+        if instance.state != "running":
+            # (paused or stopped: resumed first, asked - the Terminals page's while_runs; dead-end round R07)
+            runs = getattr(page, "while_runs", None)
+            return runs(instance, page.sai) if callable(runs) else \
+                tr("Only while the session runs (a session the app knows: see Sessions)")
         return None
+
+    def fresh(self, instance):
+        """INSTANCE as its page lists it now (after a resume), else as it was."""
+        fresh = getattr(self.page, "fresh", None)
+        return fresh(instance) if callable(fresh) else instance
 
     def entry(self, instance, view=None, own=False):
         """(text, enabled, why, callback) of "Session HOST Shell" for the tab VIEW of INSTANCE (a Sessions
@@ -547,7 +565,7 @@ class HostShells:
             tr("Session HOST Shell")  # (user 2026-12-10: was "Shell on the host here")
         why = self.why_not(self.page, instance)
         into = None if own else self.agent_tab(view)
-        return (text, why is None, why, lambda: self.open(instance, self.agent_of(view, instance), into))
+        return (text, why is None, why, lambda: self.open(self.fresh(instance), self.agent_of(view, instance), into))
 
     def entry_for(self, view):
         """The entry of the agent tab VIEW (what its host shell button does, and why it cannot)."""
@@ -559,7 +577,7 @@ class HostShells:
         text = tr("Shell in the sandbox in a tab of its own") if own else tr("Shell in the sandbox")
         why = self.why_not(self.page, instance)
         into = None if own else self.agent_tab(view)
-        return (text, why is None, why, lambda: self.open_sandbox(instance, into))
+        return (text, why is None, why, lambda: self.open_sandbox(self.fresh(instance), into))
 
     def sandbox_entry_for(self, view):
         """The entry of the agent tab VIEW (what its sandbox shell button does, and why it cannot)."""
@@ -753,9 +771,26 @@ class HostShells:
                    + ("" if shell.where.why is None else f" (not the sandbox's own folder: {shell.where.why})"))
 
     def ended(self, view, status):
-        """The shell ended: after a normal end its tab or window goes (a failed one stays with what it said)."""
-        if status == 0:
+        """The shell ended: after its end by the human (terminal.shell_ended_well: exit status 0, or that of the
+        human's last command) its tab, window, pane or place in its agent's tab goes after a countdown in it (Keep
+        it open keeps it); one that could not start or was lost stays with what it said."""
+        from . import terminal
+        view.ended_well = terminal.shell_ended_well(view, status)
+        frame = self.frame_of(view)
+        if frame is not None:
+            frame.sync_close_key()
+        if not view.ended_well:
+            self.page.update_close_key()
+            return
+        applog.log("INFO", "terminal", f"shell {printable(of(view).name if of(view) else '?')}: ended (exit status "
+                                       f"{status}) - it closes by itself in {terminal.close_seconds()} s unless kept "
+                                       "open")
+        if hasattr(view, "count_down"):
+            view.count_down(terminal.close_seconds(), lambda: self.close(view, ask=False, own=True),
+                            terminal.CLOSING_WORDS["shell"])
+        else:
             QTimer.singleShot(CLOSE_MS, lambda: self.close(view, ask=False, own=True))
+        self.page.update_close_key()
 
     # -- docking --
 
@@ -968,7 +1003,7 @@ class HostShells:
         holder = bar.tabButton(index, side)
         if holder is None or getattr(holder, "close_button", None) is None:
             holder, _close = tab_close_button(bar)
-            bar.setTabButton(index, side, holder)
+            set_tab_button(bar, index, side, holder)
         if strip.parentWidget() is holder:
             return False
         holder.layout().insertWidget(0, strip)
@@ -1110,7 +1145,7 @@ class HostShells:
             agent.inside_serial = 0
         self.sync_strip(agent)
         self.page.update_close_key()
-        if not agent.inside and not agent.running and getattr(agent, "exit_status", None) == 0:
+        if not agent.inside and not agent.running and getattr(agent, "ended_well", False):
             self.page.close_ended(agent, "its last host shell ended after the session")
 
     def close_all(self):

@@ -498,9 +498,12 @@ def list_table(runs, out=print, wide=False, colour=None):
     names = labels(runs)
     ordered = sorted(runs.items(), key=lambda item: (-(t.utc_seconds(item[1].get("started")) or 0), str(item[0])))
     headers = LIST_HEADERS[:7] + (["CUT"] if cut else []) + LIST_HEADERS[7:] + (["RUN", "WORKSPACE"] if wide else [])
-    t.table(headers, [list_row({"run": run, **record}, names[run], colour, cut, wide) for run, record in ordered],
-            out, indent=0, colour=colour,
-            empty="No sandbox is running. Start one with: sandbox-ai claude (or another agent: sandbox-ai --help)")
+    rows = [list_row({"run": run, **record}, names[run], colour, cut, wide) for run, record in ordered]
+    if not wide:  # (a narrow terminal: what says nothing, then AGENT, ADDED, PROFILE, VPN left out - net show has them)
+        dropped = [headers.index(name) for name in ("AGENT", "ADDED", "PROFILE", "VPN")]
+        headers, rows = t.fit_columns(headers, rows, dropped, last=13, blank_first=True)
+    t.table(headers, rows, out, indent=0, colour=colour,
+            empty="No sandbox is running. Start one: sandbox-ai claude (or another agent)")
 
 
 def running_names(runs):
@@ -705,11 +708,12 @@ def not_running(name, runs, command=None):
     return NotRunning(f"no start named {shown}; {running_names(runs)} (see sandbox-ai list)")
 
 
-def choose(runs, name, cwd=None, command=None, again=None, sleep=time.sleep):
+def choose(runs, name, cwd=None, command=None, again=None, sleep=time.sleep, terminal=None, read=None):
     """The record of the running sandbox NAME (of RUNS: running()), or of the only one (for CWD) when NAME is None.
     NAME is what `sandbox-ai list` (ps) shows: the name of its start (also after a rename), its start's id, or its run
     id. A name of none of them raises NotRunning, which says what NAME is and what COMMAND can do instead
-    (not_running); one several running sandboxes share names them by their run ids."""
+    (not_running); one several running sandboxes share names them by their run ids. NAME None while several run and
+    none for CWD: on a terminal asked which one (picked; TERMINAL, READ: for tests), else refused with their names."""
     if name is not None:  # (printable: this module's, the launcher's without loading it)
         if name in runs:
             return runs[name]
@@ -747,7 +751,29 @@ def choose(runs, name, cwd=None, command=None, again=None, sleep=time.sleep):
         return here[0]
     if not runs:
         raise ValueError("no sandbox is running")
+    chosen = picked(runs, command, terminal, read)
+    if chosen is not None:
+        return chosen
     raise ValueError(f"several sandboxes run; name one: {', '.join(printable(str(n)) for n in labels(runs).values())}")
+
+
+def picked(runs, command=None, terminal=None, read=None):
+    """The record of one of the running RUNS, chosen on a terminal for COMMAND (choose: no name given, several run):
+    listed A-Z by the names `sandbox-ai list` shows, asked once - its number, Enter for none. None without a terminal
+    (or in a copy's run), for none, or an answer that is no number of the list (dead-end round R15: "several
+    sandboxes run; name one" was the command to type again with a name)."""
+    fixes = fixes_module()
+    if fixes.in_copy() or not (fixes.on_terminal() if terminal is None else terminal):
+        return None
+    shown = sorted(labels(runs).items(), key=lambda pair: (str(pair[1]).lower(), str(pair[0])))
+    print("sandbox-ai: several sandboxes run:", file=sys.stderr)
+    for number, (_run, title) in enumerate(shown, 1):
+        print(f"  {number}) {printable(str(title))}", file=sys.stderr)
+    reply = fixes.answer(f"which one{f' for {printable(command)}' if command else ''}? [1-{len(shown)}, Enter: none]",
+                         read)
+    if not reply or not reply.isdigit() or not 1 <= int(reply) <= len(shown):
+        return None
+    return runs[shown[int(reply) - 1][0]]
 
 
 # --- the kill switch: sandbox-ai net cut ---------------------------------------------------------------------------
@@ -1126,6 +1152,7 @@ def cut_runs(runs, record, mode, out=print, alone=False, every=False, as_json=Fa
     if not targets:
         out("no sandbox is running")
         return 0
+    holding = []  # (the starts whose own cut still holds where this one was lifted: their lift asked once below)
     for index, (run, entry, parent) in enumerate(targets):
         shown = printable(str(names.get(run, run)))
         why = f" (it acts for {printable(str(names.get(parent, parent)))})" if parent else ""
@@ -1140,6 +1167,7 @@ def cut_runs(runs, record, mode, out=print, alone=False, every=False, as_json=Fa
         if mode == "off" and now:
             out(f"{shown}: still cut ({now}){why}: the cut of {', '.join(printable(o) for o in others)} holds there "
                 f"too; lift it with: sandbox-ai net cut {printable(others[0]) if others else shown} off")
+            holding += [str(other) for other in others if str(other) not in holding]
         elif mode == "off":
             out(f"{shown}: kill switch off{why}: {CUT_TEXT['off']}")
         elif now != mode:
@@ -1150,6 +1178,10 @@ def cut_runs(runs, record, mode, out=print, alone=False, every=False, as_json=Fa
     if mode != "off" and len(failed) < len(targets) and not (isinstance(record, dict) and record.get("orphaned")):
         undo = "--all-runs" if every else printable(str(names.get(record.get("run"), record.get("run"))))
         out(f"undo: sandbox-ai net cut {undo} off")
+    for other in holding:  # (lifting another start's cut widens what it reaches: the human's choice, No first - R15)
+        if fixes_module().choice_asked(f"lift the cut of {printable(other)} as well (sandbox-ai net cut "
+                                       f"{printable(other)} off)"):
+            fixes_module().run_one(["sandbox-ai", "net", "cut", other, "off"], True)
     stopped = stop_uncut([(names.get(run, run), entry) for index, (run, entry, _) in enumerate(targets)
                           if index in failed and NO_KILL_SWITCH in str(results[index] or "")]) if mode != "off" else 0
     return 1 if failed and stopped < len(failed) else 0
@@ -1430,9 +1462,10 @@ def public_resolver(resolve_all, notes, apexes=()):
     return resolve_public
 
 
-def request_for(args, op, resolver=resolve, own=()):
+def request_for(args, op, resolver=resolve, own=(), opened=False):
     """(request for the supervisor, {host: addresses} for /etc/hosts) from the command line. OWN: the run's own
-    networks (run_own), never opened for a name."""
+    networks (run_own), never opened for a name. OPENED: the run is in the mode open or Pentest Mode (open_run): an
+    --allow-tcp NAME may point into link-local networks and to the metadata services too (followed_targets)."""
     l = launcher()
     for value in getattr(args, "allow_domain", None) or []:
         l.domain_of(value)  # as the start refuses it, naming --allow-domain (expand_domains left it out)
@@ -1463,8 +1496,8 @@ def request_for(args, op, resolver=resolve, own=()):
             raise ValueError(f"--allow does not accept an IPv6 scope ID: {value!r}")
         ipaddress.ip_network(value, strict=False)
     tcp, tcp_names = tcp_given(args.allow_tcp)
-    if op == "allow":  # (named exactly, it is opened: what it hands the sandbox is said - launcher.metadata_warnings)
-        for line in l.metadata_warnings(tcp):
+    if op == "allow":  # (named, it is opened: what it hands the sandbox is said - launcher.metadata_warnings)
+        for line in l.metadata_warnings(tcp, args.allow):
             print(f"sandbox-ai net: WARNING: {line}", file=sys.stderr)
     # An address given as a host (--allow-host 192.0.2.7): its HTTPS, as at the start - never looked up, pinned or
     # followed as a name (the supervisor refused it: "follow_names: not a host name"); main says 443 alone is open.
@@ -1493,7 +1526,7 @@ def request_for(args, op, resolver=resolve, own=()):
         for name, port in tcp_names:
             request["follow_tcp"].setdefault(name, []).append(port)
         if op == "allow":
-            pins = followed_targets(tcp_names, resolver(sorted(request["follow_tcp"])), own)
+            pins = followed_targets(tcp_names, resolver(sorted(request["follow_tcp"])), own, opened=opened)
             request["tcp"] += [[a, port] for name, port in tcp_names for a in pins[name]
                                if [a, port] not in request["tcp"]]
             names = {**names, **{name: found for name, found in pins.items() if name not in names}}
@@ -1542,14 +1575,15 @@ def run_own(record):
     return [*found, *launcher().RUNTIME.own_routes()]
 
 
-def followed_targets(tcp_names, found, own=()):
+def followed_targets(tcp_names, found, own=(), opened=False):
     """{name: [addresses]} of --allow-tcp NAME:PORT (TCP_NAMES) that may be opened: FOUND ({name: addresses}, the
     resolver's) without what a name never opens (runtime.follow_refusal; the human gave the name, so a private one is
-    fine) and the run's OWN networks (run_own; review L6). ValueError for a name left with none, saying why."""
+    fine; OPENED - the mode open, Pentest Mode -: link-local and the metadata services too) and the run's OWN networks
+    (run_own; review L6). ValueError for a name left with none, saying why."""
     l, result = launcher(), {}
     for name in dict.fromkeys(name for name, _ in tcp_names):
         addresses = [str(a) for a in found.get(name) or []]
-        refused = {a: l.RUNTIME.follow_refusal(ipaddress.ip_address(a), True, own) for a in addresses}
+        refused = {a: l.RUNTIME.follow_refusal(ipaddress.ip_address(a), True, own, open_=opened) for a in addresses}
         result[name] = [a for a in addresses if not refused[a]]
         if not result[name]:
             why = "; ".join(f"{a}: {refused[a]}" for a in addresses) or "no address"
@@ -1671,11 +1705,12 @@ def real_dns(record):
     return "nameserver 127.0.0.1" not in resolv
 
 
-def change_wildcards(record, op, wildcards, apply=True, shared=()):
+def change_wildcards(record, op, wildcards, apply=True, shared=(), options=None):
     """Add (allow) or take back (revoke) WILDCARDS during the run: the supervisor's DNS stub holds the lookups below
     them, the launcher answers those on the host. Only for a run that asks questions. SHARED: those below a shared
     service whose risk you confirmed (refused where the administrator's policy forbids them, as the supervisor
-    refuses them in a strict mode). APPLY False only checks (before anything of the command changes)."""
+    refuses them in a strict mode). APPLY False only checks (before anything of the command changes). OPTIONS: the
+    start options of the whole command, for the restart a run that cannot take them while it runs is offered."""
     import tempfile
     l = launcher()
     started = set(record.get("allow_wildcards") or [])
@@ -1686,17 +1721,30 @@ def change_wildcards(record, op, wildcards, apply=True, shared=()):
             config = {}
         config = config if isinstance(config, dict) else {}
         if not config.get("ask"):
-            raise ValueError("--allow-host *.DOMAIN (and --allow-domain) needs a sandbox that asks (not one started "
-                             "with --ask off or --no-proxy): a name below it is opened as its lookup is answered, and "
-                             "nobody answers it there; name the hosts one by one (--allow-host NAME)")
+            said = ("--allow-host *.DOMAIN (and --allow-domain) needs a sandbox that asks (not one started with --ask "
+                    "off or --no-proxy): a name below it is opened as its lookup is answered, and nobody answers it "
+                    "there; name the hosts one by one (--allow-host NAME)")
+            if isinstance(record.get("proxy"), dict) and record["proxy"].get("enabled") is False:
+                raise ValueError(said)  # (without the proxy nothing asks: the names one by one are the way)
+            # (--ask off: the restart that asks - with the wildcard - asked on a terminal, a button in the app and the
+            # web; dead-end round R06)
+            raise restart_refusal("--allow-host *.DOMAIN (and --allow-domain) cannot be added to this sandbox while "
+                                  "it runs: it was started with --ask off, and a name below it is opened as its "
+                                  "lookup is answered; it needs a restart with --ask on (or name the hosts one by "
+                                  "one)", record,
+                                  ["--ask", "on", *(options if options is not None else [
+                                      word for wildcard in wildcards for word in ("--allow-host", wildcard)])])
         if real_dns(record) and config.get("address_by_name") not in ("follow", "verified"):
             # (the start's own rule, agent_sandbox.wildcard_with_dns: with address_by_name verified the proxy opens
             # a name below it as its connection proves it; a run of a sandbox-ai before 0.2.25 has no such setting)
-            raise ValueError("--allow-host *.DOMAIN (and --allow-domain) cannot be added to this sandbox: it was "
-                             "started with real DNS (--dns or --nameserver) and address_by_name ask, so its own "
-                             "resolver is not asked and nothing would open the addresses of the names below it; name "
-                             "the hosts one by one (--allow-host NAME), or start it again with --address-by-name "
-                             "verified")
+            # (the restart that gives it - with address_by_name verified and the wildcard - asked on a terminal, a
+            # button in the app and the web: restart_refusal; dead-end round R06)
+            raise restart_refusal("--allow-host *.DOMAIN (and --allow-domain) cannot be added to this sandbox while "
+                                  "it runs: it was started with real DNS (--dns or --nameserver) and address_by_name "
+                                  "ask, so nothing would open the addresses of the names below it; it needs a restart "
+                                  "with --address-by-name verified (or name the hosts one by one)", record,
+                                  ["--address-by-name", "verified", *(options if options is not None else [
+                                      word for wildcard in wildcards for word in ("--allow-host", wildcard)])])
         policy = l.load_policy()
         ceiling = argparse.Namespace(policy={k: policy[k] for k in ("allow_within", "allow_hosts") if k in policy})
         outside = [w for w in wildcards if not l.within_ceiling(ceiling, host=w)]
@@ -1710,7 +1758,10 @@ def change_wildcards(record, op, wildcards, apply=True, shared=()):
     else:
         fixed = sorted(set(wildcards) & started)
         if fixed:
-            raise ValueError(f"{', '.join(fixed)} was given at the start: it stays until the run ends")
+            # (with the restart without it where the start's own options gave it - dead-end round R25: before, only
+            # "it stays until the run ends")
+            raise started_refusal(f"{', '.join(fixed)} was given at the start: it stays until the run ends", record,
+                                  "wildcard", fixed)
         unknown = sorted(set(wildcards) - set(run_wildcards(record)))
         if unknown:
             raise ValueError(f"{', '.join(unknown)} was not allowed during this run")

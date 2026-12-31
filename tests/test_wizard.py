@@ -1139,7 +1139,7 @@ def test_mode_first_and_the_questions_respect_it(tmp_path):
                                   "", "n", "n", "n", "y"], asked), out=out.append, fetch=fake_fetch({}))
     document = json.loads(path.read_text())
     assert document["mode"] == "high" and document["options"] == []
-    assert asked[1].startswith("Security mode (lax/low/medium/high/paranoid) [medium]")
+    assert asked[1].startswith("Security mode (open/lax/low/medium/high/paranoid) [medium]")
     assert any(q.startswith("Network (default/offline)") for q in asked)
     assert any("Please choose one of: default, offline" in line for line in out)
     assert any("opens nothing beyond the agent's provider" in line for line in out)
@@ -1322,3 +1322,28 @@ def test_wizard_errors_name_sandbox_ai_wizard_and_models_usage(tmp_path):
                             capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 2 and "usage: sandbox-ai wizard models" in result.stderr
     assert "--url needs --kind" in result.stderr
+
+
+def test_trust_of_a_broken_project_file_offers_to_edit_it_in_place(scenario, tmp_path, monkeypatch):
+    # Dead-end round R11: a start offers "look at it and trust it" for a project file that is not trusted; when that
+    # file is broken (no JSON, no version), trust refused with "not trusted, fix it first" - a dead end on the start's
+    # own terminal (CLI, the app's and the web's start terminals alike). It now offers the wizard's edit right there.
+    project = tmp_path / "proj"
+    project.mkdir()
+    path = project / ".sandbox-ai.json"
+    path.write_text({"happy": '{"options": ["--offline",', "sad": '{"options": ["--offline",',
+                     "edge": '{"agent": "codex"}'}[scenario])
+    asked = []
+
+    def offered(what, command, **kwargs):
+        asked.append((what, list(command)))
+        return None if scenario == "sad" else 0  # (sad: declined - the refusal stands)
+    monkeypatch.setattr(w.launcher().FIXES, "next_offered", offered)
+    shown = []
+    result = w.trust(path, out=shown.append)
+    assert asked == [("edit it", ["sandbox-ai", "wizard", "edit", str(path)])]
+    assert any("fix it first" in line or "not valid" in line for line in shown)
+    assert result == (1 if scenario == "sad" else 0)
+    # (a file reviewed elsewhere - the web's --digest - is never edited on the way: nobody to ask)
+    asked.clear()
+    assert w.trust(path, out=shown.append, digest="0" * 64) == 1 and asked == []

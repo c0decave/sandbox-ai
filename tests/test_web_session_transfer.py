@@ -111,16 +111,17 @@ CHOOSE_DRIVER = FAKE_DOM + r"""
   let old = true;
   answer = (method, path, body) => {
     const b = JSON.parse(body || "{}");
-    sent.push([path.split("/").pop(), b]);
+    sent.push([path.split("/").pop(), b, path.split("/")[3]]);
     if (path.endsWith("/transfer-plan")) {
       const there = (b.map.find(m => m[0] === "/mnt/ext/w") || [null, "/home/u/w"])[1];
       return { folders: [{ path: "/mnt/ext/w", there, action: "map", sure: true, why: "/mnt is not writable by you" }] };
     }
-    if (path.endsWith("/transfer-folders")) {
+    if (path.endsWith("/folder-browse")) {
       if (old) { old = false; return { __status: 409, __error: "sandbox-ai on ct2 does not know listing", __code: "host-too-old", __params: { host: "ct2", version: "", what: "listing" } }; }
-      if (b.path === "/home/u/w" || b.path === "/home/u") return { path: "/home/u", parent: "/home", folders: ["proj", "<b>x</b>"], more: true, problem: null };
-      if (b.path === "/home/u/proj") return { path: "/home/u/proj", parent: "/home/u", folders: [], more: false, problem: "Permission denied" };
-      if (b.path === "/home") return { path: "/home", parent: "/", folders: ["u"], more: false, problem: null };
+      if (b.path === "/home/u/w") return { path: "/home/u", parent: "/home", missing: "/home/u/w", entries: [{ name: "proj", kind: "dir" }, { name: "<b>x</b>", kind: "dir" }], more: true, hidden: 0, problem: null };
+      if (b.path === "/home/u/proj") return { path: "/home/u/proj", parent: "/home/u", entries: [], more: false, hidden: 0, problem: "Permission denied" };
+      if (b.path === "/home/u") return { path: "/home/u", parent: "/home", entries: [{ name: "proj", kind: "dir" }], more: false, hidden: 0, problem: null };
+      if (b.path === "/home") return { path: "/home", parent: "/", entries: [{ name: "u", kind: "dir" }], more: false, hidden: 0, problem: null };
       return { __status: 404 };
     }
     if (path.endsWith("/transfer")) return { output: "moved" };
@@ -132,29 +133,30 @@ CHOOSE_DRIVER = FAKE_DOM + r"""
   await settle();
   const buttons = () => card.all().filter(n => n.tagName === "button");
   const named = text => buttons().find(n => n.textContent === text);
-  const field = () => card.all().find(n => n.tagName === "input" && (n.className || "").includes("mono") && n.id !== "transfer-name");
+  const field = () => card.all().find(n => n.tagName === "input" && (n.className || "").includes("mono") && n.id !== "transfer-name" && !(n.attributes["aria-label"] || "").startsWith("Path on"));
   result.proposed = field().value;
   card.all().find(n => n.id === "transfer-target").value = "ct2";  // (the fake select has no first option's value)
   named("Choose…").fire("click"); await settle();
   // (the target's sandbox-ai is older: its update is offered right there, never only said)
   result.older = card.textContent.includes("does not know") && buttons().some(n => /Update ct2 now/.test(n.textContent));
-  named("Choose…").fire("click"); await settle();
-  result.asked = sent.filter(x => x[0] === "transfer-folders").map(x => x[1]);
-  result.names = buttons().map(n => n.textContent).filter(x => ["proj", "<b>x</b>", "Up", "Take this folder", "Cancel"].includes(x));
+  named("Choose…").fire("click"); await settle();  // (closed)
+  named("Choose…").fire("click"); await settle();  // (opened again: listed)
+  result.asked = sent.filter(x => x[0] === "folder-browse").map(x => [x[2], x[1]]);
+  result.names = buttons().map(n => n.textContent).filter(x => ["proj/", "<b>x</b>/", "Up", "Choose", "Cancel"].includes(x));
   result.markup = card.all().some(n => n.tagName === "b");
-  result.more = card.textContent.includes("More folders than shown here");
-  named("proj").fire("click"); await settle();
+  result.more = card.textContent.includes("More entries than shown here");
+  named("proj/").fire("click"); await settle();
   result.problem = card.textContent.includes("ct2 cannot read /home/u/proj: Permission denied");
-  named("Take this folder").fire("click"); await settle();
+  named("Choose").fire("click"); await settle();
   result.taken = field().value;
   result.replanned = sent.filter(x => x[0] === "transfer-plan").pop()[1].map;
-  result.closed = !named("Take this folder");
+  result.closed = !named("Choose");
   named("Choose…").fire("click"); await settle();
   named("Up").fire("click"); await settle();
   named("Up").fire("click"); await settle();
-  result.up = sent.filter(x => x[0] === "transfer-folders").map(x => x[1].path).slice(-3);
+  result.up = sent.filter(x => x[0] === "folder-browse").map(x => x[1].path).slice(-3);
   named("Cancel").fire("click"); await settle();
-  result.cancelled = !named("Take this folder") && field().value === "/home/u/proj";
+  result.cancelled = !named("Choose") && field().value === "/home/u/proj";
   console.log(JSON.stringify(result));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
@@ -162,10 +164,12 @@ CHOOSE_DRIVER = FAKE_DOM + r"""
 
 @NODE
 def test_the_card_lets_a_folder_of_the_target_be_chosen_for_a_place(tmp_path):
+    """The card's Choose…: the target's folders in the one chooser of a path on a host (hostBrowser, 0.2.90), asked
+    of the target itself; an older target's update offered right there."""
     result = run_driver(tmp_path, CHOOSE_DRIVER, "choose")
     assert result["proposed"] == "/home/u/w" and result["older"] is True, result
-    assert result["asked"][-1] == {"to": "ct2", "path": "/home/u/w"}, result
-    assert result["names"] == ["Take this folder", "Up", "Cancel", "proj", "<b>x</b>"] and result["markup"] is False
+    assert result["asked"][-1] == ["ct2", {"files": False, "hidden": False, "path": "/home/u/w"}], result
+    assert result["names"] == ["Up", "proj/", "<b>x</b>/", "Choose", "Cancel"] and result["markup"] is False, result
     assert result["more"] is True and result["problem"] is True, result
     assert result["taken"] == "/home/u/proj" and result["replanned"] == [["/mnt/ext/w", "/home/u/proj"]], result
     assert result["closed"] is True and result["up"] == ["/home/u/proj", "/home/u", "/home"], result

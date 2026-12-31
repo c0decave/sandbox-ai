@@ -1,0 +1,14 @@
+# MongoDB 8.0.38 Community (the official Ubuntu image): a document database beside the agent
+#
+# Build it once: sandbox-ai images build-image mongodb --builtin mongodb (a start with --service mongodb offers it).
+# Nothing is added to the image: the FROM below names an exact release (MongoDB 8.0.38 on Ubuntu 24.04, its image of
+# 2026-12-02) pinned by its digest. Like every image of yours it is marked UNCHECKED: sandbox-ai has not reviewed
+# MongoDB's image (SSPLv1; pulled from Docker Hub, never redistributed).
+#
+# As a service (--service mongodb) it runs beside the agent in the sandbox's pod: no capabilities, a read-only root,
+# user 999:999 (the mongodb user of this image), its data in memory, its network the sandbox's. The agent gets
+# MONGODB_URI (user dev, in the admin database); the password is made for the run.
+# Its journal's files are 16 MiB (service.json: cmd=mongod --wiredTigerEngineConfigString=...): WiredTiger makes
+# two of 100 MiB at the start, in memory there (idle 318 -> ~140 MiB).
+FROM docker.io/library/mongo:8.0.38-noble@sha256:b68f7563557c06f67743c3b8387a4a43773134507bcb93bd991cf05409c7e88b
+USER 999:999

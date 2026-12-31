@@ -409,7 +409,11 @@ def test_a_move_of_a_canary_paused_session_is_refused(paused):
 RUNS_ON = [
     ("sessions_0*.py", r"(?<![A-Za-z_.])launch\(", ("canary_gate(",), {}),
     ("*.py", r"(?<![A-Za-z_])resume_locked\(", ("canary_gate(", "resume_asked("), {
-        ("starts_01_names_history_gc.py", "canary_resume"): "`canaries resume`: the explicit answer itself"}),
+        ("starts_01_names_history_gc.py", "canary_resume"): "`canaries resume`: the explicit answer itself",
+        # (dead-end R12: shell restarts an ended sandbox)
+        ("sessions_02_start_attach_resume_swap.py", "started_for_shell"): "relay_gone's, after the yes of resume_asked "
+            "or agentless_asked: FIXES.resume_asked with the session's directory - a canary's pause is canary_gate's "
+            "question there"}),
     ("sessions_0*.py", r"(?<![A-Za-z_])canary_answered\(", ("canary_gate(",), {}),
     ("*.py", r"canary_clear\(", ("canary_gate(",), {
         ("sessions_02_start_attach_resume_swap.py", "canary_answered"): "called after the gate's yes only (above)"}),
@@ -459,7 +463,11 @@ def test_an_import_keeps_the_mark_and_the_archive_carries_it():
     state = (ROOT / "sandbox" / "session_state.py").read_text()
     assert 'module("transfer_canary").arrive(s, key, parts, result)' in state
     assert 'return module("transfer_canary").marked(s, key, parts)' in state
-    assert 'module("transfer_canary").MARKED_VERSION' in state
+    # (an import takes every version up to the newest - transfer_mcp's "along" since 2ef3e375a -, a marked one's too)
+    assert 'if version > module("transfer_mcp").ARCHIVE_VERSION:' in state
+    newest = int(re.search(r"^ARCHIVE_VERSION = (\d+)", (ROOT / "sandbox" / "transfer_mcp.py").read_text(), re.M)[1])
+    marked = int(re.search(r"^MARKED_VERSION = (\d+)", (ROOT / "sandbox" / "transfer_canary.py").read_text(), re.M)[1])
+    assert newest >= marked, "an archive with a canary's mark is one this version imports"
     assert "parts.get(\"canary\")" in (ROOT / "sandbox" / "session_inspect.py").read_text()
 
 

@@ -40,6 +40,7 @@ class Packet:
     tcp_flags: set = None           # {"syn", "ack", "rst", "fin", ...}; None: not said (a `tcp flags` match is TCP_RST)
     dnat: bool = False
     original: tuple = None          # (address, port) before a redirect: ct original
+    raw: bool = False               # sent by a raw socket (bound to no address: `socket wildcard 1`)
     log: list = field(default_factory=list)
 
     @property
@@ -525,8 +526,16 @@ def in_port_range(port, value):
     return int(first) <= port <= int(last or first)
 
 
+def m_socket(self, words, at, p):
+    """`socket wildcard 0|1`: the packet's own socket is bound to no address (a raw socket's; a TCP socket that
+    connected never is) - runtime.RAW_DIRECT."""
+    if words[at + 1] != "wildcard" or words[at + 2] not in ("0", "1"):
+        raise NotImplementedError(f"socket {' '.join(words[at + 1:at + 3])}")
+    return p.raw == (words[at + 2] == "1"), at + 3
+
+
 MATCHES = {"meta": m_meta, "oifname": m_ifname, "iifname": m_ifname, "ct": m_ct, "ip": m_ip, "ip6": m_ip,
-           "icmpv6": m_icmpv6, "tcp": m_port, "udp": m_port}
+           "icmpv6": m_icmpv6, "tcp": m_port, "udp": m_port, "socket": m_socket}
 
 
 def elements(text, name):

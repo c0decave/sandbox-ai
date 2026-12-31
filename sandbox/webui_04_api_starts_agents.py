@@ -5,8 +5,10 @@ class Api(ApiChanges, ApiSettings):
     hosts.run (tests give their own)."""
 
     def __init__(self, runner=None, updater=None, statuses=None):
+        # (the page in its Debug mode: the command says its notes of what worked too - REQUEST.notes)
         self.runner = runner or (lambda host, args, timeout=120, input=None:
-                                 module("hosts").run(host, args, input=input, timeout=timeout))
+                                 module("hosts").run(host, args, input=input, timeout=timeout,
+                                                     notes=getattr(REQUEST, "notes", False) or None))
         # hosts update and hosts list's status (several commands each; tests give their own)
         self.updater = updater or (lambda host, version=None, sudo=None, from_here=False, installation=None, **more:
                                     module("hosts").update(host, version, sudo, from_here=from_here,
@@ -66,6 +68,10 @@ class Api(ApiChanges, ApiSettings):
             ("GET", H + r"/install", self.install_status, ()),
             ("POST", H + r"/uninstall-plan", self.uninstall_plan, ()),  # (read only: the host's --dry-run)
             ("POST", H + r"/uninstall", self.uninstall_host, ("host-uninstall",)),
+            # the logins of that host's web interface (sandbox-ai web user): listed and removed here, added or given a
+            # new password in a terminal there (kind web-user) - the desktop app's Web interface tab; dead-end R09
+            ("GET", H + r"/web-users", self.web_users, ()),
+            ("POST", H + r"/web-users/(?P<user>[^/]+)/remove", self.web_user_remove, ("web-user-remove",)),
             ("GET", H + r"/starts", self.starts, ()),
             ("POST", H + r"/starts/(?P<name>[^/]+)/(?P<action>pause|resume|stop|delete)", self.start_action,
              ("start-stop", "start-delete", "start-restart", "workspace-writable", "mcp-attach", "net-keep",
@@ -130,6 +136,10 @@ class Api(ApiChanges, ApiSettings):
             ("POST", H + r"/folder-list", self.folder_list, ()),
             ("POST", H + r"/folder-put", self.folder_put, ("file-replace",)),
             ("POST", H + r"/folder-own", self.folder_own, ()),
+            # any folder of that host for a chooser of a path there (sandbox-ai folder browse: names only), and a new
+            # empty folder made in the folder listed (sandbox-ai folder create)
+            ("POST", H + r"/folder-browse", self.folder_browse, ()),
+            ("POST", H + r"/folder-make", self.folder_make, ()),
             # a session to another host (or a host's to this machine): where its folders go there, asked of that
             # host (nothing is sent), and the copy or move itself (sandbox-ai session copy|move, relayed from here)
             ("POST", H + r"/starts/(?P<name>[^/]+)/transfer-plan", self.session_transfer_plan, ()),
@@ -213,6 +223,8 @@ class Api(ApiChanges, ApiSettings):
             ("GET", H + r"/blocked/(?P<name>[^/]+)", self.blocked, ()),
             ("POST", H + r"/net/(?P<name>[^/]+)", self.net_change, ("net-allow", "net-keep", "shared-wildcard")),
             ("POST", H + r"/net/(?P<name>[^/]+)/untaint", self.net_untaint, ("net-untaint",)),
+            # the kill switch of a running start: sandbox-ai net cut NAME MODE (off lifts it)
+            ("POST", H + r"/net/(?P<name>[^/]+)/cut", self.net_cut, ()),
             # whose HTTPS and HTTP a running start's proxy reads the name of first: sandbox-ai net peek
             ("POST", H + r"/net/(?P<name>[^/]+)/peek", self.net_peek, ()),
             # the pause of a running start's writes (repeated privacy refusals) lifted: sandbox-ai net resume-writes
@@ -220,6 +232,9 @@ class Api(ApiChanges, ApiSettings):
             # a running start's security mode: shown; changed while it runs or with a restart (sandbox-ai mode there)
             ("GET", H + r"/mode/(?P<name>[^/]+)", self.mode_show, ()),
             ("POST", H + r"/mode/(?P<name>[^/]+)", self.mode_change, ("mode-laxer", "mode-restart")),
+            # Pentest Mode of a running start: shown; on (asked first) or off, live, and with a restart for the rest
+            ("GET", H + r"/pentest/(?P<name>[^/]+)", self.pentest_show, ()),
+            ("POST", H + r"/pentest/(?P<name>[^/]+)", self.pentest_change, ("pentest-mode", "mode-restart")),
             ("GET", H + r"/workspaces/(?P<name>[^/]+)", self.workspaces, ()),
             ("POST", H + r"/workspaces/(?P<name>[^/]+)", self.workspace_add, ("workspace-writable",)),
             ("POST", H + r"/workspaces/(?P<name>[^/]+)/remove", self.workspace_remove, ("workspace-force",)),
@@ -296,7 +311,7 @@ class Api(ApiChanges, ApiSettings):
             ("POST", H + r"/workspace-review/restore", self.workspace_review_restore, ("workspace-restore",)),
             ("GET", H + r"/mcp-tools", self.mcp_tool_pins, ()),
             ("POST", H + r"/mcp-tools/show", self.mcp_tool_pin, ()),
-            ("POST", H + r"/mcp-tools/repin", self.mcp_tool_repin, ("mcp-pin-repin",)),
+            ("POST", H + r"/mcp-tools/repin", self.mcp_tool_repin, ("mcp-pin-repin", "mcp-pin-findings")),
             ("POST", H + r"/mcp-tools/forget", self.mcp_tool_forget, ("mcp-pin-forget",)),
             ("GET", H + r"/safeguards/(?P<run>[^/]+)", self.safeguards, ()),
             ("GET", H + r"/secrets", self.secrets, ()),
@@ -323,14 +338,23 @@ class Api(ApiChanges, ApiSettings):
             ("POST", H + r"/mcp", self.mcp_add, ("mcp-unsigned", "mcp-writable-mount", "mcp-replace", "mcp-lan",
                                                  "mcp-internet", "mcp-build")),
             ("POST", H + r"/mcp-catalog", self.mcp_catalog, ()),
+            # a remote MCP server hosted on the internet (sandbox-ai mcp add NAME --url URL, or a preset): its login
+            # follows in a terminal (mcp-login)
+            ("POST", H + r"/mcp-remote", self.mcp_add_remote, ("mcp-replace",)),
             # MCP servers of another host copied to this one (sandbox-ai mcp copy, run here: it reaches both)
             ("POST", H + r"/mcp-copy", self.mcp_copy, ("mcp-copy",)),
             ("POST", H + r"/mcp/(?P<name>[^/]+)/start", self.mcp_start, ("mcp-attach", "mcp-restart")),
             ("POST", H + r"/mcp/(?P<name>[^/]+)/stop", self.mcp_stop, ("mcp-stop",)),
+            # a server taken out of that host's mcp.json (sandbox-ai mcp remove): stopped, detached, asked first
+            ("POST", H + r"/mcp/(?P<name>[^/]+)/remove", self.mcp_remove, ("mcp-remove",)),
             # its running instances restarted in place (sandbox-ai mcp restart NAME [--older]): after an update
             ("POST", H + r"/mcp/(?P<name>[^/]+)/restart", self.mcp_restart, ("mcp-instance-restart",)),
             # a target released for a running server (sandbox-ai mcp allow NAME ... [--keep]), asked first
             ("POST", H + r"/mcp/(?P<name>[^/]+)/allow", self.mcp_allow, ("mcp-allow",)),
+            # a server of that host's mcp.json changed for every later start (sandbox-ai mcp set NAME ...): what widens
+            # it asked first as mcp add asks it (dead-end round R30)
+            ("POST", H + r"/mcp/(?P<name>[^/]+)/set", self.mcp_set, ("mcp-lan", "mcp-internet", "mcp-allow",
+                                                                     "mcp-writable-mount", "mcp-stop")),
             # the newer image a server's catalog pins (sandbox-ai mcp update [NAME...]): one server, or all of yours
             ("POST", H + r"/mcp-update", self.mcp_update, ("mcp-update",)),
             # each server started as a start would, asked for its tools, stopped again (sandbox-ai mcp check): changes
@@ -365,12 +389,21 @@ class Api(ApiChanges, ApiSettings):
             ("GET", H + r"/publish-logins", self.publish_logins, ()),
             ("GET", H + r"/publish-logins/kinds", self.publish_kinds, ()),
             ("GET", H + r"/login-status", self.login_status, ()),
+            # every login of every agent (login --status --json: central, this computer's, setup token, secrets,
+            # variables, sessions' - which one a new start gets), and of every host (--all-hosts, asked from here)
+            ("GET", H + r"/login-overview", self.login_overview, ()),
+            ("GET", r"/api/login-overview", self.all_login_overview, ()),
             # the logins of the sessions (login --status --sessions), and one imported as the central login (login
             # AGENT --from-session NAME --yes --expect FINGERPRINT: only the login that was shown; confirmed)
             ("GET", H + r"/session-logins", self.session_logins, ()),
             ("POST", H + r"/session-logins/import", self.import_session_login, ("login-import",)),
             # an agent login for a sandbox that runs (sandbox-ai login give): the central one, or a session's
             ("POST", H + r"/session-logins/give", self.give_session_login, ("login-give",)),
+            # what in a session's HOME wins over its login file (a token in ~/.claude/settings.json "env", an rc
+            # file's export): taken out (login give RUN --unshadow), its agent started again
+            ("POST", H + r"/session-logins/unshadow", self.unshadow_session_login, ("login-unshadow",)),
+            # Claude Code's setup token (login claude --setup-token): kept on standard input, or forgotten
+            ("POST", H + r"/claude-setup-token", self.claude_setup_token, ("setup-token-replace", "setup-token-forget")),
             ("POST", H + r"/publish-logins", self.publish_login_add, ("login-replace",)),
             ("POST", H + r"/publish-logins/check", self.publish_login_check, ()),
             ("POST", H + r"/publish-logins/(?P<kind>[^/]+)/remove", self.publish_login_remove, ("login-remove",)),
@@ -438,6 +471,7 @@ class Api(ApiChanges, ApiSettings):
             ("POST", H + r"/outdated", self.outdated_post, ("outdated-update",)),
             ("POST", H + r"/outdated-mode", self.outdated_mode, ("outdated-mode",)),
             ("GET", H + r"/images", self.images, ()),
+            ("GET", H + r"/services/ready", self.ready_services, ()),
             ("GET", H + r"/demo-device", self.demo_status, ()),
             ("POST", H + r"/demo-device/start", self.demo_start, ()),
             ("POST", H + r"/demo-device/stop", self.demo_stop, ()),
@@ -920,6 +954,29 @@ class Api(ApiChanges, ApiSettings):
         name, which, flags = self.uninstall_choice(params, body)
         return self.uninstall_result(name, uninstall_argv(name, which, flags, dry_run=True))
 
+    def web_users(self, params, body):
+        """[{"name", "since", "totp"}] of `sandbox-ai web user list` on that host (a line that is no login is left
+        out)."""
+        status, out, err = self.run(params["host"], ["web", "user", "list"], 60)
+        if status != 0:
+            raise self.failed(params["host"], ["web", "user", "list"], status, out, err)
+        found = []
+        for line in out.splitlines():
+            name, _, since = line.strip().partition("  since ")
+            since, _, flag = since.partition("  (")
+            if USER_NAME.fullmatch(name) and since:
+                found.append({"name": name, "since": printable(since.strip())[:40], "totp": not flag.startswith("no TOTP")})
+        return found
+
+    def web_user_remove(self, params, body):
+        """sandbox-ai web user remove USER on that host (asked first: web-user-remove)."""
+        user = params["user"]
+        if not USER_NAME.fullmatch(user):
+            raise Refused(400, "a login's name is 1-32 lower-case letters, digits, '_', '.' or '-', starting with a letter",
+                          code="bad-name")
+        confirmed(body, "web-user-remove", user)
+        return self.done(params["host"], ["web", "user", "remove", user], 60)
+
     def uninstall_host(self, params, body):
         """As `sandbox-ai hosts uninstall NAME --yes --json`, run by the local sandbox-ai: the installation chosen
         removed there by its own sandbox-ai uninstall (sudo -n for a system one; when sudo wants a password,
@@ -1164,11 +1221,34 @@ class Api(ApiChanges, ApiSettings):
         delete (its kept HOME goes) need {"confirm": true}: the page asks first, naming the host and the start."""
         name, action = start_name(params["name"]), params["action"]
         if action == "delete":
+            stop = flag(body, "stop")
             confirmed(body, "start-delete")
             # {"artex_data": "delete"}: ARTEX's data of it (its findings) goes too - the page's own button for it;
             # else the host keeps it (sandbox-ai artex data lists it). Nothing else is passed on.
             artex = ["--artex-data", "delete"] if body.get("artex_data") == "delete" else []
-            return self.done(params["host"], ["delete", name, "--yes", *artex])
+            args = ["delete", name, "--yes", *artex]
+
+            def running(status, out, err):  # (sessions.delete: "Stop session NAME before deleting it")
+                if DAMAGED_DELETE_SAID.search(f"{err}\n{out}"):
+                    return DamagedStart(name)
+                if not RUNNING_DELETE_SAID.search(f"{err}\n{out}"):
+                    return None
+                return Refused(409, f"{name} runs", code="start-running",
+                               params={"host": host_name(params["host"]), "name": name})
+            try:
+                return self.done(params["host"], args, refusal=running)
+            except DamagedStart:
+                # (its session.json cannot be read: deleted as the app deletes it, the page's question named it - a
+                # plain delete refuses one; final review 0.2.91)
+                return self.done(params["host"], ["delete", name, "--damaged", "--yes"], timeout=240)
+            except Refused as exc:
+                # {"stop": true}: one that runs or is paused is stopped first, then deleted - the page asked one
+                # question for both (its Delete… of a running session; dead-end round R28, as the app's since R26);
+                # an orphaned one delete --yes ends itself. Without it: start-running, asked in the row.
+                if not stop or exc.code != "start-running":
+                    raise
+            self.done(params["host"], ["stop", name], timeout=240)
+            return self.done(params["host"], args, timeout=240)
         if action == "stop":
             confirmed(body, "start-stop")
             # {"keep": [ids]}: the page asked with the list (GET .../keep): the ticked items are saved into the
@@ -1430,12 +1510,22 @@ class Api(ApiChanges, ApiSettings):
         return [entry for entry in found if isinstance(entry, dict)]
 
     def why(self, params, body):
-        """sandbox-ai why NAME: {"output"} - when and by what it ended, its last lines, what to do."""
+        """sandbox-ai why NAME: {"output", "fix"?} - when and by what it ended, its last lines, what to do; a fix it
+        names (the system journal not readable: sudo usermod ...) is kept here and offered as a button (fix-root
+        terminal of that host, where sudo asks), its lines taken out of the text."""
         args = ["why", start_name(params["name"])]
         status, out, err = self.run(params["host"], args, 60)
         if status != 0:
             raise self.failed(params["host"], args, status, out, err)
-        return {"output": out}
+        fix = said_fix(out)
+        if fix is None:
+            return {"output": out}
+        ident, commands = fix
+        remember_said(params["host"], ident, commands)
+        found = FIX_BLOCK.search(out)
+        return {"output": (out[:found.start()] + out[found.end():]).rstrip() + "\n",
+                "fix": {"id": ident, "steps": plan_fix_steps({"commands": commands}),
+                        "commands": " && ".join(shlex.join(command) for command in commands)}}
 
     def start_log(self, params, body):
         """A start's own log, read only: {"log", "path", "size", "end", "skipped_bytes", "restarted", "limit", "lines"}
@@ -1700,6 +1790,16 @@ class Api(ApiChanges, ApiSettings):
         move, replace, delete = flag(body, "move"), flag(body, "replace"), flag(body, "delete_source")
         if delete and not move:
             raise Refused(400, "delete_source belongs to a move")
+        if flag(body, "finish"):
+            # (what an earlier one imported there and did not start: started there, a move then stops it at its host
+            # - nothing is sent again: transfer_finish, copy review 2026-12-29 C6)
+            confirmed(body, "session-transfer", f"start {words[0]} on {words[1]}"
+                      + (", then stop it at its host" if move else "") + (", deleting it there" if delete else ""))
+            return self.done(module("hosts").LOCAL, ["session", "move" if move else "copy",
+                                                     *[word for word in words if word != "--with-workspace"],
+                                                     "--finish", *(["--delete-source"] if delete else [])], 3600,
+                             refusal=lambda status, out, err: self.transfer_lacks(
+                                 host_name(params["host"]), words[1], f"{err}\n{out}"))
         confirmed(body, "session-transfer", f"{'move' if move else 'copy'} {words[0]} to {words[1]}"
                   + (", replacing a session of that name there" if replace else "")
                   + (", deleting it at its host afterwards" if delete else ""))
@@ -1774,11 +1874,14 @@ class Api(ApiChanges, ApiSettings):
         found = [(name, not kept.startswith("neither")) for there, name, kept in self.LACKS_SECRET.findall(said)
                  if there == target]
         if not found:
-            # (it is there, imported, and its start failed: said from that line on, not the tail of the start's log)
-            landed = re.search(r"^sandbox-ai session (?:copy|move): [^\n]{1,300} was imported on [^\n]{1,400}$", said,
-                               re.M)
-            return Refused(502, printable(said[landed.start():].strip()[:4000]), code="command-failed",
-                           params={"host": local, "command": "sandbox-ai session", "status": 1}) if landed else None
+            # (it is there, imported, and its start failed - or the connection ended and whether it was kept is not
+            # known: said from that line on, with "Start it there" on the page: transfer_finish, C6/C7)
+            landed = re.search(r"^sandbox-ai session (?:copy|move): [^\n]{1,300} was imported on [^\n]{1,300} as "
+                               r"([A-Za-z0-9][A-Za-z0-9_.-]{0,39}), but its start there failed[^\n]*$", said, re.M) or \
+                re.search(r"^sandbox-ai session (?:copy|move): [^\n]{1,400} whether it kept ([A-Za-z0-9][A-Za-z0-9_.-]"
+                          r"{0,39}) cannot be told yet[^\n]*$", said, re.M)
+            return Refused(502, printable(said[landed.start():].strip()[:4000]), code="imported-not-started",
+                           params={"host": target, "name": landed[1]}) if landed else None
         return Refused(409, "; ".join(f"{target} keeps no secret {name}" for name, _ in found)
                        + ": nothing was sent", code="secrets-missing",
                        params={"host": target, "names": ", ".join(name for name, _ in found),
@@ -1901,6 +2004,88 @@ class Api(ApiChanges, ApiSettings):
             raise Refused(400, "names is a list of files or folders below the folder (50 at most)")
         return self.json_of(params["host"], ["folder", "own", "--root", root, "--json", "--",
                                              *(folder_name(name) for name in names)], 900, ok=(0, 1))
+
+    BROWSE_KINDS = ("dir", "file", "link", "other")
+    BROWSE_SHOWN = 1000  # entries a page is given at most (folders.BROWSE_LIMIT)
+
+    def folder_browse(self, params, body):
+        """sandbox-ai folder browse --json [--files] [--hidden] [PATH] on that host: the folders (and files) of PATH
+        there ("" or absent: the HOME of its user) for the page's chooser of a path on that host - {"path", "home",
+        "parent", "entries": [{"name", "kind", "size", "target", "to_dir"}], "more", "hidden", "problem", "missing",
+        "selected"}. A sandbox-ai there older than 0.2.91: its listing of a place (session import --place, folders
+        only, "older")."""
+        host = host_name(params["host"])
+        path = body.get("path")
+        path = "" if path in (None, "", "~") else clean_path(path, "the folder")
+        files, hidden = flag(body, "files"), flag(body, "hidden")
+        args = ["folder", "browse", "--json", *(["--files"] if files else []), *(["--hidden"] if hidden else []),
+                *(["--", path] if path else [])]
+        try:
+            found = self.json_of(host, args, 90, ok=(0,))
+        except Refused as exc:
+            if exc.code != "host-too-old":
+                raise
+            answer = self.json_of(host, ["session", "import", "-", "--place", "--json"], 90, ok=(0,),
+                                  input=json.dumps({"folders": [], "list": path}))
+            listing = module("transfer_folders").listing_of(answer)
+            if listing is None:
+                raise exc from None
+            found = {"path": listing["path"], "parent": listing["parent"], "home": None, "more": listing["more"],
+                     "problem": listing["problem"], "hidden": 0, "older": True,
+                     "entries": [{"name": name, "kind": "dir"} for name in listing["folders"]]}
+        return self.browse_answer(found)
+
+    @classmethod
+    def browse_answer(cls, found):
+        """A host's listing as the page is given it: data, never trusted - absolute paths, single printable names,
+        known kinds, at most BROWSE_SHOWN entries."""
+        if not isinstance(found, dict) or not isinstance(found.get("entries"), list):
+            raise Refused(502, "the host's answer is no listing", code="command-failed")
+        a_path = lambda value: isinstance(value, str) and value.startswith("/") and value.isprintable() \
+            and len(value) < 4096  # noqa: E731
+        entries = []
+        for entry in found["entries"][:cls.BROWSE_SHOWN]:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name or "/" in name or name in (".", "..") or len(name) > 255:
+                continue
+            kind = entry.get("kind") if entry.get("kind") in cls.BROWSE_KINDS else "other"
+            item = {"name": printable(name), "kind": kind, "exact": name.isprintable()}
+            if kind == "file" and isinstance(entry.get("size"), int) and not isinstance(entry.get("size"), bool):
+                item["size"] = entry["size"]
+            if kind == "link":
+                item["target"] = printable(str(entry.get("target") or ""))[:1000]
+                item["to_dir"] = entry.get("to_dir") is True
+            entries.append(item)
+        answer = {"path": found["path"] if a_path(found.get("path")) else "/", "entries": entries,
+                  "home": found["home"] if a_path(found.get("home")) else None,
+                  "parent": found["parent"] if a_path(found.get("parent")) else None,
+                  "more": bool(found.get("more")) or len(found["entries"]) > cls.BROWSE_SHOWN,
+                  "hidden": found["hidden"] if isinstance(found.get("hidden"), int) else 0,
+                  "problem": printable(found["problem"])[:400] if isinstance(found.get("problem"), str) else None}
+        for key in ("missing",):
+            if a_path(found.get(key)):
+                answer[key] = found[key]
+        if isinstance(found.get("selected"), str) and found["selected"].isprintable() and "/" not in found["selected"]:
+            answer["selected"] = found["selected"]
+        if found.get("older"):
+            answer["older"] = True
+        return answer
+
+    def folder_make(self, params, body):
+        """sandbox-ai folder create -- PARENT/NAME on that host: a new empty folder NAME (one name) in the folder
+        PARENT the page's chooser lists; its listing again, with the new folder chosen."""
+        host = host_name(params["host"])
+        parent, name = clean_path(body.get("parent"), "the folder"), body.get("name")
+        if not isinstance(name, str) or not name.strip() or "/" in name or name in (".", "..") \
+                or not name.isprintable() or len(name.encode("utf-8", "surrogatepass")) > 255:
+            raise Refused(400, "name: one folder name (no '/', not . or .., printable, at most 255 bytes)",
+                          code="bad-name", params={"what": "the folder's name"})
+        path = parent.rstrip("/") + "/" + name
+        self.done(host, ["folder", "create", "--", path], 60)
+        asked = {key: body[key] for key in ("files", "hidden") if key in body}
+        found = self.folder_browse(params, {"path": parent, **asked})
+        found["made"] = name
+        return found
 
     # (session_state.import_session: a name that is taken, a workspace that is not on that machine)
     IMPORT_TAKEN = re.compile(r"there is a session ([A-Za-z0-9][A-Za-z0-9_.-]{0,39}) here already")
@@ -2047,6 +2232,14 @@ class Api(ApiChanges, ApiSettings):
                 raise Refused(400, "a folder is an absolute path (no '=' or ':')")
         return ["--mount", mcp_mount_word("/work", word, mode)]
 
+    def ready_services(self, params, body):
+        """{"services": [{template, version, about, variables, built}]}: the ready services of the host (--service
+        postgres ...: images templates' "ready" rows; an older sandbox-ai there: none, the free spec stays)."""
+        rows = self.json_of(params["host"], ["images", "templates", "--json"], 120)
+        return {"services": [{key: row.get(key) for key in ("template", "version", "about", "variables", "built")}
+                             for row in rows if isinstance(row, dict) and row.get("ready") is True
+                             and isinstance(row.get("template"), str)] if isinstance(rows, list) else []}
+
     def live_json(self, host, args, timeout=120):
         """The JSON of a live change (kits, plugins, MCP servers) - or, when the host's sandbox-ai answered with its
         refusal as JSON ({"ok": false, "error"}), that refusal as the page's: a start that is stopped or paused with
@@ -2072,7 +2265,8 @@ class Api(ApiChanges, ApiSettings):
                 # plugins claude trust-hooks ...)" to copy; the commands stay here)
                 ident, commands, steps = fix
                 remember_said(host, ident, commands)
-                said = re.split(r" ?\(?sandbox-ai ", found["error"], maxsplit=1)[0]
+                # (a space before it: "sandbox-ai images: podman is not installed here" kept its words - R09)
+                said = re.split(r" \(?sandbox-ai ", found["error"], maxsplit=1)[0]
                 raise Refused(409, printable(said.rstrip(" :;-("))[:600], code="fix-there",
                               params={"host": host_name(host), "command": f"sandbox-ai {args[0]}", "fix": ident,
                                       "steps": steps, "commands": " && ".join(shlex.join(c) for c in commands)})

@@ -402,7 +402,9 @@ def test_build_plan_then_build_adds_it_unsigned(host):
     assert definition["image"].startswith("localhost/sandbox-ai-mcp-jadx@sha256:")
     assert definition["mounts"] == [{"target": "/work", "host": str(host.apps), "mode": "ro"}]
     assert "built here from" in said and "built here, not signed" in said
-    listed = host.run("mcp", "list")
+    # (wide enough for its CATALOG column: a narrower table leaves it out since the CLI review R1 of 0.2.91 - the
+    # image digest of the COMMAND is long; mcp show and --json keep it)
+    listed = host.run("mcp", "list", env={"COLUMNS": "240"})
     assert "built here, not signed" in listed.stdout and ", signed" not in listed.stdout
     (row,) = [row for row in json.loads(host.run("mcp", "list", "--json").stdout) if row["name"] == "jadx"]
     assert row["signed"] is False and row["built"]["commit"] == host.commit

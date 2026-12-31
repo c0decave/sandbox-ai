@@ -108,6 +108,13 @@ def others_text(info):
     return text
 
 
+def elsewhere_text(info):
+    """The update of what runs on a host that goes on there and no window of this app runs (its version --verbose
+    "updating:" - a terminal's, the web page's, this app's before a restart), in words; "" when none."""
+    what = info.get("updating") if isinstance(info, dict) else None
+    return tr("Updating… {what}", what=printable(str(what))[:200]) if isinstance(what, str) and what else ""
+
+
 def version_text(info):
     """A host's sandbox-ai in a few words: its version and whether an update is there ("" when not asked yet), the
     kind when it has several installations, and the others."""
@@ -279,17 +286,34 @@ def default_step(op, key, value):
 
 
 class EditHostDialog(QDialog):
-    """What `sandbox-ai hosts set NAME` changes: whether its update runs with sudo. The rest is shown: changing the
-    address or the key is Remove and Add (its host key is learnt anew)."""
+    """What `sandbox-ai hosts set NAME` changes: the address, the port, the key, the description, sandbox-ai's path
+    there and whether its update runs with sudo - in place (a new address's host key is learnt anew at the next
+    contact, as at Add). Dead-end round R04: it said "remove the host and add it again"."""
+
+    FIELDS = ("ssh", "port", "identity", "description", "command", "update_sudo")
 
     def __init__(self, entry, parent=None, place=host_places.AUTO):
         """PLACE: what is chosen for the icons of the host's tabs now (host_places: automatic, server, cloud)."""
         super().__init__(parent)
+        self.entry = dict(entry)
         self.setWindowTitle(tr("Edit {host}", host=printable(entry.get("name", ""))))
         form = QFormLayout(self)
-        for label, key in ((tr("SSH"), "ssh"), (tr("Port"), "port"), (tr("Key"), "identity"),
-                           (tr("Description"), "description")):
-            form.addRow(label, plain_label(printable(str(entry.get(key) or "-"))))
+        self.ssh, self.identity, self.description = QLineEdit(), QLineEdit(), QLineEdit()
+        self.ssh.setText(str(entry.get("ssh") or ""))
+        self.ssh.setPlaceholderText(tr("user@192.0.2.10"))
+        self.port = QSpinBox()
+        self.port.setRange(1, 65535)
+        self.port.setValue(int(entry.get("port") or 22))
+        self.identity.setText(str(entry.get("identity") or ""))
+        self.identity.setPlaceholderText(tr("~/.ssh/id_ed25519 (optional)"))
+        self.description.setText(str(entry.get("description") or ""))
+        self.command = QLineEdit(str(entry.get("command") or ""))
+        self.command.setPlaceholderText(tr("/opt/sandbox-ai/bin/sandbox-ai (optional)"))
+        self.command.setToolTip(tr("sandbox-ai's path there, if it is not on the PATH or in ~/.local/bin (--command)"))
+        for label, widget in ((tr("SSH"), self.ssh), (tr("Port"), self.port), (tr("Key"), self.identity),
+                              (tr("Description"), self.description), (tr("sandbox-ai there"), self.command)):
+            widget.setAccessibleName(label)
+            form.addRow(label, widget)
         # What is behind the icon of a tab that runs on this host: the app's own choice (settings.json host_places)
         self.place = QComboBox()
         self.place.setAccessibleName(tr("Icon of its tabs"))
@@ -310,12 +334,24 @@ class EditHostDialog(QDialog):
         self.sudo = QCheckBox(tr("Its sandbox-ai is a system installation: update it with sudo"))
         self.sudo.setChecked(bool(entry.get("update_sudo")))
         form.addRow(self.sudo)
-        form.addRow(explanation(tr("To change the address, the port or the key: remove the host and add it again (its "
-                                   "host key is learnt anew).")))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def values(self):
+        """{key: value} of the host's settings as the dialog has them (FIELDS)."""
+        return {"ssh": self.ssh.text().strip(), "port": self.port.value(), "identity": self.identity.text().strip(),
+                "description": self.description.text().strip(), "command": self.command.text().strip(),
+                "update_sudo": self.sudo.isChecked()}
+
+    def changes(self):
+        """{key: value} of what differs from the host's entry now ("" or False: taken out)."""
+        was = {"ssh": str(self.entry.get("ssh") or ""), "port": int(self.entry.get("port") or 22),
+               "identity": str(self.entry.get("identity") or ""),
+               "description": str(self.entry.get("description") or ""),
+               "command": str(self.entry.get("command") or ""), "update_sudo": bool(self.entry.get("update_sudo"))}
+        return {key: value for key, value in self.values().items() if value != was[key]}
 
 
 def ssh_user(entry):
@@ -887,6 +923,11 @@ class HostsPage(QWidget):
         self.table.setMinimumHeight(LIST_MIN_ROWS_HEIGHT)
         multi_select(self.table)  # several at once (Ctrl, Shift): Remove… takes them all, the rest acts on one
         self.table.itemSelectionChanged.connect(self.host_changed)
+        # (an Update what runs there… whose window is closed: its progress in the host's row, a double-click opens it
+        # again - user report 2026-12-29)
+        self.table.itemDoubleClicked.connect(self.row_double_clicked)
+        from . import updates_view
+        updates_view.runs().changed.connect(self.run_changed)
         left_layout.addWidget(self.table, 1)
 
         def button(text, tip, slot, name=None):
@@ -1133,6 +1174,18 @@ class HostsPage(QWidget):
         from .storage_view import open_dialog
         open_dialog(self, self.sai, name, owner=self)
 
+    def run_changed(self, _host=""):
+        """An Update all of a host began, said how far it is, or ended: its row says it (show_hosts)."""
+        self.show_hosts()
+
+    def row_double_clicked(self, item):
+        """A double-click on a host whose Update what runs there… runs (or just ended): its window again."""
+        from . import updates_view
+        name = row_key(self.table, item.row()) if item is not None else None
+        if name is not None and (updates_view.runs().line(name) is not None or
+                                 elsewhere_text(self.versions.get(name))):
+            updates_view.open_outdated(self, self.sai, name)  # (one started elsewhere: followed there)
+
     def update_outdated(self):
         """Update what runs there…: what runs on the host chosen and has an update, read there, taken asked once."""
         name = self.host()
@@ -1206,6 +1259,8 @@ class HostsPage(QWidget):
         rows, colors = [], []
         from . import storage_hosts
         settings, used = backend.app_settings(), self.storage_used()  # (read once per look, not per row)
+        from .updates_view import runs
+        updating = runs()
         for entry in self.entries:
             name = entry["name"]
             local = entry.get("kind") == "local" or name == "local"
@@ -1215,11 +1270,13 @@ class HostsPage(QWidget):
             rows.append([tr("{name} (this machine)", name=printable(name)) if local else printable(name),
                          local_ssh_text() if local else printable(f"{entry.get('ssh', '')}:{entry.get('port', 22)}"),
                          tr("yes") if local else reach_text(info),
-                         self.own_version() if local else version_text(self.versions.get(name)),
+                         updating.line(name) or elsewhere_text(self.versions.get(name)) or (
+                             self.own_version() if local else version_text(self.versions.get(name))),
                          "" if count is None else str(count), "" if questions is None else str(questions),
                          "" if local else storage_cell(self.storage_checked.get(name),
                                                        storage_hosts.is_on(name, used, settings))])
-            colors.append("bad" if info and info.get("problem") else "warn" if questions or (
+            colors.append("bad" if (info and info.get("problem")) or updating.failed(name) else
+                          "warn" if questions or (
                 not local and (self.storage_checked.get(name) or {}).get("above")) else None)
         # (this machine's SSH cell, "localhost (address)", is cut in a narrow list: whole in its row's tooltip)
         tooltips = ["\n".join(t for t in (printable(e.get("description") or ""), storage_words(
@@ -1415,15 +1472,27 @@ class HostsPage(QWidget):
             return
         if dialog.place.currentData() != was:
             self.save_place(name, dialog.place.currentData())
-        sudo = dialog.sudo.isChecked()
-        if sudo == bool(self.entry(name).get("update_sudo")):
+        changes = dialog.changes()
+        if not changes:
             return
-        if not ask_first(self, "host-edit", tr("Edit {host}", host=name), tr(
-                "Update sandbox-ai on {host} with sudo from now on?", host=self.label(name)) if sudo else tr(
-                "Update sandbox-ai on {host} without sudo from now on?", host=self.label(name)), tr("Change")):
+        if changes.get("command") and not backend.valid_directory(changes["command"]):
+            warn(self, tr("Edit {host}", host=name), tr("sandbox-ai's path there is an absolute path, e.g. "
+                                                        "/opt/sandbox-ai/bin/sandbox-ai."))
             return
-        background(self.sai.host_set, name, sudo, owner=self, work=True, source=self.edit_button, timeout=60,
-                   done=lambda result, error: warn(self, tr("Edit {host}", host=name), printable_text(str(error)))
+        if set(changes) == {"update_sudo"}:
+            text = tr("Update sandbox-ai on {host} with sudo from now on?", host=self.label(name)) if \
+                changes["update_sudo"] else tr("Update sandbox-ai on {host} without sudo from now on?",
+                                               host=self.label(name))
+        elif set(changes) == {"description"}:
+            text = None  # (only the note in the list: nothing about how it is reached)
+        else:
+            text = tr("Change how {host} is reached: {changes}?", host=self.label(name), changes=", ".join(
+                f"{key} {printable(str(value)) if value not in ('', False) else '-'}" for key, value in changes.items()))
+        if text is not None and not ask_first(self, "host-edit", tr("Edit {host}", host=name), text, tr("Change")):
+            return
+        background(lambda: self.sai.host_set(name, **changes), owner=self, work=True, source=self.edit_button,
+                   timeout=60, done=lambda result, error: warn(self, tr("Edit {host}", host=name),
+                                                               printable_text(str(error)))
                    if error else self.load_hosts(name))
 
     def forget_place(self, name):
@@ -1599,8 +1668,12 @@ class HostsPage(QWidget):
         modes = [m for m in result.get("modes") or MODES if isinstance(m, str)]
         self.mode.clear()
         self.mode.addItem(tr("sandbox-ai's default ({mode})", mode=DEFAULT_MODE), None)
+        from .security_mode import MODE_LABELS, MODE_TIPS, mode_label
         for mode in modes:
-            self.mode.addItem(printable(mode), mode)
+            # (open: its words and its one line; the others by name)
+            self.mode.addItem(f"{mode_label(mode)} ({printable(mode)})" if mode in MODE_LABELS else printable(mode), mode)
+            if mode in MODE_LABELS:
+                widgets.set_row_tip(self.mode, self.mode.count() - 1, tr(MODE_TIPS[mode]))
         self.mode.setCurrentIndex(max(0, self.mode.findData(values.get("mode"))) if values.get("mode") else 0)
         default = [c for c in result.get("canary_default") or DEFAULT_CANARIES if isinstance(c, str)]
         self.canary_default = default  # what "sandbox-ai's default" plants there: what fewer canaries are counted from
@@ -1925,13 +1998,16 @@ class HostsPage(QWidget):
                 tr("Update with sudo")):
             return self.next_update(sudo=True)
         from_here, shown = getattr(self, "queue_from_here", False), False
-        if not from_here and "no published release" in str(result.get("error") or "") and \
+        unpublished = "no published release" in str(result.get("error") or "")
+        if not from_here and (unpublished or result.get("fix") == "from-here") and \
                 len(self.results) + len(self.queue) == 1 and self.sai.host_update_from_here_supported():
-            # Nothing to download (none published yet, or the host cannot reach the release server): offered at once.
+            # Nothing to download (none published yet, or the host cannot reach the release server - its own words:
+            # dead-end round R23, it was "not updated" with nothing offered): offered at once.
             self.updates.appendPlainText(printable(update_text(name, result)))
             shown = True
             if self.ask_from_here(name, tr("No release of sandbox-ai is published for {host} to download.",
-                                           host=self.label(name))):
+                                           host=self.label(name)) if unpublished else
+                                  printable(str(result.get("error") or "")).removeprefix(f"{name}: ")):
                 self.queue_from_here = True
                 return self.next_update()
         alone = len(self.results) + len(self.queue) == 1
@@ -2041,8 +2117,13 @@ class HostsPage(QWidget):
             return
         if not self.sai.host_uninstall_supported():
             return
-        items = [item for item in installations_of((getattr(self, "versions", None) or {}).get(name))
-                 if item.get("executable")]
+        found = installations_of((getattr(self, "versions", None) or {}).get(name))
+        items = [item for item in found if item.get("executable")]
+        others = [item for item in found if not item.get("executable") and item.get("kind") in ("pip", "pipx",
+                                                                                                "package")]
+        if not items and others:
+            self.uninstall_other(name, others[0])
+            return
 
         def plan(values, done):
             def answered(result, error):
@@ -2076,6 +2157,23 @@ class HostsPage(QWidget):
                                tr("Uninstalling sandbox-ai on {host}…", host=name),
                                source=[self.uninstall_button, self.install_button, self.update_button,
                                        self.from_here_button, self.update_all_button], errors_only=True)
+
+    def uninstall_other(self, name, item):
+        """Host NAME whose sandbox-ai is a pip installation or a package only (ITEM), which `hosts uninstall` does not
+        remove: asked once (with or without its data), then its own `sandbox-ai uninstall [--purge]` there in a
+        terminal tab - its table and its question before it removes the program are there. Before: "remove that one
+        there as it was installed, e.g. pip uninstall ..." in the dialog, Uninstall disabled (dead-end round R13)."""
+        what = tr("{kind} installation {version}", kind=kind_text(item.get("kind")),
+                  version=printable(item.get("version") or "?"))
+        chosen = widgets.choose(self, tr("Uninstall sandbox-ai on {host}", host=printable(name)), tr(
+            "The sandbox-ai on {host} is a {what}: its own uninstall removes it there. The terminal shows what goes "
+            "and asks once more.", host=self.label(name), what=what),
+            [("plain", tr("Uninstall")), ("purge", tr("Uninstall with its data"))], destructive=("plain", "purge"))
+        if chosen is None:
+            return False
+        argv = self.sai.host_terminal(name, "uninstall", *(["--purge"] if chosen == "purge" else []))
+        applog.log("INFO", "hosts_page", f"{printable(name)}: its own uninstall of the {item.get('kind')} copy (asked)")
+        return self.in_terminal(argv, tr("{host}: uninstall", host=name))
 
     def uninstall_here(self):
         """This machine's sandbox-ai, the one the app runs from: asked once (with or without its data), then
@@ -2238,9 +2336,24 @@ def add_host_from(parent, sai, then=None, source=None):
         return False
 
     def done(result, error):
+        if error and f"host {name} exists (" in str(error):
+            # A name in the list already: changed to what was typed, after one question (dead-end round R04: it said
+            # "remove it first").
+            if ask_first(parent, "host-edit", tr("Add a host"), tr("{host} is in the list already: change it to "
+                                                                   "{ssh}?", host=printable(name),
+                                                                   ssh=printable(f"{ssh}:{port}" if port != 22
+                                                                                 else ssh)), tr("Change")):
+                background(lambda: sai.host_set(name, extra["update_sudo"], ssh=ssh, port=port, identity=identity,
+                                                description=description, command=extra["command"]),
+                           owner=parent, work=True, source=source, timeout=60,
+                           done=lambda changed, failed: done(changed, failed) if failed else changed_done(changed))
+            return
         if error:
             warn(parent, tr("Add a host"), printable_text(str(error)))
             return
+        changed_done(result)
+
+    def changed_done(result):
         drafts.drop(key)
         if then is not None:
             then(name, result)

@@ -491,9 +491,11 @@ def apply_vpn(a):
     if not profile or chosen == profile:
         return None
     if chosen:
-        raise ValueError(f"--llm {found['name']} is reached through the VPN profile {profile}, but this start has "
-                         f"--vpn {chosen}; a sandbox has one VPN: drop --vpn {chosen}, or register the server without "
-                         f"one (sandbox-ai llm add {found['name']} ... --replace)")
+        clash = ValueError(f"--llm {found['name']} is reached through the VPN profile {profile}, but this start has "
+                           f"--vpn {chosen}; a sandbox has one VPN: drop --vpn {chosen}, or register the server "
+                           f"without one (sandbox-ai llm add {found['name']} ... --replace)")
+        clash.vpn_clash = True  # (the launcher offers the start without one of them: option_ways - dead-end R29)
+        raise clash
     a.vpn, a.vpn_origin = profile, f"--llm {found['name']}"
     return f"--llm {found['name']} is reached through the VPN profile {profile}: the sandbox starts behind it " \
            f"(--vpn {profile})"
@@ -918,12 +920,14 @@ def show_status(args, out, get=None, read=None):
             elif args.watch:
                 out(f"--- {now_text()}")
             if not found:
-                out("no LLM endpoints; add one with: sandbox-ai llm add NAME --kind KIND --url URL")
+                textout().prose("no LLM endpoints; add one with: sandbox-ai llm add NAME --kind KIND --url URL",
+                                out=out)
             for entry in found:
                 lines = status_lines(entry) if entry.get("kind") in KINDS else \
                     [printable(f"{entry['name']}: {entry.get('error') or '?'}")]
                 for line in lines:
-                    out(line)
+                    for part in textout().fit(line):  # (never wider than the terminal: an error, a long model list)
+                        out(part)
         if not args.watch:
             return 0 if all(entry.get("reachable") for entry in found) else 1
         try:
@@ -1045,7 +1049,22 @@ def describe(endpoint):
             missing = share_module().key_here_text(endpoint, share_module().key_here(endpoint))
             if missing:
                 lines.append(missing)
-    return [printable(line) for line in lines]
+    return field_lines([printable(line) for line in lines])
+
+
+FIELD_LINE = re.compile(r"  ([A-Za-z][\w' .-]{0,25}): (.*)")
+
+
+def field_lines(lines):
+    """LINES of llm show/add laid out: the first (the server) as it is, each "  KEY: value" after it as a field with
+    the keys aligned and the value wrapped under itself; a line of its own (no short KEY) under the values."""
+    items = []
+    for line in lines[1:]:
+        found = FIELD_LINE.fullmatch(line)
+        items.append((found.group(1), found.group(2)) if found else ("", line.strip()))
+    shown = lines[:1]
+    textout().fields(items, out=shown.append)
+    return shown
 
 
 def public_view(endpoint):
@@ -1074,6 +1093,48 @@ def public_view(endpoint):
     return view
 
 
+def detect_offered(found, out=print):
+    """After llm detect: each server FOUND that no endpoint names yet (by its URL) asked about once on a terminal -
+    "add ollama at http://127.0.0.1:11434 as ollama now (...)? [Y/n]" (--fix: yes) - and added right here, its models
+    remembered (register); without a terminal its own line to type, its name and URL filled in. The number added
+    (dead-end round R10: "add one with: sandbox-ai llm add NAME --kind KIND --url URL" was a line to fill in)."""
+    store = load_store()
+    known = {record.get("url") for record in store["endpoints"].values() if isinstance(record, dict)}
+    taken, fixes, added = set(store["endpoints"]), fixes_module(), 0
+    for entry in found:
+        if entry.get("url") in known:
+            continue
+        name = suggested_name(entry["kind"], entry["host"], taken)
+        command = ["sandbox-ai", "llm", "add", name, "--kind", entry["kind"], "--url", entry["url"]]
+        if not fixes.step_asked(f"add {entry['kind']} at {entry['url']} as {name}", command):
+            out(printable(f"add it with: {fixes.command_text(command)}"))
+            continue
+        register(name, entry["kind"], entry["url"], out=out, models=entry.get("models"))
+        taken.add(name)
+        added += 1
+    return added
+
+
+def key_kept_now(error):
+    """The secrets the refusal ERROR of an llm command names as not kept ("no secret NAME; keep one with: sandbox-ai
+    secrets set NAME" - llm models, check, status, loaded, load, unload, limits), each asked about once on a terminal
+    and kept right there (fixes.secret_offered: its value typed, never shown). True: all of them are kept now, the
+    command runs once more (dead-end round R10: the line was to type, then the command again)."""
+    fixes = fixes_module()
+    found = fixes.recognised(error)
+    return bool(found) and all(fixes.secret_offered(item["name"], "the LLM server") for item in found)
+
+
+def replace_asked(name, url):
+    """`llm add NAME` while an endpoint NAME is kept: on a terminal asked once - No first, every start that uses it
+    then sends its prompts to URL - and replaced (as --replace). True when it is to be replaced; else the refusal
+    (dead-end round R19: "remove it first or add --replace" to type, then the command again)."""
+    if fixes_module().choice_asked(f"there is an LLM endpoint {printable(name)} already: replace it (every start that "
+                                   f"uses it then sends its prompts to {printable(str(url or 'its new address'))})"):
+        return True
+    raise ValueError(f"there is an LLM endpoint {name} already; remove it first or add --replace")
+
+
 def fixes_module():
     """fixes.py (the fix plan: a secret that is not kept is asked about and kept on a terminal)."""
     spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_llm_cli", HERE / "fixes.py")
@@ -1090,6 +1151,8 @@ def add(args, out=print, get=None, offer=None):
         raise ValueError(name_refusal(args.name))
     url_given = bool(getattr(args, "url", None))
     provider = apply_provider(args)
+    if not args.replace and args.name in load_store()["endpoints"]:
+        args.replace = replace_asked(args.name, args.url)
     no_v1 = bool(getattr(args, "no_v1", False))
     previous = (load_store()["endpoints"].get(args.name) or {}) if args.replace else {}
     if not no_v1 and previous.get("no_v1") is True and not provider and \
@@ -1131,8 +1194,8 @@ def add(args, out=print, get=None, offer=None):
     if args.anthropic and args.kind != "openai-compatible":
         out(f"note: --anthropic is implied for {KINDS[args.kind]['label']} (since {ANTHROPIC_SINCE[args.kind]})")
     if parsed["loopback"]:
-        out(f"note: on this host's loopback: sandboxes reach it with Podman only (--allow-host-port "
-            f"{parsed['port']}), at 127.0.0.1, so the server must listen there")
+        textout().prose(f"note: on this host's loopback: sandboxes reach it with Podman only (--allow-host-port "
+                        f"{parsed['port']}), at 127.0.0.1, so the server must listen there", out=out)
     usual = KINDS[args.kind]["port"]
     if usual and usual != parsed["port"] and not re.match(r"https?://(\[[^]]*\]|[^/:]*):[0-9]", args.url):
         out(f"note: no port given, so {parsed['port']} is used; {KINDS[args.kind]['label']} listens on {usual} "
@@ -1186,7 +1249,7 @@ def add(args, out=print, get=None, offer=None):
     kept = check_record(args.name, record)
     for line in describe(kept):
         out(line)
-    out(f"Kept in {store_path()}. Check it with: sandbox-ai llm check {args.name}")
+    out(f"Kept in {textout().home_short(str(store_path()))}. Check it with: sandbox-ai llm check {args.name}")
     for line in provider_lines(kept, provider):
         out(line)
     if offer is None:  # (the check it names, asked once on a terminal and run here - audit r2, C26)
@@ -1235,7 +1298,7 @@ def clone(source, name, out=print, api_key_secret=None, model=None):
     if kept["api_key_secret"] and kept["api_key_secret"] == record.get("api_key_secret"):
         out(printable(f"note: {name} and {source} use the same key ({kept['api_key_secret']}); a key of its own: "
                       f"sandbox-ai llm add {name} --replace --api-key-secret SECRET (the others kept)"))
-    out(f"Kept in {store_path()}. Check it with: sandbox-ai llm check {name}")
+    out(f"Kept in {textout().home_short(str(store_path()))}. Check it with: sandbox-ai llm check {name}")
     fixes_module().next_offered("check it", ["sandbox-ai", "llm", "check", name])  # (asked once on a terminal)
     return 0
 
@@ -1362,6 +1425,18 @@ def param_options(parser, every=False):
                              "and --use-case (a server on this host's loopback: this host's own); 0 forgets it")
 
 
+def textout():
+    """textout.py beside this file (tables, aligned fields, state colours; colour only for a terminal): the one copy
+    of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
+
+
 def show_profiles(args, out=print):
     """sandbox-ai llm profiles [MODEL] [--agent AGENT] [--json]: every family's profiles (its settings for every
     harness as "*"), or MODEL's; the settings a start applies under yours, the status and the evidence; for MODEL
@@ -1383,7 +1458,8 @@ def show_profiles(args, out=print):
                         **({"tool_budget": budget} if args.model else {})}, indent=2))
         return 0
     for found in support or []:
-        out(printable(f"{found['label']}: {found['symbol']} {found['text']}"))
+        for part in textout().wrap(printable(f"{found['label']}: {found['symbol']} {found['text']}"), textout().width()):
+            out(part)
     if budget is not None:
         how = f"{budget['params']}B, from its name" if budget["from"] == "name" else f"its family {budget['family']}"
         budget_line = printable(f"MCP tools: about {budget['tools']} at most (a {budget['class']} model: {how}; a "
@@ -1398,12 +1474,14 @@ def show_profiles(args, out=print):
         names = ", ".join(dict.fromkeys(row["family"] for row in rows))
         out(printable(f"{args.model} names several families ({names}): give a family's id to see just that one"))
     family_wide = {}  # the family's own warnings (its "*" row): not repeated under each of its pairs
+    t, cells, under = textout(), [], []
     for row in rows:
         every = row["agent"] == "*"
         status = "every agent" if every and row["status"] == module.UNTESTED else \
             "no data yet" if row["status"] == module.UNTESTED else row["status"]  # (the id: never shown)
         symbol = " " if status == "every agent" else row.get("symbol", " ")  # the traffic light's shape
-        out(printable(f"{row['name']:<34} {symbol} {status:<11} {module.values_text(module.settings(row)) or '-'}"))
+        cells.append([printable(row["name"]), f"{symbol} {t.state(status)}" if symbol.strip() else t.state(status),
+                      printable(module.values_text(module.settings(row)) or "-")])
         if every:
             family_wide[row["family"]] = set(row["warnings"])
         details = [row["reason"] if every else row["evidence"],
@@ -1413,17 +1491,29 @@ def show_profiles(args, out=print):
                         *(f"sandbox-ai sets itself: {text}" for text in row["builtin"])]
             if not row["pair"]:
                 details.append("no data yet for this pair: the model's settings for every agent apply")
-        for line in filter(None, details):
-            out(printable(f"    {line}"))
+        lines = [(4, line) for line in filter(None, details)]
         known = module.knowledge_lines(row) if args.model and hasattr(module, "knowledge_lines") else []
         if known:  # what we know of one model: works (✓), does not work (✗), not known yet (?)
-            out("    what we know:")
-            for line in known:
-                out(printable(f"      {line}"))
+            lines += [(4, "what we know:")] + [(6, line) for line in known]
+        under.append(lines)
+    # One table (a row per pair, its columns aligned), each row's evidence and notes under it, wrapped
+    laid = []
+    t.table(["PROFILE", "STATUS", "SETTINGS"], cells, out=laid.append, indent=0)
+    out(laid[0])
+    index = -1
+    for line in laid[1:] + [None]:
+        if line is None or not line.startswith(" "):  # (a row's first line; its wrapped rest starts with spaces)
+            for indent, text in under[index] if index >= 0 else ():
+                for part in t.wrap(printable(text), max(20, t.width() - indent)):
+                    out(" " * indent + part)
+            index += 1
+        if line is not None:
+            out(line)
     if budget is not None:
         out(budget_line)
-    out("A start with --llm NAME:MODEL applies its profile under your own values (llm set, --llm-param, --env); "
-        "--no-llm-profile switches it off.")
+    for part in textout().wrap("A start with --llm NAME:MODEL applies its profile under your own values (llm set, "
+                               "--llm-param, --env); --no-llm-profile switches it off.", textout().width()):
+        out(part)
     return 0
 
 
@@ -1438,7 +1528,7 @@ def help_style(prog):
     return loaded.CommandsFormatter(prog)
 
 
-def main(argv, out=print, get=None):
+def main(argv, out=print, get=None, again=True):
     parser = argparse.ArgumentParser(prog="sandbox-ai llm", description=__doc__.split("\n\n")[0],
                                      formatter_class=help_style,
                                      epilog="\n\n".join(__doc__.split("\n\n")[1:5]))
@@ -1696,7 +1786,7 @@ def main(argv, out=print, get=None):
             if getattr(args, "json", False):
                 out(json.dumps(providers_module().views(), indent=2))
             else:
-                for line in providers_module().table_lines():
+                for line in providers_module().table_lines(textout()):
                     out(line)
             return 0
         if args.command == "add":
@@ -1716,17 +1806,20 @@ def main(argv, out=print, get=None):
             if args.json:
                 out(json.dumps(found, indent=2))
                 return 0
-            for entry in found:
-                bounds = "true|false" if entry["type"] == "bool" else f"{entry['min']}..{entry['max']}"
-                out(f"{entry['name']:<20} {bounds:<20} {entry['help']}")
-                out(" " * 42 + "; ".join(f"{KINDS[k]['label']}: {where_sent(k, entry['name'], apis)}"
-                                         for k, apis in entry["sent"].items()))
+            textout().table(["PARAMETER", "RANGE", "WHAT, AND WHERE IT IS SENT"], [
+                [entry["name"], "true|false" if entry["type"] == "bool" else f"{entry['min']}..{entry['max']}",
+                 f"{entry['help']}; sent: " + "; ".join(f"{KINDS[k]['label']}: {where_sent(k, entry['name'], apis)}"
+                                                       for k, apis in entry["sent"].items())]
+                for entry in found], out=out, indent=0)
             kind = server["kind"] if server is not None else args.kind
-            for item in server_only(kind) if kind else []:
-                out(f"set on the server only: {item['setting']}: {item['where']}")
+            only = server_only(kind) if kind else []
+            if only:
+                out("")
+                textout().section("set on the server only", out=out)
+                textout().table(["SETTING", "WHERE"], [[item["setting"], item["where"]] for item in only], out=out)
             if server is not None:
-                out(f"\n{args.name}'s own values: sandbox-ai llm set {args.name} --param KEY=VALUE "
-                    f"[--model MODEL] (shown by sandbox-ai llm show {args.name})")
+                out(f"\n{args.name}'s own values: sandbox-ai llm set {args.name} --param KEY=VALUE [--model MODEL]")
+                out(f"shown by: sandbox-ai llm show {args.name}")
             return 0
         if args.command == "profiles":
             return show_profiles(args, out)
@@ -1749,19 +1842,33 @@ def main(argv, out=print, get=None):
             if args.json:
                 out(json.dumps([dict(public_view(e), shared=sharing.view(e, shares) if shares else None)
                                 for e in endpoints], indent=2))
-            for e in [] if args.json else endpoints:
-                agents = ",".join(a for a in AGENTS if not agent_problem(e, a))
-                out(printable(f"{e['name']}  {e['kind']}  {e['url']}  key={e['api_key_secret'] or '-'}"
-                              f"{'  vpn=' + e['vpn'] if e['vpn'] else ''}  agents={agents}"
-                              f"{'  shared from ' + e['shared_from'] if e.get('shared_from') else ''}"))
-                if e.get("shared_from"):
-                    with contextlib.suppress(OSError, ValueError):
-                        missing = sharing.key_here_text(e, sharing.key_here(e))
-                        if missing:
-                            out(printable(missing))
-                if shares and e["name"] in shares["shares"]:
-                    for line in sharing.host_lines(e["name"], e, shares["shares"][e["name"]]):
-                        out(line)
+            if endpoints and not args.json:
+                t, details = textout(), []
+                every = len(AGENTS)
+                rows = []
+                for e in endpoints:
+                    agents = [a for a in AGENTS if not agent_problem(e, a)]
+                    rows.append([e["name"], e["kind"], e["url"] + (f" (vpn {e['vpn']})" if e["vpn"] else ""),
+                                 e["api_key_secret"] or "-", e["model"] or "-",
+                                 f"all {every}" if len(agents) == every else ", ".join(agents) or t.state("none")])
+                    lines = []
+                    if e.get("shared_from"):
+                        lines.append(f"  shared from {e['shared_from']}")
+                        with contextlib.suppress(OSError, ValueError):
+                            missing = sharing.key_here_text(e, sharing.key_here(e))
+                            if missing:
+                                lines.append(missing)
+                    if shares and e["name"] in shares["shares"]:
+                        lines += sharing.host_lines(e["name"], e, shares["shares"][e["name"]])
+                    if lines:
+                        details.append((e["name"], lines))
+                t.table(["NAME", "KIND", "URL", "KEY", "MODEL", "AGENTS"], [[printable(c) for c in row[:5]] + row[5:]
+                                                                          for row in rows], out=out, indent=0)
+                for name, lines in details:  # a shared server: whom its key goes to, one line per host
+                    out("")
+                    t.section(printable(name), out=out)
+                    for line in lines:
+                        out(printable(line))
             if not endpoints and not args.json:
                 out("no LLM endpoints; add one with: sandbox-ai llm add NAME --kind KIND --url URL")
             return 0
@@ -1806,15 +1913,16 @@ def main(argv, out=print, get=None):
             if args.json:
                 out(json.dumps(found, indent=2))
                 return 0
-            for entry in found:
-                loaded = sum(1 for m in entry["models"] if m["loaded"])
-                out(printable(f"{entry['kind']}  {entry['url']}  {len(entry['models'])} models"
-                              f"{f', {loaded} loaded' if loaded else ''}"))
+            if found:  # ("SERVER": the kind, said as the start's words are - no NAME or KIND placeholder here)
+                textout().grid(["SERVER", "URL", "MODELS", "LOADED"],
+                               [[printable(entry["kind"]), printable(entry["url"]), len(entry["models"]),
+                                 sum(1 for m in entry["models"] if m["loaded"]) or "-"] for entry in found],
+                               right=(2, 3), out=out, indent=0)
             if not found:
                 out("no LLM server found (looked at " + ", ".join(addresses) + " on ports "
                     + ", ".join(str(port) for _, port in DETECT_PORTS) + ")")
             else:
-                out("add one with: sandbox-ai llm add NAME --kind KIND --url URL")
+                detect_offered(found, out)
             return 0
         if args.command == "models":
             chosen = endpoint(args.name)
@@ -1844,4 +1952,6 @@ def main(argv, out=print, get=None):
             return 0 if check(found, args.agent, args.model, get, out, tunnel=tunnel) else 1
     except (OSError, ValueError) as exc:
         print(f"sandbox-ai llm: {printable(exc)}", file=sys.stderr)
+        if again and not any(word in ("-j", "--json") for word in argv) and key_kept_now(exc):
+            return main(argv, out, get, again=False)  # (the secret is kept now: the same command once more)
         return 1

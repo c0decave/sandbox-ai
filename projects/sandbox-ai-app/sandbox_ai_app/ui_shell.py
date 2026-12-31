@@ -323,7 +323,7 @@ class ProjectTabs(widgets.ArrowTabBar):
         try:
             index = self.insertTab(self.count() if index is None else index, "")
             holder, _close = widgets.tab_close_button(self)  # (inside the tab: Qt puts it flush with its edge)
-            self.setTabButton(index, QTabBar.ButtonPosition.RightSide, holder)
+            widgets.set_tab_button(self, index, QTabBar.ButtonPosition.RightSide, holder)  # (Qt's own [x] goes)
             self.set_entry(index, entry)
         finally:
             self.blockSignals(False)

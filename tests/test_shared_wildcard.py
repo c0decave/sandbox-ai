@@ -148,7 +148,8 @@ def m(request, tmp_path, monkeypatch, capsys):
     return fm.make_matrix(*request.param, tmp_path, monkeypatch, capsys)
 
 
-def test_the_option_is_the_confirmation_and_the_run_marks_the_risk(m):
+def test_the_option_is_the_confirmation_and_the_run_marks_the_risk(m, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_DEBUG", "1")  # (the risk you confirmed: a note of what worked, said in debug mode)
     plan = m.plan("--allow-shared-wildcard", WILD)
     assert plan["host_wildcards"] == [WILD] and plan["shared_wildcards"] == {WILD: "blob.core.windows.net"}
     s._WARNED.clear()  # (a warning is said once per process: the plan's start said it already)
@@ -253,7 +254,8 @@ def allow(*options):
     return net.main(["allow", RUN, *options], out=lines.append, resolver=tn.fake_resolver), lines
 
 
-def test_net_allow_refuses_it_unconfirmed_and_takes_it_confirmed(sandbox, capsys):  # noqa: F811
+def test_net_allow_refuses_it_unconfirmed_and_takes_it_confirmed(sandbox, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode - dead-end R06)
     record = tn.wildcard_sandbox(sandbox)
     status, _ = allow("--allow-host", WILD)
     err = capsys.readouterr().err

@@ -318,7 +318,9 @@ def test_the_web_interface_tells_an_older_host_it_needs_a_newer_sandbox_ai():
     w = tw.w
     needed = [entry for entry in w.NEWER if entry[0] == w.UNTRUSTED_LOGINS_SINCE]
     assert w.UNTRUSTED_LOGINS_SINCE == (0, 2, 89) and needed  # (v0.2.87 and v0.2.88 have no allow-logins: 4f940cf29)
-    assert w.NEWER[0][0] == w.UNTRUSTED_LOGINS_SINCE  # (before 0.2.78's untrusted-certs: the newer release is said)
+    # (before 0.2.78's untrusted-certs: the newer release is said; newer gates - 0.2.90's - may come first)
+    since = [entry[0] for entry in w.NEWER]
+    assert since.index(w.UNTRUSTED_LOGINS_SINCE) < min(i for i, s in enumerate(since) if s < w.UNTRUSTED_LOGINS_SINCE)
     assert needed[0][2](["approvals", "kinds", "web-1", "untrusted-certs@lab.example.test=allow-logins"])
     assert needed[0][2](["defaults", "set", "decide", '{"untrusted-certs": "allow-logins"}'])
     assert not needed[0][2](["approvals", "kinds", "web-1", "untrusted-certs@lab.example.test=allow"])

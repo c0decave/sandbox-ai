@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -29,6 +30,10 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from . import applog, intro_choice, intro_timeline as T, theme
 from .i18n import tr
+
+# Renderer.paint draws a scene without a fade from OPAQUE_FROM on (the window covered whole: Intro.tick makes it
+# opaque then); a fade within OPAQUE_AHEAD seconds ends that before it starts.
+OPAQUE_FROM, OPAQUE_AHEAD = 0.998, 0.1
 
 WORDMARK = ("sandbox", "-ai")
 ON = ("1", "true", "yes", "on")
@@ -788,7 +793,7 @@ class Renderer:
         base = s["fade"] * s["enter"]
         if base <= 0.002:
             return
-        if base < 0.998:  # fading in or out: drawn as one layer, so that its parts do not show through, and it
+        if base < OPAQUE_FROM:  # fading in or out: drawn as one layer, so that its parts do not show through, and it
             # dissolves into the app as it is, the title card standing still
             frame = self.buffer("frame", ratio)
             painter = QPainter(frame)
@@ -1753,6 +1758,23 @@ def render_image(width, height, t, mode=None, reduced=False, ratio=1.0, renderer
     return image
 
 
+GIVE_BACK_MS = 1000  # after the intro's end: what its pictures took, given back to the system
+
+
+def give_back_freed_memory():
+    """Freed memory back to the system (True), where the C library keeps it otherwise: glibc keeps the heap a
+    program freed for its next allocations - ~11 MiB after an intro's pictures. Elsewhere (macOS, musl) nothing."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        trim = ctypes.CDLL(None).malloc_trim
+    except (OSError, AttributeError):  # (no glibc: musl has no malloc_trim)
+        return False
+    trim(0)
+    return True
+
+
 class Intro(QWidget):
     """Intro WHICH (intro_choice.IDS), over PARENT's whole area; `finished` when it ends or is skipped."""
     finished = Signal()
@@ -1788,7 +1810,17 @@ class Intro(QWidget):
         if self.elapsed() >= self.duration:
             self.skip()
         else:
+            # While the intro covers the window whole (no fade): opaque - what is under it is not painted again at
+            # every frame (the app's page beneath: ~2 s of CPU of a 9 s intro); not when a fade comes within
+            # OPAQUE_AHEAD.
+            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, self.covers(self.elapsed()) and
+                              self.covers(self.elapsed() + OPAQUE_AHEAD))
             self.update()
+
+    def covers(self, t):
+        """Whether the scene at T covers the window whole (Renderer.paint draws it without a fade: opaque)."""
+        scene = self.timeline.scene(t, self.reduced)
+        return scene["fade"] * scene["enter"] >= OPAQUE_FROM
 
     def skip(self):
         if self.over:
@@ -1799,8 +1831,12 @@ class Intro(QWidget):
         if parent is not None:
             parent.removeEventFilter(self)
         self.hide()
+        # (the window keeps this Intro to know it is over: its pictures - the background, layers, sprites and texts
+        # at the window's size, ~16 MiB - go now, not with the window)
+        self.renderer = None
         self.finished.emit()
         self.deleteLater()
+        QTimer.singleShot(GIVE_BACK_MS, give_back_freed_memory)  # (once the widget is gone too)
 
     # -- events --
 

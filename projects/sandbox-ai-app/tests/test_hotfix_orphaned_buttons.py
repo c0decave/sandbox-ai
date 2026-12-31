@@ -36,7 +36,8 @@ def test_an_orphaned_session_is_stopped_resumed_and_attached_from_its_row(page, 
         button = page.session_buttons[action]
         assert button.isEnabled() and widgets.fix_of(button) is None, (action, button.toolTip())
     assert not page.session_buttons["pause"].isEnabled(), "its supervisor is gone: nothing pauses it"
-    assert not page.session_buttons["delete"].isEnabled(), "it still runs: stopped first"
+    # (it still runs: stopped first - since dead-end round R26 offered so in one question, then deleted)
+    assert widgets.fix_of(page.session_buttons["delete"]) is not None, "it still runs: stopped first"
     assert page.resume_with_button.isEnabled(), page.resume_with_button.toolTip()
 
 

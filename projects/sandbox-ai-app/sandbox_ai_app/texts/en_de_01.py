@@ -601,12 +601,21 @@ TEXTS = {
     'Release': {
         'en': 'Release',
         'de': 'Freigeben'},
-    "The server reaches only what you release (a cloud's metadata service only as an address and port you name). A running server reaches it within a second, until it stops; Keep puts it into its definition for every start.": {
-        'en': "The server reaches only what you release (a cloud's metadata service only as an address and port you name). A running server reaches it within a second, until it stops; Keep puts it into its definition for every start.",
-        'de': 'Der Server erreicht nur, was Sie freigeben (den Metadatendienst einer Cloud nur als Adresse und Port, die Sie nennen). Ein laufender Server erreicht es binnen einer Sekunde, bis er stoppt; Behalten schreibt es für jeden Start in seine Definition.'},
+    "The server reaches only what you release (a cloud's metadata service only as you name it, with a warning). A running server reaches it within a second, until it stops; Keep puts it into its definition for every start.": {
+        'en': "The server reaches only what you release (a cloud's metadata service only as you name it, with a warning). A running server reaches it within a second, until it stops; Keep puts it into its definition for every start.",
+        'de': 'Der Server erreicht nur, was Sie freigeben (den Metadatendienst einer Cloud nur so, wie Sie ihn nennen, mit Warnung). Ein laufender Server erreicht es binnen einer Sekunde, bis er stoppt; Behalten schreibt es für jeden Start in seine Definition.'},
     "Warning: {target} is a cloud's metadata service: the server can take this host's cloud credentials there (its instance role, tokens).": {
         'en': "Warning: {target} is a cloud's metadata service: the server can take this host's cloud credentials there (its instance role, tokens).",
         'de': 'Warnung: {target} ist der Metadatendienst einer Cloud: der Server kann dort die Cloud-Zugangsdaten dieses Rechners nehmen (seine Instanzrolle, Tokens).'},
+    "Warning: {target} holds a cloud's metadata service: the server can take this host's cloud credentials there (its instance role, tokens).": {
+        'en': "Warning: {target} holds a cloud's metadata service: the server can take this host's cloud credentials there (its instance role, tokens).",
+        'de': 'Warnung: {target} enthält den Metadatendienst einer Cloud: der Server kann dort die Cloud-Zugangsdaten dieses Rechners nehmen (seine Instanzrolle, Tokens).'},
+    "Warning: {target} is a cloud's metadata service: the sandbox can take this host's cloud credentials there (its instance role, tokens).": {
+        'en': "Warning: {target} is a cloud's metadata service: the sandbox can take this host's cloud credentials there (its instance role, tokens).",
+        'de': 'Warnung: {target} ist der Metadatendienst einer Cloud: die Sandbox kann dort die Cloud-Zugangsdaten dieses Rechners nehmen (seine Instanzrolle, Tokens).'},
+    "Warning: {target} holds a cloud's metadata service: the sandbox can take this host's cloud credentials there (its instance role, tokens).": {
+        'en': "Warning: {target} holds a cloud's metadata service: the sandbox can take this host's cloud credentials there (its instance role, tokens).",
+        'de': 'Warnung: {target} enthält den Metadatendienst einer Cloud: die Sandbox kann dort die Cloud-Zugangsdaten dieses Rechners nehmen (seine Instanzrolle, Tokens).'},
     'Released while it runs': {
         'en': 'Released while it runs',
         'de': 'Freigegeben, solange er läuft'},

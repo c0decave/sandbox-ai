@@ -480,9 +480,6 @@ TEXTS = {
     'The link is on the clipboard.': {
         'en': 'The link is on the clipboard.',
         'de': 'Der Link liegt in der Zwischenablage.'},
-    'The code has expired (15 minutes): start the sign-in again.': {
-        'en': 'The code has expired (15 minutes): start the sign-in again.',
-        'de': 'Der Code ist abgelaufen (15 Minuten): Starten Sie die Anmeldung erneut.'},
     'Puts the one-time code on the clipboard, to paste it into the page in your browser': {
         'en': 'Puts the one-time code on the clipboard, to paste it into the page in your browser',
         'de': 'Legt den Einmal-Code in die Zwischenablage, um ihn in die Seite in Ihrem Browser einzufügen'},
@@ -1554,9 +1551,6 @@ TEXTS = {
     'It is downloaded from the signed catalog into the store first ({size} MiB).': {
         'en': 'It is downloaded from the signed catalog into the store first ({size} MiB).',
         'de': 'Sie wird zuerst aus dem signierten Katalog ins Lager heruntergeladen ({size} MiB).'},
-    'No toolchain was attached to {run} during its run (toolchains given at the start stay).': {
-        'en': 'No toolchain was attached to {run} during its run (toolchains given at the start stay).',
-        'de': 'In {run} wurde während des Laufs keine Toolchain eingehängt (beim Start gegebene bleiben).'},
     'Every toolchain of the store is attached to it already.': {
         'en': 'Every toolchain of the store is attached to it already.',
         'de': 'Jede Toolchain des Lagers ist bereits eingehängt.'},
@@ -1968,6 +1962,9 @@ TEXTS = {
     'the privacy check of pushes ({value})': {
         'en': 'the privacy check of pushes ({value})',
         'de': 'die Datenschutzprüfung der Pushes ({value})'},
+    'the privacy check of pushes and writes': {
+        'en': 'the privacy check of pushes and writes',
+        'de': 'die Datenschutzprüfung der Pushes und Schreibzugriffe'},
     'limits: {value} (at once by hand: Limits…)': {
         'en': 'limits: {value} (at once by hand: Limits…)',
         'de': 'Limits: {value} (sofort von Hand: Hardware-Limits…)'},
@@ -2244,9 +2241,6 @@ TEXTS = {
     'An MCP server gives the agent more tools (a search, a database, a browser ...). It runs in a sandbox of its own with its own network and folders; the agent reaches only its tools': {
         'en': 'An MCP server gives the agent more tools (a search, a database, a browser ...). It runs in a sandbox of its own with its own network and folders; the agent reaches only its tools',
         'de': 'Ein MCP-Server gibt dem Agenten weitere Werkzeuge (eine Suche, eine Datenbank, einen Browser ...). Er läuft in einer eigenen Sandbox mit eigenem Netzwerk und eigenen Ordnern; der Agent erreicht nur seine Werkzeuge'},
-    'The most the sandbox may use: memory, CPUs, processes and the size of /tmp': {
-        'en': 'The most the sandbox may use: memory, CPUs, processes and the size of /tmp',
-        'de': 'Was die Sandbox höchstens nutzen darf: Speicher, CPUs, Prozesse und die Größe von /tmp'},
     'A virtual screen inside the sandbox, so that GUI programs and browsers can run there; a VNC socket lets you watch it': {
         'en': 'A virtual screen inside the sandbox, so that GUI programs and browsers can run there; a VNC socket lets you watch it',
         'de': 'Ein virtueller Bildschirm in der Sandbox, damit GUI-Programme und Browser dort laufen können; über einen VNC-Socket sehen Sie zu'},
@@ -2713,9 +2707,6 @@ TEXTS = {
     '{agent} is on the Board for the next start. {start} cannot take it now: {why}': {
         'en': '{agent} is on the Board for the next start. {start} cannot take it now: {why}',
         'de': '{agent} ist für den nächsten Start auf dem Board. {start} kann ihn jetzt nicht aufnehmen: {why}'},
-    'The Team part is for the next start: {start} cannot lead a team while it runs (paused, a member already, or started by an older sandbox-ai).': {
-        'en': 'The Team part is for the next start: {start} cannot lead a team while it runs (paused, a member already, or started by an older sandbox-ai).',
-        'de': 'Der Teil Team gilt für den nächsten Start: {start} kann kein Team leiten, solange er läuft (pausiert, schon Mitglied oder von einem älteren sandbox-ai gestartet).'},
     '{start} runs this project as a single session now. Make it a team without a restart?': {
         'en': '{start} runs this project as a single session now. Make it a team without a restart?',
         'de': '{start} führt dieses Projekt jetzt als einzelne Sitzung aus. Ohne Neustart ein Team daraus machen?'},
@@ -2794,9 +2785,6 @@ TEXTS = {
     '{start} runs as a single session now.': {
         'en': '{start} runs as a single session now.',
         'de': '{start} läuft jetzt als einzelne Sitzung.'},
-    '{start} cannot lead a team while it runs (paused, a member already, or started by an older sandbox-ai).': {
-        'en': '{start} cannot lead a team while it runs (paused, a member already, or started by an older sandbox-ai).',
-        'de': '{start} kann kein Team leiten, solange er läuft (pausiert, schon Mitglied oder von einem älteren sandbox-ai gestartet).'},
     '{agent} runs in {start} now and has no part on the Board.': {
         'en': '{agent} runs in {start} now and has no part on the Board.',
         'de': '{agent} läuft jetzt in {start} und hat keinen Teil auf dem Board.'},

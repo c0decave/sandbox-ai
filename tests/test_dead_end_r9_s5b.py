@@ -316,7 +316,7 @@ def test_mcp_tools_offers_the_repin_of_a_list_that_differs(tmp_path, monkeypatch
     monkeypatch.setattr(MP, "load_seen", lambda project, name, kind=None: {"seen": "2026-12-02", "tools": {}})
     monkeypatch.setattr(MP, "changes", lambda before, after: [{"tool": "a", "change": "changed"}])
     repinned = []
-    monkeypatch.setattr(MP, "repin", lambda project, name: repinned.append(name))
+    monkeypatch.setattr(MP, "repin", lambda project, name, force=False: repinned.append(name))
     t = Terminal(monkeypatch, MP.fixes_module(), answers=["y"])
     said = []
     assert MP.main(["files", "--project", str(tmp_path)], out=said.append) == 0, said
@@ -538,10 +538,12 @@ SCANS = [
     ("secret_store.py", r"remove it with sandbox-ai secrets delete", ("next_offered",), {}),
     ("publish_logins.py", r"Restart it with the login: sandbox-ai resume", ("restart_offered",), {}),
     ("publish_logins.py", r"is not kept yet: sandbox-ai secrets set", ("secret_offered",), {}),
-    ("plugins.py", r"^ *-> sandbox-ai plugins|^ -> sandbox-ai plugins", ("todo.append",), {}),
+    # (plugins --status a table since the CLI tables of 0.2.91: "install them: sandbox-ai plugins ..." below it)
+    ("plugins.py", r"^install them: ", ("todo.append",),
+     {"done": "listed_status's own end (the table, then its hints): listed_status puts each in todo"}),
     ("plugins.py", r"trust-hooks", ("next_offered", "def trust_hooks"),
      {"store_plugin_report": "the lines; sync offers trust-hooks right after them", "cli": "the dispatch"}),
-    ("plugins.py", r"not fetched yet: sandbox-ai plugins claude --marketplaces-only", ("next_offered",),
+    ("plugins.py", r"^sandbox-ai plugins claude --marketplaces-only$", ("next_offered",),
      {"render_marketplaces": "the listing; marketplaces_cli offers the fetch after it"}),
     ("vpn_03_mcp_servers_command.py", r"check it(?: with)?: sandbox-ai vpn check", ("next_offered",), {}),
     ("mcp_change.py", r"attach it first \(sandbox-ai", (".attach =",), {}),

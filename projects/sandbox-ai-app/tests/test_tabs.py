@@ -361,14 +361,28 @@ def test_header_buttons_and_view_menu_change_the_window(window, qapp):
     buttons["fullscreen"].click()
     qapp.processEvents()
     assert not window.isFullScreen()
-    # Without a system tray, hiding into it is greyed out and says why.
+    # Without a system tray, hiding into it says why - and (dead-end round R26) a click looks for one again.
     assert window.tray is None
     window.update_window_controls()
-    assert not buttons["tray"].isEnabled() and "no system tray" in buttons["tray"].toolTip()
-    assert not window.actions["tray"].isEnabled()
+    assert widgets.fix_of(buttons["tray"]) is not None and "no system tray" in buttons["tray"].toolTip()
+    assert window.actions["tray"].isEnabled()
+    assert window.look_for_tray(available=lambda: False) is False and window.tray is None
+    assert "no system tray" in window.statusBar().currentMessage()
     buttons["minimize"].click()
     qapp.processEvents()
     assert window.isMinimized() or window.windowState() & QtCore.Qt.WindowState.WindowMinimized
+
+
+def test_a_tray_that_came_after_the_start_is_used_on_a_click(window, monkeypatch):
+    """Dead-end round R26: without a tray at the app's start, Hide to the system tray stayed greyed until the next
+    start - also once a panel or a tray extension had come. Now a click looks again and hides the window there."""
+    from test_ui import FakeTray
+    monkeypatch.setattr(type(window), "make_tray", lambda self: setattr(self, "tray", FakeTray()))
+    window.show()
+    assert window.tray is None
+    assert window.look_for_tray(available=lambda: True) is True
+    assert window.tray is not None and not window.isVisible()
+    assert widgets.fix_of(window.window_buttons["tray"]) is None
 
 
 def test_hide_to_the_tray(window, monkeypatch):

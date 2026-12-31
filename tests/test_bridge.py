@@ -1261,7 +1261,8 @@ def test_cli_list_show_and_revoke_all(world, capsys):
     world.make("alpha"), world.make("beta")
     data = world.add("alpha", "beta", "message,watch", observer_actions="alert,net-cut")
     out = []
-    assert b.main(["list"], out=out.append) == 0 and data["id"] in out[0] and "message,watch" in out[0]
+    assert b.main(["list"], out=out.append) == 0 and data["id"] in out[1] and "message,watch" in out[1]
+    assert out[0].split() == ["ID", "STATE", "SESSIONS", "GRANT", "NOTE"], "a table (cli tables 2026-12-30)"
     out.clear()
     assert b.main(["show", data["id"]], out=out.append) == 0
     assert any("observer actions: alert, net-cut" in line for line in out)

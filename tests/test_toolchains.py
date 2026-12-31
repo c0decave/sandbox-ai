@@ -608,8 +608,9 @@ def test_attach_brings_what_a_toolchain_requires(running):
         t.detach(r.record, "cc", **{k: v for k, v in r.options.items() if k in ("out", "runner", "finder", "keeper")})
 
 
-def test_attach_offline_and_a_refused_network_leave_the_registries_closed(running):
+def test_attach_offline_and_a_refused_network_leave_the_registries_closed(running, monkeypatch):
     r = running
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (what --offline means: a note of what worked, said in debug mode)
     t.attach(r.record, "go", offline=True, **r.options)
     assert r.opened == [] and any("--offline: its registries stay closed" in line for line in r.said)
     assert t.run_listing(r.record)[0]["opened"] == []
@@ -893,10 +894,10 @@ def test_the_command_line_end_to_end(tmp_path, signing_key, data_home):
     assert rows[0]["name"] == "go" and rows[0]["signed_by"] is None and rows[0]["used_by"] == []
     table = run_cli("list", env=env).stdout
     assert "go" in table and "NO" in table
-    text = run_cli("show", "go", env=env).stdout
-    assert "in the sandbox: /opt/toolchains/go (read-only)" in text and "opens: proxy.golang.org" in text
-    assert "needs: glibc 2.17+" in text and "from: https://go.dev/dl/go1.25.4.linux-amd64.tar.gz" in text
-    assert "signed by: nobody (added unsigned)" in text
+    text = " ".join(run_cli("show", "go", env=env).stdout.split())  # (its fields aligned, a long one wrapped)
+    assert "in the sandbox /opt/toolchains/go (read-only)" in text and "opens proxy.golang.org" in text
+    assert "needs glibc 2.17+" in text and "from https://go.dev/dl/go1.25.4.linux-amd64.tar.gz" in text
+    assert "signed by nobody (added unsigned)" in text
     shown_json = json.loads(run_cli("show", "go", "--json", env=env).stdout)
     assert shown_json["commands"] == {"go": "bin/go", "gofmt": "bin/gofmt"}
     assert json.loads(run_cli("list", "--run", "--json", env=env).stdout) == []  # nothing runs
@@ -1039,6 +1040,60 @@ def test_qts_libraries_are_ones_sandbox_ais_images_have(tmp_path):
         # --gui: Qt's xcb platform plugin loads these two beside libxcb-cursor0; Qt Multimedia loads libpulse
         assert {"libxcb-cursor0", "libxcb-icccm4", "libxcb-keysyms1", "libxkbcommon-x11-0", "libpulse0"} <= words, \
             path.name
+
+
+def test_erlangs_and_ghcs_libraries_are_ones_sandbox_ais_images_have(tmp_path):
+    """Erlang/OTP (builds.hex.pm) links libtinfo.so.6, GHC's runtime libgmp.so.10 (sandbox-ai-mcp's erlang and haskell
+    toolchains): Debian's Essential packages bring them to every image (bash needs libtinfo6, coreutils libgmp10), so a
+    Podman start takes both toolchains."""
+    item = t.validated(entry(tmp_path, needs={"glibc": "2.35", "libraries": ["libtinfo.so.6", "libgmp.so.10"]}))
+    assert t.needs_problem(item, "podman") == (None, None)
+
+
+def test_swifts_libraries_are_ones_sandbox_ais_images_have(tmp_path):
+    """Swift 6.4 (sandbox-ai-mcp's swift toolchain): SwiftPM, sourcekit-lsp and docc load libcurl, libxml2, libsqlite3
+    and libuuid at start. libcurl4 comes with curl, libuuid1 is Essential (util-linux); libxml2 and libsqlite3-0 came
+    only through other packages, so every agent image names them."""
+    libraries = ["libuuid.so.1", "libsqlite3.so.0", "libxml2.so.2", "libcurl.so.4"]
+    item = t.validated(entry(tmp_path, needs={"glibc": "2.36", "libraries": libraries}))
+    assert t.needs_problem(item, "podman") == (None, None)
+    seen = 0
+    for path in sorted((ROOT / "sandbox").glob("Containerfile.*")):
+        text = path.read_text()
+        if "ARG NODE_IMAGE=docker.io/library/node:" not in text or "xvfb" not in text:
+            continue  # (not an agent image)
+        seen += 1
+        words = set(text.replace("\\\n", " ").split())
+        assert {"curl", "libxml2", "libsqlite3-0"} <= words, path.name
+    assert seen >= 10
+
+
+def test_hex_takes_the_proxys_ca_bundle():
+    """mix deps.get behind the connection proxy failed with "Unknown CA": Hex reads its CA file from HEX_CACERTS_PATH
+    (not SSL_CERT_FILE), so it is one of the variables the bundle is named in."""
+    from sandbox import agent_sandbox
+    assert "HEX_CACERTS_PATH" in agent_sandbox.CA_BUNDLE_VARIABLES
+
+
+def test_blenders_libraries_are_ones_sandbox_ais_images_have(tmp_path):
+    """What Blender of the toolchain art-blender loads (sandbox-ai-mcp measured Blender 5.3.1 for x86_64: 11 libraries;
+    libXi, libXrender, libSM and libICE beside the GUI base's): under Podman they are the agent images' own, which
+    install libxi6, libxrender1, libsm6 and libice6 by name (libsm6/libice6 came only through xvfb's libxt6 before)."""
+    libraries = ["libX11.so.6", "libXext.so.6", "libXfixes.so.3", "libXi.so.6", "libXrender.so.1",
+                 "libxkbcommon.so.0", "libSM.so.6", "libICE.so.6", "libGL.so.1", "libstdc++.so.6", "libgcc_s.so.1"]
+    item = t.validated(entry(tmp_path, needs={"glibc": "2.28", "libraries": libraries}))
+    assert t.needs_problem(item, "podman") == (None, None)
+    packages = {"libxi6", "libxrender1", "libsm6", "libice6", "libx11-6", "libxext6", "libxfixes3", "libxkbcommon0",
+                "libgl1"}
+    seen = 0
+    for path in sorted((ROOT / "sandbox").glob("Containerfile.*")):
+        text = path.read_text()
+        if "ARG NODE_IMAGE=docker.io/library/node:" not in text or "xvfb" not in text:
+            continue  # (not an agent image)
+        seen += 1
+        words = set(text.replace("\\\n", " ").split())
+        assert packages <= words, (path.name, sorted(packages - words))
+    assert seen >= 10
 
 
 def test_chromes_libraries_are_ones_sandbox_ais_images_have(tmp_path):
@@ -1308,7 +1363,7 @@ def test_the_command_line_shows_and_takes_versions_end_to_end(tmp_path, data_hom
     lines = shown.stdout.splitlines()
     assert [line.split()[:2] for line in lines if line.startswith("jdk")] == [
         ["jdk", "21.0.13+9"], ["jdk@17", "17.0.21+9"], ["jdk@11", "11.0.33+10"]]
-    assert "take: jdk for its newest, jdk@17 for 17.0.21+9" in shown.stdout
+    assert "take: jdk for its newest, jdk@17 for 17.0.21+9" in " ".join(shown.stdout.split())  # (wrapped)
     listed = json.loads(run_cli("catalog", "--json", "--catalog", source, env=env).stdout)
     assert [row["toolchain"] for row in listed["toolchains"]] == ["jdk", "jdk@17", "jdk@11"]
     for value in ("jdk@17", "jdk"):

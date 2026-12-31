@@ -136,9 +136,9 @@ def test_folder_create_says_in_words_what_is_in_the_way(host):
     (host.workspace / "planted").symlink_to(outside)
     done = host.run("folder", "create", "--", str(host.workspace / "planted" / "made"))
     assert done.returncode != 0 and "symlink" in done.stderr and not (outside / "made").exists(), done.stderr
-    # several at once; a risk a start would say is said, and the folder is made all the same
+    # several at once; a risk a start would say is noted (said with --debug), and the folder is made all the same
     one, two = host.directory / "a" / "one", host.home / ".config" / "sandbox-ai" / "two"
-    done = host.run("folder", "create", str(one), str(two))
+    done = host.run("--debug", "folder", "create", str(one), str(two))
     assert done.returncode == 0 and one.is_dir() and two.is_dir(), done.stderr
     assert "sandbox-ai's own folder" in done.stderr
 

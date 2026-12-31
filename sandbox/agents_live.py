@@ -542,6 +542,7 @@ def add_companion(start, agent, dry_run=False, restart=False, out=print, answers
             return {**result, "added": "already", "opened": [], "message": f"{title(agent)} runs in {shown} already "
                     f"(its terminal: sandbox-ai attach {shown} --agent {agent})"}
     login = launcher().prepare_live_companion_home(a, agent, record["agent_home"])
+    skill = companion_skill_live(record, agent)
     allow_hosts(entry, plan["opened"], out)
     write_script(record, agent, script_text(agent, launcher().live_companion_environment(a, agent), entry["name"],
                                             launcher().live_companion_prelude(a, agent),
@@ -558,7 +559,7 @@ def add_companion(start, agent, dry_run=False, restart=False, out=print, answers
             verified=verified)
     if not plan["revive"]:  # (one of the start's own companions stays that: no second row in the list)
         record_companion(record, agent)
-    result.update(added="already" if answer.get("already") else "live", login=login, verified=verified)
+    result.update(added="already" if answer.get("already") else "live", login=login, verified=verified, skill=skill)
     words = {"kept": "its login in the sandbox HOME", "none": "no login of its own",
              "missing": "no login of it in this sandbox: it asks in its terminal - a login of the login store or this "
                         "host is copied in only by a start, which also writes a refreshed one back (sandbox-ai resume "
@@ -568,13 +569,42 @@ def add_companion(start, agent, dry_run=False, restart=False, out=print, answers
                          f"{title(agent)} joined {shown} in its sandbox ({words[login]}"
                          + (f"; {', '.join(plan['opened'])} opened for this run" if plan["opened"] else "")
                          + f"). Its terminal: sandbox-ai attach {shown} --agent {agent}. It goes with this run; its "
-                         f"later starts get it with: sandbox-ai resume {shown} --restart --with {agent}")
+                         f"later starts get it with: sandbox-ai resume {shown} --restart --with {agent}"
+                         + (" (and its sandbox-ai skill, which its folder there gets only at a start)"
+                            if skill == "restart" else ""))
     mcp().LOG.info("agents", f"add {agent} to {entry['name']}: live, checked: {verified and verified.get('checks')}")
     sessions_event(entry, "companion-add", agent=agent)
     out(result["message"])
     for note in result.get("notes") or []:
         out(f"  note: {note}")
     return result
+
+
+def companion_skill_live(record, agent):
+    """AGENT's own sandbox-ai skill for a companion added to the running sandbox of RECORD (its run.json), as a start
+    with --with AGENT gives it (kits.stage_companion_skills): "live" - put into a skills folder the run mounts from its
+    kit staging (`kits attach`'s, read-only in the sandbox; the agent sees it at once); "restart" - the folder AGENT
+    reads is not one of them (a new mount needs a new start: `resume --restart --with AGENT` gives it); None - the run
+    has no kit folders (--no-default-kit, a run of an older sandbox-ai)."""
+    kits = launcher().load_kits_module()
+    live = record.get("kits_live")
+    session = record.get("session_dir")
+    if not isinstance(live, dict) or not isinstance(live.get("staging"), str) or not isinstance(live.get("kinds"), dict) \
+            or not isinstance(session, str) or "skills" not in kits.LAYOUT.get(agent, {}):
+        return None
+    staging = Path(live["staging"])
+    if staging != Path(session) / "kits" or staging.is_symlink() or not staging.is_dir() or \
+            staging.stat().st_uid != os.getuid():
+        return None
+    staged = [(staging / kind, dest) for kind, dest in live["kinds"].items()
+              if isinstance(kind, str) and kind == "skills" and isinstance(dest, str)]
+    if f"/root/{kits.LAYOUT[agent]['skills']}" not in {dest for _, dest in staged}:
+        return "restart"
+    folder = staging / "skills"
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    kits.stage_companion_skills(record.get("agent"), [agent], staging, staged)
+    return "live"
 
 
 def restart_with(start, agent, restart, out, answers=()):
@@ -683,6 +713,18 @@ def where_of(a, agent):
     return None
 
 
+def helper_refused(exc):
+    """EXC (mcp's refusal of a helper's attach) as a Refused that keeps what gives it: only a restart (macOS, a server
+    linked to a service: code "restart" with its words - asked on a terminal, offered by the app and the web), else
+    its words (dead-end round R07: the restart was lost, its command left as text to type)."""
+    if isinstance(exc, Refused):
+        return exc
+    words = getattr(exc, "restart", None)
+    if getattr(exc, "code", None) == "restart" and isinstance(words, list) and words:
+        return Refused(str(exc), "restart", [str(word) for word in words])
+    return Refused(str(exc))
+
+
 def add_helper(start, agent, dry_run=False, out=print, model=None, provider=False, yes=False):
     check_agent(agent)
     extra = helper_extra(agent, model, provider, yes)
@@ -692,12 +734,14 @@ def add_helper(start, agent, dry_run=False, out=print, model=None, provider=Fals
             try:
                 # (as a dry run: it asks nothing - the launcher says the question and the option that answers it)
                 a, name = mcp().live_arguments(data, record, helper=agent, extra=[*extra, "--dry-run"])
+                if launcher().machine_record(record):  # (macOS: only a restart gives it - as the add says it)
+                    raise mcp().machine_refusal(entry, name, agent, extra)
                 # The helper's own start checks too, as its start runs them (its image, folders, variables, VPN):
                 # what the add would refuse after the yes, said by its dry run.
                 servers = {**mcp().definitions(a.project_document), **(getattr(a, "helper_definitions", None) or {})}
                 problems = mcp().start_problems(a, [name], servers)[0]
             except ValueError as exc:
-                raise Refused(str(exc)) from None
+                raise helper_refused(exc) from None
             if problems:
                 raise Refused(f"{title(agent)} cannot help {printable(entry['name'])} now: "
                               + mcp().problems_text(problems, about="its helper"))
@@ -710,7 +754,7 @@ def add_helper(start, agent, dry_run=False, out=print, model=None, provider=Fals
         try:
             result = mcp().attach_live(None, start, helper=agent, out=out, extra=extra)
         except (ValueError, RuntimeError) as exc:  # (RuntimeError: the helper's sandbox did not start)
-            raise Refused(str(exc)) from None
+            raise helper_refused(exc) from None
     return {"ok": True, "kind": "helper", **result, "agent": agent,
             "terminal": [word.format(start=result["start"]) for word in HELPER_TERMINAL]}
 
@@ -775,15 +819,18 @@ def llm_offer(record):
             "vpn": record.get("vpn_profile") if isinstance(record.get("vpn_profile"), str) else None}
 
 
-def helper_refusal(start, agent, llm=False):
+def helper_refusal(start, agent, llm=False, codes=None):
     """Why AGENT cannot be added to the running START as a helper now (its add's dry run: the same checks), or None. In
     a run with --llm (LLM) one that cannot use the run's server may still help with its own provider - your choice,
-    asked first (can.llm says which): it counts as one that can."""
+    asked first (can.llm says which): it counts as one that can. CODES: {agent: the refusal's code} is filled in (a
+    "restart": it helps with a restart - can.helper_restart)."""
     try:
         add_helper(start, agent, dry_run=True, out=lambda line: None)
         return None
     except (Refused, ValueError, OSError, RuntimeError) as exc:
         why = str(exc)
+        if codes is not None:
+            codes[agent] = getattr(exc, "code", None) or "refused"
     if llm:
         with contextlib.suppress(Refused, ValueError, OSError, RuntimeError):
             add_helper(start, agent, dry_run=True, out=lambda line: None, provider=True, yes=True)
@@ -843,7 +890,8 @@ def list_agents(start):
     # What each agent can be now - each checked as its add checks it (the same refusals: the mode, the policy, a kept
     # start, the backend, --offline, --llm), so nothing is offered that the add refuses; "why" (a companion),
     # "why_helper" and "why_team" say why not. The checks' notes are an add's, not a listing's: not printed.
-    can = {"companion_live": [], "companion_restart": [], "helper": [], "team": False, "why": {}, "why_helper": {}}
+    can = {"companion_live": [], "companion_restart": [], "helper": [], "helper_restart": [], "team": False, "why": {},
+           "why_helper": {}}
     if entry["state"] == "running" and record:
         taken = {item["agent"] for item in agents if item["kind"] in ("lead", "companion")}
         helping = {item["agent"] for item in agents if item["kind"] == "helper"}
@@ -865,25 +913,31 @@ def list_agents(start):
                 if agent in helping:
                     can["why_helper"][agent] = f"{title(agent)} helps {shown} already"
                     continue
-                why = helper_refusal(entry["name"], agent, bool(record.get("llm")))
+                codes = {}
+                why = helper_refusal(entry["name"], agent, bool(record.get("llm")), codes)
                 if why is None:
                     can["helper"].append(agent)
                 else:
                     can["why_helper"][agent] = why
+                    if codes.get(agent) == "restart":  # (it helps with a restart: offered as one - macOS)
+                        can["helper_restart"].append(agent)
     # A run with --llm: which agents can join on its server, with which models, and why the others cannot (each can
     # still help with its own provider: your choice, asked first - agents add ... --helper --provider).
     can["llm"] = llm_offer(record) if entry["state"] == "running" and record else None
     team = team_of(entry["name"])
-    team_why = None
+    team_why, team_restart = None, None
     if entry["state"] == "running" and team is None:
         try:
             mcp().live_target(entry["name"])
         except ValueError as exc:  # (team from-session's own refusal, in its words)
-            team_why = str(module("team").team_words(exc, entry["name"]))
+            words = module("team").team_words(exc, entry["name"])
+            team_why, team_restart = str(words), getattr(words, "restart", None)
     can["team"] = entry["state"] == "running" and team is None and lead in AGENTS and bool(record.get("mcp_live")) \
         and team_why is None
     if team_why:
         can["why_team"] = team_why
+    if team_restart:  # (a run of an older sandbox-ai: the restart that lets it lead a team - offered in place, R26)
+        can["team_restart"] = [str(word) for word in team_restart]
     return {"ok": True, "start": entry["name"], "run": record.get("run") or entry.get("run"), "state": entry["state"],
             "host_agent": lead, "agents": agents, "team": team, "can": can}
 
@@ -1134,19 +1188,21 @@ def main(argv, out=print):
 
 
 def show(result, out=print):
-    out(f"{printable(result['start'])} ({result['state']})")
-    for item in result["agents"]:
-        out(f"  {item['agent']:<10} {item['kind']:<10} {item['how']:<6} {item['state']:<9}"
-            + (f" sandbox-ai {shlex.join(item['terminal'])}" if item.get("terminal") else "")
-            + (f"  ({printable(item['where'])})" if item.get("where") else ""))
-    if result.get("team"):
-        team = result["team"]
-        out(f"  team {team['name']}: {team['role']} ({', '.join(team['members'])})")
-    can = result["can"]
+    """`agents list START` as text: the start and its state, its agents as a table, its team, who can join."""
+    t = module("textout")
+    out(f"{printable(result['start'])} ({t.state(result['state'])})")
+    t.grid(["AGENT", "KIND", "HOW", "STATE", "TERMINAL"],
+            [[printable(item["agent"]), item["kind"], item["how"], t.state(item["state"]),
+              (f"sandbox-ai {shlex.join(item['terminal'])}" if item.get("terminal") else "-")
+              + (f"  ({printable(item['where'])})" if item.get("where") else "")] for item in result["agents"]], out=out)
+    team, can, notes = result.get("team"), result["can"], []
+    if team:
+        notes.append(("team", f"{printable(team['name'])}: {team['role']} ({', '.join(team['members'])})"))
     if can["companion_live"]:
-        out(f"  can join while it runs: {', '.join(can['companion_live'])}")
+        notes.append(("can join while it runs", ", ".join(can["companion_live"])))
     if can["companion_restart"]:
-        out(f"  only with a restart (--restart): {', '.join(can['companion_restart'])}")
+        notes.append(("only with a restart (--restart)", ", ".join(can["companion_restart"])))
+    t.pairs(notes, out)
 
 
 if __name__ == "__main__":

@@ -335,6 +335,8 @@ NODE_QUESTIONS = {
     "limits": (
         Question("--memory", N_("Memory"), N_("The most memory the sandbox may use, e.g. 8g."), "text",
                  placeholder="8g"),
+        Question("--swap", N_("Swap"), N_("The swap it may use beside its memory, e.g. 2g; 0: none. Empty: as much as "
+                                          "its memory."), "text", placeholder="8g"),
         Question("--cpus", N_("CPUs"), N_("At most this many CPUs, e.g. 4."), "text", placeholder="4"),
         Question("--pids", N_("Processes"), N_("At most this many processes."), "text", placeholder="4096"),
     ),

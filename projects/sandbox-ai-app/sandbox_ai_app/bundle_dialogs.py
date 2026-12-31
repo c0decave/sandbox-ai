@@ -19,7 +19,7 @@ import re
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton,
-    QScrollArea, QToolButton, QVBoxLayout, QWidget,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import applog
@@ -29,7 +29,7 @@ from .i18n import N_, tr
 from .name_fields import alive
 from . import widgets
 from .widgets import (
-    ask_first, background, explanation, output_text, plain_label, safe_tooltip, secret_value, set_enabled,
+    ask_first, background, bounded, explanation, output_text, plain_label, safe_tooltip, secret_value, set_enabled,
 )
 
 PRIVACY = N_("The file holds this machine's folder paths and names (servers, hosts, the session's): pass it on "
@@ -249,12 +249,7 @@ class ImportDialog(QDialog):
         self.inputs = QWidget()
         self.inputs_form = QFormLayout(self.inputs)
         self.inputs_form.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.inputs)
-        scroll.setMaximumHeight(220)
-        scroll.setAccessibleName(tr("Folders and values of the bundle"))
-        layout.addWidget(scroll)
+        layout.addWidget(bounded(self.inputs, rows=5, name=tr("Folders and values of the bundle")))  # (many: scroll)
         self.status = plain_label(tr("Choose a bundle, then Check."), role="secondary", selectable=True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.status)

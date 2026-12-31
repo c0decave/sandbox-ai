@@ -8,7 +8,7 @@
                        [--allow-SET]                       a host set: --allow-github, --allow-pypi ...
                                                            (--allow-domain D: --allow-host D --allow-host '*.D')
                        [--dns] [--nameserver IP]           real DNS lookups (as --dns at the start)
-                       [--git-token-env|--git-token-file|--git-token-secret URL=REF]   a Git login
+                       [--git-token-secret URL=REF]        a Git login (or --git-token-env, --git-token-file)
                        [--git-token-in-sandbox]            that login where the run's proxy cannot log in
                        [--allow-host-port PORT]            the host's 127.0.0.1:PORT, through a relay
                        [--api-key HOST=NAME[=SECRET]]      an API key the proxy puts in (runs from 0.1.92)

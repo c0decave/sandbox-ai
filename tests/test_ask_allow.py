@@ -393,8 +393,11 @@ def test_the_agent_cannot_switch_it_on():
 def test_sandbox_ai_list_marks_it():
     entry = {"name": "web", "kind": "run", "agent": "claude", "state": "running", "home": "discarded", "ask": "allow",
              "started": "2026-11-09T10:00:00Z", "workspace": "/w"}
-    assert starts.ASK_ALLOW_STATE in starts.row(entry, False)[3]
-    assert starts.ASK_ALLOW_STATE not in starts.row({**entry, "ask": "on"}, False)[3]
+    # (in the MODE column since the CLI tables of 0.2.91: the security mode, ", ask allow" after it; was STATE)
+    column = starts.HEADERS.index("MODE")
+    assert starts.ASK_ALLOW_STATE in starts.row(entry, False)[column]
+    assert starts.ASK_ALLOW_STATE not in starts.row({**entry, "ask": "on"}, False)[column]
+    assert starts.ASK_ALLOW_STATE not in starts.row(entry, False)[starts.HEADERS.index("STATE")]
     assert starts.ask_of({"ask": "allow"}) == "allow" and starts.ask_of({"ask": "maybe"}) is None
     assert starts.ask_of({}) is None
 

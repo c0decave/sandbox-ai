@@ -260,8 +260,8 @@ def test_the_sealed_script_names_the_descriptors_and_closes_them_for_everything_
     script = rt.tmux_command(["codex"], detached=True, sealed=(3, 4))[2]
     lines = script.splitlines()
     assert lines[0].endswith("bash 3<&- 4<&- || exit $?")  # tmux, its server and so the agent: neither listener
-    assert "/usr/bin/python3 -I -S /sandbox/runtime.py --internal-attach-relay fd:3 4<&- &" in lines
-    assert "/usr/bin/python3 -I -S /sandbox/runtime.py --internal-shell-relay fd:4 3<&- &" in lines
+    assert "/usr/bin/python3 -I -S /sandbox/runtime_00_terminal_relay.py --internal-attach-relay fd:3 4<&- &" in lines
+    assert "/usr/bin/python3 -I -S /sandbox/runtime_00_terminal_relay.py --internal-shell-relay fd:4 3<&- &" in lines
     closed = lines.index("exec 3<&- 4<&-")
     # Whatever the script runs from the agent's PATH comes after the listeners are closed for the script itself.
     for word in ("date +%s", "tmux has-session", "sleep 1"):
@@ -300,6 +300,7 @@ def test_the_sealed_script_runs_the_relays_on_the_handed_sockets(tmp_path, monke
     monkeypatch.setattr(rt, "TMUX_ENDED", str(tmp_path / "tmux" / "ended"))
     script = rt.tmux_command(["true"], detached=True, sealed=(3, 4))[2]
     script = script.replace("/sandbox/runtime.py", str(ROOT / "sandbox" / "runtime.py"))
+    script = script.replace(rt.TERMINAL_RELAY_PATH, str(ROOT / "sandbox" / rt.TERMINAL_RELAY_FILE))
     fds = rt.take_relays(directory / "guard.sock", timeout=WAIT, targets=free_fds())
     assert ended(thread) and results == [True]
 

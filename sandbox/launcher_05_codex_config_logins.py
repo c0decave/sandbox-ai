@@ -170,8 +170,14 @@ def codex_companion_defaults(home):
 
 def auth_sources(agent):
     """[(source, sandbox target)]: the login store's files if it holds a login for AGENT, else the host's."""
-    if store_login(agent):
+    if store_login(agent) or chosen_login(agent):  # (a named login is that one or none: never another account)
         return store_sources(agent)
+    return host_auth_sources(agent)
+
+
+def host_auth_sources(agent):
+    """[(source, sandbox target)] of this computer's own login of AGENT (its agent's files on the host), whether or
+    not sandbox-ai's login store holds one too (`sandbox-ai login --status` shows both: the store's wins)."""
     home = Path.home()
     if agent == "codex":
         return [(Path(os.environ.get("CODEX_HOME") or (home / ".codex")) / "auth.json", AUTH_TARGETS[agent])]
@@ -355,7 +361,7 @@ def prepare_home(a, home):
     copied += companion_logins(a, home)
     if "claude" in team(a):
         claude_default_settings(home, skip_danger_prompt=a.dangerously_skip_permissions)
-        claude_default_state(home, claude_api_keys(a))
+        claude_default_state(home, claude_api_keys(a), token=bool(getattr(a, "auth_setup_token", False)))
         claude_trusted_workspaces(a, home)
         if a.state_dir and not a.mcp_socket_dir:
             # A kept HOME: servers an attach --live of a run killed on the way left in ~/.claude.json.
@@ -588,7 +594,7 @@ def claude_api_keys(a):
     return [value for value in found if isinstance(value, str) and len(value) >= CLAUDE_KEY_SUFFIX]
 
 
-def claude_default_state(home, keys=()):
+def claude_default_state(home, keys=(), token=False):
     """Mark first-run onboarding done when the sandbox holds a usable login or the start gives Claude Code an API key.
 
     Without hasCompletedOnboarding (and a theme) in ~/.claude.json, Claude Code
@@ -597,7 +603,8 @@ def claude_default_state(home, keys=()):
     ~/.claude.json to copy or a persistent sandbox HOME kept an incomplete one.
     KEYS: the values of ANTHROPIC_API_KEY of this start (claude_api_keys): with one the setup is as done, and Claude
     Code's question "Do you want to use this API key?" is answered yes for each, as it would remember it
-    (customApiKeyResponses.approved: the last 20 characters)."""
+    (customApiKeyResponses.approved: the last 20 characters). TOKEN: the start gives it a setup token
+    (--auth-setup-token): the setup is as done too."""
     credentials = check_home_path(home, home / AUTH_TARGETS["claude"])
     oauth = claude_oauth(credentials, follow=False)
     if oauth is not None:
@@ -605,7 +612,7 @@ def claude_default_state(home, keys=()):
         if (isinstance(refresh_expiry, (int, float)) and not isinstance(refresh_expiry, bool)
                 and refresh_expiry / 1000 <= time.time()):
             oauth = None  # The login cannot be refreshed any more; onboarding offers a new one.
-    if oauth is None and not keys:
+    if oauth is None and not keys and not token:
         return  # No login to keep: let Claude's onboarding offer one.
     def apply(document):
         changed = False
@@ -870,8 +877,9 @@ def claude_account_file(source):
     """The Claude account state (.claude.json) that belongs to the credentials file SOURCE, as auth_sources picks
     it: the login store's own, else the one in the config directory if it has one, else ~/.claude.json."""
     store = auth_store("claude")
-    if Path(source) == store / AUTH_TARGETS["claude"]:
-        return store / ".claude.json"
+    if Path(source) == store / AUTH_TARGETS["claude"] or (
+            auth_store() in Path(source).parents and Path(source).name == Path(AUTH_TARGETS["claude"]).name):
+        return Path(source).parent.parent / ".claude.json"  # (a login store's own, a named one's too)
     beside = Path(source).parent / ".claude.json"
     return beside if beside.is_file() else Path.home() / ".claude.json"
 
@@ -1060,9 +1068,9 @@ def read_home_file(home, relative, limit=CONFIG_LIMIT):
         os.close(fd)
 
 
-def replace_home_file(home, relative, content):
-    """Atomically replace the file RELATIVE in the sandbox HOME with CONTENT (mode 0600) while the agent may be
-    writing the HOME: written next to it and renamed over it through a directory descriptor, never through a
+def replace_home_file(home, relative, content, mode=0o600):
+    """Atomically replace the file RELATIVE in the sandbox HOME with CONTENT (MODE, 0600 unless said) while the agent
+    may be writing the HOME: written next to it and renamed over it through a directory descriptor, never through a
     link (a link in its place is replaced, not followed)."""
     parent = open_home_dir(home, relative)
     name = PurePosixPath(relative).name
@@ -1072,7 +1080,7 @@ def replace_home_file(home, relative, content):
                      dir_fd=parent)
         try:
             with os.fdopen(fd, "wb") as stream:
-                os.fchmod(stream.fileno(), 0o600)
+                os.fchmod(stream.fileno(), mode & 0o777)
                 stream.write(content)
             os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
         except BaseException:
@@ -1081,6 +1089,59 @@ def replace_home_file(home, relative, content):
             raise
     finally:
         os.close(parent)
+
+
+# A login given to the running sandbox (sandbox-ai login give RUN): written into its run's directory by the give,
+# before the login reaches its HOME, so that its refreshes from then on go to the login given, not to the source its
+# start had - before, the live sync took the given login for a refresh of the start's own and wrote it back there
+# (the host's own Claude login, the unnamed login for a session given a named one: two sources sharing one rotating
+# refresh token, logging each other out; for Qwen, whose write-back compares no account, another account's).
+# {"version": 1, "given": {agent: {"at", "path" (the central login file given) or None (another session's), "store"
+# (that file's digest when given), "sandbox" (the digest of what was put into the HOME)}}} - digests, never a token.
+LOGIN_GIVEN = "login-given.json"
+
+
+def login_given(directory, agent):
+    """What `login give` recorded in the run's DIRECTORY for AGENT (LOGIN_GIVEN), or None."""
+    if not directory:
+        return None
+    try:
+        data = json.loads(read_config_bytes(Path(directory) / LOGIN_GIVEN, 1 << 16))
+    except (OSError, ValueError, RecursionError):
+        return None
+    entry = (data.get("given") or {}).get(agent) if isinstance(data, dict) and isinstance(data.get("given"), dict) \
+        else None
+    return entry if isinstance(entry, dict) and isinstance(entry.get("at"), (int, float)) else None
+
+
+def given_source(path):
+    """PATH (a login given, LOGIN_GIVEN's "path") when it is a login file of sandbox-ai's login store, else None."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    return Path(path) if auth_store() in Path(path).parents else None
+
+
+def adopt_given_claude(home, pair, state):
+    """claude_login_sync's first step: a login given to the sandbox since the last look (LOGIN_GIVEN in STATE's
+    "given_dir" folder) becomes its source - a central login of the store: its refreshes go there from now on;
+    another session's: none goes anywhere (that session keeps its own). The pair to sync, or None: nothing to sync."""
+    given = login_given(state.get("given_dir"), "claude")
+    if given is not None and given["at"] != state.get("given_at"):
+        state["given_at"] = given["at"]
+        source = given_source(given.get("path"))
+        if source is None:
+            state["pair"] = None
+            state["given_away"] = True
+        elif source != Path((state.get("pair") or pair)[0]):
+            state["pair"], state["given_away"] = (source, pair[1]), False
+            oauth = claude_oauth(source)
+            state["host"], state["host_login"] = oauth_token_digest(oauth), oauth is not None
+            with contextlib.suppress(FileNotFoundError, ValueError):
+                box = claude_oauth_from(read_home_file(home, str(Path(pair[1]).relative_to(home))))
+                state["tokens"] = oauth_fields(box, OAUTH_TOKEN_FIELDS) if box is not None else None
+    if state.get("given_away"):
+        return None
+    return state.get("pair") or pair
 
 
 def claude_login_sync(home, pair, state, final=False):
@@ -1101,6 +1162,9 @@ def claude_login_sync(home, pair, state, final=False):
     both sides are compared once more under it; when it cannot be asked, nothing is written back and it is asked
     again a minute later at the earliest (at once when FINAL, the end of a run).
     The sandbox side is read and replaced without following links; tokens never appear in a status line."""
+    pair = adopt_given_claude(home, pair, state)
+    if pair is None:
+        return None  # (another session's login was given to it: its refreshes stay in it)
     host, sandbox = pair
     if state.get("host") is None or not state.get("host_login"):
         return None  # Never create a login in the source, not even in an existing file.
@@ -1168,7 +1232,9 @@ def watch_claude_login(home, pair, state, stop, interval=None):
             except OSError:
                 return None
             return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-        return one(pair[0], True), one(pair[1], False), one(Path(pair[1]).parent, False)
+        now = state.get("pair") or pair  # (a login given while it runs is its source from then on)
+        return one(now[0], True), one(now[1], False), one(Path(now[1]).parent, False), \
+            one(Path(state.get("given_dir") or "/nonexistent") / LOGIN_GIVEN, False)
 
     seen = None
     notes = state.setdefault("notes", [])
@@ -1305,6 +1371,14 @@ def store_writeback(home, a, before):
     Only the refreshed tokens of the stored account are taken over (merge_refreshed). The store feeds
     only sandboxes, never the host's own login."""
     agent = before.get("agent") or a.agent
+    given = login_given(getattr(a, "control_dir", None), agent)
+    if given is not None:  # (login give while it ran: that login's store, or none - never the start's own source)
+        path = given_source(given.get("path"))
+        if path is None:
+            return (f"another session's {agent} login was given to it during the run (sandbox-ai login give): what it "
+                    "refreshed stays in its HOME")
+        if path != Path(before["source"]):
+            before = {**before, "source": path, "store": given.get("store"), "sandbox": given.get("sandbox")}
     relative, source = AUTH_TARGETS[agent], before["source"]
     if credential_digest(source) != before["store"]:
         return "the stored login changed during the run; kept the stored one"
@@ -1335,6 +1409,34 @@ def store_writeback(home, a, before):
         replace_private(content, home, relative)
         remember_sync(agent, home, hashlib.sha256(content).hexdigest())
     return f"refreshed {agent} login written back to sandbox-ai's login store"
+
+
+def given_store_states(a, stored):
+    """store_writeback states of the agents of the run A (no Claude: its watch does that) whose start had no login of
+    the store to write back - STORED holds none of them: its own file, a HOME with a login of its own - but got one of
+    the store while it ran (login give: LOGIN_GIVEN): its refreshes go to that login's store at the end (final review
+    0.2.91: before, the refresh token the sandbox rotated never went back, and the store's copy was used up)."""
+    have = {state.get("agent") or a.agent for state in stored}
+    found = []
+    for agent in team(a):
+        if agent == "claude" or agent in have or getattr(a, "probe", False):
+            continue
+        given = login_given(getattr(a, "control_dir", None), agent)
+        path = given_source(given.get("path")) if given is not None else None
+        if path is not None:
+            found.append({"agent": agent, "source": path, "store": given.get("store"),
+                          "sandbox": given.get("sandbox")})
+    return found
+
+
+def given_claude_watch(a, home):
+    """(pair, state) of a run A whose Claude login comes from no source of sandbox-ai's (--auth-file, --auth-from-session,
+    a --copy of it, --no-auth) - nothing to sync until a login of the store is given while it runs (login give); then
+    that login is its source (adopt_given_claude) and its refreshes reach the store and back (final review 0.2.91:
+    before, no watch ran for such a start). None: no Claude in it, or a probe."""
+    if "claude" not in team(a) or getattr(a, "probe", False):
+        return None
+    return (Path(os.devnull), Path(home) / AUTH_TARGETS["claude"]), {"host": None, "host_login": False, "tokens": None}
 
 
 def sync_store_login(a, home, agent=None):
@@ -1377,7 +1479,7 @@ def write_private_file(path, content):
 def login_state(agent):
     """(where, problem) of the login sandboxes of AGENT get: where is "store" or "host",
     problem None, "missing" or "expired" (Claude's refresh token has run out)."""
-    where = "store" if store_login(agent) else "host"
+    where = "store" if store_login(agent) or chosen_login(agent) else "host"
     source = auth_sources(agent)[0][0]
     if agent != "claude":
         return where, None if source.is_file() else "missing"
@@ -1420,10 +1522,26 @@ def login_fix(a):
     where, problem = login_problem(a)
     if problem is None or not interactive_args(a.agent, a.agent_args):
         return None
-    place = "sandbox-ai's login store" if where == "store" else "the host"
-    return FIXES.fix("login", a.agent, f"{place} has {'no' if problem == 'missing' else 'an expired'} {a.agent} login",
+    return FIXES.fix("login", a.agent, login_lacking(a.agent, where, problem),
                      "log in now inside a sandbox, in this terminal (kept for all its sandboxes)",
-                     [["sandbox-ai", "login", a.agent, "--backend", a.backend]], terminal=True, needed=False)
+                     [[*login_words(a.agent), "--backend", a.backend]], terminal=True, needed=False)
+
+
+def login_lacking(agent, where, problem):
+    """What a start lacks of AGENT's login (login_state's WHERE, PROBLEM): said the same way everywhere; a named
+    login (use_login) by its name."""
+    name = chosen_login(agent)
+    if name:
+        return f"no {agent} login named {name} is kept" if problem == "missing" else \
+            f"the {agent} login named {name} expired"
+    place = "sandbox-ai's login store" if where == "store" else "the host"
+    return f"{place} has {'no' if problem == 'missing' else 'an expired'} {agent} login"
+
+
+def login_words(agent):
+    """`sandbox-ai login AGENT` as words, with --name NAME for the named login this process uses (use_login)."""
+    name = chosen_login(agent)
+    return ["sandbox-ai", "login", agent, *(["--name", name] if name else [])]
 
 
 def added_login_problems(a):
@@ -1483,8 +1601,7 @@ def check_login(a):
     where, problem = login_problem(a)
     if problem is None:
         return
-    place = "sandbox-ai's login store" if where == "store" else "the host"
-    message = f"{place} has {'no' if problem == 'missing' else 'an expired'} {a.agent} login"
+    message = login_lacking(a.agent, where, problem)
     if (problem == "expired" and sys.stdin.isatty() and sys.stdout.isatty()
             and interactive_args(a.agent, a.agent_args)):
         try:
@@ -1498,14 +1615,23 @@ def check_login(a):
             raise SystemExit(130) from None
         if answer in ("", "y", "yes", "j", "ja"):
             login_options = ["--backend", a.backend, *(["--podman-url", a.podman_url] if a.podman_url else [])]
-            if load_login_module().login(a.agent, login_options) != 0:
-                raise ValueError(f"Login failed; try again with: sandbox-ai login {a.agent}")
+            # (a login that failed is offered again right here; declined, the start goes on and the agent asks for
+            # its login itself - it was never a reason to stop: dead-end round R11)
+            for tried in range(3):
+                if load_login_module().login(a.agent, login_options) == 0:
+                    return
+                if tried == 2 or not FIXES.step_asked("the login failed: try it again", login_words(a.agent)):
+                    break
+            print(f"agent-sandbox: not logged in: {a.agent} asks for its login itself", file=sys.stderr)
             return
     if a.agent == "claude" and where == "host" and problem == "missing" and claude_keychain_login():
         # Claude Code on a Mac keeps its login in the Keychain, not in ~/.claude/.credentials.json: nothing a
         # sandbox could be given (and reading it would ask the human for the Keychain's password every start).
         print("agent-sandbox: Claude Code keeps this Mac's login in the macOS Keychain, which sandboxes cannot use; "
               "log in once with `sandbox-ai login claude` (kept for all sandboxes)", file=sys.stderr)
+        return
+    if chosen_login(a.agent):
+        print(f"agent-sandbox: {message}; log in with `{' '.join(login_words(a.agent))}`", file=sys.stderr)
         return
     print(f"agent-sandbox: {message}; log in with `sandbox-ai login {a.agent}` (kept for all sandboxes) "
           "or on the host", file=sys.stderr)
@@ -1684,7 +1810,7 @@ def added_workspaces_of_run(a):
     return found
 
 
-CGROUP_CONTROLLERS = {"memory": "memory", "cpus": "cpu", "pids": "pids"}
+CGROUP_CONTROLLERS = {"memory": "memory", "cpus": "cpu", "pids": "pids", "swap": "memory"}
 # Telemetry and error reporting the agents try on their own: looked up often, never worth a question.
 ASK_QUIET = ("statsig.com", "statsig.anthropic.com", "featuregates.org", "sentry.io", "datadoghq.com", "segment.io",
              "segment.com", "mixpanel.com", "amplitude.com", "posthog.com", "featureassets.org",
@@ -1707,14 +1833,65 @@ def resource_limits(a):
         except ValueError:
             value = 0
         if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", cpus) or not 0 < value <= engine_cpus(a):
-            raise ValueError(f"--cpus expects a number from 0.01 to {engine_cpus(a)} (the engine's CPUs), or none")
+            message = f"--cpus expects a number from 0.01 to {engine_cpus(a)} (the engine's CPUs), or none"
+            short = machine_room(cpus=value) if re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", cpus) and value > 0 and \
+                not getattr(a, "podman_url", None) else None
+            if short is not None:
+                # macOS: more than podman machine's VM has - its enlargement offered (asked first: it stops every
+                # sandbox there), or the start with as many as it has (a choice of yours: never by --fix).
+                raise FIXES.Missing(f"{message}: {short['missing']}", [
+                    short, FIXES.fix("option", "cpus", short["missing"], f"start with the {engine_cpus(a)} CPUs it has",
+                                     options={"add": ["--cpus", str(engine_cpus(a))], "remove": ["--cpus"]},
+                                     choice="machine-size")])
+            raise ValueError(message)
         limits["cpus"] = cpus
     pids = str(a.pids).strip().lower()
     if pids != "none":
         if not re.fullmatch(r"[0-9]{2,7}", pids) or int(pids) < 16:
             raise ValueError(f"--pids expects a number of at least 16, or none: {a.pids!r}")
         limits["pids"] = int(pids)
+    swap = getattr(a, "swap", None)
+    if swap is not None:
+        swap = str(swap).strip().lower()
+        if swap not in ("none", "0") and not re.fullmatch(r"[1-9][0-9]{0,6}[kmg]?", swap):
+            raise ValueError(f"--swap expects a size such as 2g or 512m, 0 (no swap) or none (no limit): {a.swap!r}")
+        limits["swap"] = swap
     return limits
+
+
+def swap_limit(limits):
+    """The swap alone the sandbox of LIMITS (resource_limits) may use - what cgroup v2's memory.swap.max and systemd's
+    MemorySwapMax hold: its --swap, else as much as its memory limit (Podman's own default, kept for every backend
+    and on macOS); "max" for --swap none; None: nothing to set (no memory limit and no --swap)."""
+    swap = limits.get("swap")
+    if swap is None:
+        return limits.get("memory")
+    return "max" if swap == "none" else swap
+
+
+def podman_memory_swap(limits):
+    """Podman's --memory-swap for LIMITS (memory and swap together, in bytes): the memory limit plus swap_limit; "-1"
+    for no swap limit; None without a memory limit (Podman takes none then: check_swap refuses a --swap there)."""
+    memory = limits.get("memory")
+    if not memory:
+        return None
+    swap = swap_limit(limits)
+    return "-1" if swap == "max" else str(size_bytes(memory) + size_bytes(swap))
+
+
+def check_swap(a):
+    """--swap with the Podman backend needs a memory limit: Podman's swap limit is memory and swap together
+    (--memory-swap). Bubblewrap's systemd scope takes MemorySwapMax alone."""
+    limits = resource_limits(a)
+    if limits.get("swap") not in (None, "none") and "memory" not in limits and a.backend == "podman":
+        # (the ways on, one question: the default memory limit, or no swap limit of its own - dead-end round R19)
+        lacking = f"--swap {limits['swap']} needs a memory limit with Podman"
+        raise FIXES.Missing(f"{lacking} (its swap limit counts memory and swap together): give --memory too, or "
+                            "--swap none", [
+                                without_options_fix(a, {"--memory": None}, lacking, "swap",
+                                                    title="start with the default memory limit (without --memory "
+                                                          "none)"),
+                                without_options_fix(a, {"--swap": None}, lacking, "swap")])
 
 
 def delegated_controllers(path=None):
@@ -1863,6 +2040,81 @@ def check_machine_shares(a, machine=None):
                              f"{real}:{real}")
 
 
+MACHINE_SIZE_OWN_MIB = 1024  # podman machine's VM itself, beside a sandbox's memory (artex, doctor count the same)
+
+
+def mac_memory_mib():
+    """This Mac's memory in MiB (sysctl hw.memsize), or None."""
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=5,
+                             check=False).stdout.strip()
+        return int(out) >> 20 if out.isdigit() else None
+    return None
+
+
+def machine_runs(net=None):
+    """The names of the sandboxes that run now (`sandbox-ai list`'s; NET: net.py, loaded here), [] when that cannot
+    be told: what an enlargement of podman machine ends."""
+    try:
+        if net is None:
+            spec = importlib.util.spec_from_file_location("sandbox_ai_net_for_machine", HERE / "net.py")
+            net = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(net)
+        return sorted(str(record.get("name") or run) for run, record in net.running().items())
+    except Exception as exc:  # noqa: BLE001 - the question then names none
+        LOG.debug("machine", "the running sandboxes were not listed", exc)
+        return []
+
+
+def machine_room(memory=None, cpus=None, machine=None, runs=None, host=None):
+    """macOS: the fix (fixes.py, kind engine, id engine:machine-size) when MEMORY (bytes) or CPUS ask for more than
+    podman machine's VM has (podman machine inspect: Resources.Memory in MiB, CPUs): the machine stopped, enlarged
+    (the memory asked for and the VM's own, in whole GiB; the CPUs asked for) and started again. Never done without
+    the human's yes: not needed (never by --fix or "all"), and its question names what the stop ends (RUNS: the
+    sandboxes running now). Manual when this Mac (HOST: (memory MiB, CPUs)) has not that much. None elsewhere, when
+    the VM has enough, or when it cannot be told."""
+    if sys.platform != "darwin":
+        return None
+    machine = podman_machine() if machine is None else machine
+    name, resources = machine.get("Name"), machine.get("Resources") or {}
+    has_mib, has_cpus = resources.get("Memory"), resources.get("CPUs")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name) or not all(
+            isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in (has_mib, has_cpus)):
+        return None
+    want_mib = -(-int(memory) // (1 << 20)) if memory else 0
+    short_memory, short_cpus = want_mib > has_mib, bool(cpus) and float(cpus) > has_cpus
+    if not (short_memory or short_cpus):
+        return None
+    new_mib = max(has_mib, -(-(want_mib + MACHINE_SIZE_OWN_MIB) // 1024) * 1024) if short_memory else has_mib
+    new_cpus = max(has_cpus, int(-(-float(cpus) // 1))) if short_cpus else has_cpus
+    asked = [*([f"{want_mib / 1024:g} GiB of memory"] if short_memory else []),
+             *([f"{float(cpus):g} CPUs"] if short_cpus else [])]
+    missing = (f"this sandbox asks for {' and '.join(asked)}, more than podman machine {name} has ({has_mib / 1024:g} "
+               f"GiB, {has_cpus} CPUs)" + ("" if short_cpus else ": its limit does not hold, the VM runs out first"))
+    title = f"enlarge podman machine {name} to {new_mib // 1024} GiB and {new_cpus} CPUs (stopped, changed, started)"
+    commands = [["podman", "machine", "stop", name],
+                ["podman", "machine", "set", "--memory", str(new_mib), "--cpus", str(new_cpus), name],
+                ["podman", "machine", "start", name]]
+    mac_mib, mac_cpus = host if host is not None else (mac_memory_mib(), os.cpu_count())
+    if (mac_mib and new_mib > mac_mib * 3 // 4) or (mac_cpus and new_cpus > mac_cpus):
+        return FIXES.fix("engine", "machine-size", missing, title, commands, needed=False, manual=(
+            f"this Mac has {(mac_mib or 0) / 1024:g} GiB and {mac_cpus} CPUs: ask for less"))
+    runs = machine_runs() if runs is None else runs
+    return FIXES.fix("engine", "machine-size", missing, title, commands, needed=False, duration="~1 min",
+                     choice="machine-size" if short_cpus else "",
+                     security="it stops podman machine: every sandbox on this Mac ends ("
+                              + (f"running now: {', '.join(printable(run) for run in runs[:12])}" if runs
+                                 else "none runs now") + ")")
+
+
+def machine_room_block(item, again):
+    """The words of a machine_room fix for where nobody is asked: what is short, then its commands as the block the
+    app and the web interface offer to run in a terminal (said_fix), and what they end."""
+    return "\n".join([f"{item['missing']}.", f"What fixes it (copy these lines), then {again}:",
+                       *(f"  {FIXES.command_text(command)}" for command in item["commands"]),
+                       f"({item['security'] or item['why']})"])
+
+
 def engine_cpus(a):
     """The CPUs the engine's machine has: this host's on Linux, podman machine's VM on macOS."""
     # getattr: `sandbox-ai limits` validates its values with a namespace of the three limits alone.
@@ -1877,14 +2129,24 @@ def check_platform(a):
     """Refuse what needs Linux on this host when it is macOS: Bubblewrap, this host's devices and Wayland."""
     if sys.platform != "darwin":
         return
+    # (each with its ways on as fixes of the plan - Podman, the start without the devices, the virtual display -,
+    # never only named to retype: dead-end R02)
     if a.backend == "bwrap":
-        raise ValueError("--backend bwrap needs Linux (Bubblewrap); on macOS sandbox-ai runs with Podman "
-                         "(podman machine)")
+        raise option_ways(a, "--backend bwrap needs Linux (Bubblewrap); on macOS sandbox-ai runs with Podman "
+                             "(podman machine)", None, [], lacking="--backend bwrap needs Linux",
+                          add={"add": ["--backend", "podman"], "remove": ["--backend"]}, title="start it with Podman")
     if a.device or a.gpu in ("dri", "rocm"):
-        raise ValueError("--device and --gpu dri|rocm hand devices of a Linux host to the sandbox; on macOS the "
-                         "sandbox runs in Podman's Linux VM, which has none of the Mac's")
+        raise option_ways(a, "--device and --gpu dri|rocm hand devices of a Linux host to the sandbox; on macOS the "
+                             "sandbox runs in Podman's Linux VM, which has none of the Mac's", None,
+                          [option for option, value in (("--device", a.device), ("--gpu", a.gpu)) if value],
+                          lacking="--device and --gpu dri|rocm need a Linux host")
+    if a.gpu == "nvidia" and not getattr(a, "podman_url", None):
+        # (a Mac has no NVIDIA GPU, podman machine's VM none at all: the start without it - dead-end round R19)
+        raise option_ways(a, "--gpu nvidia needs a Linux host with an NVIDIA GPU (or --podman-url of one); on macOS "
+                             "the sandbox runs in Podman's Linux VM, which has no GPU of the Mac", "--gpu", [],
+                          lacking="--gpu nvidia needs a Linux host with an NVIDIA GPU")
     if getattr(a, "gui_wayland", False):
-        raise ValueError("--gui-wayland needs a Wayland session (Linux); use --gui or --gui-vnc DIR")
+        raise virtual_display_ways(a, "--gui-wayland needs a Wayland session (Linux); use --gui or --gui-vnc DIR")
 
 
 def enforced_limits(a):
@@ -1893,8 +2155,8 @@ def enforced_limits(a):
     if limits and local_engine(a) and not user_manager_running():
         # Without a systemd user session rootless Podman falls back to cgroupfs, where it cannot set limits,
         # and Bubblewrap has no scope to run in.
-        return {}, ["no systemd user session (podman: cgroupfs), so --memory, --cpus and --pids are not enforced; "
-                    "`loginctl enable-linger` or a desktop login provides one"]
+        return {}, ["no systemd user session (podman: cgroupfs), so --memory, --swap, --cpus and --pids are not "
+                    "enforced; `loginctl enable-linger` or a desktop login provides one"]
     controllers = delegated_controllers() if local_engine(a) else None
     if controllers is not None:
         for key, controller in CGROUP_CONTROLLERS.items():
@@ -1911,6 +2173,12 @@ def user_manager_running():
     return Path(f"/run/user/{os.getuid()}/bus").exists()
 
 
+def systemd_booted():
+    """True if systemd runs this machine (sd_booted: /run/systemd/system) - without it no user session can come
+    (loginctl enable-linger fails: a container, WSL without systemd, another init)."""
+    return Path("/run/systemd/system").is_dir()
+
+
 def user_bus_environment():
     """The environment systemd-run --user needs, independent of the caller's XDG_RUNTIME_DIR."""
     runtime = f"/run/user/{os.getuid()}"
@@ -1924,8 +2192,11 @@ def limits_prefix(a):
         return []
     properties = []
     if "memory" in limits:
-        # Swap as much again, as Podman's --memory does (its default --memory-swap is twice --memory).
-        properties += ["-p", f"MemoryMax={limits['memory'].upper()}", "-p", f"MemorySwapMax={limits['memory'].upper()}"]
+        properties += ["-p", f"MemoryMax={limits['memory'].upper()}"]
+    swap = swap_limit(limits)
+    if swap is not None:
+        # The swap alone (cgroup v2): --swap, else as much as the memory, as Podman's --memory gives (swap_limit).
+        properties += ["-p", f"MemorySwapMax={'infinity' if swap == 'max' else swap.upper()}"]
     if "cpus" in limits:
         properties += ["-p", f"CPUQuota={int(round(float(limits['cpus']) * 100))}%"]
     if "pids" in limits:
@@ -1941,10 +2212,13 @@ def load_llm_module():
 
 
 def load_secret_store_module():
-    spec = importlib.util.spec_from_file_location("sandbox_secret_store", HERE / "secret_store.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """secret_store.py, once per run (once_per_run)."""
+    def load():
+        spec = importlib.util.spec_from_file_location("sandbox_secret_store", HERE / "secret_store.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return once_per_run("secret_store", load)
 
 
 # -- ssh key agent (docs/design/ssh-keys.md, variant 1: --ssh-key NAME of a key with mode agent) ----------------------
@@ -2026,8 +2300,8 @@ def check_api_keys(a, get=None):
             raise ValueError(f"--api-key {host}: the proxy adds the key only to requests it opens; drop "
                              f"--no-inspect {host} (from {option_origin(a, '--no-inspect')})")
     if keys and a.no_proxy:
-        raise ValueError("--api-key needs the connection proxy (it adds the key on the wire); drop "
-                         + given_from(a, "--no-proxy"))
+        raise proxy_ways(a, "--api-key needs the connection proxy (it adds the key on the wire); drop "
+                         + given_from(a, "--no-proxy"), "--api-key")
     if keys and get is not False:
         api_key_entries(a, get)  # a secret that is not kept stops a dry run too, before anything runs
 
@@ -2143,8 +2417,8 @@ def check_publish(a, get=None):
         raise FIXES.Missing(f"--publish {lacking[0]}: the identity {a.identity} has no login for it; add one with: "
                             f"sandbox-ai identities publish {a.identity} {lacking[0]} --secret NAME", fixes) from exc
     if a.no_proxy:
-        raise ValueError("--publish needs the connection proxy (it adds the tokens on the wire); drop "
-                         + given_from(a, "--no-proxy"))
+        raise proxy_ways(a, "--publish needs the connection proxy (it adds the tokens on the wire); drop "
+                         + given_from(a, "--no-proxy"), "--publish")
     if getattr(a, "mcp_socket_dir", None):
         raise ValueError("--publish is for an agent's sandbox, not an MCP server's")
     inspected_off = {h.lower() for h in a.no_inspect}
@@ -2196,6 +2470,12 @@ def load_keep_module():
     spec = importlib.util.spec_from_file_location("sandbox_keep", HERE / "keep.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # The run's starts.py and net.py when it has them (a run's end loaded a starts.py of its own, with a sessions.py,
+    # a net.py and more of its own: 3 MiB and 40 ms when the agent has ended).
+    if run_module("starts") is not None:
+        module._modules.setdefault("starts", run_module("starts"))
+    if run_net_module() is not None:
+        module._modules.setdefault("net", run_net_module())
     # (this launcher, as every submodule gets it: a run's end - remember_at_end - never loads a second one)
     module.module("net")._launcher = RunningLauncher()
     return module
@@ -2256,10 +2536,14 @@ def kept_notes(a):
 
 
 def load_approvals_module():
-    spec = importlib.util.spec_from_file_location("sandbox_approvals", HERE / "approvals.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    def load():
+        spec = importlib.util.spec_from_file_location("sandbox_approvals", HERE / "approvals.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    # (a start ran it 5 times, and its supervisor once more at every budget, limit and memory notification: 4 ms and
+    # about 1 MiB each, two copies held while the run lasts - its watch and its browser requests)
+    return once_per_run("approvals", load)
 
 
 def asking(a):

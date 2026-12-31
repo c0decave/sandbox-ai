@@ -23,6 +23,20 @@ import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+def launch_log():
+    """launchlog.py, the one copy of this process (launcher.log; its note() for what worked)."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_launchlog")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_launchlog", HERE / "launchlog.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        loaded = sys.modules.setdefault("sandbox_ai_launchlog", module)
+    return loaded
+
+
 FILE = "INTRO.md"                      # in the run's session directory
 PATH = "/sandbox/session/" + FILE      # where the agent reads it
 NOTE_FILE = "agent-note.md"            # what a harness that takes a file reads at its start (the notes joined)
@@ -182,9 +196,13 @@ def resources(a, launcher):
             needs = server_needs_of(a, name, loaded)
         items.append({"name": name, **({"folders": mounted} if mounted else {}), **({"needs": needs} if needs else {}),
                       **({"ssh": True} if name in (getattr(a, "ssh_key_servers", None) or {}).values() else {})})
+    named = {}
+    with contextlib.suppress(Exception):  # a ready service's variables (--service postgres: DATABASE_URL ...)
+        named = {} if not getattr(a, "services", None) else {id(item): list(own) for item, own in launcher.load_services_module().ready_module().named(a, False)}
     services = [{"name": service["name"], "reachable_at": [f"localhost:{port}" for port in service.get("ports") or []],
                  # (a workbench: --service bench, sandbox-ai's own image - what it is for, said in its line)
-                 **({"bench": True} if (service.get("record") or {}).get("builtin") == "bench" else {})}
+                 **({"bench": True} if (service.get("record") or {}).get("builtin") == "bench" else {}),
+                 **({"variables": named[id(service)]} if named.get(id(service)) else {})}
                 for service in getattr(a, "services", None) or []]
     try:
         devices = [{"path": path, "kind": kind} for path, kind in launcher.devices(a)]
@@ -196,6 +214,9 @@ def resources(a, launcher):
     with contextlib.suppress(Exception):  # DNS blocklists the human ticked hold in this run
         if launcher.dns_lists_plan(a)["settings"]:
             found["dns_lists"] = True
+    with contextlib.suppress(Exception):  # the security mode open: where this host's loopback is
+        if launcher.host_loopback(a):
+            found["host_loopback"] = launcher.host_loopback(a)["address"]
     container = getattr(a, "browser_container", None)
     if container:
         found["browser"] = browser_item({"kind": container.get("kind"), "control": container.get("control")})
@@ -267,8 +288,11 @@ def text(state):
                   "`$SANDBOX_AI_SERVICES` lists those of your start (one added while you run is only here).", ""]
         for item in services:
             where = ", ".join(plain(address) for address in item.get("reachable_at") or []) or "no port"
+            told = [plain(name) for name in item.get("variables") or [] if isinstance(name, str)]
             lines.append(module("bench").intro_text(plain(item["name"]), where) if item.get("bench") is True else
-                         f"- {plain(item['name'])}: {where}")
+                         f"- {plain(item['name'])}: {where}" + (
+                             f" - connect with {', '.join(f'`${name}`' for name in told)} (your environment has a "
+                             "start's; every one is in `/sandbox/session/services.env`)" if told else ""))
         lines.append("")
     devices = state.get("devices") or []
     if devices or state.get("gpu"):
@@ -323,6 +347,11 @@ def text(state):
               "is asked in the background: once they allow it, the same lookup works - retry it every few seconds "
               "for a minute or two before you report that it failed. Allowing a name opens HTTPS (port 443) only; "
               "another port is asked about on its own. More: the sandbox-ai skill.", ""]
+    if state.get("host_loopback") and not state.get("offline"):  # (the security mode open: everything allowed)
+        lines[-1:] = [f"The security mode is open (everything allowed): every destination, nothing asked; the host's "
+                      f"loopback (its 127.0.0.1, every port) is at `{plain(state['host_loopback'])}` "
+                      "($SANDBOX_AI_HOST_LOOPBACK); the local network, link-local addresses and cloud metadata services "
+                      "are reachable too. Everything is logged.", ""]
     if state.get("dns_lists") and not state.get("offline"):
         lines[-1:] = ["A refusal \"on the DNS blocklist NAME\" means a list the human ticked holds that name: ask the "
                       "human; do not work around it.", ""]
@@ -406,7 +435,9 @@ def current(record, state, loaders=None):
             # the services it has now: the start's and those added while it runs (sandbox-ai service add)
             now["services"] = [{"name": str(item.get("name")), "reachable_at": [
                 f"localhost:{port}" for port in item.get("ports") or [] if isinstance(port, int)],
-                **({"bench": True} if item.get("bench") is True else {})}
+                **({"bench": True} if item.get("bench") is True else {}),
+                **({"variables": [v for v in item["variables"] if isinstance(v, str)]}
+                   if isinstance(item.get("variables"), list) else {})}
                 for item in run["services"] if isinstance(item, dict) and isinstance(item.get("name"), str)]
     with contextlib.suppress(Exception):  # the variables given while it runs (secret_env_live: their names only)
         now["variables"] = [item["name"] for item in (loaders.get("variables") or
@@ -437,9 +468,10 @@ def refresh(record, loaders=None):
 
 
 def refreshed(record, out=print):
-    """refresh(RECORD), said in one line when the file changed (the live commands' last step)."""
+    """refresh(RECORD), said in one line when the file changed (the live commands' last step) - a where-to-look note
+    of what worked: always in launcher.log, said by OUT only in debug mode (launchlog.note)."""
     if refresh(record):
-        out(f"  the agent's intro lists what the sandbox has now: {PATH}")
+        launch_log().note(f"  the agent's intro lists what the sandbox has now: {PATH}", out)
         return True
     return False
 

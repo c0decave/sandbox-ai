@@ -157,10 +157,13 @@ def test_e2e_a_targets_server_reaches_what_was_released_and_mcp_allow_opens_more
         assert started.returncode == 0, started.stderr
         allowed = host.run("mcp", "allow", "fr", "--allow-tcp", "192.168.1.40:5037", timeout=120)
         assert allowed.returncode == 0 and "reaches 192.168.1.40:5037 now" in allowed.stdout, allowed.stderr
-        # A cloud's metadata service: never as a network (0.2.89: named exactly as ADDRESS:PORT it is opened, with
-        # a warning - test_mcp_metadata_exact)
-        refused = host.run("mcp", "allow", "fr", "--allow-private", "169.254.0.0/16", timeout=120)
-        assert refused.returncode != 0 and "metadata" in refused.stderr
+        # A network you name that holds a cloud's metadata service: released, with the warning of what it hands the
+        # server (0.2.90, the user's decision 2026-12-28 - this asserted its refusal before; test_mcp_metadata_exact)
+        held = host.run("mcp", "allow", "fr", "--allow-private", "169.254.169.254/32", timeout=120)
+        assert held.returncode == 0 and "WARNING: 169.254.169.254/32 holds a cloud's metadata service" in \
+            held.stdout + held.stderr, (held.stdout, held.stderr)
+        refused = host.run("mcp", "allow", "fr", "--allow-private", "0.0.0.0/0", timeout=120)
+        assert refused.returncode != 0 and "every address" in refused.stderr
         done = connect(host, "fr", [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}])
         assert '"echo": "initialize"' in done.stdout, (done.stdout, done.stderr)
         rules = Path(host.env["EGRESS_NFT"]).read_text()
@@ -169,9 +172,10 @@ def test_e2e_a_targets_server_reaches_what_was_released_and_mcp_allow_opens_more
             assert unit.verdict(rules, address, "tcp" if port != 53 else "udp", port) == "reject", address
         released = [json.loads(line)["release"] for line in
                     Path(host.env["EGRESS_NFT"] + ".released").read_text().splitlines()]
-        assert released == [{"allow_tcp": ["192.168.1.40:5037"], "allow_private": [], "pins": []}]
+        assert released == [{"allow_tcp": ["192.168.1.40:5037"], "allow_private": ["169.254.169.254/32"], "pins": []}]
         shown = json.loads(host.run("mcp", "show", "fr", "--json", timeout=60).stdout)
-        assert shown["released"] == {"fr": {"allow_tcp": ["192.168.1.40:5037"]}} and shown["network"].startswith(
+        assert shown["released"] == {"fr": {"allow_tcp": ["192.168.1.40:5037"], "allow_private": ["169.254.169.254/32"]}} \
+            and shown["network"].startswith(
             "targets (")
     finally:
         host.run("mcp", "stop", "fr", timeout=60)

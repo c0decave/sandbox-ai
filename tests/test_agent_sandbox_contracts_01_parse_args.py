@@ -46,13 +46,19 @@ def test_allowed_hosts(scenario):
 
 def test_warner(scenario, capsys, monkeypatch):
     """The launcher's way of saying a warning about a host path you chose: a WARN given is used as it is; else one
-    line "agent-sandbox: warning: TEXT" on standard error, each text once per process, printable."""
+    line "agent-sandbox: warning: TEXT" - a note of what worked: on standard error in debug mode only (always in
+    launcher.log; user 2026-12-28) - each text once per process, printable. warner(PROBLEM): said always."""
     monkeypatch.setattr(s, "_WARNED", set())
+    monkeypatch.setenv("SANDBOX_AI_DEBUG", "1")
     if scenario == "happy":
         said = []
         assert s.warner(said.append) == said.append
         s.warner()("Workspace / is the root directory")
         assert capsys.readouterr().err == "agent-sandbox: warning: Workspace / is the root directory\n"
+        monkeypatch.delenv("SANDBOX_AI_DEBUG")
+        s.warner()("Workspace /srv is a folder")
+        s.warner()(s.Problem("the labels of hosts are not used"))
+        assert capsys.readouterr().err == "agent-sandbox: warning: the labels of hosts are not used\n"
     elif scenario == "sad":  # said once: a start checks some paths more than once
         s.warner()("the same")
         s.warner()("the same")

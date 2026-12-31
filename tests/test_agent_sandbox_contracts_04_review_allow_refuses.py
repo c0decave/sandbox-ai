@@ -449,6 +449,9 @@ def test_replace_home_file(scenario, tmp_path):
         s.replace_home_file(home, ".claude/.credentials.json", b"new")
         assert path.read_bytes() == b"new" and stat.S_IMODE(path.stat().st_mode) == 0o600
         assert sorted(p.name for p in path.parent.iterdir()) == [".credentials.json"]
+        # (a file changed in place keeps its mode when asked: login give --unshadow, auth review R4)
+        s.replace_home_file(home, ".claude/.credentials.json", b"newer", mode=0o644)
+        assert path.read_bytes() == b"newer" and stat.S_IMODE(path.stat().st_mode) == 0o644
     elif scenario == "sad":
         outside = tmp_path / "outside"
         outside.mkdir()
@@ -865,8 +868,10 @@ def test_check_login(scenario, monkeypatch, capsys, tmp_path):
         s.check_login(s.parse_args(["claude", "--backend", "bwrap"]))
         assert login.call_args[0] == ("claude", ["--backend", "bwrap"])
         login.return_value = 1
-        with pytest.raises(ValueError, match="Login failed"):
-            s.check_login(s.parse_args(["claude"]))
+        # (failed: offered again - no answer here, so not - and the start goes on: the agent asks itself; R11)
+        monkeypatch.setattr(s.FIXES, "step_asked", lambda *args, **kwargs: False)
+        s.check_login(s.parse_args(["claude"]))
+        assert "asks for its login itself" in capsys.readouterr().err
     else:
         # No question without a terminal, for --no-auth, dry runs or a HOME that has a login.
         monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("asked")))

@@ -126,7 +126,8 @@ def test_the_right_click_menu_has_one_security_mode_entry(window, monkeypatch, w
     assert len(menus) == 1
     actions = menus[0].actions()
     assert [a.text() for a in actions if not a.isSeparator()] == [
-        "lax", "low", "medium", "high", "paranoid", "lax and restart", "low and restart", "medium and restart",
+        "Everything allowed", "lax", "low", "medium", "high", "paranoid", "Everything allowed and restart",
+            "lax and restart", "low and restart", "medium and restart",
         "high and restart", "paranoid and restart"]
     assert sum(1 for a in actions if a.isSeparator()) == 1
     assert [a.text() for a in actions if a.isChecked()] == ["high"]
@@ -277,8 +278,9 @@ def test_german(window, monkeypatch, wait):
     try:
         menu = security_mode.menu_for(window, session("high", "medium"), lambda mode, restart: None)
         assert menu.title() == "Sicherheitsmodus"
-        assert [a.text() for a in menu.actions() if not a.isSeparator()][5:] == [
-            f"{mode} und neu starten" for mode in backend.MODE_NAMES]
+        assert [a.text() for a in menu.actions() if not a.isSeparator()][6:] == [
+            f"{'Alles erlaubt' if mode == 'open' else mode} und neu starten" for mode in backend.MODE_NAMES]
+        assert [a.text() for a in menu.actions()][0] == "Alles erlaubt"
         text = security_mode.plan_text(PLAN)
         assert "high ist strenger als medium." in text and "Sofort, im laufenden Betrieb:" in text
         assert "Schließt: HTTPS zu example.org" in text and "Nur mit einem Neustart" in text
@@ -318,3 +320,29 @@ def test_a_laxer_mode_and_a_restart_are_asked_through_the_apps_confirmation_poli
     next(a for a in page.mode_menu().actions() if a.text() == "paranoid").trigger()  # (PLAN: stricter, no confirm)
     assert wait(lambda: len(sets) == 3 and not widgets.busy(page))
     assert len(asked) == 3, "a stricter mode is not asked through the policy for what weakens"
+
+
+def test_open_is_everything_allowed_and_asked_as_lax_is(window, monkeypatch, wait):
+    """The mode open (0.2.90): shown as "Everything allowed" with one line (its tooltip), confirmed by the same one
+    question a laxer mode gets (mode-laxer) - no further question."""
+    page = listed(window, monkeypatch, wait, session("medium"))
+    page.table.setCurrentItem(items(page)["session:work"])
+    entry = next(a for a in page.mode_menu().actions() if a.text() == "Everything allowed")
+    assert "telemetry stays off" in entry.toolTip() and entry.objectName() == "mode-open"
+    asked, sets = [], []
+    monkeypatch.setattr(widgets, "ask_first", lambda parent, action, *rest, **kw: asked.append(action) or True)
+    monkeypatch.setattr(widgets, "confirm", lambda *a, **k: asked.append("confirm") or True)
+    monkeypatch.setattr(window, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(window.sai, "mode_set", lambda run, mode, restart=False, drop=(), host="local": sets.append(
+        (mode, restart)) or {**PLAN, "applied": {"live": True, "restart": restart}})
+    opened = {**PLAN, "was": "medium", "mode": "open", "direction": "laxer", "confirm": True, "closes": [],
+              "live": [{"key": "network"}, {"key": "pentest_all"}, {"key": "decide"}],
+              "restart": [{"key": "addresses", "value": "open"}, {"key": "privacy_check", "value": "off"}],
+              "opens": [{"kind": "everything", "values": [], "text": "every outbound destination, real DNS lookups"}]}
+    monkeypatch.setattr(window.sai, "mode_plan", lambda run, mode, host="local": dict(opened))
+    text = security_mode.plan_text(opened)
+    assert "no request filtering (--pentest-all)" in text and "this machine's loopback" in text
+    entry.trigger()
+    assert wait(lambda: sets and not widgets.busy(page))
+    assert asked == ["mode-laxer"] and sets == [("open", False)]
+

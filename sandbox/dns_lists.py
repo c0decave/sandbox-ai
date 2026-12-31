@@ -763,16 +763,15 @@ def status_lines(info, colour=None):
     if not info["enabled"]:
         return ["no DNS blocklist is ticked: nothing is refused by name beyond your allow-list",
                 "Tick some: sandbox-ai dns-lists catalog, then sandbox-ai dns-lists enable ID... (or --recommended)"]
-    lines = [f"{len(info['enabled'])} DNS blocklist{'' if len(info['enabled']) == 1 else 's'} ticked, "
-             f"{info['entries']} entries here:"]
+    lines, rows = [f"{len(info['enabled'])} DNS blocklist{'' if len(info['enabled']) == 1 else 's'} ticked, "
+                   f"{info['entries']} entries here:"], []
     for row in info["lists"]:
-        if not row["synced"]:
-            state = t.style("not synced", "warn", colour)
-        else:
-            age = f"{row['age_days']} day{'' if row['age_days'] == 1 else 's'} old"
-            state = f"{row['entries']} entries, " + (t.style(age, "warn", colour) if row["stale"] else age)
-        lines.append(f"  {row['id'].ljust(26)} {row['category'].ljust(13)} {state}"
-                     + (" (muted)" if row["id"] in info["muted"] else ""))
+        age = f"{row['age_days']} day{'' if row['age_days'] == 1 else 's'}" if row["synced"] else "-"
+        rows.append([row["id"], row["category"], row["entries"] if row["synced"] else "-",
+                     t.style(age, "warn", colour) if row["synced"] and row["stale"] else age,
+                     t.state("muted" if row["id"] in info["muted"] else "not synced" if not row["synced"] else
+                             "stale" if row["stale"] else "ok", colour)])
+    t.grid(["LIST", "CATEGORY", "ENTRIES", "AGE", "STATE"], rows, right=(2, 3), out=lines.append, colour=colour)
     for problem in info["problems"]:
         lines.append(t.style(f"  problem: {problem}", "bad", colour))
     return lines
@@ -956,12 +955,13 @@ def catalog_lines(document, colour=None):
     for category in document["categories"]:
         lines.append("")
         t.section(category["title"], lines.append, colour)
-        rows = [["[x]" if entry["enabled"] else "[ ]", entry["id"], entry["name"],
-                 "recommended" if entry["recommended"] else "", entry["source"], entry["license"]]
-                for entry in category["lists"]]
-        t.table(["", "ID", "NAME", "", "SOURCE", "LICENCE"], rows, lines.append, indent=2)
-    lines += ["", "Tick: sandbox-ai dns-lists enable ID... (or --recommended), then sandbox-ai dns-lists sync. "
-              "Notes and addresses: sandbox-ai dns-lists catalog --json"]
+        rows = [["[x]" if entry["enabled"] else "[ ]", entry["id"], entry["source"],
+                 entry["name"] + (f" ({t.style('recommended', 'ok', colour)})" if entry["recommended"] else "")
+                 + f"; licence {entry['license']}"] for entry in category["lists"]]
+        t.table(["", "ID", "SOURCE", "LIST"], rows, lines.append, indent=2, colour=colour)
+    lines.append("")
+    t.prose("Tick: sandbox-ai dns-lists enable ID... (or --recommended), then sandbox-ai dns-lists sync.", lines.append)
+    lines.append("Notes and addresses: sandbox-ai dns-lists catalog --json")
     return lines
 
 
@@ -1023,7 +1023,8 @@ def main(argv=None, out=print):
             return 0
         if a.command == "status":
             info = status()
-            for line in [json.dumps(info, indent=2)] if a.json else status_lines(info):
+            for line in [json.dumps(info, indent=2)] if a.json else \
+                    [part for line in status_lines(info) for part in module("textout").fit(line)]:
                 out(line)
             if not a.json and not info.get("error"):  # (what it found to sync: asked once, synced right here)
                 synced = sync_offered(to_sync(info), out)

@@ -1594,7 +1594,7 @@ def render(report, out=print, colour=None):
     """The report as text: findings by severity, the notes, one summary line."""
     textout = module("textout")
     colour = textout.colour_enabled() if colour is None else colour
-    textout.section(f"supply chain of {printable(report['directory'], 400)}", out, colour,
+    textout.section(f"supply chain of {printable(textout.home_short(report['directory']), 400)}", out, colour,
                     "online" if report["online"] else "offline")
     counts = ", ".join(f"{eco} {n}" for eco, n in report["packages"].items())
     out(f"  read {len(report['files'])} files" + (f" ({counts})" if counts else ""))
@@ -1612,7 +1612,8 @@ def render(report, out=print, colour=None):
         room = max(40, textout.width() - 9)
         for f in shown:
             where = f["file"] + (f":{f['line']}" if f["line"] else "")
-            package = f["package"] + (f"@{f['version']}" if f["version"] else "")
+            package = f["package"] + (f"@{f['version']}" if f["version"] and not
+                                      f["package"].endswith((f"@{f['version']}", f":{f['version']}")) else "")  # (an action: its ref)
             out(f"  {textout.style(f['id'], 'bold', colour)}  {f['kind']}" + (f"  {printable(package, 120)}" if package
                                                                               else ""))
             if where:

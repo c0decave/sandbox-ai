@@ -32,9 +32,11 @@ def found(*items):
 
 def test_the_update_runs_in_a_terminal_with_nothing_of_the_pages_choosing():
     host, argv = w.terminal_command({"host": "local", "kind": "outdated-update"})
-    assert argv[-3:] == ["outdated", "--update", "--yes"], argv
+    # (--background: this machine's sandbox-ai runs it on in its own session - a closed terminal ends only its
+    # following, live bug 2026-12-29)
+    assert argv[-4:] == ["outdated", "--update", "--yes", "--background"], argv
     host, argv = w.terminal_command({"host": "local", "kind": "outdated-update", "name": "--no-images", "x": "y"})
-    assert argv[-3:] == ["outdated", "--update", "--yes"], "what the page adds is never an argument"
+    assert argv[-4:] == ["outdated", "--update", "--yes", "--background"], "what the page adds is never an argument"
 
 
 def test_the_apis_update_leaves_the_images_to_the_terminal(logged_in):

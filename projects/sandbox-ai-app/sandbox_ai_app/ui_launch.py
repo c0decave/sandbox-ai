@@ -1267,7 +1267,8 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
     def require_workspace(self, title):
         """True when the start names its workspace. An empty field would make the launcher take the directory the
         app (or, on another host, the SSH login) runs in - often HOME - as the writable /work: on this machine the
-        project folder chosen above fills it in (said), otherwise nothing starts until one is chosen."""
+        project folder chosen above fills it in (said), otherwise it is chosen right here (the chooser of the start's
+        host) - cancelled, nothing starts."""
         if self.workspace():
             return True
         widget = self.form.widgets.get("--workspace")
@@ -1277,12 +1278,16 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             self.project_note.setText(tr("The workspace was empty: the project folder {path} is the workspace.",
                                          path=printable(self.project)))
             return True
-        where = tr("a folder on {host}, typed in", host=printable(self.host())) if self.host() != LOCAL else \
-            tr("a folder of this machine, or open a project folder above")
-        warn(self, title, tr("Choose the workspace first (the tab Workspace of the options: {where}). Without one "
-                             "the sandbox would get the folder the app runs in - often your HOME - as its writable "
-                             "/work.", where=where))
-        return False
+        # The folder chosen right here, on the start's host (this computer's file dialog, another host's folders) - and
+        # the start goes on with it: no box that only names the tab Workspace (dead-end round R02). Cancelled: nothing.
+        folder = str(RC.choose_folder(self, self.host(), tr("{title}: which folder does the agent work on (/work)?",
+                                                            title=title), "project", sai=self.sai) or "").strip()
+        if not folder or widget is None:
+            applog.log("INFO", "start", f"{title}: no workspace chosen, nothing started")
+            return False
+        widget.set_value([folder])
+        self.update_preview()
+        return True
 
     def workspace(self):
         """The first workspace of the form, or None."""
@@ -1542,9 +1547,12 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
 
         def made(result, error):
             if error is not None:
-                warn(self, tr("Not created"), printable_text(error))
+                from . import root_fix  # (below a folder of root's: made with sudo after one question, then on)
+                if not root_fix.offered_for(self, self.sai, LOCAL, error, tr("Create the folder"), then):
+                    warn(self, tr("Not created"), printable_text(error))
                 return
-            if said:
+            from . import applog
+            if said and applog.notes_shown():  # (what a risky folder means: a note of what worked, debug mode only)
                 from . import board as B
                 warn(self, tr("Created, with a warning"), B.path_warnings(said), modal=False)
             then()
@@ -1645,8 +1653,11 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             return self.link.board_page.apply()
         document, main = self.sai.project_document(self.agent.currentText(), self.options, self.form.values(),
                                                    self.agent_arguments())
+        if not main and not self.workspace() and self.require_workspace(tr("Project configuration")):
+            # (the folder the file is written into: chosen right here, then on - dead-end round R02)
+            document, main = self.sai.project_document(self.agent.currentText(), self.options, self.form.values(),
+                                                       self.agent_arguments())
         if not main:
-            widgets.inform(self, tr("Project configuration"), tr("Choose a workspace first: the file is written there."))
             return
         if self.host() == LOCAL and not self.folder_made(self.write_project):
             return

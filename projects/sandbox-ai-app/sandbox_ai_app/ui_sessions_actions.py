@@ -14,7 +14,8 @@ from .files import printable, printable_text
 
 from .ui_common import LOCAL
 from .ui_sessions_data import (
-    ACTION_TITLES, ACTIVE_STATES, ASKS_SUPERVISOR, BULK_ACTIONS, CUT_CHOICES, GROUPS_KEPT, NO_AGENT, STATE_TITLES,
+    ACTION_TITLES, ACTIVE_STATES, ASKS_SUPERVISOR, BULK_ACTIONS, CUT_CHOICES, GROUPS_KEPT, NO_AGENT, ORPHANED_WHY,
+    STATE_TITLES,
     STOP_WAIT, TERMINAL_ACTIONS, attach_why_of, terminal_of,
 )
 from .ui_hooks import ask_first, background, confirm, inform, short_notice
@@ -192,7 +193,7 @@ class SessionActionsMixin:
         elif action == "delete":
             if kind != "session":
                 return tr("Only for sessions.")
-            ok = state == "stopped"
+            ok = state in ("stopped", "damaged")
         elif kind not in ("session", "run") or (kind == "run" and not remote and not backend.valid_run(instance.name)):
             return tr("Only for sessions.")
         elif action == "pause":
@@ -312,6 +313,10 @@ class SessionActionsMixin:
                 stop_keep.save_first(self.sai, asked, found, (host, instance.name))
             words = stop_keep.again_words(released, (host, instance.name)) if action == "resume" else []
             artex = artex_words if action == "delete" and has_artex(instance) else []
+            if action == "delete" and instance.state == "damaged":  # (its session.json cannot be read: R12)
+                args = ["delete", instance.session or instance.name, "--damaged", "--yes"]
+                return self.sai.host_run(host, *args, timeout=180) if host != LOCAL else \
+                    self.sai.call(*args, timeout=150)
             if host != LOCAL:
                 args = [action, *words, instance.name] + (["--yes", *artex] if action == "delete" else [])
                 if action == "stop" and wait != STOP_WAIT:
@@ -627,24 +632,31 @@ class SessionActionsMixin:
             paused = why is None and state == "paused" and not mcp and key in ASKS_SUPERVISOR
             if paused:
                 why = tr("It is paused: resume it first.")
-            set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why) if paused else None)
+            # (orphaned: its supervisor there is gone - only its restart gives it one; dead-end round R16)
+            orphaned = gone is None and state == "orphaned" and not mcp and key in ASKS_SUPERVISOR
+            if orphaned:
+                why = tr(ORPHANED_WHY)
+            set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why, restart=orphaned)
+                        if paused or orphaned else None)
         self.update_browser_button(instance)
         self.update_mcp_buttons(instance, gone)
         # As sandbox-ai there takes them (starts.act): an MCP server only stops; a run without a kept start pauses
         # and resumes but keeps nothing to attach to or delete.
         # (an orphaned session - its supervisor gone, its pod on - is attached, stopped and resumed there as here:
-        # sandbox-ai there takes it; hotfix 0.2.90)
+        # sandbox-ai there takes it; dead-end round R12, hotfix 0.2.90; one kept without HOME - --no-keep - is not
+        # resumed: NO_KEEP_ORPHAN)
         live = state in ("running", "orphaned")
         rules = {"attach": live and attachable, "attach-app": live and attachable,
                  "shell": live and attachable, "pause": state == "running" and not mcp,
                  "resume": (state in ("paused", "stopped") or orphan_resumable(instance)) and not mcp,
-                 "delete": state == "stopped" and instance.kind == "session"}
+                 "delete": state in ("stopped", "damaged") and instance.kind == "session"}
         for action, button in self.session_buttons.items():
             why = gone or (tr("An MCP server's sandbox: it only stops (sandbox-ai stop there).") if mcp else
                            None if rules.get(action) else
                            tr(NO_KEEP_ORPHAN) if action == "resume" and state == "orphaned" else
-                           self.terminal_why(instance, action, tr("Not while its state on {host} is {state}.",
-                                                                  state=shown_state, host=host)))
+                           self.delete_running_why(instance, action, self.terminal_why(
+                               instance, action, tr("Not while its state on {host} is {state}.", state=shown_state,
+                                                    host=host))))
             set_enabled(button, why is None, why)
         stoppable = state in ("running", "paused", "orphaned")
         why = gone or (None if stoppable else tr("It does not run."))
@@ -688,6 +700,7 @@ class SessionActionsMixin:
                                    lambda: self.remote_action(instance, action, wait, keep, again)):
             return
         args = [action, *(again if action == "resume" else ()), instance.name] + (
+            ["--damaged", "--yes"] if action == "delete" and instance.state == "damaged" else  # (its record unread)
             ["--yes", *(ask_artex_data(self, [instance.name]) if has_artex(instance) else [])]
             if action == "delete" else [])
         if action == "stop" and wait not in (None, STOP_WAIT):
@@ -765,6 +778,8 @@ class SessionActionsMixin:
             fix = [*fix, self.host_shell_entry(self.menu_host()), None]
         session, transfer, manage, run = (self.session_buttons, self.transfer_buttons, self.manage_buttons,
                                           self.run_named)
+        raise_limit = self.raise_limit_entry() if not self.several() else None  # (at a limit: that step first)
+        fix = [*fix, raise_limit, None] if raise_limit is not None else fix
 
         def pick(buttons, *keys):
             return [buttons[key] for key in keys if key in buttons]
@@ -777,10 +792,11 @@ class SessionActionsMixin:
             *[entry for entry in [self.artex_entry(self.current())] if entry is not None], None,
             *pick(session, "resume"), self.resume_with_button, self.restart_button, *pick(session, "pause"),
             self.stop_button,
-            self.cut_button, self.mode_menu(), None,
+            self.cut_button, self.mode_menu(), self.pentest_entry(), None,
             group(tr("Network"), pick(run, "allow", "revoke", "allowed", "log", "rules", "test-actions", "certificates")),
             *[group(tr(title), pick(run, *keys)) for _, title, keys in self.RUN_GROUPS],
-            *pick(run, "limits"), self.credentials_button, None,
+            group(tr("Limits and secrets"), [*pick(run, "limits"), self.credentials_button,  # (one entry: the top level
+                  *[e for e in [self.login_entry(self.current())] if e is not None]]), None,  # within 24, Pentest Mode)
             group(tr("Look inside"), [*pick(transfer, "checkpoints", "memory", "files", "storage"),
                                       *pick(manage, "history", "why", "report"), self.logs_group(),
                                       self.folders_group(), self.notes_entry(), self.project_file_entry()]),
@@ -790,6 +806,23 @@ class SessionActionsMixin:
             group(tr("Manage"), [*pick(manage, "rename"), *pick(session, "delete"), self.stop_all_button, None,
                                  *pick(manage, "usage", "clean", "optimize")]),
             None, self.refresh_button]
+
+    def raise_limit_entry(self):
+        """"Raise limit…" for the selected start while it keeps working at a limit (list --json "load"): the Limits
+        dialog with the suggested values filled in, on its host - the human chooses. None without such a start."""
+        from . import load_marks as LM
+        instance = self.current()
+        load = LM.load_of(getattr(instance, "record", None)) if instance is not None and \
+            instance.state in ("running", "paused") else []
+        if not load:
+            return None
+        host = getattr(instance, "host", "local")
+        run = instance.name if host != "local" else instance.run
+        if not run:
+            return None
+        values = LM.suggested(load)
+        return (tr("Raise limit…"), True, None, lambda: self.limits((host, run), suggested=values),
+                tr("A higher limit for the rest of its run (sandbox-ai limits): you choose the value"))
 
     def host_shell_entry(self, host):
         """"Shell on HOST" (the right click on a host's row; the user, 2026-12-28): a shell of yours on that host - this
@@ -899,6 +932,44 @@ class SessionActionsMixin:
             return attach_why_of(instance) or text
         return text
 
+    def delete_running_why(self, instance, action, text):
+        """TEXT - why Delete cannot act on the session INSTANCE that runs (or is paused) - with its fix: one question,
+        then it is stopped and deleted there (stop_and_delete). Dead-end round R26: Delete was greyed "Not while the
+        session is running." where `sandbox-ai delete` on a terminal asks "stop it now, then delete it". TEXT itself
+        for any other ACTION or start."""
+        if action != "delete" or instance is None or instance.kind != "session" or \
+                instance.state not in ("running", "paused", "orphaned") or not backend.valid_run(instance.name or ""):
+            return text
+        from . import live_fixes
+        return live_fixes.with_fix(text, lambda widget, again=None: lambda: self.stop_and_delete(instance))
+
+    def stop_and_delete(self, instance):
+        """The session INSTANCE that runs, stopped and then deleted with its HOME on its host, after one question
+        (ARTEX's data: asked as at every Delete). `sandbox-ai stop NAME`, then `sandbox-ai delete NAME --yes`."""
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        name = instance.name if host != LOCAL else (instance.session or instance.name)
+        text = tr("{name} runs: stop it now and delete it with its HOME? This cannot be undone.", name=printable(name))
+        if host != LOCAL:
+            text = tr("On {host}: {text}", host=printable(host), text=text)
+        if widgets.choose(self, tr("Delete"), text, [("do", tr("Stop and delete"))]) != "do":
+            return False
+        artex = ask_artex_data(self, [printable(name)]) if has_artex(instance) else []
+        self.log_asked("stop-delete", instance, "stop, then delete --yes")
+
+        def work():  # (its thread) the stop, then - only once it stopped - the delete
+            stopped = self.sai.host_run(host, "stop", name, timeout=240)
+            if stopped[0] != 0:
+                return stopped
+            return self.sai.host_run(host, "delete", name, "--yes", *artex, timeout=240)
+
+        def done(result, error):
+            self.command_done(tr("Delete"), result, error)
+            if host != LOCAL:
+                self.refresh_remote([host])
+        background(work, owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()],
+                   timeout=600, done=done, what=f"stop and delete {name}" + (f" on {host}" if host != LOCAL else ""))
+        return True
+
     def start_fix(self, instance, button, why, restart=False):
         """What a click on BUTTON does while INSTANCE cannot take its action for WHY: resume it (RESTART: restart
         it) on its host after one question, then the action (live_fixes.button_fix)."""
@@ -958,6 +1029,11 @@ class SessionActionsMixin:
                     if item.get("why") == "run-dir-host":
                         entries.append((name, True, None, lambda p=folder: self.open_folder(instance, p, True)))
                         continue
+                if kind == "home" and kept and item.get("why") in ("home-packed", "home-host"):
+                    # (packed to save space: unpacked from here, asked once, then opened - dead-end round R16: "Resume
+                    # unpacks it" was the only way, a whole start for a look at its files)
+                    entries.append((name, False, tr(why), None, None, None, lambda: self.unpack_home(instance)))
+                    continue
                 entries.append((name, False, tr(why) if why else tr("Not there."), None))
         if folder:
             host = getattr(instance, "host", "local") or "local"
@@ -965,6 +1041,37 @@ class SessionActionsMixin:
                             tr("Copy session folder path (on {host})", host=printable(host)), True, None,
                             lambda: self.copy_session_folder(instance)))
         return widgets.MenuGroup(title, entries or [(tr("Its folders"), False, tr("No folders of it."), None)])
+
+    def unpack_home(self, instance):
+        """The packed HOME of the kept start INSTANCE unpacked on its host (`sandbox-ai gc --unpack NAME`), asked once,
+        then opened on the Files page; what failed said."""
+        from .host_choice import on_host
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        title = tr("HOME")
+        text = tr("The HOME of {name} is packed to save space: unpack it now and open it? It takes its full size on "
+                  "the disk again.", name=printable(instance.name))
+        if widgets.choose(self, title, on_host(host, text) if host != LOCAL else text,
+                          [("do", tr("Unpack and open"))]) != "do":
+            return False
+
+        def opened():
+            _when, found, _error = self.folders_known.get(instance.key) or (0, [], None)
+            path = next((item.get("path") for item in found if item.get("kind") == "home" and item.get("path")), None)
+            if path:
+                self.open_folder(instance, path)
+
+        def done(result, error):
+            status, out, err = result if error is None and isinstance(result, tuple) else (1, "", str(error or ""))
+            if status != 0:
+                widgets.warn(self, title, on_host(host, tr("Not unpacked: {error}", error=printable_text(
+                    (err or out or "").strip()[-600:]) or tr("exit status {status}", status=status))))
+                return
+            self.folders_known.pop(instance.key, None)
+            self.folders_waiting.setdefault(instance.key, []).append(opened)
+            self.read_folders(instance)
+        background(lambda: self.sai.host_run(host, "gc", "--unpack", instance.name, timeout=600), owner=self,
+                   work=True, timeout=660, done=done)
+        return True
 
     def copy_session_folder(self, instance):
         """Copy session folder path: the session's folder (where it keeps its state; on its host's disk for a start
@@ -1031,6 +1138,15 @@ class SessionActionsMixin:
             parent or self, instance,
             lambda mode, restart, chosen=instance: security_mode.change(self, self.sai, chosen, mode, restart))
         return self._mode_menu
+
+    def pentest_entry(self, instance=None):
+        """The "Pentest Mode" entry of a start's right-click menu and of a terminal tab (security_mode.pentest_entry):
+        every restriction lifted at once (`sandbox-ai pentest RUN` on its host), or off again. INSTANCE: the start
+        (default: the row selected)."""
+        from . import security_mode
+        if instance is None and not self.several():
+            instance = self.current()
+        return security_mode.pentest_entry(self, self.sai, instance)
 
     def run_menu_entries(self):
         """The run buttons for a context menu (widgets.context_menu): the network's and the rest in their order, the
@@ -1135,15 +1251,23 @@ class SessionActionsMixin:
         for key, button in self.run_named.items():
             # a paused sandbox's supervisor answers nothing: what asks it waits for the resume (sandbox-ai refuses)
             paused = run_why is None and state == "paused" and key in ASKS_SUPERVISOR
-            why = run_why or (tr("It is paused: resume it first.") if paused else None)
-            # (paused: a click resumes it after one question, then does the button's own - live_fixes.button_fix)
-            set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why) if paused else None)
+            # an orphaned one's supervisor is gone: only its restart gives it one (dead-end round R16: enabled, and
+            # sandbox-ai refused with "stop it, then resume it" to copy)
+            orphaned = run_why is None and state == "orphaned" and key in ASKS_SUPERVISOR
+            why = run_why or (tr("It is paused: resume it first.") if paused else tr(ORPHANED_WHY) if orphaned else
+                              None)
+            # (paused: a click resumes it after one question, then does the button's own - live_fixes.button_fix;
+            # orphaned: the one restart question)
+            set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why, restart=orphaned)
+                        if paused or orphaned else None)
         self.update_browser_button(instance)
         self.update_mcp_buttons(instance, run_why)
-        # (orphaned: its supervisor gone, its pod on - sandbox-ai attach, shell, stop and resume take it; hotfix 0.2.90)
+        # (orphaned: its supervisor gone, its pod on - sandbox-ai attach, shell, stop and resume take it; R12, hotfix
+        # 0.2.90; one kept without HOME - --no-keep - is not resumed: NO_KEEP_ORPHAN)
         live = state in ("running", "orphaned")
         rules = {"attach": live, "attach-app": live, "shell": live, "pause": state == "running",
-                 "resume": state in ("paused", "stopped") or orphan_resumable(instance), "delete": state == "stopped"}
+                 "resume": state in ("paused", "stopped") or orphan_resumable(instance),
+                 "delete": state in ("stopped", "damaged")}
         no_terminal = instance is not None and terminal_of(instance) in ("missing", "ended")
         no_agent = no_terminal and terminal_of(instance) == "ended"
         foreground = bool(instance is not None and getattr(instance, "foreground", False))
@@ -1164,8 +1288,8 @@ class SessionActionsMixin:
                        "end of its log:")) + "\n" + printable_text((instance.record or {}).get("terminal_log") or "")
                    if no_terminal and action in TERMINAL_ACTIONS else
                    None if rules[action] else tr(NO_KEEP_ORPHAN) if action == "resume" and state == "orphaned" else
-                   self.terminal_why(instance, action, tr(
-                       "Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state)))))
+                   self.delete_running_why(instance, action, self.terminal_why(instance, action, tr(
+                       "Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state))))))
             # (no terminal, or its agent ended: a click restarts the session after the one restart question)
             set_enabled(button, why is None, why, fix=self.start_fix(instance, button, why, restart=True)
                         if why and kind == "session" and no_terminal and action in TERMINAL_ACTIONS else None)

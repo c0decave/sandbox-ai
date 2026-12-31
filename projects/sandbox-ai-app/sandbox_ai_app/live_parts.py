@@ -31,7 +31,7 @@ NET = ("--allow-host", "--allow-domain", "--allow", "--allow-tcp", "--allow-udp"
 # Shown and acted on by the part's own rows (the Limits part's "Apply these limits now", the MCP part's "Apply this
 # board's limits now"), or a detail of another value (the browser's control and profile, a toolchain offline, the
 # workspaces read-only): not listed here a second time.
-OWN_ROWS = ("--memory", "--cpus", "--pids", "--mcp-limits", "--mcp-mount", "--mcp-env", "--browser-control",
+OWN_ROWS = ("--memory", "--swap", "--cpus", "--pids", "--mcp-limits", "--mcp-mount", "--mcp-env", "--browser-control",
             "--browser-profile", "--browser-tor-security", "--toolchain-offline", "--workspace-ro", "--rules")
 # The part of each option that is not a part kind's own (B.KINDS[kind].options).
 PART_OF = {"--workspace": "workspace", "--mount": "mount", "--mcp": "mcp", "--mcp-service": "mcp",

@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 import threading
+import time
 import zipfile
 
 import pytest
@@ -175,8 +176,9 @@ def test_the_refresh_takes_the_signed_copy_when_the_source_publishes_a_newer_one
     said = []
     result = pk.refresh(out=said.append, source=folder, download=no_osv, now=T0)
     assert result["ok"] and result["via"] == "signed" and pk.status()["signed"]
-    assert said == ["sandbox-ai: the known malicious packages: 9 entries, made 2026-11-17T00:00:00Z, signed by a "
-                    "release key"]
+    # (its time in this machine's zone, to the minute - cli review R2 2026-12-30)
+    made = time.strftime("%Y-%m-%d %H:%M", time.localtime(1794873600))
+    assert said == [f"sandbox-ai: the known malicious packages: 9 entries, made {made}, signed by a release key"]
     # the same copy again is not newer - and a signed copy that is not old is not replaced by a build nobody signed
     # (O10: the signature lasted a day; the build would also lose what only the signed copy holds)
     kept = pk.refresh(out=said.append, source=folder, download=no_osv, now=T0 + DAY + 60)

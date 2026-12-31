@@ -36,8 +36,9 @@ Exit status 0: listed or saved; 1: refused (nothing written). --json prints one 
 {"start", "run", "agent", "project", "new_file", "can_save", "why", "mode", "setting",
  "items": [{"id", "kind", "value", "source", "scope", "option", "ticked", "offered", "why", "session"}], "notes"}
 (kind: host, wildcard, address, network, dns, host-port, device, workspace, mount, mcp, helper, companion, kit, plugin,
-toolchain, limit, mode, browser, service; source: net allow, approval, auto-approval, unrecorded, devices add,
-workspace add, mcp attach, agents add, browser start, service add, kits attach, toolchain attach, limits, mode;
+toolchain, limit, mode, browser, service, login; source: net allow, approval, auto-approval, unrecorded, devices add,
+workspace add, mcp attach, agents add, browser start, service add, kits attach, toolchain attach, limits, mode,
+login give;
 scope: once, run, always or null; session: also kept in the session's own options). With --yes: {"start",
 "project", "saved": [ids], "added": [options], "new_file", "notes"}.
 
@@ -60,12 +61,12 @@ LOADING = threading.RLock()  # the lazily loaded helper modules below
 HERE = Path(__file__).resolve().parent
 SETTINGS = ("ask", "save", "off")  # keep_at_stop's values, the default first (agent_sandbox.KEEP_AT_STOP)
 KINDS = ("host", "wildcard", "address", "network", "dns", "host-port", "device", "workspace", "mount", "mcp", "helper",
-         "companion", "kit", "plugin", "toolchain", "limit", "mode", "browser", "service")
+         "companion", "kit", "plugin", "toolchain", "limit", "mode", "browser", "service", "login")
 KIND_TEXT = {"host": "host", "wildcard": "wildcard", "address": "address", "network": "network", "dns": "DNS",
              "host-port": "host port", "device": "device", "workspace": "workspace", "mount": "mount",
              "mcp": "MCP server", "helper": "helper", "companion": "companion", "kit": "kit", "plugin": "plugin",
              "toolchain": "toolchain", "limit": "limit", "mode": "security mode", "browser": "browser",
-             "service": "service"}
+             "service": "service", "login": "named login"}
 # Where an item came from: what each source means for its tick (ticked: you gave it on purpose for the run or longer).
 APPROVAL_SOURCES = ("approval", "auto-approval", "unrecorded")
 _modules = {}
@@ -234,9 +235,14 @@ def extra_items(entry, record):
         limits = module("devices").limits_live(record)
     except (OSError, ValueError, KeyError, TypeError):
         limits = {}
-    for key in ("memory", "cpus", "pids"):
+    for key in ("memory", "swap", "cpus", "pids"):
         if key in limits:
             item("limit", f"{key} {limits[key]}", [f"--{key}", limits[key]], "limits")
+    saved = launcher().canonical_options(session_options(entry))
+    named = next((saved[i + 1] for i in range(len(saved) - 1, -1, -1) if saved[i] == "--login" and i + 1 < len(saved)),
+                 None) or next((o.split("=", 1)[1] for o in reversed(saved) if o.startswith("--login=")), None)
+    if isinstance(named, str) and re.fullmatch(launcher().LOGIN_NAME, named) and named != "default":
+        item("login", named, ["--login", named], "login give")  # (sandbox-ai login give NAME AGENT --name LOGIN)
     mode = record.get("mode") if isinstance(record.get("mode"), dict) else {}
     now, started = mode.get("name"), mode.get("started")
     if now in launcher().MODES.NAMES and started in launcher().MODES.NAMES and now != started:
@@ -371,7 +377,7 @@ def save(name, only=None, every=False, out=print, data=None, record=None):
             return ["mode", mode]
         return []
     path, added = module("net").keep_in_project(record, tokens, workspaces=workspaces, change=change,
-                                                replace=("--memory", "--cpus", "--pids", "--browser",
+                                                replace=("--memory", "--swap", "--cpus", "--pids", "--browser",
                                                          "--browser-control", "--browser-profile"))
     result.update(project=str(path), saved=[item["id"] for item in chosen], added=added)
     return result
@@ -391,16 +397,18 @@ def show(data, out=print):
     """The listing as text: the offered items with their tick, then what is never offered and why."""
     head = f"{printable(data['start'])}: what it got during its run that " + (
         f"{printable(data['project'])} lacks" if data["project"] else "its project file lacks")
-    out(head + ("" if data["items"] else ": nothing"))
-    for item in offered(data):
-        out(f"  [{'x' if item['ticked'] else ' '}] {item_text(item)}  id {printable(item['id'])}")
+    t = module("textout")
+    t.section(head + ("" if data["items"] else ": nothing"), out)
+    if offered(data):  # (a table: ticked or not, its id for --only, what it is - before: "[x] WHAT  id ID" lines)
+        t.table(["SAVE", "ID", "WHAT"], [[t.style("[x]", "ok") if item["ticked"] else "[ ]", printable(item["id"]),
+                                         item_text(item)] for item in offered(data)], out)
     for item in data["items"]:
         if not item["offered"]:
-            out(f"  never saved: {item_text(item)}: {printable(item['why'])}")
+            out(t.style(f"  never saved: {item_text(item)}: {printable(item['why'])}", "muted"))
     for note in data["notes"]:
-        out(f"  note: {printable(note)}")
+        out(t.style(f"  note: {printable(note)}", "muted"))
     if not data["can_save"] and offered(data):
-        out(f"  nothing can be saved: {printable(data['why'])}")
+        out(t.style(f"  nothing can be saved: {printable(data['why'])}", "warn"))
 
 
 def taken_back(path):

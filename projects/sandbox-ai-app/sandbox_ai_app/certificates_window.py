@@ -99,7 +99,7 @@ class CertificatesWindow(QDialog):
         layout.addWidget(self.tabs, 1)
         self.message = plain_label("", selectable=True)
         self.message.setAccessibleName(tr("Result"))
-        layout.addWidget(self.message)
+        layout.addWidget(widgets.bounded(self.message, lines=widgets.BOUNDED_LINES))  # (a long list of lines scrolls)
         row = QHBoxLayout()
         row.addStretch(1)
         close = QPushButton(tr("Close"))

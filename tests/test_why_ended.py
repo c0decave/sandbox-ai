@@ -111,7 +111,10 @@ def test_e2e_why_one_start_and_several_that_ended_together(host):
     together = next(line for line in every.stdout.splitlines() if "starts ended at " in line)
     assert together.startswith("2 starts ended at ") and "a cause outside them" in together
     assert second in together and third in together and first not in together
-    assert f"{second} ended " in every.stdout and "SIGTERM (exit status 143)" in every.stdout
+    # (one table of the starts since the cli-tables review, BY and EVIDENCE wrapped in their columns: review R4)
+    assert any(line.startswith(f"{second} ") for line in every.stdout.splitlines())
+    assert "SIGTERM (exit status 143)" in " ".join(every.stdout.split())
+    assert max(len(line) for line in every.stdout.splitlines() if "starts ended at " not in line) <= 100
     listed = json.loads(host.run("list", "--json").stdout)
     rows = listed if isinstance(listed, list) else listed.get("starts") or listed.get("sessions") or []
     flat = json.dumps(listed)
@@ -247,8 +250,11 @@ def test_the_records_of_a_run_without_an_end(tmp_path):
     assert "its supervisor (PID 4321) ended without a word" in silent["evidence"]
     assert "its supervisor's cgroup /user.slice/x counts 2 OOM kills (memory.events)" in silent["evidence"]
     assert "the kernel's journal: Out of memory: Killed process 4321 (python3)" in silent["evidence"]
+    assert silent["ended_by"] == "oom"  # (proven: the kernel's journal names its PID - 2026-12-29)
     nothing = E.explain(None, facts=facts, boot=1_799_990_000, look=lambda f: {"journal": None})
-    assert "the kernel's journal is not readable without root" in nothing["evidence"]
+    assert nothing["ended_by"] == "unknown"
+    assert "the cause was not found; not checked: the kernel's OOM killer" in nothing["evidence"]
+    assert "a SIGKILL" not in nothing["evidence"] and "or a crash" not in nothing["evidence"]
     # its last words, though exit.json was never written (the clean-up was cut short)
     words = {"run": "r2", "signal": "SIGTERM", "system": "stopping", "user": "stopping"}
     assert E.explain(old, facts=facts, words=words, boot=1_800_000_500)["ended_by"] == "host-shutdown"
@@ -340,8 +346,10 @@ def test_e2e_a_supervisor_killed_without_a_word(host):
     if answer["ended_by"] is None:  # (still seen as running or orphaned: then its words say that)
         pytest.fail(f"not seen as ended: {answer}")
     assert answer["ended_by"] == "unknown"
-    assert answer["evidence"].startswith("no end was recorded; ")
-    assert f"its supervisor (PID {facts['pid']}) ended without a word" in answer["evidence"]
+    # (no bare "a SIGKILL or a crash" any more: what was checked and ruled out - user report 2026-12-29)
+    assert answer["evidence"].startswith(f"its supervisor (PID {facts['pid']}) ended without a word: the cause was "
+                                         "not found - ruled out: "), answer["evidence"]
+    assert "a kill by sandbox-ai itself" in answer["evidence"]
 
 
 def test_a_network_helper_gone_is_said_at_once(tmp_path):
@@ -423,7 +431,8 @@ def test_e2e_why_with_the_provider_side_and_the_hosts(host, tmp_path):
     assert every.returncode == 0, every.stderr
     across = next(line for line in every.stdout.splitlines() if line.startswith("on this machine and on coding-101"))
     assert "a cause between them - the network, or the provider" in across
-    assert "coding-101: " in every.stdout and "SIGTERM (exit status 143)" in every.stdout
+    assert any(line.startswith("coding-101 ") for line in every.stdout.splitlines())  # (its HOST column)
+    assert "SIGTERM (exit status 143)" in " ".join(every.stdout.split())
     data = json.loads(host.run("why", "--hosts", "--json").stdout)
     assert data["across"] and data["hosts"]["coding-101"]["ended"]
 

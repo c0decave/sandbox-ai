@@ -85,7 +85,8 @@ def test_a_plain_tor_profile(home, capsys):
     assert facts["endpoints"] == ["the Tor network"] and facts["exit_country"] == "any"
     assert v.main(["show", "anon"]) == 0 and v.main(["list"]) == 0
     out = capsys.readouterr().out
-    assert "VPN profile anon added: tor, tor, the Tor network" in out and "anon  tor  tor  the Tor network" in out
+    assert "VPN profile anon added: tor, the Tor network" in out  # (its provider said once: review R4)
+    assert any(line.split() == ["anon", "tor", "tor", "the", "Tor", "network"] for line in out.splitlines()), out
     assert v.main(["remove", "anon"]) == 0 and not v.profile_path("anon").exists()
 
 

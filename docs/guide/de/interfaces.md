@@ -19,7 +19,7 @@ Die zwei grafischen Wege zu arbeiten: die Weboberfläche und die Desktop-App.
 
 `sandbox-ai web` ist das Gegenstück der Desktop-App im Browser, mit denselben Farbschemata. Ein Dienst auf einer Maschine verwaltet sie und jeden Host von [`sandbox-ai hosts`](hosts.md#andere-hosts) über SSH.
 
-- **Sitzungen:** in einem Terminal in der Seite verbinden, starten, pausieren, fortsetzen, stoppen, löschen.
+- **Sitzungen:** in einem Terminal in der Seite verbinden, starten, pausieren, fortsetzen, stoppen, löschen (eine laufende: nach einer Frage erst gestoppt).
   - Während eine läuft: ihr Netz, Workspaces, Geräte und Ressourcenlimits (ein schreibbarer Workspace, ein Gerät oder ein erzwungenes Entfernen wird zuerst bestätigt).
   - *Sicherheitsmodus…* ändert den [Sicherheitsmodus](security.md#den-modus-einer-laufenden-sandbox-ändern-sandbox-ai-mode) während des Laufs oder mit einem Neustart: Was sofort gilt und was den Neustart braucht, wird zuerst gezeigt; ein laxerer Modus und ein Neustart werden zuerst bestätigt.
   - *Dateien des Arbeitsordners…* sieht den Arbeitsordner auf seinem Host durch: eine Datei herunter auf Ihren Rechner, eine hinauf (*Ersetzen*, wenn sie schon da ist), *Besitz übernehmen*.
@@ -28,7 +28,7 @@ Die zwei grafischen Wege zu arbeiten: die Weboberfläche und die Desktop-App.
 - **Prompts:** die Prompt-Bibliothek des Hosts: zeigen, speichern (*Ersetzen*, wenn der Name vergeben ist), löschen.
 - **Weitere Seiten:** *Freigaben* (Abzeichen für offene Fragen), *Terminals*, *Doctor*, *Protokolle*, *LLM-Server* (*Für alle Hosts*), *VPN-Profile*, *Brücken*, *SSH-Sitzungen* (die Sitzungen des SSH-Proxys: auflisten und abspielen), *Kits*, *Canaries*, *Schutzmaßnahmen*, *Arbeitsordner-Prüfung*, *MCP-Werkzeug-Pins*, *Geheimnisse*, *Anmeldungen*, *Projekte*, *MCP-Server* (*Alle prüfen*, *Alle aktualisieren*), *Vorlagen*, *Teams*, *Images und Werkzeuge* (eine Karte Installieren), *Aktivität*, *Systemmonitor*, *Standards* (je Host: die Telemetrie der Agenten, der Sicherheitsmodus, die Köderdateien), *Hosts*, *Hilfe*.
 - **Die Karte eines laufenden Starts:** *Agenten* (einen Agenten hinzufügen oder entfernen, *Ein Team daraus machen…*, *Mitglied hinzufügen…*), *Protokolle…*, *Sicherheitsmodus…*, seine Toolchains und in der Karte Netzwerk die Tabelle *Von ihrem Start* (was er erreichen darf, und warum).
-- **Terminals** zeigt jeden Start, der auf dem Host läuft, gleich wie er begann (Terminal, Desktop-App, Seite, andere Maschine). Ein Klick verbindet einen Start in tmux (ein Tab je Start). Ein Start im Vordergrund (`--no-tmux`, eine Aufgabe, kein Terminal) hat nichts zum Verbinden; die Seite sagt, warum (`attach_why` in `list --json`).
+- **Terminals** zeigt jeden Start, der auf dem Host läuft, gleich wie er begann (Terminal, Desktop-App, Seite, andere Maschine). Ein Klick verbindet einen Start in tmux (ein Tab je Start). Ein Start im Vordergrund (`--no-tmux`, eine Aufgabe, kein Terminal) hat nichts zum Verbinden; die Seite sagt, warum (`attach_why` in `list --json`). Ein Tab, dessen Verbindung endete (der Mac schlief, ein anderes Netz), hat *Erneut öffnen*.
 
 ```bash
 sandbox-ai web user add admin      # ein Passwort (12+ Zeichen) und eine TOTP-App (die otpauth-URI wird einmal gezeigt)
@@ -40,11 +40,13 @@ sandbox-ai web serve --listen 0.0.0.0:8443 --hostname box.lan   # aus Ihrem Netz
 | Befehl | Was er tut |
 |---|---|
 | `web user list` | zeigt die Logins |
-| `web user reset NAME` | ein neues Passwort und TOTP-Geheimnis |
+| `web user reset NAME` | ein neues Passwort und TOTP-Geheimnis (eine Anmeldung, die es nicht gibt: nach einer Frage im Terminal angelegt) |
 | `web user remove NAME` | löscht den Login (seine Sitzungen enden bei ihrer nächsten Anfrage) |
 | `web user add`, `reset` mit `--stdin` | lesen das Passwort zweimal und den Code von der Standardeingabe (die App und die Hosts-Seite des Web tun das in einem Terminal) |
 | `web cert` | gibt den SHA-256-Fingerabdruck des Zertifikats aus |
 | `web cert --renew` | erzeugt ein neues Zertifikat (mit den Namen aus `--listen` und `--hostname`, wie `serve` es täte) |
+
+In der Weboberfläche listet *Web-Anmeldungen…* jedes Hosts auf der Seite Hosts die Logins der Weboberfläche dieses Hosts, entfernt einen (nach Rückfrage) und legt einen an oder gibt ihm ein neues Passwort, in einem Terminal dort (Passwort und TOTP werden dort eingegeben, nie über die Seite).
 
 `serve` sagt, wenn sein Zertifikat einen Namen, unter dem es jetzt erreichbar ist, nicht nennt (ein später hinzugefügtes `--hostname`), und nennt den Befehl.
 Im Terminal bietet `serve` bei einer belegten Adresse (oder einem Port unter 1024, der nicht Ihrer ist) den nächsten freien Port an und macht weiter; `web serve` und `web user ...` machen eine für andere lesbare `users.json` nach einer Frage privat.
@@ -57,7 +59,7 @@ Sicherheit des Dienstes:
   - Das Passwort liegt als scrypt-Hash in `~/.config/sandbox-ai/web/users.json` (0600); ein TOTP-Code gilt einmal.
   - Fehlversuche werden je Adresse sowie je Adresse und Benutzer langsamer (sich verdoppelnde Wartezeiten). Viele Fehlversuche für einen Benutzer bremsen jede Adresse, die erneut scheitert, sperren den Inhaber aber nie aus. Es zählt nur die Adresse der Verbindung (`X-Forwarded-For` wird nie gelesen).
 - **Sitzungen** leben im Speicher: 30 Minuten ohne Nutzung (die eigenen Abfragen der Seite zählen nicht), höchstens 12 Stunden. Cookie: `__Host-`, `HttpOnly`, `Secure`, `SameSite=Strict`.
-- **Jede Änderung** braucht das CSRF-Token der Sitzung, eine Anfrage derselben Herkunft und JSON; der `Host`-Header muss einer der Namen des Dienstes sein (kein DNS-Rebinding). Strenge Content Security Policy; Text vom Server wird nur als Text gezeigt.
+- **Jede Änderung** braucht das CSRF-Token der Sitzung, eine Anfrage derselben Herkunft und JSON; der `Host`-Header muss einer der Namen des Dienstes sein (kein DNS-Rebinding): `--listen` und `--hostname`, auf `0.0.0.0` außerdem der Name dieser Maschine, ihr `.local`-Name und jede ihrer Adressen, die ein Browser erreicht hat (der Browser eines Mac an der LAN-Adresse der Maschine braucht kein `--hostname`). Strenge Content Security Policy; Text vom Server wird nur als Text gezeigt.
 - **Grenzen:** höchstens 64 Verbindungen zugleich (eine ohne Sitzung wird 10 Sekunden gehalten), höchstens 16 von einer Adresse (IPv6: ihr /64); TLS-Handshake, Anfragezeile und Header binnen 10 Sekunden ab dem ersten Byte, der Inhalt binnen 30. Eine an einer Grenze abgewiesene Verbindung steht im Audit-Log (`connection-refused`: ihre `address`, `why`, `counted_as`, wenn der Anteil ihrer Adresse der Grund war, `refused_since_last`) und in der Ausgabe des Dienstes, höchstens einmal pro Minute: die innerhalb der Minute abgewiesenen, wenn sie endet, und wenn der Dienst endet.
 - **Jede Aktion ist ein sandbox-ai-Befehl**, jedes Argument einzeln gequotet, auf dieser Maschine oder über SSH: Der Browser kann keinen Shell-Befehl schicken. Terminals sind ein WebSocket in ein pty, in dem dort `sandbox-ai attach`, `sandbox-ai shell` oder ein Start läuft (`ssh -tt` für einen Host); den Tab schließen löst nur, der Start läuft weiter (der Tab einer Shell beendet diese Shell).
 - **Ein Audit-Log** (`~/.local/state/sandbox-ai/web/audit.jsonl`) hält Anmeldungen, Fehlversuche, Änderungen und Terminals fest, ohne Geheimnisse.

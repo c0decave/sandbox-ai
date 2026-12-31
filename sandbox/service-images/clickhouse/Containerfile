@@ -1,0 +1,18 @@
+# ClickHouse 26.8.66.20 LTS (ClickHouse's own image): a column-oriented SQL database for analytics beside the agent
+#
+# Build it once: sandbox-ai images build-image clickhouse --builtin clickhouse (a start with --service clickhouse
+# offers it). The FROM below names an exact release (ClickHouse 26.8.66.20, its image of 2026-12-15) pinned by its
+# digest; added are two configuration files (sandbox-ai-ports.xml: its two ports from the environment, its MySQL,
+# PostgreSQL and interserver ports off - they would be the sandbox's ports too; sandbox-ai-logs.xml: the system
+# tables it fills every second while idle off, its log at information). Like every image of yours it is marked
+# UNCHECKED: sandbox-ai has not reviewed ClickHouse's image (Apache-2.0; pulled from Docker Hub, never
+# redistributed).
+#
+# As a service (--service clickhouse) it runs beside the agent in the sandbox's pod: no capabilities, a read-only root,
+# user 101:101 (the clickhouse user of this image), its data, logs and users.d (its entry point writes the user there)
+# in memory, its network the sandbox's. The agent gets CLICKHOUSE_URL (HTTP, 8123) and CLICKHOUSE_HOST, CLICKHOUSE_PORT
+# (native, 9000), CLICKHOUSE_USER, CLICKHOUSE_PASSWORD; the password is made for the run.
+FROM docker.io/clickhouse/clickhouse-server:26.8.66.20@sha256:c787699094569e879f7cb8e51145b75096785f7782eaca24aa88ddba19cb1fda
+COPY sandbox-ai-ports.xml /etc/clickhouse-server/config.d/sandbox-ai-ports.xml
+COPY sandbox-ai-logs.xml /etc/clickhouse-server/config.d/sandbox-ai-logs.xml
+USER 101:101

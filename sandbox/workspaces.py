@@ -805,6 +805,16 @@ def opened(value):
     return fd, real, [info.st_dev, info.st_ino], kind
 
 
+# The labels of workspace_checks' "held" folders that only must not lie in a workspace (launcher_07): the folders an
+# MCP server mounts - the launcher binds them, it reads nothing inside them.
+ONE_WAY_LABELS = ("A folder an MCP image server mounts", "A folder an MCP server of this start mounts")
+
+
+def one_way(label):
+    """Whether a "held" folder of LABEL only must not lie in a workspace (ONE_WAY_LABELS), not the other way."""
+    return isinstance(label, str) and label.startswith(ONE_WAY_LABELS)
+
+
 def judged(record, real, read_only=False, kind="dir", warn=None):
     """The mode (ro or rw) RUN gives the workspace REAL (resolved; KIND dir or file), or ValueError: the start's
     checks of a workspace, with what run.json recorded of the run (workspace_checks). A risk you chose (HOME,
@@ -841,11 +851,11 @@ def judged(record, real, read_only=False, kind="dir", warn=None):
     for directory in l.private_locations()[1]:
         if (directory == real or real in directory.parents or (kind == "file" and directory in real.parents)) \
                 and not read_only:
-            # You decide what a sandbox gets: given, with what it means (a start would check it after the run).
-            print(f"sandbox-ai workspace: warning: {shown(real)} "
-                  f"{'lies in' if kind == 'file' and directory in real.parents else 'holds'} {shown(directory)}, a "
-                  "directory on your PATH: programs the agent puts there run on this host; nothing checks them "
-                  "after the run", file=sys.stderr)
+            # You decide what a sandbox gets: given, with what it means (a start would check it after the run) - a
+            # note of what worked (said in debug mode).
+            say(f"{shown(real)} {'lies in' if kind == 'file' and directory in real.parents else 'holds'} "
+                f"{shown(directory)}, a directory on your PATH: programs the agent puts there run on this host; "
+                "nothing checks them after the run")
             break
     for entry in checks.get("workspaces", []) + present_workspaces(record):
         other = Path(entry["host"])
@@ -865,8 +875,10 @@ def judged(record, real, read_only=False, kind="dir", warn=None):
                 "and a link it puts in its place could make the launcher act on another file of yours; "
                 f"{safer}, or keep it outside workspaces")
         # And the other way: a file or folder inside what the launcher reads (--privacy-rules, a --kit-dir): the
-        # agent can change it as well (a --copy goes into the sandbox only).
-        elif path in real.parents and label != "--copy":
+        # agent can change it as well (a --copy goes into the sandbox only). Not inside a folder an MCP server
+        # mounts: the launcher binds that folder, it reads nothing in it - a start checks only that a workspace does
+        # not hold it (check_host_sources); a server mounting `/` made every folder "lie in /" (user 2026-12-28).
+        elif path in real.parents and label != "--copy" and not one_way(label):
             say(f"{shown(real)} lies in {shown(value)} ({label}), which the launcher reads: the agent can change it "
                 f"there; {safer}, or keep workspaces outside it")
     for value, label in checks.get("private", []):
@@ -1171,9 +1183,11 @@ def keep_for_next_start(entry, value, read_only=False, name=None, out=print):
         data["options"] = options
         sessions.save(key, data)
     out(f"{shown_start} is stopped: {shown(real)} is kept for its next start, at {place or WORKSPACES_DIR} "
-        f"({'ro' if read_only else 'rw'}); it is mounted, with the checks of a start, when it starts again: "
-        f"sandbox-ai resume {shown_start}")
-    return 0
+        f"({'ro' if read_only else 'rw'})")
+    noted(out)(f"  it is mounted, with the checks of a start, when it starts again: sandbox-ai resume {shown_start}")
+    # (its next start asked for right here on a terminal: the folder is mounted then - dead-end pass 2)
+    status = module("fixes").next_offered(f"resume {shown_start}", ["sandbox-ai", "resume", entry["name"]])
+    return 0 if status is None else status
 
 
 def forget_for_next_start(entry, value, out=print):
@@ -1232,6 +1246,12 @@ def still_stopped(key, data, shown_start):
 # --- add, remove, list ----------------------------------------------------------------------------------------
 
 
+def noted(out=print):
+    """OUT for a note of what worked (launchlog.note): always in launcher.log, said by OUT only in debug mode
+    (--debug, SANDBOX_AI_DEBUG; a front end's debug setting: SANDBOX_AI_NOTES)."""
+    return module("agent_sandbox").LOG.noter(out)
+
+
 def finder_default(record):
     return module("devices").sandbox_processes(record)
 
@@ -1285,8 +1305,8 @@ def add(record, value, read_only=False, out=print, runner=run_helper, finder=fin
         # The same file added before and replaced on the host since (an editor's save): the old one goes first.
         for old in [entry for entry in present_workspaces(record) if entry.get("host") == str(real) and
                     replaced(entry)]:
-            out(f"  {shown(real)} was replaced on the host since it was added at {old['sandbox']}: taking that out "
-                "first")
+            noted(out)(f"  {shown(real)} was replaced on the host since it was added at {old['sandbox']}: taking that "
+                       "out first")
             remove(record, old["sandbox"], out=out, runner=runner, finder=finder)
         with locked(record):
             # A remote folder's mount point lies in sandbox-ai's own folder for this run: nothing of the local risks
@@ -1363,10 +1383,11 @@ def add(record, value, read_only=False, out=print, runner=run_helper, finder=fin
         # Kept as --workspace it would come back writable at a restart (only --workspace-ro or the mode make further
         # workspaces read-only): this one lasts for the run. A file: a start takes none as a workspace.
         if session_of(record) is not None and kind == "file":
-            out("  not kept for the session's next start: a file lasts for this run (add it again after a restart)")
+            noted(out)("  not kept for the session's next start: a file lasts for this run (add it again after a "
+                       "restart)")
         elif session_of(record) is not None:
-            out("  not kept for the session's next start: it was added read-only (add it again after a restart, or "
-                "start with --workspace-ro)")
+            noted(out)("  not kept for the session's next start: it was added read-only (add it again after a restart, "
+                       "or start with --workspace-ro)")
     else:
         try:
             entry["kept"] = keep(record, remote or str(real), named=name if named else None)
@@ -1382,18 +1403,23 @@ def add(record, value, read_only=False, out=print, runner=run_helper, finder=fin
     # The file log watches directories (a file added is not in it).
     watched = (watcher or watch_file_log)(record, entry["sandbox"], out) if kind == "dir" else None
     log(record, "add", entry, kept=entry["kept"], watched=watched, kind=kind if kind != "dir" else None)
-    push_note = ("; the push check takes its commits" if pushed else
-                 "; its commits cannot be pushed from the sandbox (the push check could not take it: "
-                 f"{shown(why, 300)}): push them from the host" if pushed is False else "")
+    # The one result line; what was kept or taken with it is a note (said in debug mode, always in launcher.log) -
+    # a push check that could not take it is a problem, said always.
+    push_problem = ("; its commits cannot be pushed from the sandbox (the push check could not take it: "
+                    f"{shown(why, 300)}): push them from the host" if pushed is False else "")
     out(f"added {'the file ' if kind == 'file' else ''}{shown(remote or real)} to {shown(record.get('run'))} at "
-        f"{entry['sandbox']} ({mode}{', kept for the session' if entry['kept'] else ''}){push_note}")
+        f"{entry['sandbox']} ({mode}){push_problem}")
+    side = [*(["kept for the session"] if entry["kept"] else []), *(["the push check takes its commits"] if pushed
+                                                                     else [])]
+    if side:
+        noted(out)(f"  {'; '.join(side)}")
     if hidden:
         paths = [f"{entry['sandbox']}/{item['path']}" for item in hidden]
-        out(f"  hidden from the agent (--hide): {', '.join(shown(path) for path in paths[:10])}"
-            + (f" and {len(paths) - 10} more" if len(paths) > 10 else "")
-            + " (an empty read-only file or folder in their place; files made later are not hidden)")
+        noted(out)(f"  hidden from the agent (--hide): {', '.join(shown(path) for path in paths[:10])}"
+                   + (f" and {len(paths) - 10} more" if len(paths) > 10 else "")
+                   + " (an empty read-only file or folder in their place; files made later are not hidden)")
     elif globs and kind == "dir":
-        out(f"  --hide {', '.join(shown(glob, 60) for glob in globs[:5])}: nothing matches in it now")
+        noted(out)(f"  --hide {', '.join(shown(glob, 60) for glob in globs[:5])}: nothing matches in it now")
     for note in hide_notes:
         out(f"  warning: {entry['sandbox']}/{shown(note, 400)}")
     if entry["kept"] and elsewhere:
@@ -1406,7 +1432,7 @@ def add(record, value, read_only=False, out=print, runner=run_helper, finder=fin
             why = f"{shown(holder.get('host'))} holds that name now; it is not kept for the session"
         else:
             why = "another workspace holds that name now"
-        out(f"  after a restart it is at {WORKSPACES_DIR}/{elsewhere} ({why})")
+        noted(out)(f"  after a restart it is at {WORKSPACES_DIR}/{elsewhere} ({why})")
     module("intro").refreshed(record, out)  # /sandbox/session/INTRO.md names it (a run with an intro)
     return entry["sandbox"]
 
@@ -1459,7 +1485,7 @@ def add_remote(record, value, read_only=False, out=print, name=None, interactive
         out(f"mounting {shown(spec['source'])} on this host")
         (mounter or remote.mount)(entry, interactive=interactive)
         remote.update(run, entry["point"], state="mounted", via=entry.get("via"))
-        out(f"  warning: {remote.warning(entry, 'it')}")
+        noted(out)(f"  warning: {remote.warning(entry, 'it')}")  # (a risk you chose: a note)
         return add(record, entry["point"], read_only, out=out, name=name, remote=spec["source"], **given)
     except BaseException:
         (unmounter or (lambda run, points: remote.release(run, only=points, interactive=interactive)))(
@@ -1592,15 +1618,15 @@ def remove(record, value, force=False, out=print, runner=run_helper, finder=find
             for host, later in restart_names(record).items():
                 now = next((e["sandbox"] for e in present_workspaces(record) if e["host"] == host), None)
                 if now and now != f"{WORKSPACES_DIR}/{later}":
-                    out(f"  after a restart {shown(host)} is at {WORKSPACES_DIR}/{later} (now {now})")
+                    noted(out)(f"  after a restart {shown(host)} is at {WORKSPACES_DIR}/{later} (now {now})")
     log(record, "remove", entry, forced=force or None, open=[pid for pid, _, _ in busy] or None)
     if held:
         out(f"  warning: the agent still holds {entry['sandbox']} in a namespace of its own (process "
             f"{', '.join(str(pid) for pid, _ in held[:8])}): it keeps the host directory until the sandbox is restarted")
-    if force:
-        out("  warning: detached by force: whatever a process in the sandbox still holds there stays usable, also "
-            "for writing, until it is closed" + (f" (open in {', '.join(str(pid) for pid, _, _ in busy)})"
-                                                 if busy else "") + "; a restart takes it away for sure")
+    if force:  # (what --force means: a note)
+        noted(out)("  warning: detached by force: whatever a process in the sandbox still holds there stays usable, "
+                   "also for writing, until it is closed" + (f" (open in {', '.join(str(pid) for pid, _, _ in busy)})"
+                                                        if busy else "") + "; a restart takes it away for sure")
     if entry.get("remote"):
         # A remote folder: unmounted on this host as well (what the agent still holds stays usable until closed).
         for source, point, why in (unmounter or (lambda run, points: module("remotefs").release(run, only=points)))(
@@ -1608,9 +1634,10 @@ def remove(record, value, force=False, out=print, runner=run_helper, finder=find
             if why:
                 out(f"  warning: {shown(source or point)} could not be unmounted on this host ({shown(why, 300)}); "
                     "it is unmounted when the run ends")
-    out(f"removed {entry['sandbox']} ({shown(entry.get('remote') or entry['host'])}) from {shown(record.get('run'))}"
-        f"{' and from the session options' if kept else ''}; what the agent may still hold in a namespace of its own "
-        "(a copy no table shows) only a restart takes away for sure")
+    out(f"removed {entry['sandbox']} ({shown(entry.get('remote') or entry['host'])}) from "
+        f"{shown(record.get('run'))}")
+    noted(out)(f"  {'taken out of the session options too; ' if kept else ''}what the agent may still hold in a "
+               "namespace of its own (a copy no table shows) only a restart takes away for sure")
     try:  # (the folder is gone from the sandbox: what the browser's container still mounts of it goes too)
         (browser or restart_browser)(record, entry["sandbox"], out)
     except Exception as exc:  # noqa: BLE001 (best effort after the removal: said, never an error of the removal)
@@ -1648,15 +1675,19 @@ def listing(record):
 
 
 def list_lines(record, entries):
-    rows = [["SANDBOX", "MODE", "SOURCE", "HOST"]]
+    """`workspace list`'s lines: textout's table (the host's folder last, ~ for your HOME; a state other than attached
+    yellow) - before: the module's own ljust table."""
+    t = module("textout")
+    rows = []
     for entry in entries:
+        state = f", {entry['state']}" if entry.get("state") not in (None, "attached") else ""
         source = entry["source"] + (", file" if entry.get("kind") == "file" else "") + \
-            (", kept" if entry.get("kept") else "") + \
-            (f", {entry['state']}" if entry.get("state") not in (None, "attached") else "")
+            (", kept" if entry.get("kept") else "") + (t.style(state, "warn") if state else "")
         rows.append([entry["sandbox"], entry["mode"] or "-", source + (", remote" if entry.get("remote") else ""),
-                     shown(entry.get("remote") or entry["host"], 500)])
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
-    return ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)) + "  " + row[-1] for row in rows]
+                     shown(entry.get("remote") or t.home_short(entry["host"]), 500)])
+    lines = []
+    t.table(["SANDBOX", "MODE", "SOURCE", "HOST"], rows, lines.append, indent=0)
+    return lines
 
 
 def help_style(prog):
@@ -1739,6 +1770,12 @@ def main(argv, out=print):
         try:
             act()
         except ValueError as exc:
+            # In use, or a copy the agent took: --force detaches it all the same - asked on a terminal, No first
+            # (what is open stays usable until it is closed), instead of the line to type again (dead-end round R03)
+            if args.command == "remove" and not args.force and "--force" in str(exc) and \
+                    module("fixes").choice_asked(f"{exc}\n  take it out anyway (--force)"):
+                remove(record, value, True, out=out)
+                return 0
             # What the host lacks for it (sshfs for sshfs://: its package, as root) offered right here, as a start
             # offers it, then added (r8 C8-6: the fixes sat on the refusal, and it only said "sshfs is not installed")
             if not getattr(exc, "fixes", None) or args.command != "add" or getattr(args, "json", False):

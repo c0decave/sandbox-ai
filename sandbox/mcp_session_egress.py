@@ -85,13 +85,17 @@ NAMES_PER_PIN = 64  # names a pin is remembered as opened for (the newest: Gate.
 ASK_SECONDS = 60
 NAME = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 RESERVED_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".invalid", ".test", ".example", ".onion")
+# Of those, the names of a local network: looked up for a session in the security mode open (Pentest Mode), whose agent
+# reaches its LAN by any name (Policy.open).
+LAN_SUFFIXES = (".local", ".internal", ".lan", ".home.arpa")
 SERVFAIL, NXDOMAIN = 2, 3
 
 
-def clean_name(value):
-    """The lookup NAME in lower case, or None for what is no public host name (no dot, a reserved suffix, an address)."""
+def clean_name(value, lan=False):
+    """The lookup NAME in lower case, or None for what is no public host name (no dot, a reserved suffix, an address).
+    LAN: a name of a local network (LAN_SUFFIXES) is one too (a session in the mode open)."""
     name = str(value).lower().rstrip(".")
-    if not NAME.fullmatch(name) or name.endswith(RESERVED_SUFFIXES):
+    if not NAME.fullmatch(name) or name.endswith(RESERVED_SUFFIXES) and not (lan and name.endswith(LAN_SUFFIXES)):
         return None
     with contextlib.suppress(ValueError):
         ipaddress.ip_address(name)
@@ -152,6 +156,12 @@ class Policy:
             self.seen = (self.clock(), found)
             return found
 
+    def open(self):
+        """Whether the session is in the security mode open (started so, switched to it, Pentest Mode: READ's "open",
+        session_reader): its agent reaches every name and address, so does the server - every name is looked up
+        (Gate.query: its private and link-local answers too), every network opened (Gate.open_session)."""
+        return self.now().get("open") is True
+
     def known(self):
         """Whether the last look found the session's allow-list (READ says "unknown" where its supervisor did not
         answer: paused, busy). What is not known takes nothing back (Gate.stale)."""
@@ -184,6 +194,8 @@ class Policy:
         state = self.now()
         try:
             ip = ipaddress.ip_address(str(address))
+            if str(ip) in (state.get("hidden") or ()):  # (this host itself: a pair named, nothing wider)
+                return any(ip == ipaddress.ip_address(str(a)) and int(port) == int(p) for a, p in state.get("tcp") or [])
             if any(ip in ipaddress.ip_network(str(net), strict=False) for net in state.get("nets") or []):
                 return True
             if https and int(port) == DEFAULT_PORT and any(ip in ipaddress.ip_network(str(net), strict=False)
@@ -235,6 +247,7 @@ def session_reader(session):
                 record = json.loads((directory / "run.json").read_text())
                 wildcards += [w for w in record.get("allow_wildcards") or [] if isinstance(w, str)] \
                     if isinstance(record, dict) else []
+                found["open"] = open_record(record)
             except (OSError, ValueError, RecursionError):
                 unread = True
             try:
@@ -262,11 +275,24 @@ def session_reader(session):
                     found[key] += [value for value in more if value not in found[key]]
                 if started.get("all") is True:  # (everything outbound for the agent: --egress-all-allow)
                     found["nets"] += [net for net in ("0.0.0.0/0", "::/0") if net not in found["nets"]]
+                # This host itself (podman machine's Mac, a gateway to the host): only a pair named reaches it, as the
+                # agent's firewall holds it - never everything, never a range (0.2.91).
+                found["hidden"] = [str(h) for h in started.get("hidden") or [] if isinstance(h, str)]
                 found["names"] = sorted(held_names(pinned, state.get("mode_base"), found))
             except Exception:  # noqa: BLE001 - no answer (paused, busy, a damaged one): nothing is known of it now
                 found.update(nets=[], https=[], tcp=[], unknown=True)
         return found
     return read
+
+
+def open_record(record):
+    """The run RECORD (its run.json) is in the security mode open: started so or switched to it (its "mode"), or in
+    Pentest Mode ("pentest" on) - as approvals.open_run reads it."""
+    if not isinstance(record, dict):
+        return False
+    mode, pentest = record.get("mode"), record.get("pentest")
+    return (isinstance(mode, dict) and mode.get("name") == "open") or \
+        (isinstance(pentest, dict) and pentest.get("on") is True)
 
 
 @contextlib.contextmanager
@@ -522,13 +548,19 @@ class Gate:
     # -- lookups ---------------------------------------------------------------------------------------------------
 
     def query(self, name, qtype):
-        """(rcode, [addresses]) for the server's lookup of NAME (type 1: A, 28: AAAA)."""
-        host = clean_name(name)
+        """(rcode, [addresses]) for the server's lookup of NAME (type 1: A, 28: AAAA). In a session in the mode open
+        (Policy.open: Pentest Mode) every name is the server's - a LAN's too - and so are its private and link-local
+        answers that the session's networks open in the table already (open_session); a name of no public host there
+        is (None, []): forwarded as it came (forwards)."""
+        opened = self.policy.open()
+        host = clean_name(name, lan=opened)
         if host is None:
-            return NXDOMAIN, []
+            # (the mode open: a name of no public host - one label, an address, .arpa - goes on as it came, None: the
+            # stub forwards its query to this host's nameservers, mcp_egress.Watch.raw_answer)
+            return (None, []) if self.forwards() else (NXDOMAIN, [])
         if self.cutting:
             return SERVFAIL, []  # (the kill switch: nothing is looked up, pinned or asked until it is lifted)
-        ports = self.ports(host)
+        ports = self.ports(host) or ({DEFAULT_PORT} if opened else set())
         if not ports:
             # Not the session's, not answered: never handed to this host's resolver (the name is a channel out, its
             # answer one back in) - asked, and for the server it does not exist until you allow it.
@@ -536,7 +568,7 @@ class Gate:
                 self.ask(host, DEFAULT_PORT, host, [host], None)
             return NXDOMAIN, []
         try:
-            found = [a for a in self.lookup(host) or [] if self.public(a)]
+            found = [a for a in self.lookup(host) or [] if self.public(a) or opened and self.in_nets(a)]
         except Exception:  # noqa: BLE001 - this host's resolver failed: the server's lookup fails the same way
             return SERVFAIL, []
         if not found:
@@ -555,10 +587,27 @@ class Gate:
                 self.names.move_to_end(address)
             while len(self.names) > NAMES_LIMIT:
                 self.names.popitem(last=False)
-        for port in sorted(ports):
-            if not self.pin_all(found, port, host):
+        pinned = [a for a in found if not (opened and self.in_nets(a))]  # (open in the table already: no pin)
+        for port in sorted(ports) if pinned else ():
+            if not self.pin_all(pinned, port, host):
                 return SERVFAIL, []  # (a pin that was not opened: the lookup fails, fail closed)
         return 0, [a for a in found if ipaddress.ip_address(a).version == (4 if qtype == 1 else 6)]
+
+    def forwards(self):
+        """Whether the server's other queries (another type, class or opcode, several questions, a transfer) go to this
+        host's nameservers as they came (mcp_egress.Watch.raw_answer): in a session in the mode open (Pentest Mode,
+        P3-E1) while the kill switch does not cut and the connection runs; else the stub answers them as before."""
+        return not self.cutting and not self.closed and self.policy.open()
+
+    def in_nets(self, address):
+        """ADDRESS lies in a network the session's open in the table (open_session)."""
+        try:
+            ip = ipaddress.ip_address(str(address))
+        except ValueError:
+            return False
+        with self.lock:
+            nets = list(self.nets)
+        return any(ip.version == net.version and ip in net for net in map(ipaddress.ip_network, nets))
 
     def ports(self, name):
         """The ports NAME is the server's on: the session's and what you answered (Policy.ports), and what you allowed
@@ -675,7 +724,9 @@ class Gate:
                 if self.cutting or self.closed:
                     return False
                 fresh, generation = sorted(nets - self.nets), self.generation
-            opened = self.open_nets(fresh) if fresh else []
+            # (the mode open: every address, the clouds' metadata services too - Watch.open_nets EVERYTHING)
+            opened = (self.open_nets(fresh, everything=True) if self.policy.open() else self.open_nets(fresh)) \
+                if fresh else []
             with self.lock:
                 if generation == self.generation:  # (not across a cut or a flush)
                     self.nets.update(opened)

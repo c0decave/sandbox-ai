@@ -1136,7 +1136,9 @@ def test_the_console_command(config, capsys):
                                                                 "password": "pw", "container": "c"}))
     shown = []
     assert artex.console_command(["console"], out=shown.append, runs=runs) == 0
-    assert "http://127.0.0.1:8787" in shown[0] and "pw" in shown[0]
+    said = "\n".join(shown)
+    assert "http://127.0.0.1:8787" in said and "pw" in said
+    shown.clear()
     assert artex.console_command(["console", "lab", "--json"], out=shown.append, runs=runs) == 0
     assert json.loads(shown[-1])["password"] == "pw"
     assert artex.console_command(["console", "nope"], out=shown.append, runs=runs) == 1

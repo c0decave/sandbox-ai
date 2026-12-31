@@ -4,6 +4,30 @@ also on a host and its sandboxes.
 See texts/__init__.py: the parts are merged in order; a key may be in one part only."""
 
 TEXTS = {
+    "A secret's name becomes an environment variable: letters, digits and _ only, at most 64 characters, not starting with a digit.": {
+        'en': "A secret's name becomes an environment variable: letters, digits and _ only, at most 64 characters, not starting with a digit.",
+        'de': 'Der Name eines Geheimnisses wird zu einer Umgebungsvariable: nur Buchstaben, Ziffern und _, höchstens 64 Zeichen, nicht mit einer Ziffer am Anfang.'},
+    '{name} is not a valid secret name - it becomes an environment variable: letters, digits and _ only, at most 64 characters, not starting with a digit. Use {nearest} instead?': {
+        'en': '{name} is not a valid secret name - it becomes an environment variable: letters, digits and _ only, at most 64 characters, not starting with a digit. Use {nearest} instead?',
+        'de': '{name} ist kein gültiger Name für ein Geheimnis - er wird zu einer Umgebungsvariable: nur Buchstaben, Ziffern und _, höchstens 64 Zeichen, nicht mit einer Ziffer am Anfang. Stattdessen {nearest} verwenden?'},
+    'Not a public address': {
+        'en': 'Not a public address',
+        'de': 'Keine öffentliche Adresse'},
+    '{why}. Open it for the sandbox all the same?': {
+        'en': '{why}. Open it for the sandbox all the same?',
+        'de': '{why}. Trotzdem für die Sandbox öffnen?'},
+    'Open anyway': {
+        'en': 'Open anyway',
+        'de': 'Trotzdem öffnen'},
+    '{run} has no target of its own. Lift every restriction of the connection proxy for every host? Which targets it reaches stays as it is; each request is logged.': {
+        'en': '{run} has no target of its own. Lift every restriction of the connection proxy for every host? Which targets it reaches stays as it is; each request is logged.',
+        'de': '{run} hat kein eigenes Ziel. Jede Beschränkung des Verbindungs-Proxys für jeden Host aufheben? Welche Ziele es erreicht, bleibt wie es ist; jede Anfrage wird protokolliert.'},
+    'For every host': {
+        'en': 'For every host',
+        'de': 'Für jeden Host'},
+    'Not done: no scope was chosen.': {
+        'en': 'Not done: no scope was chosen.',
+        'de': 'Nicht erledigt: kein Bereich gewählt.'},
     'Not a user or group ID: {value}': {
         'en': 'Not a user or group ID: {value}',
         'de': 'Keine Benutzer- oder Gruppen-ID: {value}'},
@@ -832,6 +856,9 @@ TEXTS = {
     'Wireshark is not installed on this computer.': {
         'en': 'Wireshark is not installed on this computer.',
         'de': 'Wireshark ist auf diesem Computer nicht installiert.'},
+    'Install Wireshark': {
+        'en': 'Install Wireshark',
+        'de': 'Wireshark installieren'},
     'Its services wrote no files yet.': {
         'en': 'Its services wrote no files yet.',
         'de': 'Seine Services schrieben noch keine Dateien.'},
@@ -1327,6 +1354,374 @@ TEXTS = {
     '{name} is {size}: a remote file is copied to a private folder of this machine first, which may take a while. Copy it and open it?': {
         'en': '{name} is {size}: a remote file is copied to a private folder of this machine first, which may take a while. Copy it and open it?',
         'de': '{name} ist {size} groß: Eine entfernte Datei wird zuerst in einen privaten Ordner dieses Rechners kopiert, was eine Weile dauern kann. Kopieren und öffnen?'},
+    # == 0.2.91: the swap beside the memory (--swap, limits --swap) ==
+    'Swap (e.g. 2g; 0: none)': {
+        'en': 'Swap (e.g. 2g; 0: none)',
+        'de': 'Swap (z. B. 2g; 0: keiner)'},
+    'The swap it may use beside its memory (sandbox-ai limits --swap). Left empty, a new memory limit brings as much swap, unless it has a swap of its own.': {
+        'en': 'The swap it may use beside its memory (sandbox-ai limits --swap). Left empty, a new memory limit brings as much swap, unless it has a swap of its own.',
+        'de': 'Der Swap, den sie neben ihrem Speicher nutzen darf (sandbox-ai limits --swap). Leer gelassen bringt ein neues Speicherlimit ebenso viel Swap mit, außer sie hat einen eigenen Swap.'},
+    'Swap in use now: {size}.': {
+        'en': 'Swap in use now: {size}.',
+        'de': 'Swap jetzt belegt: {size}.'},
+    'swap': {
+        'en': 'swap',
+        'de': 'Swap'},
+    'as much as the memory': {
+        'en': 'as much as the memory',
+        'de': 'so viel wie der Speicher'},
+    'The swap it may use beside its memory, e.g. 2g; 0: none. Empty: as much as its memory.': {
+        'en': 'The swap it may use beside its memory, e.g. 2g; 0: none. Empty: as much as its memory.',
+        'de': 'Der Swap, den sie neben ihrem Speicher nutzen darf, z. B. 2g; 0: keiner. Leer: so viel wie ihr Speicher.'},
+    'The most the sandbox may use: memory, swap, CPUs, processes and the size of /tmp': {
+        'en': 'The most the sandbox may use: memory, swap, CPUs, processes and the size of /tmp',
+        'de': 'Was die Sandbox höchstens nutzen darf: Speicher, Swap, CPUs, Prozesse und die Größe von /tmp'},
+    "Change the chosen run's memory, swap, CPUs and processes until it ends (sandbox-ai limits)": {
+        'en': "Change the chosen run's memory, swap, CPUs and processes until it ends (sandbox-ai limits)",
+        'de': 'Speicher, Swap, CPUs und Prozesse des gewählten Laufs bis zu seinem Ende ändern (sandbox-ai limits)'},
+    'Everything allowed': {
+        'en': 'Everything allowed',
+        'de': 'Alles erlaubt'},
+    "Everything allowed: no questions, no request filtering, no privacy check; the local network, metadata services and this machine's loopback reachable; telemetry stays off": {
+        'en': "Everything allowed: no questions, no request filtering, no privacy check; the local network, metadata services and this machine's loopback reachable; telemetry stays off",
+        'de': 'Alles erlaubt: keine Rückfragen, keine Filterung der Anfragen, keine Datenschutzprüfung; das lokale Netz, Metadatendienste und das Loopback dieses Rechners erreichbar; Telemetrie bleibt aus'},
+    'no request filtering (--pentest-all)': {
+        'en': 'no request filtering (--pentest-all)',
+        'de': 'keine Filterung der Anfragen (--pentest-all)'},
+    'the decisions per kind of question': {
+        'en': 'the decisions per kind of question',
+        'de': 'die Entscheidungen je Art der Frage'},
+    "this machine's loopback, and names that lead into the local network, link-local and metadata addresses ({value})": {
+        'en': "this machine's loopback, and names that lead into the local network, link-local and metadata addresses ({value})",
+        'de': 'das Loopback dieses Rechners und Namen, die ins lokale Netz, zu Link-Local- und Metadatenadressen führen ({value})'},
+    'remote {url}, OAuth login': {
+        'en': 'remote {url}, OAuth login',
+        'de': 'remote {url}, OAuth-Anmeldung'},
+    'remote {url}': {
+        'en': 'remote {url}',
+        'de': 'remote {url}'},
+    'none of its own: the relay reaches {url}': {
+        'en': 'none of its own: the relay reaches {url}',
+        'de': 'kein eigenes: das Relay erreicht {url}'},
+    "Log in to the remote MCP server selected, in your browser (OAuth): its tokens stay in sandbox-ai's secrets on that host (sandbox-ai mcp login)": {
+        'en': "Log in to the remote MCP server selected, in your browser (OAuth): its tokens stay in sandbox-ai's secrets on that host (sandbox-ai mcp login)",
+        'de': 'Beim gewählten entfernten MCP-Server in Ihrem Browser anmelden (OAuth): seine Tokens bleiben in den Secrets von sandbox-ai auf diesem Host (sandbox-ai mcp login)'},
+    'log in to {name}': {
+        'en': 'log in to {name}',
+        'de': 'bei {name} anmelden'},
+    # == the chooser of a path on a host (0.2.91) ==
+    'Hidden': {
+        'en': 'Hidden',
+        'de': 'Versteckte'},
+    'Show the names that start with a dot ({shortcut})': {
+        'en': 'Show the names that start with a dot ({shortcut})',
+        'de': 'Die Namen zeigen, die mit einem Punkt beginnen ({shortcut})'},
+    'Already added': {
+        'en': 'Already added',
+        'de': 'Schon hinzugefügt'},
+    'The folders of that machine, listed over SSH': {
+        'en': 'The folders of that machine, listed over SSH',
+        'de': 'Die Ordner dieses Rechners, über SSH gelistet'},
+    'Choose a folder on the machine the start runs on': {
+        'en': 'Choose a folder on the machine the start runs on',
+        'de': 'Einen Ordner auf dem Rechner wählen, auf dem der Start läuft'},
+    'Choose the PEM file on that host': {
+        'en': 'Choose the PEM file on that host',
+        'de': 'Die PEM-Datei auf diesem Host wählen'},
+    "Choose the project's folder on the host shown": {
+        'en': "Choose the project's folder on the host shown",
+        'de': 'Den Ordner des Projekts auf dem gezeigten Host wählen'},
+    'Choose a catalog file on the host shown': {
+        'en': 'Choose a catalog file on the host shown',
+        'de': 'Eine Katalogdatei auf dem gezeigten Host wählen'},
+    'Choose a folder here…': {
+        'en': 'Choose a folder here…',
+        'de': 'Einen Ordner hier wählen…'},
+    'A folder of the machine it becomes a session on, put in at the cursor (FOLDER HERE)': {
+        'en': 'A folder of the machine it becomes a session on, put in at the cursor (FOLDER HERE)',
+        'de': 'Ein Ordner des Rechners, auf dem sie zur Sitzung wird, am Cursor eingefügt (ORDNER HIER)'},
+    'Choose the file of its token': {
+        'en': 'Choose the file of its token',
+        'de': 'Die Datei seines Tokens wählen'},
+    'The file of its token': {
+        'en': 'The file of its token',
+        'de': 'Die Datei seines Tokens'},
+    '{title}: which folder does the agent work on (/work)?': {
+        'en': '{title}: which folder does the agent work on (/work)?',
+        'de': '{title}: In welchem Ordner arbeitet der Agent (/work)?'},
+    'Take the servers selected out of your MCP servers (sandbox-ai mcp remove): their instances stop, the starts that use one go without it': {
+        'en': 'Take the servers selected out of your MCP servers (sandbox-ai mcp remove): their instances stop, the starts that use one go without it',
+        'de': 'Die gewählten Server aus Ihren MCP-Servern nehmen (sandbox-ai mcp remove): ihre Instanzen stoppen, die Starts, die einen nutzen, gehen ohne ihn weiter'},
+    'Remove the MCP server {name}? Its instances stop; the starts that use it go without it.': {
+        'en': 'Remove the MCP server {name}? Its instances stop; the starts that use it go without it.',
+        'de': 'Den MCP-Server {name} entfernen? Seine Instanzen stoppen; die Starts, die ihn nutzen, gehen ohne ihn weiter.'},
+    'Remove these MCP servers? Their instances stop; the starts that use one go without it.': {
+        'en': 'Remove these MCP servers? Their instances stop; the starts that use one go without it.',
+        'de': 'Diese MCP-Server entfernen? Ihre Instanzen stoppen; die Starts, die einen nutzen, gehen ohne ihn weiter.'},
+    "Built in or a team's board: it is in no mcp.json, nothing to remove.": {
+        'en': "Built in or a team's board: it is in no mcp.json, nothing to remove.",
+        'de': 'Eingebaut oder das Board eines Teams: steht in keiner mcp.json, nichts zu entfernen.'},
+    'No toolchain is attached to {run}.': {
+        'en': 'No toolchain is attached to {run}.',
+        'de': 'In {run} ist keine Toolchain eingehängt.'},
+    '{names} requires {name}. Detach {names} first, then {name}?': {
+        'en': '{names} requires {name}. Detach {names} first, then {name}?',
+        'de': '{names} braucht {name}. Erst {names} lösen, dann {name}?'},
+    'Detach them': {
+        'en': 'Detach them',
+        'de': 'Lösen'},
+    'Restart {start} now without {name}? Its sandbox ends and starts again; its HOME and conversation are kept.': {
+        'en': 'Restart {start} now without {name}? Its sandbox ends and starts again; its HOME and conversation are kept.',
+        'de': '{start} jetzt ohne {name} neu starten? Ihre Sandbox endet und startet neu; HOME und Gespräch bleiben.'},
+    "The kit {name} is one of sandbox-ai's own: a copy of yours replaces it for {agent} (kits new --from). Make it and take {what} out of it?": {
+        'en': "The kit {name} is one of sandbox-ai's own: a copy of yours replaces it for {agent} (kits new --from). Make it and take {what} out of it?",
+        'de': 'Das Kit {name} gehört zu sandbox-ai: Eine eigene Kopie ersetzt es für {agent} (kits new --from). Kopie anlegen und {what} daraus entfernen?'},
+    'Change how {host} is reached: {changes}?': {
+        'en': 'Change how {host} is reached: {changes}?',
+        'de': 'Ändern, wie {host} erreicht wird: {changes}?'},
+    '{host} is in the list already: change it to {ssh}?': {
+        'en': '{host} is in the list already: change it to {ssh}?',
+        'de': '{host} ist schon in der Liste: auf {ssh} ändern?'},
+    'Sign in again': {
+        'en': 'Sign in again',
+        'de': 'Erneut anmelden'},
+    'Runs the sign-in in its terminal tab again: a new code comes': {
+        'en': 'Runs the sign-in in its terminal tab again: a new code comes',
+        'de': 'Führt die Anmeldung in ihrem Terminal-Tab erneut aus: ein neuer Code kommt'},
+    'The code has expired (15 minutes).': {
+        'en': 'The code has expired (15 minutes).',
+        'de': 'Der Code ist abgelaufen (15 Minuten).'},
+    'The sign-in could not be run again here: its terminal tab is gone.': {
+        'en': 'The sign-in could not be run again here: its terminal tab is gone.',
+        'de': 'Die Anmeldung konnte hier nicht erneut ausgeführt werden: ihr Terminal-Tab ist weg.'},
+    'The security mode {mode} of this sandbox refuses it: a running sandbox opens nothing its mode refuses.': {
+        'en': 'The security mode {mode} of this sandbox refuses it: a running sandbox opens nothing its mode refuses.',
+        'de': 'Der Sicherheitsmodus {mode} dieser Sandbox lehnt es ab: Eine laufende Sandbox öffnet nichts, was ihr Modus ablehnt.'},
+    'The security mode {mode} of {run} refuses opening everything. Change it to a laxer mode first? Allow everything is asked then.': {
+        'en': 'The security mode {mode} of {run} refuses opening everything. Change it to a laxer mode first? Allow everything is asked then.',
+        'de': 'Der Sicherheitsmodus {mode} von {run} lehnt es ab, alles zu öffnen. Zuerst auf einen lockereren Modus wechseln? Danach wird „Alles erlauben“ gefragt.'},
+    'Restart {name}…': {
+        'en': 'Restart {name}…',
+        'de': '{name} neu starten…'},
+    'Resume {name}…': {
+        'en': 'Resume {name}…',
+        'de': '{name} fortsetzen…'},
+    '{name} runs no service.': {
+        'en': '{name} runs no service.',
+        'de': '{name} betreibt keinen Dienst.'},
+    '{service} (of its start: with a restart)': {
+        'en': '{service} (of its start: with a restart)',
+        'de': '{service} (aus seinem Start: mit einem Neustart)'},
+    'End a service of the selected session: one added while it runs at once, one of its start with a restart (sandbox-ai service remove)': {
+        'en': 'End a service of the selected session: one added while it runs at once, one of its start with a restart (sandbox-ai service remove)',
+        'de': 'Einen Dienst der ausgewählten Sitzung beenden: einen während der Laufzeit hinzugefügten sofort, einen ihres Starts mit einem Neustart (sandbox-ai service remove)'},
+    "Restore: not possible here - {why}; Restore… opens the start's checkpoints": {
+        'en': "Restore: not possible here - {why}; Restore… opens the start's checkpoints",
+        'de': 'Wiederherstellen: hier nicht möglich - {why}; Wiederherstellen… öffnet die Sicherungspunkte des Starts'},
+    'A setup token is kept on {host} already ({fingerprint}): replace it? Sessions that use it take the new one only when it is given to them.': {
+        'en': 'A setup token is kept on {host} already ({fingerprint}): replace it? Sessions that use it take the new one only when it is given to them.',
+        'de': 'Auf {host} ist bereits ein Setup-Token hinterlegt ({fingerprint}): ersetzen? Sitzungen, die es verwenden, nehmen das neue erst, wenn es ihnen übergeben wird.'},
+    'A setup token is one word of 16-4096 printable characters (claude setup-token prints it).': {
+        'en': 'A setup token is one word of 16-4096 printable characters (claude setup-token prints it).',
+        'de': 'Ein Setup-Token ist ein Wort aus 16-4096 druckbaren Zeichen (claude setup-token gibt es aus).'},
+    'Claude setup token': {
+        'en': 'Claude setup token',
+        'de': 'Claude-Setup-Token'},
+    'Claude setup token kept: {fingerprint}. A session uses it with Login… on its row or its terminal tab.': {
+        'en': 'Claude setup token kept: {fingerprint}. A session uses it with Login… on its row or its terminal tab.',
+        'de': 'Claude-Setup-Token hinterlegt: {fingerprint}. Eine Sitzung verwendet es mit Anmeldung… in ihrer Zeile oder ihrem Terminal-Tab.'},
+    'Claude setup token…': {
+        'en': 'Claude setup token…',
+        'de': 'Claude-Setup-Token…'},
+    'It replaces what it uses now ({fingerprint}).': {
+        'en': 'It replaces what it uses now ({fingerprint}).',
+        'de': 'Es ersetzt, was sie jetzt verwendet ({fingerprint}).'},
+    'Keep the long-lived token claude setup-token prints (sandbox-ai login claude --setup-token; one kept already is replaced after a yes): the sandboxes get only a placeholder, their connection proxy puts it in. A session uses it with Login… on its row or its terminal tab': {
+        'en': 'Keep the long-lived token claude setup-token prints (sandbox-ai login claude --setup-token; one kept already is replaced after a yes): the sandboxes get only a placeholder, their connection proxy puts it in. A session uses it with Login… on its row or its terminal tab',
+        'de': 'Den langlebigen Token hinterlegen, den claude setup-token ausgibt (sandbox-ai login claude --setup-token; ein bereits hinterlegter wird nach einem Ja ersetzt): die Sandboxen bekommen nur einen Platzhalter, ihr Verbindungs-Proxy setzt ihn ein. Eine Sitzung verwendet ihn mit Anmeldung… in ihrer Zeile oder ihrem Terminal-Tab'},
+    'Login…': {
+        'en': 'Login…',
+        'de': 'Anmeldung…'},
+    'Now it uses: {what}': {
+        'en': 'Now it uses: {what}',
+        'de': 'Jetzt verwendet sie: {what}'},
+    'Only while the session runs, or for a stopped session that is kept.': {
+        'en': 'Only while the session runs, or for a stopped session that is kept.',
+        'de': 'Nur solange die Sitzung läuft, oder für eine gestoppte Sitzung, die behalten wird.'},
+    'Restart the agent': {
+        'en': 'Restart the agent',
+        'de': 'Agenten neu starten'},
+    'Setup token': {
+        'en': 'Setup token',
+        'de': 'Setup-Token'},
+    'Start its agent again inside the sandbox when the login needs it (its conversation continues)': {
+        'en': 'Start its agent again inside the sandbox when the login needs it (its conversation continues)',
+        'de': 'Ihren Agenten in der Sandbox neu starten, wenn die Anmeldung es braucht (sein Gespräch geht weiter)'},
+    'The login it gets': {
+        'en': 'The login it gets',
+        'de': 'Die Anmeldung, die sie bekommt'},
+    'The login it gets:': {
+        'en': 'The login it gets:',
+        'de': 'Die Anmeldung, die sie bekommt:'},
+    'The long-lived token claude setup-token prints: kept on that host, the sandboxes get only a placeholder (its connection proxy puts the token in).': {
+        'en': 'The long-lived token claude setup-token prints: kept on that host, the sandboxes get only a placeholder (its connection proxy puts the token in).',
+        'de': 'Der langlebige Token, den claude setup-token ausgibt: auf diesem Host hinterlegt, die Sandboxen bekommen nur einen Platzhalter (ihr Verbindungs-Proxy setzt den Token ein).'},
+    'The setup token was not kept: {error}': {
+        'en': 'The setup token was not kept: {error}',
+        'de': 'Das Setup-Token wurde nicht hinterlegt: {error}'},
+    'Which login it uses now could not be read.': {
+        'en': 'Which login it uses now could not be read.',
+        'de': 'Welche Anmeldung sie jetzt verwendet, ließ sich nicht lesen.'},
+    'a setup token (none is kept yet: it is asked for first)': {
+        'en': 'a setup token (none is kept yet: it is asked for first)',
+        'de': 'ein Setup-Token (noch keins hinterlegt: es wird zuerst abgefragt)'},
+    'a setup token ({fingerprint})': {
+        'en': 'a setup token ({fingerprint})',
+        'de': 'ein Setup-Token ({fingerprint})'},
+    'an API key ({name}): Claude Code takes it before any login': {
+        'en': 'an API key ({name}): Claude Code takes it before any login',
+        'de': 'ein API-Schlüssel ({name}): Claude Code nimmt ihn vor jeder Anmeldung'},
+    'an older setup token ({fingerprint}; the central one is {newest})': {
+        'en': 'an older setup token ({fingerprint}; the central one is {newest})',
+        'de': 'ein älteres Setup-Token ({fingerprint}; das zentrale ist {newest})'},
+    'its login file ({fingerprint})': {
+        'en': 'its login file ({fingerprint})',
+        'de': 'ihre Anmeldedatei ({fingerprint})'},
+    'the central login': {
+        'en': 'the central login',
+        'de': 'die zentrale Anmeldung'},
+    'the central setup token ({fingerprint})': {
+        'en': 'the central setup token ({fingerprint})',
+        'de': 'das zentrale Setup-Token ({fingerprint})'},
+    'the login shown has no fingerprint': {
+        'en': 'the login shown has no fingerprint',
+        'de': 'die gezeigte Anmeldung hat keinen Fingerabdruck'},
+    'the token of the secret {name} ({fingerprint})': {
+        'en': 'the token of the secret {name} ({fingerprint})',
+        'de': 'der Token des Geheimnisses {name} ({fingerprint})'},
+    '{name} is stopped: it takes it at its next start.': {
+        'en': '{name} is stopped: it takes it at its next start.',
+        'de': '{name} ist gestoppt: sie übernimmt es beim nächsten Start.'},
+    '{name} takes the new login when its agent starts: start it again inside the sandbox now? What it does right now ends, its conversation continues.': {
+        'en': '{name} takes the new login when its agent starts: start it again inside the sandbox now? What it does right now ends, its conversation continues.',
+        'de': '{name} übernimmt die neue Anmeldung, wenn ihr Agent startet: ihn jetzt in der Sandbox neu starten? Was er gerade tut, endet; sein Gespräch geht weiter.'},
+    "The setup token is Claude Code's (claude setup-token), not {agent}'s": {
+        'en': "The setup token is Claude Code's (claude setup-token), not {agent}'s",
+        'de': 'Das Setup-Token gehört zu Claude Code (claude setup-token), nicht zu {agent}'},
+    "--auth-setup-token: the setup token is Claude Code's (claude setup-token), not {agent}'s: choose another login": {
+        'en': "--auth-setup-token: the setup token is Claude Code's (claude setup-token), not {agent}'s: choose another login",
+        'de': '--auth-setup-token: das Setup-Token gehört zu Claude Code (claude setup-token), nicht zu {agent}: wählen Sie eine andere Anmeldung'},
+    'the Claude setup token': {
+        'en': 'the Claude setup token',
+        'de': 'das Claude-Setup-Token'},
+    'Security mode: {run}': {
+        'en': 'Security mode: {run}',
+        'de': 'Sicherheitsmodus: {run}'},
+    'The security mode {mode} of {run} refuses it. Change it to:': {
+        'en': 'The security mode {mode} of {run} refuses it. Change it to:',
+        'de': 'Der Sicherheitsmodus {mode} von {run} lehnt es ab. Ändern auf:'},
+    'Start it there': {
+        'en': 'Start it there',
+        'de': 'Dort starten'},
+    'Start it on {host} and finish the move': {
+        'en': 'Start it on {host} and finish the move',
+        'de': 'Auf {host} starten und das Verschieben abschließen'},
+    'Start it on {host}': {
+        'en': 'Start it on {host}',
+        'de': 'Auf {host} starten'},
+    'Imported on {host} as {name}, but not started there: start it there and finish the move.': {
+        'en': 'Imported on {host} as {name}, but not started there: start it there and finish the move.',
+        'de': 'Auf {host} als {name} importiert, aber dort nicht gestartet: dort starten und das Verschieben abschließen.'},
+    'Imported on {host} as {name}, but not started there.': {
+        'en': 'Imported on {host} as {name}, but not started there.',
+        'de': 'Auf {host} als {name} importiert, aber dort nicht gestartet.'},
+    'The connection to {host} ended: whether it kept {name} is not known yet. Look again: if it is there, it is started.': {
+        'en': 'The connection to {host} ended: whether it kept {name} is not known yet. Look again: if it is there, it is started.',
+        'de': 'Die Verbindung zu {host} ist abgebrochen: ob {name} dort behalten wurde, ist noch nicht bekannt. Erneut nachsehen: ist sie dort, wird sie gestartet.'},
+    'Starting it on {host}… (this can take minutes)': {
+        'en': 'Starting it on {host}… (this can take minutes)',
+        'de': 'Wird auf {host} gestartet… (das kann Minuten dauern)'},
+    'The sandbox-ai on {host} is a {what}: its own uninstall removes it there. The terminal shows what goes and asks once more.': {
+        'en': 'The sandbox-ai on {host} is a {what}: its own uninstall removes it there. The terminal shows what goes and asks once more.',
+        'de': 'sandbox-ai auf {host} ist eine {what}: ihre eigene Deinstallation entfernt sie dort. Das Terminal zeigt, was entfernt wird, und fragt noch einmal.'},
+    'Start {new} on {host} and finish the move? Once it runs there, {name} is deleted where it was, its HOME too (logins and caches that were not copied go with it).': {
+        'en': 'Start {new} on {host} and finish the move? Once it runs there, {name} is deleted where it was, its HOME too (logins and caches that were not copied go with it).',
+        'de': '{new} auf {host} starten und das Verschieben abschließen? Sobald sie dort läuft, wird {name} dort gelöscht, wo sie war, auch ihr HOME (nicht kopierte Anmeldungen und Caches gehen mit verloren).'},
+    'Start {new} on {host} and finish the move? Once it runs there, {name} is stopped where it was; its HOME stays there until it is deleted.': {
+        'en': 'Start {new} on {host} and finish the move? Once it runs there, {name} is stopped where it was; its HOME stays there until it is deleted.',
+        'de': '{new} auf {host} starten und das Verschieben abschließen? Sobald sie dort läuft, wird {name} dort gestoppt, wo sie war; ihr HOME bleibt dort, bis sie gelöscht wird.'},
+    'The kit {kit} has a skill {skill} already ({agents}): replace it with the new copy? Every later start with this kit gets the new one.': {
+        'en': 'The kit {kit} has a skill {skill} already ({agents}): replace it with the new copy? Every later start with this kit gets the new one.',
+        'de': 'Das Kit {kit} hat schon einen Skill {skill} ({agents}): durch die neue Kopie ersetzen? Jeder spätere Start mit diesem Kit bekommt den neuen.'},
+    'Not replaced: the kit keeps its skill {skill}.': {
+        'en': 'Not replaced: the kit keeps its skill {skill}.',
+        'de': 'Nicht ersetzt: das Kit behält seinen Skill {skill}.'},
+    'The kit {kit} has a hook {skill} already ({agents}): replace it with this one? Every later start with this kit runs the new one, once its hooks are approved again.': {
+        'en': 'The kit {kit} has a hook {skill} already ({agents}): replace it with this one? Every later start with this kit runs the new one, once its hooks are approved again.',
+        'de': 'Das Kit {kit} hat schon einen Hook {skill} ({agents}): durch diesen ersetzen? Jeder spätere Start mit diesem Kit führt den neuen aus, sobald seine Hooks wieder freigegeben sind.'},
+    'Not replaced: the kit keeps its hook {hook}.': {
+        'en': 'Not replaced: the kit keeps its hook {hook}.',
+        'de': 'Nicht ersetzt: das Kit behält seinen Hook {hook}.'},
+    '{server} has no model {model}: pull it on the server now? It is a download, often of gigabytes, and can take long.': {
+        'en': '{server} has no model {model}: pull it on the server now? It is a download, often of gigabytes, and can take long.',
+        'de': '{server} hat kein Modell {model}: jetzt auf dem Server herunterladen? Das ist ein Download, oft von Gigabytes, und kann lange dauern.'},
+    'Pull and load': {
+        'en': 'Pull and load',
+        'de': 'Herunterladen und laden'},
+    'Not loaded: {server} has no model {model}.': {
+        'en': 'Not loaded: {server} has no model {model}.',
+        'de': 'Nicht geladen: {server} hat kein Modell {model}.'},
+    "The app's browser cannot start now: Chromium's sandbox gets no user namespace ({why}).": {
+        'en': "The app's browser cannot start now: Chromium's sandbox gets no user namespace ({why}).",
+        'de': 'Der Browser der App kann jetzt nicht starten: Chromiums Sandbox bekommt keinen User-Namespace ({why}).'},
+    "Use web views without Chromium's sandbox? The browser and the terminal tabs then work when no user namespace is free. On: a bug in Chromium's renderer can reach your files and your session. It applies after the app's restart.": {
+        'en': "Use web views without Chromium's sandbox? The browser and the terminal tabs then work when no user namespace is free. On: a bug in Chromium's renderer can reach your files and your session. It applies after the app's restart.",
+        'de': 'Webansichten ohne Chromiums Sandbox verwenden? Der Browser und die Terminal-Tabs funktionieren dann auch, wenn kein User-Namespace frei ist. Eingeschaltet kann ein Fehler in Chromiums Renderer Ihre Dateien und Ihre Sitzung erreichen. Es gilt nach dem Neustart der App.'},
+    'Switch on and restart the app': {
+        'en': 'Switch on and restart the app',
+        'de': 'Einschalten und App neu starten'},
+    'Make one now…': {
+        'en': 'Make one now…',
+        'de': 'Jetzt eines erzeugen…'},
+    'claude setup-token runs in a sandbox in a terminal tab: sign in with the link it shows; the token it prints is kept, never shown again': {
+        'en': 'claude setup-token runs in a sandbox in a terminal tab: sign in with the link it shows; the token it prints is kept, never shown again',
+        'de': 'claude setup-token läuft in einer Sandbox in einem Terminal-Tab: melden Sie sich über den angezeigten Link an; das ausgegebene Token wird aufbewahrt und nie wieder gezeigt'},
+    'No setup token was kept: the terminal tab "Claude setup token" says why.': {
+        'en': 'No setup token was kept: the terminal tab "Claude setup token" says why.',
+        'de': 'Kein Setup-Token aufbewahrt: der Terminal-Tab „Claude setup token“ sagt, warum.'},
+    'No terminal tab could be opened for claude setup-token.': {
+        'en': 'No terminal tab could be opened for claude setup-token.',
+        'de': 'Für claude setup-token konnte kein Terminal-Tab geöffnet werden.'},
+    'A login for {url} is there already (user {user}, secret {secret}): replace it with this one?': {
+        'en': 'A login for {url} is there already (user {user}, secret {secret}): replace it with this one?',
+        'de': 'Für {url} gibt es schon eine Anmeldung (Benutzer {user}, Secret {secret}): durch diese ersetzen?'},
+    "A central {agent} login is stored on {host}: sandboxes get it instead of that computer's own. Forget it? Every {agent} sandbox started there from now on uses the computer's own login.": {
+        'en': "A central {agent} login is stored on {host}: sandboxes get it instead of that computer's own. Forget it? Every {agent} sandbox started there from now on uses the computer's own login.",
+        'de': 'Auf {host} ist eine zentrale {agent}-Anmeldung gespeichert: Sandboxen bekommen sie statt der eigenen dieses Rechners. Vergessen? Jede {agent}-Sandbox, die dort ab jetzt startet, nutzt die eigene Anmeldung des Rechners.'},
+    "A central {agent} login is stored on this computer: sandboxes get it instead of its own. Forget it? Every {agent} sandbox started here from now on uses this computer's own login.": {
+        'en': "A central {agent} login is stored on this computer: sandboxes get it instead of its own. Forget it? Every {agent} sandbox started here from now on uses this computer's own login.",
+        'de': 'Auf diesem Rechner ist eine zentrale {agent}-Anmeldung gespeichert: Sandboxen bekommen sie statt seiner eigenen. Vergessen? Jede {agent}-Sandbox, die hier ab jetzt startet, nutzt die eigene Anmeldung dieses Rechners.'},
+    "A central {agent} login is stored: sandboxes get it instead of this computer's own; choosing this offers to forget it": {
+        'en': "A central {agent} login is stored: sandboxes get it instead of this computer's own; choosing this offers to forget it",
+        'de': 'Eine zentrale {agent}-Anmeldung ist gespeichert: Sandboxen bekommen sie statt der eigenen dieses Rechners; diese Wahl bietet an, sie zu vergessen'},
+    'Not forgotten: {error}': {
+        'en': 'Not forgotten: {error}',
+        'de': 'Nicht vergessen: {error}'},
+    'Its supervisor is gone: resume it first.': {
+        'en': 'Its supervisor is gone: resume it first.',
+        'de': 'Sein Supervisor ist weg: setzen Sie es zuerst fort.'},
+    'The HOME of {name} is packed to save space: unpack it now and open it? It takes its full size on the disk again.': {
+        'en': 'The HOME of {name} is packed to save space: unpack it now and open it? It takes its full size on the disk again.',
+        'de': 'Das HOME von {name} ist gepackt, um Platz zu sparen: jetzt entpacken und öffnen? Es belegt dann wieder seine volle Größe auf der Platte.'},
+    'Unpack and open': {
+        'en': 'Unpack and open',
+        'de': 'Entpacken und öffnen'},
+    'Not unpacked: {error}': {
+        'en': 'Not unpacked: {error}',
+        'de': 'Nicht entpackt: {error}'},
+    'Its supervisor is gone (its pod runs on): what it is asked does not reach it. A restart starts it again with one; the agent continues its conversation.': {
+        'en': 'Its supervisor is gone (its pod runs on): what it is asked does not reach it. A restart starts it again with one; the agent continues its conversation.',
+        'de': 'Sein Supervisor ist weg (sein Pod läuft weiter): Was es gefragt wird, erreicht es nicht. Ein Neustart startet es wieder mit einem; der Agent setzt sein Gespräch fort.'},
     'orphaned': {
         'en': 'orphaned',
         'de': 'verwaist'},
@@ -1384,6 +1779,9 @@ TEXTS = {
     'it was ended with the app or terminal that started it': {
         'en': 'it was ended with the app or terminal that started it',
         'de': 'er wurde mit der App oder dem Terminal beendet, die ihn gestartet hat'},
+    'its own systemd unit was stopped': {
+        'en': 'its own systemd unit was stopped',
+        'de': 'seine eigene systemd-Unit wurde gestoppt'},
     'the machine restarted': {
         'en': 'the machine restarted',
         'de': 'der Rechner wurde neu gestartet'},
@@ -1420,4 +1818,347 @@ TEXTS = {
     'Resume {name}? It runs on without its supervisor: what runs in it now ends first (save your work in it), then it starts again with its kept HOME.': {
         'en': 'Resume {name}? It runs on without its supervisor: what runs in it now ends first (save your work in it), then it starts again with its kept HOME.',
         'de': '{name} fortsetzen? Es läuft ohne seinen Supervisor weiter: Was jetzt darin läuft, endet zuerst (sichern Sie Ihre Arbeit darin), dann startet es mit seinem behaltenen HOME neu.'},
+    'Add a remote server': {
+        'en': 'Add a remote server',
+        'de': 'Einen entfernten Server hinzufügen'},
+    'Add a remote server on {host}': {
+        'en': 'Add a remote server on {host}',
+        'de': 'Einen entfernten Server auf {host} hinzufügen'},
+    'Add a remote server…': {
+        'en': 'Add a remote server…',
+        'de': 'Einen entfernten Server hinzufügen…'},
+    'its name here (a preset: elevenlabs)': {
+        'en': 'its name here (a preset: elevenlabs)',
+        'de': 'sein Name hier (eine Vorlage: elevenlabs)'},
+    'https://… (empty: a preset such as elevenlabs)': {
+        'en': 'https://… (empty: a preset such as elevenlabs)',
+        'de': 'https://… (leer: eine Vorlage wie elevenlabs)'},
+    'Its URL': {
+        'en': 'Its URL',
+        'de': 'Seine URL'},
+    'It needs no login': {
+        'en': 'It needs no login',
+        'de': 'Er braucht keine Anmeldung'},
+    'The older HTTP+SSE transport': {
+        'en': 'The older HTTP+SSE transport',
+        'de': 'Der ältere HTTP+SSE-Transport'},
+    'only where the provider needs one of yours': {
+        'en': 'only where the provider needs one of yours',
+        'de': 'nur, wo der Anbieter eine eigene braucht'},
+    'OAuth client id': {
+        'en': 'OAuth client id',
+        'de': 'OAuth-Client-ID'},
+    'default: what the server names': {
+        'en': 'default: what the server names',
+        'de': 'Standard: was der Server nennt'},
+    'OAuth scopes': {
+        'en': 'OAuth scopes',
+        'de': 'OAuth-Bereiche'},
+    'Not added: {reason}': {
+        'en': 'Not added: {reason}',
+        'de': 'Nicht hinzugefügt: {reason}'},
+    '{name} added on {host}.': {
+        'en': '{name} added on {host}.',
+        'de': '{name} auf {host} hinzugefügt.'},
+    'A remote MCP server hosted on the internet, by its URL or a preset (elevenlabs): its relay reaches it from the host shown, nothing is pulled; its login in your browser follows (sandbox-ai mcp add --url)': {
+        'en': 'A remote MCP server hosted on the internet, by its URL or a preset (elevenlabs): its relay reaches it from the host shown, nothing is pulled; its login in your browser follows (sandbox-ai mcp add --url)',
+        'de': 'Ein entfernter MCP-Server im Internet, über seine URL oder eine Vorlage (elevenlabs): sein Relay erreicht ihn vom gezeigten Host aus, nichts wird geladen; seine Anmeldung in Ihrem Browser folgt (sandbox-ai mcp add --url)'},
+    'An update of what runs on {host} is running already: its window is shown.': {
+        'en': 'An update of what runs on {host} is running already: its window is shown.',
+        'de': 'Eine Aktualisierung dessen, was auf {host} läuft, läuft schon: ihr Fenster wird gezeigt.'},
+    'An update of what runs on this machine is running already: its window is shown.': {
+        'en': 'An update of what runs on this machine is running already: its window is shown.',
+        'de': 'Eine Aktualisierung dessen, was auf diesem Rechner läuft, läuft schon: ihr Fenster wird gezeigt.'},
+    'Updating… image {number} of {total}: {name}': {
+        'en': 'Updating… image {number} of {total}: {name}',
+        'de': 'Wird aktualisiert… Image {number} von {total}: {name}'},
+    'Updating… {what}': {
+        'en': 'Updating… {what}',
+        'de': 'Wird aktualisiert… {what}'},
+    'Not replaced: the prompt kept under that name stays.': {
+        'en': 'Not replaced: the prompt kept under that name stays.',
+        'de': 'Nicht ersetzt: der unter diesem Namen gespeicherte Prompt bleibt.'},
+    'Pentest Mode': {
+        'en': 'Pentest Mode',
+        'de': 'Pentest-Modus'},
+    'Pentest Mode off': {
+        'en': 'Pentest Mode off',
+        'de': 'Pentest-Modus aus'},
+    'Back to what it had before Pentest Mode.': {
+        'en': 'Back to what it had before Pentest Mode.',
+        'de': 'Zurück zu dem, was sie vor dem Pentest-Modus hatte.'},
+    "Every restriction lifted at once: every host, net and port, TLS with any certificate (logins too), no questions, no request filtering. Only the administrator's policy holds something back; telemetry stays off.": {
+        'en': "Every restriction lifted at once: every host, net and port, TLS with any certificate (logins too), no questions, no request filtering. Only the administrator's policy holds something back; telemetry stays off.",
+        'de': 'Jede Einschränkung auf einmal aufgehoben: jeder Host, jedes Netz und jeder Port, TLS mit jedem Zertifikat (auch Anmeldungen), keine Fragen, keine Filterung der Anfragen. Nur die Richtlinie des Administrators hält etwas zurück; Telemetrie bleibt aus.'},
+    '{name}: Pentest Mode': {
+        'en': '{name}: Pentest Mode',
+        'de': '{name}: Pentest-Modus'},
+    "Everything passes for {name}, at once: every host, net and port, TLS with any certificate (logins too), no questions, no request filtering. Only the administrator's policy holds something back.": {
+        'en': "Everything passes for {name}, at once: every host, net and port, TLS with any certificate (logins too), no questions, no request filtering. Only the administrator's policy holds something back.",
+        'de': 'Für {name} geht alles durch, sofort: jeder Host, jedes Netz und jeder Port, TLS mit jedem Zertifikat (auch Anmeldungen), keine Fragen, keine Filterung der Anfragen. Nur die Richtlinie des Administrators hält etwas zurück.'},
+    '{name}: held back': {
+        'en': '{name}: held back',
+        'de': '{name}: zurückgehalten'},
+    'The rest of Pentest Mode holds only after a restart: {what}. A restart ends its running processes; the agent continues its conversation.': {
+        'en': 'The rest of Pentest Mode holds only after a restart: {what}. A restart ends its running processes; the agent continues its conversation.',
+        'de': 'Der Rest des Pentest-Modus gilt erst nach einem Neustart: {what}. Ein Neustart beendet die laufenden Prozesse; der Agent setzt sein Gespräch fort.'},
+    'This is an API key of the Claude Console, not a setup token. Keep it as the secret {name} instead? A start then uses it with --api-key api.anthropic.com=ANTHROPIC_API_KEY={name}.': {
+        'en': 'This is an API key of the Claude Console, not a setup token. Keep it as the secret {name} instead? A start then uses it with --api-key api.anthropic.com=ANTHROPIC_API_KEY={name}.',
+        'de': 'Das ist ein API-Schlüssel der Claude Console, kein Setup-Token. Stattdessen als Geheimnis {name} hinterlegen? Ein Start nutzt es dann mit --api-key api.anthropic.com=ANTHROPIC_API_KEY={name}.'},
+    'Keep it as {name}': {
+        'en': 'Keep it as {name}',
+        'de': 'Als {name} hinterlegen'},
+    '{name} kept: a start uses it with --api-key api.anthropic.com=ANTHROPIC_API_KEY={name}.': {
+        'en': '{name} kept: a start uses it with --api-key api.anthropic.com=ANTHROPIC_API_KEY={name}.',
+        'de': '{name} hinterlegt: ein Start nutzt es mit --api-key api.anthropic.com=ANTHROPIC_API_KEY={name}.'},
+    'The API key was not kept: {error}': {
+        'en': 'The API key was not kept: {error}',
+        'de': 'Der API-Schlüssel wurde nicht hinterlegt: {error}'},
+    'Limits and secrets': {
+        'en': 'Limits and secrets',
+        'de': 'Grenzen und Geheimnisse'},
+    'The Team part is for the next start: {start} cannot lead a team now: {why}': {
+        'en': 'The Team part is for the next start: {start} cannot lead a team now: {why}',
+        'de': 'Der Team-Baustein gilt für den nächsten Start: {start} kann jetzt kein Team leiten: {why}'},
+    '{start} cannot lead a team now: {why}': {
+        'en': '{start} cannot lead a team now: {why}',
+        'de': '{start} kann jetzt kein Team leiten: {why}'},
+    'Resume {start} and make it a team…': {
+        'en': 'Resume {start} and make it a team…',
+        'de': '{start} fortsetzen und zum Team machen…'},
+    'It is resumed on its host (asked first), then made the lead of a team': {
+        'en': 'It is resumed on its host (asked first), then made the lead of a team',
+        'de': 'Er wird auf seinem Host fortgesetzt (vorher gefragt), dann zum Leiter eines Teams gemacht'},
+    'Only a restart lets it lead a team (asked first)': {
+        'en': 'Only a restart lets it lead a team (asked first)',
+        'de': 'Erst ein Neustart lässt ihn ein Team leiten (vorher gefragt)'},
+    'a member of a team already, or started by an older sandbox-ai.': {
+        'en': 'a member of a team already, or started by an older sandbox-ai.',
+        'de': 'schon Mitglied eines Teams, oder von einem älteren sandbox-ai gestartet.'},
+    '{path} has a project file already: it is never overwritten.': {
+        'en': '{path} has a project file already: it is never overwritten.',
+        'de': '{path} hat schon eine Projektdatei: sie wird nie überschrieben.'},
+    'Open that project': {
+        'en': 'Open that project',
+        'de': 'Dieses Projekt öffnen'},
+    "{path} is this computer's, but the board starts on {host}: its folders and files are {host}'s.": {
+        'en': "{path} is this computer's, but the board starts on {host}: its folders and files are {host}'s.",
+        'de': '{path} gehört zu diesem Rechner, aber das Board startet auf {host}: Seine Ordner und Dateien sind die von {host}.'},
+    'Open it on this computer': {
+        'en': 'Open it on this computer',
+        'de': 'Auf diesem Rechner öffnen'},
+    '{name} runs: stop it now and delete it with its HOME? This cannot be undone.': {
+        'en': '{name} runs: stop it now and delete it with its HOME? This cannot be undone.',
+        'de': '{name} läuft: jetzt stoppen und mit seinem HOME löschen? Das lässt sich nicht rückgängig machen.'},
+    'Stop and delete': {
+        'en': 'Stop and delete',
+        'de': 'Stoppen und löschen'},
+    'There is no system tray here: the window stays open.': {
+        'en': 'There is no system tray here: the window stays open.',
+        'de': 'Hier gibt es keinen Infobereich: Das Fenster bleibt offen.'},
+    'Start a session': {
+        'en': 'Start a session',
+        'de': 'Eine Sitzung starten'},
+    'Start a session on {host}': {
+        'en': 'Start a session on {host}',
+        'de': 'Eine Sitzung auf {host} starten'},
+    'Start a session with it': {
+        'en': 'Start a session with it',
+        'de': 'Eine Sitzung damit starten'},
+    'Start a session with it on {host}': {
+        'en': 'Start a session with it on {host}',
+        'de': 'Eine Sitzung damit auf {host} starten'},
+    'No session runs there now.': {
+        'en': 'No session runs there now.',
+        'de': 'Dort läuft gerade keine Sitzung.'},
+    'Start a session…': {
+        'en': 'Start a session…',
+        'de': 'Eine Sitzung starten…'},
+    'No kept agent start to attach {name} to.': {
+        'en': 'No kept agent start to attach {name} to.',
+        'de': 'Kein aufbewahrter Agenten-Start, an den {name} angehängt werden kann.'},
+    "The Board's start on that host; this dialog comes back once it runs (a kit is put onto the start)": {
+        'en': "The Board's start on that host; this dialog comes back once it runs (a kit is put onto the start)",
+        'de': 'Der Start des Boards auf diesem Host; dieser Dialog kommt wieder, sobald er läuft (ein Kit kommt in den Start)'},
+    'remote {url}, API key': {
+        'en': 'remote {url}, API key',
+        'de': 'remote {url}, API-Schlüssel'},
+    'API key…': {
+        'en': 'API key…',
+        'de': 'API-Schlüssel…'},
+    "Keep the API key of the remote MCP server selected: typed in a terminal, never shown; it stays in sandbox-ai's secrets on that host, only its relay sends it (sandbox-ai mcp login)": {
+        'en': "Keep the API key of the remote MCP server selected: typed in a terminal, never shown; it stays in sandbox-ai's secrets on that host, only its relay sends it (sandbox-ai mcp login)",
+        'de': 'Den API-Schlüssel des ausgewählten entfernten MCP-Servers aufbewahren: in einem Terminal getippt, nie gezeigt; er bleibt in den Geheimnissen von sandbox-ai auf diesem Host, nur sein Relay sendet ihn (sandbox-ai mcp login)'},
+    'Pin {server} anyway': {
+        'en': 'Pin {server} anyway',
+        'de': '{server} trotzdem festhalten'},
+    'The list MCP server {server} gave last for {project} holds text that may hide instructions:\n\n{findings}\n\nPin it anyway? What it says is trusted from then on.': {
+        'en': 'The list MCP server {server} gave last for {project} holds text that may hide instructions:\n\n{findings}\n\nPin it anyway? What it says is trusted from then on.',
+        'de': 'Die Liste, die der MCP-Server {server} zuletzt für {project} gab, enthält Text, der Anweisungen verbergen kann:\n\n{findings}\n\nTrotzdem festhalten? Was darin steht, gilt ab dann als vertraut.'},
+    'Pin anyway': {
+        'en': 'Pin anyway',
+        'de': 'Trotzdem festhalten'},
+    'Not pinned: the list seen last holds text that may hide instructions': {
+        'en': 'Not pinned: the list seen last holds text that may hide instructions',
+        'de': 'Nicht festgehalten: die zuletzt gesehene Liste enthält Text, der Anweisungen verbergen kann'},
+    'The shell ended: it closes in {seconds} s.': {
+        'en': 'The shell ended: it closes in {seconds} s.',
+        'de': 'Die Shell ist beendet: sie schließt sich in {seconds} s.'},
+    "The session's terminal ended: this tab closes in {seconds} s.": {
+        'en': "The session's terminal ended: this tab closes in {seconds} s.",
+        'de': 'Das Terminal der Sitzung ist beendet: dieser Tab schließt sich in {seconds} s.'},
+    'Could not read the logins: {error}': {
+        'en': 'Could not read the logins: {error}',
+        'de': 'Die Anmeldungen konnten nicht gelesen werden: {error}'},
+    'Every host': {
+        'en': 'Every host',
+        'de': 'Jeder Rechner'},
+    'Every login': {
+        'en': 'Every login',
+        'de': 'Jede Anmeldung'},
+    'No logins.': {
+        'en': 'No logins.',
+        'de': 'Keine Anmeldungen.'},
+    'OAuth token': {
+        'en': 'OAuth token',
+        'de': 'OAuth-Token'},
+    'Read every login again (sandbox-ai login --status)': {
+        'en': 'Read every login again (sandbox-ai login --status)',
+        'de': 'Jede Anmeldung neu lesen (sandbox-ai login --status)'},
+    'Reading every login…': {
+        'en': 'Reading every login…',
+        'de': 'Jede Anmeldung wird gelesen…'},
+    "This machine's logins and those of every host of sandbox-ai hosts, asked at once (sandbox-ai login --status --all-hosts)": {
+        'en': "This machine's logins and those of every host of sandbox-ai hosts, asked at once (sandbox-ai login --status --all-hosts)",
+        'de': 'Die Anmeldungen dieses Rechners und jedes Rechners von sandbox-ai hosts, alle zugleich gefragt (sandbox-ai login --status --all-hosts)'},
+    'Use': {
+        'en': 'Use',
+        'de': 'Verwendung'},
+    'Valid': {
+        'en': 'Valid',
+        'de': 'Gültig'},
+    'about {left}': {
+        'en': 'about {left}',
+        'de': 'etwa {left}'},
+    'central': {
+        'en': 'central',
+        'de': 'zentral'},
+    'expired': {
+        'en': 'expired',
+        'de': 'abgelaufen'},
+    'in use': {
+        'en': 'in use',
+        'de': 'in Gebrauch'},
+    'locked': {
+        'en': 'locked',
+        'de': 'gesperrt'},
+    'on request': {
+        'en': 'on request',
+        'de': 'auf Wunsch'},
+    'refreshes on use': {
+        'en': 'refreshes on use',
+        'de': 'wird bei Gebrauch erneuert'},
+    'renew {left}': {
+        'en': 'renew {left}',
+        'de': 'erneuerbar {left}'},
+    'setup token': {
+        'en': 'setup token',
+        'de': 'Setup-Token'},
+    'shadowed': {
+        'en': 'shadowed',
+        'de': 'verdeckt'},
+    '{host} did not answer: {error}': {
+        'en': '{host} did not answer: {error}',
+        'de': '{host} hat nicht geantwortet: {error}'},
+    '{host}: its sandbox-ai does not list every login yet (sandbox-ai hosts update {host})': {
+        'en': '{host}: its sandbox-ai does not list every login yet (sandbox-ai hosts update {host})',
+        'de': '{host}: dessen sandbox-ai listet noch nicht jede Anmeldung (sandbox-ai hosts update {host})'},
+    '{n} d': {
+        'en': '{n} d',
+        'de': '{n} T.'},
+    '{n} h': {
+        'en': '{n} h',
+        'de': '{n} Std.'},
+    '{n} min': {
+        'en': '{n} min',
+        'de': '{n} Min.'},
+    'Remove the token from settings.json…': {
+        'en': 'Remove the token from settings.json…',
+        'de': 'Token aus settings.json entfernen…'},
+    "Take the variable that wins over this session's login file out of its HOME (the rest of the file stays) and start its agent again; asked first": {
+        'en': "Take the variable that wins over this session's login file out of its HOME (the rest of the file stays) and start its agent again; asked first",
+        'de': 'Die Variable, die über die Anmeldedatei dieser Sitzung gewinnt, aus ihrem HOME nehmen (der Rest der Datei bleibt) und ihren Agenten neu starten; vorher gefragt'},
+    'Remove the token': {
+        'en': 'Remove the token',
+        'de': 'Token entfernen'},
+    'Take {what} out of the HOME of {name}{where} and start its agent again? The rest of the file stays; it then uses its login file.': {
+        'en': 'Take {what} out of the HOME of {name}{where} and start its agent again? The rest of the file stays; it then uses its login file.',
+        'de': '{what} aus dem HOME von {name}{where} nehmen und dessen Agenten neu starten? Der Rest der Datei bleibt; danach gilt seine Anmeldedatei.'},
+    'Taking it out of the HOME of {name}…': {
+        'en': 'Taking it out of the HOME of {name}…',
+        'de': 'Wird aus dem HOME von {name} genommen…'},
+    'Not taken out: {error}': {
+        'en': 'Not taken out: {error}',
+        'de': 'Nicht entfernt: {error}'},
+    'Taken out of the HOME of {name}.': {
+        'en': 'Taken out of the HOME of {name}.',
+        'de': 'Aus dem HOME von {name} entfernt.'},
+    '{variable} from {file}': {
+        'en': '{variable} from {file}',
+        'de': '{variable} aus {file}'},
+    'wins over its login file: {what}': {
+        'en': 'wins over its login file: {what}',
+        'de': 'gewinnt über ihre Anmeldedatei: {what}'},
+    'a real token, readable by the agent': {
+        'en': 'a real token, readable by the agent',
+        'de': 'ein echtes Token, für den Agenten lesbar'},
+    'the login {name}': {
+        'en': 'the login {name}',
+        'de': 'die Anmeldung {name}'},
+    'in the Keychain': {
+        'en': 'in the Keychain',
+        'de': 'im Schlüsselbund'},
+    'cloud provider': {
+        'en': 'cloud provider',
+        'de': 'Cloud-Anbieter'},
+    'Ready services': {
+        'en': 'Ready services',
+        'de': 'Fertige Dienste'},
+    'The agent gets {variables}; its image is built on first use (you are asked first), UNCHECKED like your images.': {
+        'en': 'The agent gets {variables}; its image is built on first use (you are asked first), UNCHECKED like your images.',
+        'de': 'Der Agent bekommt {variables}; sein Image wird beim ersten Gebrauch gebaut (Sie werden vorher gefragt), UNGEPRÜFT wie Ihre Images.'},
+    '{service} · ready, built when needed': {
+        'en': '{service} · ready, built when needed',
+        'de': '{service} · fertig, gebaut bei Bedarf'},
+    # load warnings: a sandbox that keeps working at its limits (0.2.91)
+    '{state}, at limit: {what}': {
+        'en': '{state}, at limit: {what}',
+        'de': '{state}, am Limit: {what}'},
+    '{name} works at {percent} % of its {resource} limit ({limit})': {
+        'en': '{name} works at {percent} % of its {resource} limit ({limit})',
+        'de': '{name} arbeitet bei {percent} % seines Limits für {resource} ({limit})'},
+    '{name} works at {percent} % of its {resource} limit ({limit}) for {minutes} of the last {window} minutes': {
+        'en': '{name} works at {percent} % of its {resource} limit ({limit}) for {minutes} of the last {window} minutes',
+        'de': '{name} arbeitet bei {percent} % seines Limits für {resource} ({limit}), {minutes} der letzten {window} Minuten'},
+    'Raise limit…': {
+        'en': 'Raise limit…',
+        'de': 'Limit erhöhen…'},
+    'A higher limit for the rest of its run (sandbox-ai limits): you choose the value': {
+        'en': 'A higher limit for the rest of its run (sandbox-ai limits): you choose the value',
+        'de': 'Ein höheres Limit für den Rest des Laufs (sandbox-ai limits): Sie wählen den Wert'},
+    'working at its memory limit': {
+        'en': 'working at its memory limit',
+        'de': 'arbeitet am Speicherlimit'},
+    'working at its swap limit': {
+        'en': 'working at its swap limit',
+        'de': 'arbeitet am Swap-Limit'},
+    'working at its CPU limit': {
+        'en': 'working at its CPU limit',
+        'de': 'arbeitet am CPU-Limit'},
+    'Raise its {resource} limit to {value} for the rest of the run (you choose the value), or run fewer things at once in it': {
+        'en': 'Raise its {resource} limit to {value} for the rest of the run (you choose the value), or run fewer things at once in it',
+        'de': 'Das Limit für {resource} für den Rest des Laufs auf {value} erhöhen (Sie wählen den Wert), oder weniger gleichzeitig darin laufen lassen'},
+    '{title} · at its limits: {what}': {
+        'en': '{title} · at its limits: {what}',
+        'de': '{title} · an seinen Limits: {what}'},
 }

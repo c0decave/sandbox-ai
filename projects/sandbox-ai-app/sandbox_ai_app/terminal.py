@@ -70,6 +70,11 @@ AUTO_CLOSE_MS = 3000
 # on a host) that ended well closes by itself after this many seconds, counted down above its terminal with "Keep it
 # open" (its ×, or Esc in that line, too); one that failed stays.
 HELPER_CLOSE_SECONDS = 30
+# What the countdown before a tab (or a shell's pane or place) closes by itself says (TerminalView.count_down).
+CLOSING_WORDS = {"helper": N_("Done: this tab closes in {seconds} s."),
+                 "shell": N_("The shell ended: it closes in {seconds} s."),
+                 "session": N_("The session's terminal ended: this tab closes in {seconds} s.")}
+SHELL_TAIL_BYTES = 2048  # the last bytes of a shell's output kept: its last lines (the launcher's refusal)
 # Why a kept tab's start that runs was not reopened (reopen_listed): the line above the tabs says it.
 NOT_REOPENED = {
     "paused": N_("Not reopened (paused: resume it first): {names}"),
@@ -256,6 +261,9 @@ def login_of(argv):
     return terminal_text.login_agent(argv)
 
 
+# The states of a session that a tab's Restart starts again (`resume NAME --restart`): orphaned too - its supervisor
+# gone, its pod on; the resume ends the pod first (dead-end round R16: the tab's attach ran again instead).
+RESTARTS = ("running", "paused", "orphaned")
 LOGOUT_WORDS = ("--logout", "-L")  # `sandbox-ai login AGENT --logout`: its words, read by closes_when_done (never run)
 
 
@@ -403,6 +411,12 @@ class TerminalView(QWidget):
             # (any other command on a host: ssh's own failure is read from it at the tab's end, ssh_offer.tab_ended)
             self.tail = terminal_text.OutputTail()
             self.bridge.output.connect(self.start_output)
+        # A shell (shell_tab): its last words are kept, and whether the human typed in it - its end then is the
+        # human's (shell_ended_well); a host shell's is told by the latter alone (host_shell.py).
+        self.human_typed = False
+        self.bridge.typed.connect(self.human_typing)
+        if shell_tab(self.argv):
+            self.bridge.keep_recent = SHELL_TAIL_BYTES
         # Chromium's page process may end on its own (out of memory, a crash in it): the app goes on, the tab says
         # so, and the log window and app.log keep why (it was silent before: an empty tab).
         self.page.renderProcessTerminated.connect(self.page_ended)
@@ -674,12 +688,14 @@ class TerminalView(QWidget):
 
     # -- a one-shot helper that ended well: its tab closes by itself after a countdown --
 
-    def count_down(self, seconds, close):
+    def count_down(self, seconds, close, words=None):
         """CLOSE() in SECONDS, said and counted down above the terminal with Keep it open and Close now; Keep it
         open, the line's × or Esc in it keep the tab open. The focus stays where the human has it (on Keep it open
-        when it was in this tab: Enter keeps it, Esc too)."""
+        when it was in this tab: Enter keeps it, Esc too). WORDS: what the line says (CLOSING_WORDS), with
+        {seconds}."""
         from PySide6.QtWidgets import QApplication
         self.closing_left, self.closing = max(1, int(seconds)), close
+        self.closing_words = words or CLOSING_WORDS["helper"]
         if self.closing_timer is None:
             self.closing_timer = QTimer(self)  # (the tab's own: it goes with the tab)
             self.closing_timer.setInterval(1000)
@@ -695,7 +711,7 @@ class TerminalView(QWidget):
         self.closing_timer.start()
 
     def closing_text(self):
-        return tr("Done: this tab closes in {seconds} s.", seconds=self.closing_left)
+        return tr(getattr(self, "closing_words", None) or CLOSING_WORDS["helper"], seconds=self.closing_left)
 
     def count_tick(self):
         self.closing_left -= 1
@@ -816,6 +832,9 @@ class TerminalView(QWidget):
         self.bar.ask(text, choices, level="info")
 
     # -- a start: the beginning of its output --
+
+    def human_typing(self):
+        self.human_typed = True
 
     def start_output(self, encoded):
         try:
@@ -1073,16 +1092,71 @@ def attach_key(argv):
     return None
 
 
-def shell_tab(argv):
-    """Whether a terminal's command line is the human's shell in a start: `sandbox-ai shell NAME` here, or the same
-    over SSH (the Sessions page's Shell, the tab menu's Open shell). Its tab closes by itself after a good end, as an
-    attach's does and the shells of the wand do (host_shell.ended) - it stayed (the user, 2026-12-28)."""
+# The programs a human's shell is (`sandbox-ai shell NAME -- PROGRAM`: still a shell; any other command is one whose
+# output is read in its tab), and the names an installed sandbox-ai has (its AppImage, its zipapp, the Vivar alias).
+SHELL_PROGRAMS = ("sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "tcsh", "csh", "nu", "xonsh", "elvish")
+LAUNCHER_FILE = re.compile(r"sandbox-ai|vivar|(?:sandbox-ai|vivar)(?:[-_][-_.0-9A-Za-z]*)?\.(?:AppImage|pyz)")
+LAUNCHER_MODULES = ("sandbox_ai", "sandbox_ai.cli")
+
+
+def launcher_words(argv):
+    """The words of the sandbox-ai command ARGV runs - `sandbox-ai ...`, `python main.py ...`, an AppImage or zipapp
+    of it, `python -m sandbox_ai ...`, the Vivar alias - from its subcommand on; None for any other program."""
     argv = [str(arg) for arg in argv]
+    for index, word in enumerate(argv):
+        base = os.path.basename(word)
+        if word.endswith("main.py") or LAUNCHER_FILE.fullmatch(base):
+            return argv[index + 1:]
+        if word == "-m" and index + 1 < len(argv) and argv[index + 1] in LAUNCHER_MODULES:
+            return argv[index + 2:]
+    return None
+
+
+def shell_tab(argv):
+    """Whether a terminal's command line is the human's shell in a start: `sandbox-ai [OPTIONS] shell [OPTIONS]
+    [HOST:]NAME` here (whatever the installed sandbox-ai is named), with `-- SHELL` too, or the same over SSH (the
+    Sessions page's Shell, the tab menu's Open shell, the wand's Shell in the sandbox). Not `shell NAME -- COMMAND`
+    (a command whose output is read in its tab). Its tab closes by itself after its end (shell_ended_well)."""
+    argv = [str(arg) for arg in argv]
+    words = launcher_words(argv)
     if argv and os.path.basename(argv[0]) == "ssh":
-        words = remote_words(argv[-1])
-        return bool(words) and len(words) == 3 and words[1] == "shell"
-    return len(argv) >= 3 and argv[-2] == "shell" and (argv[-3].endswith("main.py") or
-                                                         os.path.basename(argv[-3]) == "sandbox-ai")
+        words = (remote_words(argv[-1]) or [None])[1:]
+    while words and words[0].startswith("-"):  # (sandbox-ai's own options before its command: --debug)
+        words = words[1:]
+    if not words or words[0] != "shell" or len(words) < 2:
+        return False
+    rest = words[1:]
+    if "--" not in rest:
+        return True
+    command = rest[rest.index("--") + 1:]
+    return bool(command) and os.path.basename(command[0]) in SHELL_PROGRAMS and "-c" not in command
+
+
+# What a shell's end says when the shell did not end by the human's hand: 255 (sandbox-ai shell: the relay ended
+# without the shell's status - the sandbox ended; ssh: the connection broke or was refused), 254 (the relay was not
+# reached).
+SHELL_LOST = (254, 255)
+
+
+def close_seconds():
+    """The seconds of the countdown before an ended session's or shell's tab closes by itself (AUTO_CLOSE_MS)."""
+    return max(1, round(AUTO_CLOSE_MS / 1000))
+
+
+def shell_ended_well(view, status):
+    """Whether the shell of VIEW (a shell tab, a host shell, a pane) ended as a shell ends - its tab, pane or place
+    goes: exit status 0, or the status of the human's last command (exit after a failing one, Ctrl+D after Ctrl+C:
+    the human typed in it, the shell ran). Not when the shell itself could not start (the launcher's refusal is its
+    last words: no such start, a question answered No) or was lost (SHELL_LOST, killed by a signal): it stays with
+    its message."""
+    if status == 0:
+        return True
+    if not isinstance(status, int) or status < 0 or status in SHELL_LOST or not getattr(view, "human_typed", False):
+        return False
+    tail = terminal_text.OutputTail()
+    tail.feed(getattr(getattr(view, "bridge", None), "recent", b"") or b"")
+    lines = [line for line in tail.text().splitlines() if line.strip() and not line.startswith("[sandbox-ai: ")][-3:]
+    return not any(terminal_text.LAUNCHER_LINE.match(line) for line in lines)
 
 
 AGENT_NAMES = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
@@ -1350,6 +1424,7 @@ class TerminalsPage(TabEntries, QWidget):
         self.workspace_request = None  # the window: a folder for a running start (MainWindow.add_folder_to)
         self.run_menu_request = None  # the window: the "While it runs" submenu of a start (MainWindow.run_menu_for)
         self.mode_menu_request = None  # the window: a start's "Security mode" submenu (MainWindow.mode_menu_for)
+        self.pentest_entry_request = None  # the window: a start's "Pentest Mode" entry (MainWindow.pentest_entry_for)
         self.operator_request = None  # the window: a start's operator window (MainWindow.open_operator)
         self.store, self.reopening = None, False  # the app's state (MainWindow), and while reopen() opens tabs
         layout.addWidget(self.tabs, 1)
@@ -1651,6 +1726,10 @@ class TerminalsPage(TabEntries, QWidget):
 
     def _ended(self, view, status):
         view.exit_status = status
+        # A shell's end (shell_tab; a host shell's, a pane's: host_shell.py) is the human's unless it could not start
+        # or was lost: it goes as an attach's that ended normally does, whatever the status of the last command.
+        shell = shell_tab(view.argv) or host_shell.of(view) is not None
+        view.ended_well = status == 0 or (shell and shell_ended_well(view, status))
         from . import image_changes  # (a build in a tab - the Images page's, a fix plan's, typed: images read again)
         image_changes.ended(getattr(view, "argv", ()), status)
         self.set_asks(view, False)  # (its program waits for nobody now)
@@ -1670,15 +1749,23 @@ class TerminalsPage(TabEntries, QWidget):
         # A session's tab that ended normally goes by itself (a tab of an ended session makes no sense); one that
         # failed stays with its message; a build's or another command's stays (its output is read there).
         # A one-shot helper the app ran (a login: closes_when_done) that ended well goes after a countdown in it.
-        closes = status == 0 and (detaches(view.argv, self.launcher()) or shell_tab(view.argv))
+        # The shells on the host and in the sandbox the wand opens (a tab, a window, inside a tab, a pane) close as
+        # host_shell.HostShells.ended says, with the same countdown.
+        owned = host_shell.of(view) is not None
+        closes = view.ended_well and (shell or status == 0 and detaches(view.argv, self.launcher()))
         helper = status == 0 and not closes and closes_when_done(view.argv) and hasattr(view, "count_down")
-        applog.log("INFO" if status == 0 else "WARNING", "terminal", f"tab {printable(title)}: its command ended, exit "
-                   f"status {status} - " + (f"the tab closes by itself in {AUTO_CLOSE_MS / 1000:g} s (its session's "
-                                           "terminal ended normally)" if closes else
-                                           f"the tab closes by itself in {HELPER_CLOSE_SECONDS} s unless kept open "
-                                           "(a one-shot helper that ended well)" if helper else
-                                           "the tab stays open with its output"))
-        if closes:
+        applog.log("INFO" if view.ended_well else "WARNING", "terminal", f"tab {printable(title)}: its command ended, "
+                   f"exit status {status} - " + (f"the tab closes by itself in {AUTO_CLOSE_MS / 1000:g} s unless kept "
+                                                 "open (" + ("its shell ended" if shell else "its session's terminal "
+                                                             "ended normally") + ")" if closes else
+                                                 f"the tab closes by itself in {HELPER_CLOSE_SECONDS} s unless kept "
+                                                 "open (a one-shot helper that ended well)" if helper else
+                                                 "the tab stays open with its output"))
+        if closes and not owned and hasattr(view, "count_down"):
+            view.count_down(close_seconds(), lambda v=view: self.close_ended(
+                v, "its shell ended" if shell else "its session's terminal ended normally"),
+                CLOSING_WORDS["shell" if shell else "session"])
+        elif closes and not owned:
             QTimer.singleShot(AUTO_CLOSE_MS, lambda v=view: self.close_ended(v))
         elif helper:
             view.count_down(HELPER_CLOSE_SECONDS, lambda v=view: self.close_ended(v, "its one-shot command ended "
@@ -1740,6 +1827,28 @@ class TerminalsPage(TabEntries, QWidget):
             self.tabs.setTabToolTip(index, view.orphan_tip_base)
             view.orphan_tip_base, view.orphan_said = None, None
 
+    def mark_loads(self, marks):
+        """The tabs of the starts that keep working at a limit (MARKS: {(host, name): (text, colour)}, the Sessions
+        page's last look - load_marks): TEXT below their tooltip, their title in COLOUR unless a more urgent mark has
+        it (orphaned, waiting for you); a tab whose start is no longer at a limit loses the mark."""
+        bar = self.tabs.tabBar()
+        for index in range(self.tabs.count()):
+            view = self.tabs.widget(index)
+            if not isinstance(view, TerminalView) or host_shell.of(view) is not None:
+                continue
+            found = next((mark for (host, name), mark in marks.items() if self.shows_start(view, host, name)), None)
+            old = getattr(view, "load_tip", None)
+            if found is None and old is None or found is not None and found[0] == old:
+                continue
+            tip = self.tabs.tabToolTip(index)
+            if old and tip.endswith("\n" + old):
+                tip = tip[:-len(old) - 1]
+            view.load_tip = found[0] if found else None
+            self.tabs.setTabToolTip(index, f"{tip}\n{found[0]}" if found else tip)
+            if not getattr(view, "asks", False) and getattr(view, "orphan_tip_base", None) is None:
+                bar.setTabTextColor(index, QColor(theme.color(found[1])) if found else
+                                    bar.palette().color(bar.foregroundRole()))
+
     def has_start_tab(self, host, name):
         """A tab shows the start NAME on HOST."""
         return any(self.shows_start(self.tabs.widget(index), host, name) for index in range(self.tabs.count()))
@@ -1782,10 +1891,10 @@ class TerminalsPage(TabEntries, QWidget):
                 view.bridge._send(("\r\n" + line + "\r\n").encode())
 
     def ended_title(self, view, title):
-        """TITLE of the tab VIEW whose command ended: failed (an exit status other than 0), detached (its session
-        still runs), else ended."""
+        """TITLE of the tab VIEW whose command ended: failed (an exit status other than 0 - not that of a shell the
+        human ended: shell_ended_well), detached (its session still runs), else ended."""
         status = getattr(view, "exit_status", 0)
-        if isinstance(status, int) and status != 0:
+        if isinstance(status, int) and status != 0 and not getattr(view, "ended_well", False):
             return tr("{title} (failed)", title=title)
         instance = self.instance_of(view)
         if instance is not None and instance.state in ("running", "paused"):
@@ -2379,7 +2488,7 @@ class TerminalsPage(TabEntries, QWidget):
         page = self.sessions_page() if self.sessions_page is not None else None
         if instance is None or page is None:
             return tr("Not a session the app knows (yet): see Sessions")
-        if instance.state not in ("running", "paused"):
+        if instance.state not in ("running", "paused", "orphaned"):  # (orphaned: its pod on - stop takes it, R16)
             return tr("The session does not run")
         if instance.kind != "session" and not getattr(page, "stoppable", True):
             return tr("Only sessions can be stopped here")
@@ -2398,11 +2507,11 @@ class TerminalsPage(TabEntries, QWidget):
         """Why the tab VIEW cannot be restarted, or None: a session (sandbox-ai resume NAME --restart) or a command
         that ended (run again in its tab) can."""
         instance = instance if instance is not None else self.instance_of(view)
-        if instance is not None and instance.kind == "session" and instance.state in ("running", "paused"):
+        if instance is not None and instance.kind == "session" and instance.state in RESTARTS:
             return None if self.sai is not None else tr("Not available here")
-        if not view.running:
-            return None
-        return tr("Its command still runs: stop it first")
+        # (a command that still runs: Restart asks, ends it and runs it again - dead-end round R07: it was greyed,
+        # "stop it first", with no Stop for a tab that is no session)
+        return None
 
     def restart(self, view):
         """Restart: a running session with `sandbox-ai resume NAME --restart` (asked first; the agent continues its
@@ -2410,7 +2519,10 @@ class TerminalsPage(TabEntries, QWidget):
         instance = self.instance_of(view)
         if self.restartable(view, instance) is not None:
             return False
-        if instance is None or instance.kind != "session" or instance.state not in ("running", "paused"):
+        if instance is None or instance.kind != "session" or instance.state not in RESTARTS:
+            if view.running and choose(self, tr("Restart"), tr("Its command still runs: end it and run it again?"),
+                                       [("again", tr("End it and run it again"))]) != "again":
+                return False
             self.replace_view(view, view.argv)
             return True
         from . import backend, stop_keep
@@ -2452,8 +2564,14 @@ class TerminalsPage(TabEntries, QWidget):
         instance = instance if instance is not None else self.instance_of(view)
         if instance is None:
             return tr("Not a session the app knows (yet): see Sessions")
-        if getattr(instance, "state", None) not in ("running", "paused"):
-            return tr("Its session does not run: Resume starts it again")
+        # (orphaned: its supervisor gone, its pod on - sandbox-ai attach takes it, R12; dead-end round R16)
+        if getattr(instance, "state", None) not in ("running", "paused", "orphaned"):
+            text = tr("Its session does not run: Resume starts it again")
+            # (a stopped kept session: asked once, resumed by the Sessions page's own Resume, then attached again -
+            # R16: the tab menu has no Resume)
+            page = self.sessions_page() if self.sessions_page is not None else None
+            stopped_why = getattr(page, "stopped_why", None)
+            return stopped_why(instance, text) if callable(stopped_why) else text
         return None
 
     def reattach(self, view):
@@ -2625,6 +2743,7 @@ class TerminalsPage(TabEntries, QWidget):
                 self.operator_entry(instance),
                 self.browser_entry(instance),
                 self.artex_entry(instance),
+                self.login_entry(instance),
                 self.files_entry(instance),
                 self.logs_entry(instance),
                 *self.why_entry(view),
@@ -2636,6 +2755,7 @@ class TerminalsPage(TabEntries, QWidget):
                 self.workspace_entry(instance),
                 self.run_menu(instance),
                 self.mode_menu(instance),
+                self.pentest_entry(instance),
                 None,
                 (tr("Close tab"), True, None, lambda: self.close_tab(self.index_of(view))),
                 (tr("Stop session and close tab"), stop_why is None, stop_why, lambda: self.stop_and_close(view)),
@@ -2696,15 +2816,47 @@ class TerminalsPage(TabEntries, QWidget):
             if index >= 0:
                 self.close_tab(index)
 
-    def update_close_key(self):
-        """Ctrl+W is the page's only while the current tab's session has ended (else the terminal's)."""
+    def close_targets(self):
+        """(tab, shown, leaf) for Ctrl+W: the current tab, the shell shown inside it (else the tab), and the terminal
+        with the keyboard there (a pane, else that one); (None, None, None) without a tab."""
         view = self.tabs.currentWidget()
-        self.close_key.setEnabled(view is not None and self.ended(view) and not terminal_panes.running_titles(view))
+        if view is None:
+            return None, None, None
+        shown = getattr(view, "inside_shown", None) or view
+        return view, shown, terminal_panes.leaf_of(self, shown)
+
+    def update_close_key(self):
+        """Ctrl+W is the page's while something of the current tab has ended - its terminal (no pane of it running),
+        the shell shown inside it, a pane of it - else the terminal's. macOS: Cmd+W (Qt's Ctrl+W there) never
+        reaches a program in a terminal - it is the Mac's close key, the page's always (dead-end round R16: it did
+        nothing while the session ran)."""
+        view, shown, _leaf = self.close_targets()
+        panes = getattr(shown, "panes", None)
+        ended_pane = panes is not None and panes.root is not None and any(
+            not getattr(t, "running", True) for t in panes.terminals() if t is not shown)
+        self.close_key.setEnabled(view is not None and (
+            sys.platform == "darwin" or ended_pane or (shown is not view and not shown.running) or
+            self.ended(view) and not terminal_panes.running_titles(view)))
 
     def close_ended_tab(self):
-        view = self.tabs.currentWidget()
-        if view is not None and self.ended(view) and not terminal_panes.running_titles(view):  # (a pane runs: Ctrl+W is its)
+        """Ctrl+W: the ended terminal with the keyboard closes - a pane, the shell shown inside the tab, the tab (no
+        pane of it running) - without a question. One that runs gets the key as its program would have (^W); on
+        macOS (Cmd+W) the tab closes as by its [x], asked while it runs."""
+        view, shown, leaf = self.close_targets()
+        if view is None:
+            return
+        if shown is view and self.ended(view) and not terminal_panes.running_titles(view):
             self.close_tab(self.tabs.indexOf(view), ask=False)
+        elif terminal_panes.has_panes(shown) and not leaf.running and terminal_panes.close_why(self, leaf) is None:
+            terminal_panes.close_pane(self, leaf, ask=False)
+        elif shown is not view and not shown.running and not terminal_panes.running_titles(shown):
+            self.host_shells.close(shown, ask=False)
+        elif sys.platform == "darwin":
+            self.close_tab(self.tabs.indexOf(view))
+        elif getattr(leaf, "running", False):
+            with contextlib.suppress(RuntimeError, OSError):
+                leaf.bridge.write(base64.b64encode(b"\x17").decode("ascii"))  # (its program's Ctrl+W)
+        self.update_close_key()
 
     def close_all(self):
         for index in reversed(range(self.tabs.count())):

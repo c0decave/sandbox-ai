@@ -1316,6 +1316,7 @@ class EchoHeaders(Handler):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         EchoHeaders.got = {"path": self.path, "authorization": self.headers.get("Authorization"),
                            "x-api-key": self.headers.get("x-api-key"),
+                           "xi-api-key": self.headers.get("xi-api-key"),
                            "cf": self.headers.get_all("CF-Access-Client-Secret")}
         body = json.dumps(EchoHeaders.got).encode()
         self.send_response(200)
@@ -1449,6 +1450,29 @@ def test_api_key_is_added_on_the_wire_for_its_host_only(tmp_path, pki):
         assert key not in log and '"api_keys": ["DEVTO_API_KEY"]' in log
         _, untouched = send(b"Authorization: Bearer agents-own\r\n")
         assert untouched["authorization"] == "Bearer agents-own"
+    finally:
+        proxy.close()
+        upstream.shutdown()
+
+
+def test_api_key_goes_into_elevenlabs_xi_api_key_header(tmp_path, pki):
+    """ElevenLabs reads its key from `xi-api-key` only (not Authorization; the SDKs, its CLI and the kit elevenlabs'
+    skills send it there): --api-key api.elevenlabs.io=ELEVENLABS_API_KEY puts the key into that header on the wire,
+    for the key's host only, and the log keeps the placeholder."""
+    upstream = serve(EchoHeaders, pki["server"])
+    port = upstream.server_address[1]
+    key, placeholder = "sk_eleven-SECRET-0123456789", "sandbox-ai-api-key-placeholder-ELEVENLABS_API_KEY"
+    proxy = Proxy(tmp_path, pki, port, {"api_keys": [{"host": "example.test", "port": port,
+                                                      "name": "ELEVENLABS_API_KEY", "placeholder": placeholder,
+                                                      "key": key}]})
+    try:
+        answer = https_request(proxy.port, pki["ca"], b"POST /v1/text-to-speech/x HTTP/1.1\r\nHost: example.test\r\n"
+                               + f"xi-api-key: {placeholder}\r\n".encode()
+                               + b"Content-Length: 2\r\nConnection: close\r\n\r\n{}")
+        assert key.encode() not in answer
+        assert EchoHeaders.got["xi-api-key"] == key and EchoHeaders.got["authorization"] is None
+        log = proxy.log.read_text()
+        assert key not in log and '"api_keys": ["ELEVENLABS_API_KEY"]' in log
     finally:
         proxy.close()
         upstream.shutdown()

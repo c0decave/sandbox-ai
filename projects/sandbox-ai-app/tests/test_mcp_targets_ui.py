@@ -88,20 +88,26 @@ def test_release_a_target_runs_mcp_allow_and_says_a_refusal(qapp, scenario):
 
 
 def test_the_release_of_a_metadata_service_says_what_it_hands_the_server(qapp):
-    """sandbox-ai 0.2.89 opens a cloud's metadata service named exactly as ADDRESS:PORT: the dialog says the risk (this
-    host's cloud credentials) and leaves Release to the human; a network of it stays sandbox-ai's refusal."""
+    """sandbox-ai opens a cloud's metadata service as the human names it - ADDRESS:PORT (0.2.89), another notation of
+    it or a network that holds it (0.2.90, the user's decision 2026-12-28; this test said a network of it stays
+    sandbox-ai's refusal before): the dialog says the risk (this host's cloud credentials) and leaves Release to the
+    human."""
     sent = []
     dialog = MF.ReleaseTargetDialog(None, "terraform", submit=lambda *args: sent.append(args[:3]))
     ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
-    for value in ("169.254.169.254:80", "[fd00:ec2::254]:80"):
+    for value in ("169.254.169.254:80", "[fd00:ec2::254]:80", "[::ffff:169.254.169.254]:80"):
         dialog.value.setText(value)
         assert ok.isEnabled() and "cloud's metadata service" in dialog.reason.text(), value
         assert "cloud credentials" in dialog.reason.text() and dialog.reason.isVisibleTo(dialog)
     dialog.value.setText("10.0.0.7:80")
     assert ok.isEnabled() and not dialog.reason.text()
     dialog.kind.setCurrentIndex(dialog.kind.findData("network"))
-    dialog.value.setText("169.254.0.0/16")
-    assert not dialog.reason.text()  # (sandbox-ai refuses it, said after Release)
+    for value in ("169.254.0.0/16", "169.254.169.254/32", "fd00::/8", "::ffff:169.254.0.0/112"):
+        dialog.value.setText(value)
+        assert ok.isEnabled() and "holds a cloud's metadata service" in dialog.reason.text(), value
+        assert "cloud credentials" in dialog.reason.text()
+    dialog.value.setText("10.0.0.0/8")
+    assert ok.isEnabled() and not dialog.reason.text()
     dialog.deleteLater()
 
 

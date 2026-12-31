@@ -1583,35 +1583,6 @@ def no_delay(sock):
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
 
-def wait_ready(read, write=(), timeout=None):
-    """select.select(READ, WRITE, [], TIMEOUT)[:2] for descriptors of any number: select() refuses those of 1024
-    and above (FD_SETSIZE) with ValueError, which a busy proxy reaches (four descriptors per connection: both sides
-    and their duplicates for the kill switch), so that from then on every new connection failed. A peer's end, an
-    error or a closed descriptor counts as readable, as with select(): the next recv() tells which."""
-    poller, wanted = select.poll(), {}
-    for objects, mask in ((read, select.POLLIN | select.POLLPRI), (write, select.POLLOUT)):
-        for item in objects:
-            fd = item if isinstance(item, int) else item.fileno()
-            if fd < 0:
-                raise ValueError("file descriptor cannot be a negative integer")
-            wanted.setdefault(fd, [0, []])
-            wanted[fd][0] |= mask
-            wanted[fd][1].append((item, mask))
-    for fd, (mask, _) in wanted.items():
-        poller.register(fd, mask)
-    milliseconds = None if timeout is None else max(0, math.ceil(timeout * 1000))
-    readable, writable = [], []
-    for fd, events in poller.poll(milliseconds):
-        broken = events & (select.POLLHUP | select.POLLERR | select.POLLNVAL)
-        for item, mask in wanted.get(fd, (0, ()))[1]:
-            if mask & select.POLLOUT:
-                if events & select.POLLOUT or broken:
-                    writable.append(item)
-            elif events & (select.POLLIN | select.POLLPRI) or broken:
-                readable.append(item)
-    return readable, writable
-
-
 def peer_done(sock):
     """True once SOCK's peer has closed (or shut down) its sending side, even while bytes it sent are still unread
     (POLLRDHUP, Linux; elsewhere False: the caller waits as before). A peek at the first bytes cannot see that end

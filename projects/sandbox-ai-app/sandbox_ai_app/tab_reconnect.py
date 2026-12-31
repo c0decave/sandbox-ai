@@ -12,7 +12,7 @@ from shiboken6 import isValid
 from . import button_icons, theme
 from .host_shell import BUTTON_ICON, BUTTON_WIDTH
 from .i18n import tr
-from .widgets import TAB_CLOSE_SIZE, safe_tooltip, tab_close_button
+from .widgets import TAB_CLOSE_SIZE, safe_tooltip, set_tab_button, tab_close_button
 
 NAME = "tabReconnect"  # the button's object name
 ICON = "reconnect"  # its drawing (button_icons.SVGS)
@@ -42,7 +42,7 @@ def show(bar, index, act):
     holder = bar.tabButton(index, SIDE)
     if holder is None or getattr(holder, "close_button", None) is None:
         holder, _close = tab_close_button(bar)
-        bar.setTabButton(index, SIDE, holder)
+        set_tab_button(bar, index, SIDE, holder)
     button = QToolButton(holder)
     button.setObjectName(NAME)
     button.setAutoRaise(True)

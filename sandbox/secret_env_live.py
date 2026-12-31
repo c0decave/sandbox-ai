@@ -55,6 +55,8 @@ NAMES_FILE = "secret-env-names.json"       # in the session directory: = runtime
 LOCK_FILE = "secret-env.lock"              # in the run's directory: one give or revoke at a time (given_lock)
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 LIMIT = 64                                  # variables given to one run
+# What Claude Code takes before its login file (session_login.SHADOW_VARIABLES): said when one is given.
+CLAUDE_LOGIN_VARIABLES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 NEW_SHELLS = ("every `bash -c` the agent runs and every login shell read /opt/toolchains/env.sh; a shell opened "
               "before gets it with: . /opt/toolchains/env.sh")
 LIMIT_TEXT = "the running agent's own environment cannot change: it does not have {name}; new shells do"
@@ -294,6 +296,11 @@ def give_locked(entry, record, secret, variable=None, keep=False, asker=None):
             kept = bool(net().keep_in_project(record, ["--secret-env", spec])[1])
         except (OSError, ValueError) as exc:
             notes.append(f"not kept for the project's later starts: {printable(exc)}")
+    if variable in CLAUDE_LOGIN_VARIABLES and record.get("agent", entry.get("agent")) == "claude":
+        # (auth review R2, l4mp3: a token given this way was what Claude Code used, and nothing said so)
+        notes.append(f"Claude Code takes {variable} before its login file: a Claude Code started in a new shell uses "
+                     f"it (sandbox-ai login --status shows it; sandbox-ai login give {printable(entry['name'])} claude "
+                     "takes it back)")
     note = f"--secret-env {variable}" + (f" (the secret {secret})" if secret != variable else "")
     added_entry(record, variable, spec)
     note_event(entry, record, "component-add", note)

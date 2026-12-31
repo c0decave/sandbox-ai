@@ -815,8 +815,10 @@ def ensure(directory=None, out=print, ask=None, source=None, base=None, timeout=
                 write_record(directory, {**{key: value for key, value in record.items() if value is not None},
                                          "attempt": time.time(), "error": printable(exc, 600), "wait": RETRY_AFTER})
             return status(directory)
-    out(f"sandbox-ai: the known malicious packages: {info['total']} entries, made {info['generated']}, signed by a "
-        "release key")
+    made = module("textout").local_time(info["generated"])
+    for line in module("textout").fit(f"sandbox-ai: the known malicious packages: {info['total']} entries, made "
+                                      f"{made}, signed by a release key"):
+        out(line)
     return info
 
 
@@ -1097,7 +1099,9 @@ def sync_with_update(out=print, directory=None, source=None, base=None):
         out(f"sandbox-ai: the copy of the known malicious packages was not synced: {printable(exc, 400)} "
             "(sandbox-ai packages sync tries again; sandbox-ai packages status shows the copy here)")
         return None
-    out(f"sandbox-ai: synced the known malicious packages: {result['total']} entries, made {result['generated']}")
+    for line in module("textout").fit(f"sandbox-ai: synced the known malicious packages: {result['total']} entries, "
+                                      f"made {module('textout').local_time(result['generated'])}"):
+        out(line)
     return result
 
 
@@ -1250,12 +1254,17 @@ def refresh(directory=None, out=print, source=None, base=None, now=None, downloa
                                      "via": via or record["via"], "error": None if via else error or "nothing made",
                                      "wait": wait})
     if kept:
-        out(f"sandbox-ai: the known malicious packages: the signed copy here (made {result['generated']}) is the "
-            f"newest published; it is kept (a build from OSV's dumps replaces it only once it is {SIGNED_KEEP_DAYS} "
-            "days old)")
+        made = module("textout").local_time(result["generated"])
+        for line in module("textout").fit(
+                f"sandbox-ai: the known malicious packages: the signed copy here (made {made}) is the newest "
+                f"published; it is kept (a build from OSV's dumps replaces it only once it is {SIGNED_KEEP_DAYS} days "
+                "old)"):
+            out(line)
     elif via == "signed":
-        out(f"sandbox-ai: the known malicious packages: {result['total']} entries, made {result['generated']}, "
-            "signed by a release key")
+        for line in module("textout").fit(f"sandbox-ai: the known malicious packages: {result['total']} entries, made "
+                                          f"{module('textout').local_time(result['generated'])}, signed by a release "
+                                          "key"):
+            out(line)
     elif via == "osv":
         out(f"sandbox-ai: the known malicious packages: {result['total']} entries, built from OSV's dumps (not "
             "signed; sandbox-ai packages status says so)")
@@ -1414,7 +1423,7 @@ def proxy_settings(rulesets, mode=None, mode_name=None, allow=(), min_age_days=N
     base = dict(rt.PACKAGE_DEFAULTS)
     if isinstance(mode_base, dict):
         with contextlib.suppress(ValueError):
-            base.update(rt.package_settings(mode_base))
+            base.update(rt.package_settings(mode_base, report=True))
     if isinstance(min_age_days, int) and not isinstance(min_age_days, bool) and \
             rt.PACKAGE_AGE_RANGE[0] <= min_age_days <= rt.PACKAGE_AGE_RANGE[1]:
         base["min_age_days"] = min_age_days
@@ -1443,7 +1452,7 @@ def advisory_text(advisory):
 
 def when_text(stamped):
     """A stamp as a line says it (2026-12-10 14:30 UTC), or "soon" for None: the job's next run."""
-    return "soon (at the next run of the update timer)" if not stamped else stamped.replace("T", " ")[:16] + " UTC"
+    return "soon (at the next run of the update timer)" if not stamped else module("textout").local_time(stamped)
 
 
 def no_copy_hint(info, verb="builds"):
@@ -1459,26 +1468,32 @@ def no_copy_hint(info, verb="builds"):
     return f"{where} (next try {when_text(sync.get('next'))}); build it now: sandbox-ai packages update"
 
 
-def sync_lines(info):
-    """The lines of `packages status` about the daily refresh."""
+def sync_fields(info):
+    """The fields of `packages status` about the daily refresh: [(key, value)]."""
     sync = info.get("sync") or {}
     if sync.get("setting") == "off":
-        lines = ["  update:  packages_sync is off: sandbox-ai packages update builds the copy now "
-                 "(sandbox-ai defaults set packages_sync daily: once a day, by the update timer)"]
+        fields = [("update", "packages_sync is off: sandbox-ai packages update builds the copy now "
+                             "(sandbox-ai defaults set packages_sync daily: once a day, by the update timer)")]
     else:
-        lines = [f"  update:  daily, by the update timer (sandbox-ai update mode); next try "
-                 f"{when_text(sync.get('next'))}"]
+        fields = [("update", f"daily, by the update timer (sandbox-ai update mode); next try "
+                             f"{when_text(sync.get('next'))}")]
     if sync.get("last_attempt"):
-        lines.append(f"  last try: {when_text(sync['last_attempt'])}, " + (
+        fields.append(("last try", f"{when_text(sync['last_attempt'])}, " + (
             f"failed: {printable(sync['error'], 300)} - tries again after the wait of a failure (an hour)"
             if sync.get("error") else "worked (" + ("the signed copy" if sync.get("via") == "signed" else
-                                                    "built from OSV's dumps") + ")"))
-    return lines
+                                                    "built from OSV's dumps") + ")")))
+    return fields
+
+
+def sync_lines(info):
+    """The lines of `packages status` about the daily refresh."""
+    return [f"  {key}:  {value}" for key, value in sync_fields(info)]
 
 
 def status_lines(info, colour=None):
-    """`packages status` as lines."""
-    t = module("textout")
+    """`packages status` as lines: what the copy is in one line, then its fields (textout.fields: the keys aligned,
+    each value wrapped at the terminal's width; times to the minute, the folder with ~)."""
+    t, lines = module("textout"), []
     if not info["present"]:
         if (info.get("sync") or {}).get("setting") == "off":
             fetch_text = "Build it: sandbox-ai packages update (the signed copy if the release source publishes one, " \
@@ -1486,29 +1501,36 @@ def status_lines(info, colour=None):
         else:
             fetch_text = "It is built from OSV's dumps by the daily update (or the signed copy, when the release " \
                          "source publishes one); build it now: sandbox-ai packages update"
-        return [t.style("no copy of the known malicious packages on this machine", "warn", colour) +
-                ": the guard checks release age and new names only.", fetch_text, *sync_lines(info)]
+        lines += t.fit(t.style("no copy of the known malicious packages on this machine", "warn", colour) +
+                       ": the guard checks release age and new names only.")
+        lines += t.fit(fetch_text)
+        t.fields(sync_fields(info), out=lines.append, colour=colour)
+        return lines
     signed = f"signed by a release key ({info['signer']})" if info["signed"] else \
         t.style("not signed", "warn", colour) + f" ({info['unsigned']})"
     age = f"{info['age_days']} day{'' if info['age_days'] == 1 else 's'} old"
-    lines = [f"The known malicious packages (OSV MAL-...): made {info['generated']}, "
-             + (t.style(age, "warn", colour) if info["stale"] else age) + f", {signed}",
-             f"  entries: {info['total']} (" + ", ".join(f"{name} {count}" for name, count in
-                                                         sorted(info["entries"].items())) + ")",
-             *([f"  sources: OSV (osv.dev), " + ", ".join(f"{printable(name, 40)} ({printable(what, 120)})"
-                                                         for name, what in sorted(info["sources"].items()))]
-               if info.get("sources") else []),
-             *([t.style(f"  no list of: {', '.join(info['without'])}", "warn", colour) + " (a copy in the older "
-                "format: their downloads are not looked up) - sandbox-ai packages update"]
-               if info.get("without") else []),
-             f"  synced:  {info['synced'] or '?'} from {info['source'] or '?'}", f"  folder:  {info['directory']}",
-             *sync_lines(info)]
+    lines += t.fit("The known malicious packages (OSV MAL-...): made " + t.local_time(info["generated"]) + ", "
+                   + (t.style(age, "warn", colour) if info["stale"] else age))
+    fields = [("signed", signed),
+              ("entries", f"{info['total']:,} (" + ", ".join(f"{name} {count:,}" for name, count in
+                                                            sorted(info["entries"].items())) + ")")]
+    if info.get("sources"):
+        fields.append(("sources", "OSV (osv.dev), " + ", ".join(f"{printable(name, 40)} ({printable(what, 120)})"
+                                                                for name, what in sorted(info["sources"].items()))))
+    if info.get("without"):
+        fields.append(("no list of", t.style(", ".join(info["without"]), "warn", colour) + " (a copy in the older "
+                       "format: their downloads are not looked up) - sandbox-ai packages update"))
+    # (the source without its https:// - the release source's own address fits 80 columns then)
+    fields += [("synced", (t.local_time(info["synced"]) if info["synced"] else "?") + " from "
+                + re.sub(r"^https://", "", info["source"] or "?")),
+               ("folder", t.home_short(info["directory"])), *sync_fields(info)]
     if info["problem"]:
-        lines.append(t.style(f"  problem: {info['problem']}", "bad", colour) + " - sandbox-ai packages update "
-                     "fetches it again (the next start does so by itself)")
+        fields.append(("problem", t.style(info["problem"], "bad", colour) + " - sandbox-ai packages update fetches it "
+                       "again (the next start does so by itself)"))
     elif info["stale"]:
-        lines.append(f"  older than {STALE_DAYS} days: sandbox-ai packages update (new malware is missing; the age "
-                     "check covers part of the gap)")
+        fields.append((f"older than {STALE_DAYS} days", "sandbox-ai packages update (new malware is missing; the age "
+                       "check covers part of the gap)"))
+    t.fields(fields, out=lines.append, colour=colour)
     return lines
 
 
@@ -1635,7 +1657,9 @@ def main(argv=None, out=print):
                 raise ValueError("the administrator's policy requires signatures (require_signed_updates): only a copy "
                                  "signed by a release key is taken, not one built from OSV's dumps (--osv) or taken by "
                                  "its checksum (--sha256)")
-            say = (lambda line: None) if a.json else out
+            shown = (lambda line: None) if a.json else out
+            # (quiet on success: each list's count once, in the status below - not a line per list before it)
+            say = (lambda line: None if re.fullmatch(r"[\w-]+\.list: \d+ entries", str(line)) else shown(line))
 
             def from_osv():
                 say("Building the copy from OSV's dumps: nobody signed them (TLS to their host is all that vouches "
@@ -1722,7 +1746,8 @@ def main(argv=None, out=print):
             if a.json:
                 out(json.dumps({**known, **({"*": everywhere} if everywhere else {})}, indent=2))
             elif not known and not everywhere:
-                out("(none)" + ("" if a.all else f" for {project_key(a.project)}; --all: every project's"))
+                out("(none)" + ("" if a.all else f" for {module('textout').home_short(project_key(a.project))}; "
+                                             "--all: every project's"))
             else:
                 module("textout").table(["PROJECT", "PACKAGE"], [["(every project)", spec] for spec in everywhere] +
                                         [[printable(project), spec] for project, specs in sorted(known.items())

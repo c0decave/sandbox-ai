@@ -1,5 +1,5 @@
 """The entries of a terminal tab's right-click menu that act on its session (TerminalsPage.tab_actions): Show on the
-Board, Operator mode, Browser, ARTEX console, File manager, Notes, Edit project file, New from this sandbox, Logs, Open shell, Session
+Board, Operator mode, Browser, ARTEX console, Login, File manager, Notes, Edit project file, New from this sandbox, Logs, Open shell, Session
 HOST Shell, Add folder, While it runs, Security mode. Each is (text, enabled, why, callback) - greyed out with its reason
 where the session or the window cannot do it. A mixin of TerminalsPage, moved out of terminal.py to keep it under
 the size limit; no behaviour of its own."""
@@ -41,6 +41,14 @@ class TabEntries:
         if instance is None or page is None or not hasattr(page, "artex_entry"):
             return None
         return page.artex_entry(instance)
+
+    def login_entry(self, instance):
+        """The tab menu's "Login…" of a Claude start (user 2026-12-29): the Sessions page's own (login_entry); None
+        for another agent's, or when the app does not know the start."""
+        page = self.sessions_page() if self.sessions_page is not None else None
+        if instance is None or page is None or not hasattr(page, "login_entry"):
+            return None
+        return page.login_entry(instance)
 
     def files_entry(self, instance):
         """The tab menu's "File manager": the session's folders (its workspaces, HOME, run directory), each opening the
@@ -89,13 +97,43 @@ class TabEntries:
             return (tr("Logs"), False, tr("Not a session the app knows (yet): see Sessions"), None)
         return request(instance)
 
+    def fresh(self, instance):
+        """INSTANCE as the Sessions page lists it now (after a resume: its new run), else as it was."""
+        page = self.sessions_page() if getattr(self, "sessions_page", None) is not None else None
+        found = (getattr(page, "instances", None) or {}).get(getattr(instance, "key", None)) if page is not None \
+            else None
+        return found if found is not None else instance
+
+    def while_runs(self, instance, request):
+        """Why an entry that acts on the running session INSTANCE (REQUEST: the window's) cannot now, or None - for a
+        paused or a stopped session of the app's with the resume as its fix (asked once, resumed by the Sessions
+        page, then the entry's own action; dead-end round R07: greyed "Only while the session runs")."""
+        if instance is not None and instance.state == "running" and request is not None:
+            return None
+        why = tr("Only while the session runs (a session the app knows: see Sessions)")
+        page = self.sessions_page() if getattr(self, "sessions_page", None) is not None else None
+        if instance is None or request is None or page is None:
+            return why
+        if instance.state == "paused" and callable(getattr(page, "paused_why", None)):
+            return page.paused_why(instance, why)
+        if instance.state == "stopped" and callable(getattr(page, "stopped_why", None)):
+            return page.stopped_why(instance, why)
+        if instance.state == "orphaned":  # (its supervisor gone: only its restart gives it one - the one question; R16)
+            from . import live_fixes
+            from .ui_sessions_data import ORPHANED_WHY
+            return live_fixes.reason(tr(ORPHANED_WHY), getattr(instance, "host", "local") or "local", instance.name,
+                                     restart=True)
+        return why
+
     def shell_entry(self, instance):
         """The tab menu's "Open shell" (user 2026-11-19): a shell in the session's sandbox under the agent's rules
-        (`sandbox-ai shell NAME`; on a host over SSH) in a tab of its own - the Sessions page's Shell; while it runs."""
-        running = instance is not None and instance.state == "running"
-        why = None if running and getattr(self, "shell_request", None) is not None else \
-            tr("Only while the session runs (a session the app knows: see Sessions)")
-        return (tr("Open shell"), why is None, why, lambda: self.shell_request(instance))
+        (`sandbox-ai shell NAME`; on a host over SSH) in a tab of its own - the Sessions page's Shell; while it runs
+        (paused or stopped: resumed first, asked - while_runs)."""
+        request = getattr(self, "shell_request", None)
+        # (orphaned: its supervisor gone, its pod on - sandbox-ai shell opens one there, R12; dead-end round R16)
+        orphaned = instance is not None and instance.state == "orphaned" and request is not None
+        why = None if orphaned else self.while_runs(instance, request)
+        return (tr("Open shell"), why is None, why, lambda: self.shell_request(self.fresh(instance)))
 
     def host_shell_entry(self, instance, view=None, own=False):
         """The menus' "Session HOST Shell" (user 2026-12-05): a shell OUTSIDE the sandbox, on the host where it runs,
@@ -117,10 +155,14 @@ class TabEntries:
         request = getattr(self, "mode_menu_request", None)
         return request(self, instance) if request is not None and instance is not None else None
 
+    def pentest_entry(self, instance):
+        """The tab menu's "Pentest Mode" (user 2026-12-29): the Sessions page's entry for the tab's session (the window
+        builds it: pentest_entry_request), or None (no window, a start the app does not know)."""
+        request = getattr(self, "pentest_entry_request", None)
+        return request(instance) if request is not None and instance is not None else None
+
     def workspace_entry(self, instance):
         """The tab menu's "Add folder…" (user 2026-11-19): a folder of this machine, of the session's host or of another
         machine (sshfs) mounted into the running session - the Sessions page's Add workspace… for it."""
-        running = instance is not None and instance.state == "running"
-        why = None if running and getattr(self, "workspace_request", None) is not None else \
-            tr("Only while the session runs (a session the app knows: see Sessions)")
-        return (tr("Add folder…"), why is None, why, lambda: self.workspace_request(instance))
+        why = self.while_runs(instance, getattr(self, "workspace_request", None))
+        return (tr("Add folder…"), why is None, why, lambda: self.workspace_request(self.fresh(instance)))

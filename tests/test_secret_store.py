@@ -113,11 +113,15 @@ def test_without_a_usable_keyring_set_keeps_the_secret_in_the_files(tmp_path, mo
     assert lines == ["GH_PUSH kept (file, not encrypted: sandbox-ai secrets password set)"] and ss.get("GH_PUSH") == "ghp_value"
 
 
-def test_a_keyring_that_refuses_says_how_to_keep_it_in_the_files(monkeypatch, capsys):
+def test_a_keyring_that_refuses_keeps_it_in_the_files(monkeypatch, capsys):
+    # (dead-end round R06: kept in sandbox-ai's own files, never "SANDBOX_AI_SECRETS=file ..." to type)
     refusing = ss.KeyringStore(run=lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "secret-tool: locked\n"))
     monkeypatch.setattr(ss, "store", lambda: refusing)
-    assert ss.main(["set", "GH_PUSH"], stdin=io.StringIO("ghp_value\n")) == 1
-    assert "SANDBOX_AI_SECRETS=file sandbox-ai secrets set GH_PUSH" in capsys.readouterr().err
+    monkeypatch.setenv(ss.PLAIN_CHOICE, "1")
+    lines = []
+    assert ss.main(["set", "GH_PUSH"], stdin=io.StringIO("ghp_value\n"), out=lines.append) == 0
+    assert ss.FileStore().get("GH_PUSH") == "ghp_value" and "keyring refused it: secret-tool: locked" in lines[0]
+    assert "SANDBOX_AI_SECRETS=file" not in capsys.readouterr().err
 
 
 def test_set_refuses_several_lines_and_an_unset_variable(tmp_path, monkeypatch, capsys):

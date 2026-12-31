@@ -14,7 +14,6 @@ from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import tempfile
-import urllib.request
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -185,7 +184,9 @@ def fetch(arch=None, lock_text=None, root=None, opener=None, timeout=60):
     final = folder(arch, text, root)
     if present(arch, text, root) is not None:
         return final
-    opener = opener or urllib.request.urlopen
+    if opener is None:  # (here: every start looks for the parts, and urllib.request brought http.client, email and ssl
+        import urllib.request  # into the supervisor of each run, about 2.6 MiB of it)
+        opener = urllib.request.urlopen
     final.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{arch}-", dir=final.parent))
     try:

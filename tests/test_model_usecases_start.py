@@ -107,7 +107,7 @@ def start(llm_value=NAME, agent="opencode", **options):
 
 def test_llm_set_memory_is_stored_shown_and_dropped(studio):
     out = run("set", NAME, "--memory", "64")
-    assert "memory: 64 GB" in out
+    assert "memory 64 GB" in " ".join(out.split())  # (its fields aligned)
     assert json.loads(run("show", NAME, "--json"))["memory_gb"] == 64
     run("set", NAME, "--memory", "0")
     assert json.loads(run("show", NAME, "--json"))["memory_gb"] is None

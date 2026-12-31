@@ -57,7 +57,8 @@ def test_list_json_marks_the_running_session_on_an_older_image(podman):
 def test_list_says_below_the_table_how_to_take_the_newer_image(podman):
     register("claude-0000aaaa", name="web", pod="agent-web")
     said = [line for line in listing(["-nc"]) if "older image" in line]
-    assert len(said) == 1 and said[0].startswith("web runs on an older image") and "a newer one is there" in said[0]
+    # (one short line since the CLI tables A of 0.2.91: "a newer one is there" left out - "older" says it)
+    assert len(said) == 1 and said[0].startswith("web runs on an older image: ")
     assert "sandbox-ai resume web --restart" in said[0] or "sandbox-ai stop web" in said[0], said
 
 

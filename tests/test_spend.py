@@ -572,7 +572,8 @@ def test_stats_usage_and_the_report_show_the_spend(tmp_path):
     assert data["spend"]["total"]["usd"] == 1.5 and data["spend"]["groups"][0]["key"] == "claude"
     assert data["spend"]["runs"]["run-a"]["requests"] == 2
     text = monitor.usage_text(data)
-    assert "model requests (sandbox-ai spend), by agent:" in text and "claude: USD 1.50 - 2 requests" in text
+    assert "model requests  sandbox-ai spend, by agent" in text  # (a grid: the cost first, the name last)
+    assert next(line for line in text.splitlines() if line.endswith("  claude")).split()[:3] == ["USD", "1.50", "2"]
     report = load("sandbox_report_spend", "sandbox/report.py")
     found = report.spend_data([{"run": "run-a", "log_dir": str(folder)}, {"run": "other"}])
     assert found["total"]["usd"] == 1.5 and found["runs"][0]["budgets"][0]["share"] == 0.3
@@ -888,10 +889,10 @@ def test_spend_says_what_was_priced_at_the_fallback(tmp_path):
     assert listed.returncode == 0, listed.stderr
     assert "USD 0.80" in listed.stdout
     assert ("note: 1 request(s) priced at the fallback price USD 20.00 in / USD 120.00 out per million tokens "
-            "(no price known for mystery-2)") in listed.stdout
+            "(no price known for mystery-2)") in " ".join(listed.stdout.split())  # (a note wraps at the terminal)
     shown = sandbox_ai(tmp_path, "run", "run-f")
     assert ("1 request(s) priced at the fallback price USD 20.00 in / USD 120.00 out per million tokens: no price "
-            "known for mystery-2") in shown.stdout, shown.stdout
+            "known for mystery-2") in " ".join(shown.stdout.split()), shown.stdout
     state = json.loads(sandbox_ai(tmp_path, "run", "run-f", "--json").stdout)
     assert state["fallback"] == 1 and state["fallback_models"] == ["mystery-2"]
     assert state["fallback_price"] == {"in": 20.0, "out": 120.0} and state["usd"] == pytest.approx(0.8)

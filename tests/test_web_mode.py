@@ -40,7 +40,7 @@ def test_the_modes_are_the_launchers():
     spec.loader.exec_module(modes)
     assert w.MODE_NAMES == modes.NAMES
     script = (ROOT / "sandbox/web/app.js").read_text()
-    assert 'const MODE_NAMES = ["lax", "low", "medium", "high", "paranoid"];' in script
+    assert 'const MODE_NAMES = ["open", "lax", "low", "medium", "high", "paranoid"];' in script
     for key, (how, _) in modes.SWITCH.items():  # every key the command names has its words on the page
         if how in ("live", "both"):
             assert f"{key}: N_(" in script.split("const MODE_LIVE = {")[1].split("};")[0], key
@@ -197,7 +197,7 @@ def test_the_mode_card_shows_both_parts_and_asks_before_laxer_and_a_restart(tmp_
         .replace("__LAXER__", json.dumps(LAXER))
     result = run_driver(tmp_path, source, "mode")
     assert result["heading"] == "Security mode of web on ct1" and result["now"] == "Security mode now: medium."
-    assert result["options"] == ["lax", "low", "medium ✓", "high", "paranoid"]
+    assert result["options"] == ["Everything allowed (open)", "lax", "low", "medium ✓", "high", "paranoid"]
     assert result["sections"] == ["At once, while it runs", "Only with a restart (until then as it started)"]
     assert result["plan"] == [
         "what it may reach by default", "how long an answer may hold", "Closes: HTTPS to example.org",

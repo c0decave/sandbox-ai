@@ -6,7 +6,10 @@
                                                        10 minutes; --cached asks no host)
   sandbox-ai hosts add NAME USER@HOST [--port N] [--identity FILE] [--description TEXT] [--command PATH]
                        [--update-sudo]
-  sandbox-ai hosts set NAME --update-sudo on|off       whether its update needs sudo (a system installation)
+  sandbox-ai hosts set NAME [--ssh USER@HOST] [--port N] [--identity FILE] [--description TEXT] [--command PATH]
+                       [--update-sudo on|off]          change its settings in place ("" takes an
+                                                       optional one out; a new address's host key is
+                                                       learnt anew)
   sandbox-ai hosts remove NAME
   sandbox-ai hosts test NAME [--json]                  SSH, the host's sandbox-ai version, its doctor
   sandbox-ai hosts update NAME...|--all [--version X.Y.Z] [--sudo] [--jobs N] [--installation user|system|all]
@@ -67,6 +70,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import socket
 import stat
@@ -649,13 +653,16 @@ EXECUTABLE = re.compile(r"/[^\0\n\r]{1,400}/current/sandbox-ai")
 # tag of the terminal tab a start runs in, by which it finds the start's session (run.json app_tab).
 # ... and the name `hosts run` knows this host by (via_host.py: the host's sandbox-ai then names its hint commands as
 # this machine types them, `sandbox-ai hosts run NAME -- ...`).
+# ... and the notes of what worked (launchlog.note) in debug mode: this machine's --debug, SANDBOX_AI_DEBUG or a front
+# end's debug setting (SANDBOX_AI_NOTES) asks the host's sandbox-ai for them too.
 # ... and what the terminal the command runs in lets the sandbox's output do (runtime.TerminalFilter): the app's tab and
 # the web page's terminal ask before a program puts text on the clipboard, so their attach and shell pass a clipboard
 # text on - on a host too (without it the host's attach held every copy back: no Copy to the clipboard bar, the user
 # 2026-12-28).
 VIA_HOST_ENV = "SANDBOX_AI_VIA_HOST"
+NOTES_ENV = "SANDBOX_AI_NOTES"
 TERMINAL_FILTER_ENV = "SANDBOX_AI_TERMINAL_FILTER"
-REMOTE_ENV = frozenset({"SANDBOX_AI_APP_TAB", VIA_HOST_ENV, TERMINAL_FILTER_ENV})
+REMOTE_ENV = frozenset({"SANDBOX_AI_APP_TAB", VIA_HOST_ENV, NOTES_ENV, TERMINAL_FILTER_ENV})
 REMOTE_ENV_VALUE = re.compile(r"[A-Za-z0-9]{1,64}")
 REMOTE_ENV_VALUES = {VIA_HOST_ENV: re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"),  # (a host's name: no shell word)
                      TERMINAL_FILTER_ENV: re.compile(r"on|clipboard|strict|off")}
@@ -720,9 +727,10 @@ def remote_command(entry, args, sudo=None, executable=None, env=None):
                            f'else exec sandbox-ai {quoted}; fi')
 
 
-def argv(name, args, tty=False, path=None, sudo=None, control=None, executable=None, env=None):
+def argv(name, args, tty=False, path=None, sudo=None, control=None, executable=None, env=None, notes=None):
     """The command line that runs `sandbox-ai ARGS` on host NAME (LOCAL: this machine's sandbox-ai); SUDO,
-    EXECUTABLE, ENV: see remote_command (ENV: for another host only; here the caller's own environment holds it)."""
+    EXECUTABLE, ENV: see remote_command (ENV: for another host only; here the caller's own environment holds it).
+    NOTES: the host's sandbox-ai says its notes of what worked (SANDBOX_AI_NOTES; default: in debug mode here)."""
     if any(not isinstance(arg, str) or "\0" in arg for arg in args):
         raise ValueError("an argument is not a string without NUL")
     if args and not args[0].strip():  # (never sent: there it is only "unknown command ''")
@@ -730,31 +738,39 @@ def argv(name, args, tty=False, path=None, sudo=None, control=None, executable=N
     if sudo not in (None, *SUDO):
         raise ValueError(f"sudo is one of {', '.join(SUDO)}")
     if name == LOCAL:
+        # launcher/main.py runs main.py from its cached bytecode (12 ms of each command the web interface runs every
+        # few seconds - performance round 0.2.91, web); a copy without it runs main.py itself
         here = Path(__file__).resolve().parent
-        command = [sys.executable, "-I", str(here / "main.py"), *args]
+        stub = here / "launcher" / "main.py"
+        command = [sys.executable, "-I", str(stub if stub.is_file() else here / "main.py"), *args]
         return ["sudo", *(["-n"] if sudo == "batch" else []), "--", *command] if sudo else command
     hosts = load(path)
     if name not in hosts:
         raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
     entry = hosts[name]
+    if notes or notes is None and LOG.notes_shown():  # (debug mode here: the host's notes of what worked too)
+        env = {**(env or {}), NOTES_ENV: "1"}
     return [*ssh_base(entry, tty, control=None if tty else control),
             remote_command(entry, args, sudo, executable, env)]
 
 
-def run(name, args, input=None, timeout=120, path=None, runner=subprocess.run, sudo=None, executable=None):
+def run(name, args, input=None, timeout=120, path=None, runner=subprocess.run, sudo=None, executable=None,
+        notes=None, shared=None):
     """(exit status, stdout, stderr) of `sandbox-ai ARGS` on host NAME; 255 when SSH itself failed, 124 when it
     did not end within TIMEOUT seconds (starting the shared connection included). EXECUTABLE: an installation's own
-    command there (remote_command)."""
+    command there (remote_command). NOTES: it says its notes of what worked too (a front end in its debug mode;
+    default: in debug mode here - launchlog.notes_shown). SHARED: the control socket of the host's shared connection
+    that the caller ensured just now (ensure_master: not asked again)."""
     begun = time.monotonic()
     deadline = begun + timeout
     control = entry = None
     if name != LOCAL and runner is subprocess.run:  # (tests give a runner of their own: one command each)
         entry = load(path).get(name)
-        control = control_path(entry) if entry else None
-        if control is not None and not ensure_master(entry, control, deadline=deadline):
+        control = (shared if shared is not None else control_path(entry)) if entry else None
+        if control is not None and shared is None and not ensure_master(entry, control, deadline=deadline):
             control = None
     status, out, err, answered = run_once(name, args, input, deadline - time.monotonic(), timeout, path, runner,
-                                          sudo, control, executable)
+                                          sudo, control, executable, notes)
     if control is not None and (status == 255 or status == 124 and not answered):
         # The master may be dead (it still answers -O check, locally): it stops taking new sessions (-O stop, so
         # the commands running through it on that host go on), and the next command makes a new one. The command
@@ -764,7 +780,7 @@ def run(name, args, input=None, timeout=120, path=None, runner=subprocess.run, s
         if status == 255 and mux_refused(out, err):
             status, out, err, _ = run_once(name, args, input, max(deadline - time.monotonic(),
                                                                   min(timeout, CONNECT_TIMEOUT + 5)),
-                                           timeout, path, runner, sudo, None, executable)
+                                           timeout, path, runner, sudo, None, executable, notes)
     ran(name, f"sandbox-ai {LOG.command_line(args)}", begun, status, err)
     return status, out, err
 
@@ -817,13 +833,13 @@ def mux_refused(out, err):
 OUTPUT_LIMIT = 64 << 20
 
 
-def bounded_run(command, input=None, capture_output=True, text=True, timeout=None, stdin=None, limit=None):
+def bounded_run(command, input=None, capture_output=True, text=True, timeout=None, stdin=None, limit=None, env=None):
     """subprocess.run(COMMAND, capture_output=True, text=True) that keeps at most LIMIT bytes (OUTPUT_LIMIT) of standard
     output and error together: past it the command is killed and the result is exit status 125 with a message in place
     of its output. TimeoutExpired as subprocess.run raises it (with what was read so far)."""
     limit = OUTPUT_LIMIT if limit is None else limit
     process = subprocess.Popen(command, stdin=subprocess.PIPE if input is not None else stdin,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     pieces, size, over, lock = {"out": [], "err": []}, [0], threading.Event(), threading.Lock()
 
     def read(stream, key):
@@ -865,21 +881,27 @@ def bounded_run(command, input=None, capture_output=True, text=True, timeout=Non
     if over.is_set():
         process.wait()
         return subprocess.CompletedProcess(command, 125, "", f"its output is larger than {limit >> 20} MiB: stopped")
-    return subprocess.CompletedProcess(command, process.returncode,
-                                       b"".join(pieces["out"]).decode("utf-8", "replace"),
-                                       b"".join(pieces["err"]).decode("utf-8", "replace"))
+    texts = {}
+    for key in ("out", "err"):  # (the pieces go once joined: the answer is held twice at most, not three times)
+        joined = b"".join(pieces[key])
+        pieces[key].clear()
+        texts[key] = joined.decode("utf-8", "replace")
+        del joined
+    return subprocess.CompletedProcess(command, process.returncode, texts["out"], texts["err"])
 
 
-def run_once(name, args, input, seconds, timeout, path, runner, sudo, control, executable=None):
+def run_once(name, args, input, seconds, timeout, path, runner, sudo, control, executable=None, notes=None):
     """(status, stdout, stderr, whether anything was answered) of one try of run() within SECONDS."""
-    command = argv(name, args, path=path, sudo=sudo, control=control, executable=executable)
+    command = argv(name, args, path=path, sudo=sudo, control=control, executable=executable, notes=notes)
+    # (here: NOTES in the environment of this machine's sandbox-ai - another host's gets it exported, argv)
+    extra = {"env": {**os.environ, NOTES_ENV: "1"}} if notes and name == LOCAL else {}
     if seconds <= 0:
         return 124, "", f"sandbox-ai on {name}: no answer within {timeout} s", False
     if runner is subprocess.run:
         runner = bounded_run  # (tests give a runner of their own)
     try:
         done = runner(command, input=input, capture_output=True, text=True, timeout=seconds,
-                      **({} if input is not None else {"stdin": subprocess.DEVNULL}))
+                      **({} if input is not None else {"stdin": subprocess.DEVNULL}), **extra)
     except subprocess.TimeoutExpired as exc:
         return 124, "", f"sandbox-ai on {name}: no answer within {timeout} s", bool(exc.stdout or exc.stderr)
     except OSError as exc:
@@ -1199,12 +1221,13 @@ def fixed_text(change):
             f"private ({change['now']})")
 
 
-def run_fixing(name, args, timeout=30, path=None, runner=subprocess.run, sudo=None, executable=None):
+def run_fixing(name, args, timeout=30, path=None, runner=subprocess.run, sudo=None, executable=None, shared=None):
     """run() for host NAME with its key files made private first, and once more when ssh still refuses a key
-    file as too open: (status, out, err, fixed, warnings)."""
+    file as too open: (status, out, err, fixed, warnings). SHARED: see run()."""
     entry = None if name == LOCAL else load(path).get(name)
     fixed, warnings = protect_keys(entry) if entry else ([], [])
-    status, out, err = run(name, args, timeout=timeout, path=path, runner=runner, sudo=sudo, executable=executable)
+    status, out, err = run(name, args, timeout=timeout, path=path, runner=runner, sudo=sudo, executable=executable,
+                           shared=shared)
     if entry and status != 0 and TOO_OPEN.search(err or ""):
         more, more_warnings = protect_keys(entry, err)
         fixed += more
@@ -1725,6 +1748,8 @@ def installation(text):
             info["update_mode"] = line[len("update mode: "):].strip()  # (0.1.122 on: sandbox-ai update mode)
         elif re.match(r"outdated: [0-9]{1,5}\b", line):  # (0.2.2 on: what its last `outdated` found)
             info["outdated"] = int(line.split()[1])
+        elif line.startswith("updating: "):  # (0.2.91 on: the update of what runs there that goes on now)
+            info["updating"] = re.sub(r" \(sandbox-ai outdated --follow\)$", "", line[len("updating: "):].strip())[:200]
     if info["kind"] == "unknown" and info["path"]:
         found = re.fullmatch(r"(/.*)/versions/[^/]+", info["path"])
         if found is None:

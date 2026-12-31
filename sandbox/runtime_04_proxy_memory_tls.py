@@ -176,8 +176,10 @@ def firejail_command(before, nested=False, shutdown=False):
     sandbox.c, monitor_application) - an MCP bridge that Goose's exit ended with SIGTERM (its extensions get
     PR_SET_PDEATHSIG SIGTERM) made a one-shot that had answered end with 143."""
     help_text = subprocess.run(["firejail", "--help"], check=True, text=True, capture_output=True).stdout
-    command = ["firejail", "--noprofile", "--quiet", "--caps.drop=all", "--nonewprivs",
-               NESTED_SECCOMP if nested else "--seccomp"]
+    # (a start in the mode open - Pentest Mode's restart: the agent keeps NET_RAW alone, isolation "raw_sockets")
+    raw = (RUN_ISOLATION or isolation_settings({})).get("raw_sockets") is True
+    command = ["firejail", "--noprofile", "--quiet", "--caps.keep=net_raw" if raw else "--caps.drop=all",
+               "--nonewprivs", NESTED_SECCOMP if nested else "--seccomp"]
     # Firejail's own filters for new namespaces and socket families, beside sandbox-ai's (own_filter).
     command += firejail_narrowing(help_text, nested, RUN_ISOLATION or isolation_settings({}),
                                   firejail_helpers_unusable())
@@ -520,9 +522,9 @@ def tmux_command(command, detached=False, sealed=None, companions=(), confine=Fa
     no_shell, no_attach = (f" {sealed[1]}<&-", f" {sealed[0]}<&-") if sealed else ("", "")
     # Terminals attach through a byte relay started here, inside Firejail: a
     # host-side tmux client could be told by the agent's server to run commands.
-    relay = shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", "--internal-attach-relay", attach_at])
+    relay = shlex.join([*SUPERVISOR_PYTHON, TERMINAL_RELAY_PATH, "--internal-attach-relay", attach_at])
     # `sandbox-ai shell`: a shell of the human is started here too, under the same rules as the window "shell".
-    shells = shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", "--internal-shell-relay", shell_at])
+    shells = shlex.join([*SUPERVISOR_PYTHON, TERMINAL_RELAY_PATH, "--internal-shell-relay", shell_at])
     record = shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", RECORD_END])
     # Sealed: the listeners are closed for the script itself before it runs anything more (date, tmux, sleep).
     start = f"""{relay}{no_shell} &
@@ -651,6 +653,9 @@ COMMANDS_LIMIT = 1 << 20
 PUSH_CHECK_SECONDS = 600  # one push's privacy check, at most (each of its Git commands has 300 s in privacy.py)
 PEEK_TIMEOUT = 1.0
 IDLE_TIMEOUT = 3600
+# In Pentest Mode (ProxyServerExchange.relay_idle): the kernel's own for an established TCP flow (nf_conntrack's
+# tcp_timeout_established, 5 days) - a shell left quiet for an hour is not ended by the proxy (review P5, R3)
+PENTEST_IDLE = 432000
 ZERO_ID = LazyRegex(rb"0{40}|0{64}")
 HTTP_PORTS = (80, 443)       # other protocols there are refused: they would only hide HTTP from the checks
 # Empty lines before a request line, which servers skip: CRLF, and also a bare LF or CR (nginx, Node and others skip
@@ -1601,6 +1606,10 @@ def allowed_destination(allow, address, port):
     ip = ipaddress.ip_address(address)
     if ip.is_loopback:
         return str(ip) in HOST_LOOPBACK and port in allow.get("loopback", [])
+    if str(ip) in (allow.get("hidden") or ()):
+        # This host itself (launcher.host_hidden: the Mac's loopback in podman machine, a gateway to the host): neither
+        # everything nor a range reaches it, only a pair the human named - as the firewall holds it.
+        return any(ip == ipaddress.ip_address(a) and port == p for a, p in allow.get("tcp", []))
     if allow.get("all"):
         return True
     if any(ip in ipaddress.ip_network(net, strict=False) for net in allow.get("nets", [])):
@@ -1684,6 +1693,7 @@ class SynProbe:
         # (socket, started)}: dialing; KEPT {(address, port): [(socket, since)]}: open, for the connections that follow.
         self.known, self.flight, self.kept, self.poller, self.fds, self.off = {}, {}, {}, select.poll(), {}, False
         self.busy_until, self.woken = float("-inf"), threading.Event()  # (the fast looks: pace, arrived)
+        self.looked = False  # (the tables were read once: whether they can be is known - "probe-off" otherwise)
         # NAMED: --llm's server (dial_first_named): passes the firewall at once, never dialed, never said closed.
         self.named = set(dial_first_named((getattr(server, "config", None) or {}).get("llm")))
 
@@ -1725,10 +1735,21 @@ class SynProbe:
                 return False
             if allowed_destination(allow, address, port):
                 return True
+            if str(ip) in (allow.get("hidden") or ()) and (allow.get("all") or any(
+                    ip in ipaddress.ip_network(net, strict=False) for net in allow.get("nets", []))):
+                return True  # (this host itself, which the firewall holds for a dial: refused there, a closed port)
             pairs = [*allow.get("once", []), *(entry[:2] for entry in allow.get("by_name", []) if isinstance(entry, list))]
             return any(ip == ipaddress.ip_address(str(a)) and port == int(p) for a, p in pairs)
         except (ValueError, TypeError):
             return False
+
+    @staticmethod
+    def may_want(allow):
+        """Whether ALLOW (the proxy's allow-list) holds anything wanted could be True for: everything, an address range,
+        an address and port, an answer "once" or an address opened by name. Without any of them the firewall holds no SYN
+        for a dial (an allowed name's HTTPS goes to the proxy at once), and a look need not read the socket tables."""
+        return bool(allow.get("all") or allow.get("nets") or allow.get("tcp") or allow.get("once") or
+                    allow.get("by_name"))
 
     def pace(self):
         """Seconds to the next look: PROBE_LOOK while a scan may be on (PROBE_BUSY), else PROBE_IDLE_LOOK."""
@@ -1761,13 +1782,16 @@ class SynProbe:
                     del self.kept[key]
         for sock in stale:  # (nobody came for it: ended cleanly, a FIN)
             self.close(sock)
+        allow = self.server.allow()
+        if self.looked and not self.may_want(allow):
+            return True  # (nothing is held for a dial: the tables are not read - a look costs ms of the kernel's time)
         waiting = self.waiting()
         if waiting is None:
             if not self.off:
                 self.off = True
                 self.report("probe-off", {"why": "the proxy cannot read /proc/net/tcp"})
             return False
-        allow = self.server.allow() if waiting else {}
+        self.looked = True
         for key in sorted(waiting):
             if len(self.flight) >= PROBE_AT_ONCE:
                 break

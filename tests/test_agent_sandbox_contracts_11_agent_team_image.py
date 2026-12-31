@@ -1366,6 +1366,23 @@ def test_load_session_login_module(scenario, tmp_path):
         assert set(module.AGENTS) <= set(s.AUTH_TARGETS) and not set(module.AGENTS) & set(s.NO_LOGIN_AGENTS)
 
 
+def test_load_claude_token_module(scenario, tmp_path, monkeypatch):
+    """claude_token.py once, with this launcher: --auth-setup-token's checks, its proxy entry and placeholder."""
+    module = s.load_claude_token_module()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    if scenario == "happy":
+        assert module is s.load_claude_token_module() and module.launcher().AUTH_TARGETS is s.AUTH_TARGETS
+        module.keep("fake-setup-token-0123456789abcdef")
+        a = s.parse_args(["claude", "--auth-setup-token"])
+        assert module.start_env(a) == {"CLAUDE_CODE_OAUTH_TOKEN": module.placeholder(module.stored()["fingerprint"])}
+        assert [entry["host"] for entry in module.start_keys(a)] == ["api.anthropic.com"]
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="no Claude setup token is kept"):
+            module.check_start(s.parse_args(["claude", "-st"]))
+    else:
+        assert module.start_env(s.parse_args(["claude"])) == {} and module.start_keys(s.parse_args(["claude"])) == []
+
+
 def test_load_spend_module(scenario):
     module = s.load_spend_module()
     if scenario == "happy":

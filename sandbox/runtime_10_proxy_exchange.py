@@ -48,15 +48,124 @@ class ProxyServerExchange:
         key, value = self.guard_value("untrusted-certs", host)
         if value not in UNTRUSTED_ALLOWS:
             return False
-        if self.model_upstream(host):
-            return untrusted_named(key, host)
+        if self.model_upstream(host):  # (Pentest Mode lifts the provider's check too: logins_lifted)
+            return untrusted_named(key, host) or self.logins_lifted(host)
         return value == UNTRUSTED_LOGINS
 
     def untrusted_logins(self, host):
         """The proxy adds its logins and keys for HOST (lower case) on a connection whose server nobody verified: the run
         holds untrusted-certs=allow-logins for it now (for the model provider or an --llm server: naming that very host)."""
         key, value = self.guard_value("untrusted-certs", host)
-        return value == UNTRUSTED_LOGINS and (not self.model_upstream(host) or untrusted_named(key, host))
+        return value == UNTRUSTED_LOGINS and (not self.model_upstream(host) or untrusted_named(key, host)
+                                              or self.logins_lifted(host))
+
+    # -- Pentest Mode: what the security mode open lifts in a run that started stricter (review P1, 2026-12-29) --
+
+    def logins_lifted(self, host):
+        """The run's pentest profile lifts every restriction also where the user's own logins and keys go, for HOST now
+        (Pentest Mode's profile: "all" with "logins", profile_logins): the model provider, an --llm server, a host the
+        proxy holds a key or a login for and the code hosts are no exception then (the user 2026-12-30)."""
+        return profile_logins(self.run_profile(), str(host or "").strip().lower().rstrip(".").strip("[]"))
+
+    def all_lifted(self, *hosts, record=None):
+        """The name of Pentest Mode's profile ("all" with "logins": the user's "lift everything", 2026-12-30) where it holds
+        for one of HOSTS now, else None: what it lifts beyond --pentest-all, whose scope is the run's targets - a rule of
+        hosts alone, a --no-inspect name on an address that does not prove it (review P5). RECORD: said there."""
+        profile = self.run_profile()
+        lifted = self.everything(*hosts) if isinstance(profile, dict) and profile.get("logins") else None
+        if lifted and record is not None:
+            record["pentest_all"] = {"profile": lifted}
+        return lifted
+
+    def relay_idle(self, record):
+        """Seconds a relayed connection (RECORD: its "destination") may be quiet both ways before the proxy ends it:
+        IDLE_TIMEOUT, in Pentest Mode PENTEST_IDLE (what the kernel gives a connection that goes out directly)."""
+        address = str((record or {}).get("destination") or "").rpartition(":")[0].strip("[]")
+        with contextlib.suppress(Exception):  # (a profile that cannot be read: the proxy's own limit)
+            if address and self.all_lifted(address):
+                return PENTEST_IDLE
+        return IDLE_TIMEOUT
+
+    def connection_limit(self):
+        """The connections the proxy serves at once now: the run's decision proxy-connections (--decide, `sandbox-ai
+        approvals kinds RUN proxy-connections=N` during the run), else PROXY_CONNECTIONS."""
+        with contextlib.suppress(Exception):  # (an unreadable decision file: the runtime's own limit)
+            return decide_limit(self.decisions(), "proxy-connections", PROXY_CONNECTIONS)
+        return PROXY_CONNECTIONS
+
+    def reserved_places(self):
+        """Of connection_limit, those kept for the run's named destinations (PROXY_RESERVED; none where the limit is too
+        small for a reserve)."""
+        return PROXY_RESERVED if self.connection_limit() > 2 * PROXY_RESERVED else 0
+
+    def privacy_lifted(self):
+        """The run's security mode lifted the privacy check during the run (`sandbox-ai mode RUN open`, Pentest Mode: the
+        settings' "privacy_check": "off", mode_settings): its SSH block, its push check, its publish check and its LFS
+        upload question hold no more - as a start with --privacy-check off. Back with the mode that sets it "on"."""
+        return self.__dict__.get("privacy_off") is True
+
+    def push_checked(self):
+        """The privacy check of pushes reads this run's pushes now: it started with it and no mode lifted it since."""
+        return bool(self.config.get("push_check")) and not self.privacy_lifted()
+
+    def fronting_lifted(self, origin):
+        """The pentest profile ("all") under which a request on a connection nobody verified may name another site in its
+        Host header (a Host header injection against a target with an untrusted certificate), or None: only where no push
+        check judges the connection's name (the reason for the refusal: a fronted push to another site)."""
+        return None if self.push_checked() else self.everything(origin)
+
+    def h2_wanted(self, record, name, address):
+        """The setting under which a TLS connection whose client offered HTTP/2 (RECORD's "alpn") is offered h2 to its server
+        too, and - where the server picks it - relayed unread both ways ("raw"), or None (HTTP/1.1, read as ever): parse
+        safety off for the server (Pentest Mode, parse-safety=off), no push check that would have to read it, never the
+        model provider, an --llm server or a host the proxy holds a key for (their requests are read: keys, budgets)."""
+        if "h2" not in (record.get("alpn") or ()) or self.push_checked():
+            return None
+        host = (name or address or "").lower()
+        if not host or self.strict_upstream(host) or host_matches(host, self.no_inspect_hosts()):
+            return None
+        return self.parse_safety_off(host)
+
+    def alpn_context(self, context, protocols, watch=False):
+        """CONTEXT (a client context of the proxy's) as one that offers PROTOCOLS by ALPN: the same CAs (the system's, the
+        session's own given to the proxy, --upstream-ca's) and checks; made once per context (its ALPN is the context's).
+        WATCH: one whose handshakes note a server's CertificateRequest (mtls_seen: only where "all" holds)."""
+        import ssl
+        with self.lock:
+            made = self.__dict__.setdefault("alpn_contexts", {})
+            found = made.get((id(context), tuple(protocols), watch))
+            if found is not None and found[0] is context:
+                return found[1]
+        if context.verify_mode == ssl.CERT_NONE:
+            other = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            other.check_hostname, other.verify_mode = False, ssl.CERT_NONE
+        else:
+            other = ssl.create_default_context(cafile=self.upstream_cafile)
+            known = context.get_ca_certs(binary_form=True)
+            if known:
+                other.load_verify_locations(cadata=b"".join(known))
+        other.set_alpn_protocols(list(protocols))
+        if watch:
+            other._msg_callback = mtls_seen
+        with self.lock:
+            while len(made) >= 32:
+                made.pop(next(iter(made)))
+            made[(id(context), tuple(protocols), watch)] = (context, other)
+        return other
+
+    def raw_answer(self, client, upstream, stream, replies, reply, entry, origin, why, added=False):
+        """An answer of the server that is no HTTP the proxy reads (WHY: a malformed status line, no head at all, a head
+        over HEAD_LIMIT): relayed as it came - REPLY (what was read of it) and the rest both ways unread, logged as "raw" -
+        where parse safety is off for ORIGIN; False (the caller ends the connection, as ever) where it holds, or where the
+        proxy added a key or a login to the request (ADDED: an echo of it must never reach the agent unmasked)."""
+        decided = None if added else self.parse_safety_off(origin)
+        if decided is None:
+            return False
+        greeting, replies.buffer = bytes(reply or b"") + replies.buffer, b""
+        sent, stream.buffer = stream.buffer, b""
+        self.raw_relay(client, upstream, {**entry, "event": "raw"}, f"the server's answer is no HTTP the proxy reads "
+                       f"({printable_text(str(why), 200)})", decided, sent=sent, greeting=greeting)
+        return True
 
     def untrusted_lift_hint(self, host):
         """The way a refusal names to let the untrusted certificate of HOST, a strict_upstream host, pass anyway."""
@@ -68,11 +177,24 @@ class ProxyServerExchange:
     def intercept(self, client, upstream, name, address, record, started, port=443):
         import ssl
         carried = None  # (an untrusted certificate the proxy carries on with: unverified_upstream)
+        # (HTTP/2 offered by the program: offered to the server too where parse safety is off - Pentest Mode -, h2_wanted)
+        h2 = self.h2_wanted(record, name, address) if not isinstance(upstream, ssl.SSLSocket) else None
+        # (a target that asks for a client certificate: passed through uninspected where "all" holds - Pentest Mode)
+        mtls = None if isinstance(upstream, ssl.SSLSocket) else self.everything(name or address)
+        key = (address, port, (name or address).lower())
+        if mtls and key in self.__dict__.get("mtls_targets", {}):
+            self.mtls_relay(client, upstream, record, started, mtls, remembered=True)
+            return
+        CERTIFICATE_ASKED.asked = False
         try:
-            key = (address, port, (name or address).lower())
             handshake = time.monotonic()
-            server = self.upstream_tls(upstream, name, address, port, record, handshake)
+            server = self.upstream_tls(upstream, name, address, port, record, handshake, alpn=H2_ALPN if h2 else None,
+                                       watch=bool(mtls))
         except (ssl.SSLError, OSError) as exc:
+            if mtls and getattr(CERTIFICATE_ASKED, "asked", False):
+                del exc
+                self.mtls_relay(client, None, record, started, mtls, key=key)
+                return
             if self.config.get("tls_debug") is True:
                 self.tls_notes.setdefault(record.get("connection"), {})["upstream"] = {
                     "sni": name or address, "verify": f"failed: {exc}", "ms": int((time.monotonic() - handshake) * 1000)}
@@ -81,8 +203,15 @@ class ProxyServerExchange:
                 # It passed by name, and its certificate does not prove that name: the address is closed for it again.
                 self.who.send("by-name-failed", {"address": address, "port": port, "name": record["by_name"]["name"]})
             failed = upstream_failure(exc)
-            carried = self.unverified_upstream(exc, address, port, name, record) \
-                if isinstance(exc, ssl.SSLCertVerificationError) else None
+            carried = self.unverified_upstream(exc, address, port, name, record, alpn=H2_ALPN if h2 else None,
+                                               watch=bool(mtls)) if isinstance(exc, ssl.SSLCertVerificationError) else None
+            if mtls and getattr(CERTIFICATE_ASKED, "asked", False):  # (its certificate untrusted, and it asks for one)
+                if carried is not None:
+                    with contextlib.suppress(OSError):
+                        carried[0].close()
+                del exc
+                self.mtls_relay(client, None, record, started, mtls, key=key)
+                return
             if carried is None:
                 certificate = failed["failure"] == "certificate"
                 entry = {**record, "event": "tls-upstream-failed", "error": str(exc), **failed,
@@ -98,10 +227,17 @@ class ProxyServerExchange:
                 return
             server = carried[0]
         else:
+            if mtls and getattr(CERTIFICATE_ASKED, "asked", False):  # (TLS 1.3: the handshake ends, the server refuses after)
+                with contextlib.suppress(OSError):
+                    server.close()
+                self.mtls_relay(client, None, record, started, mtls, key=key)
+                return
             self.prove(record, address, port, name, True)
         mirrored = carried is not None and not carried[1]
+        spoken = server.selected_alpn_protocol() if h2 else None
         try:
-            context = self.server_context(name or address, carried[2] if mirrored else None)
+            context = self.server_context(name or address, carried[2] if mirrored else None,
+                                          **({"alpn": ("h2",)} if spoken == "h2" else {}))
             agent = context.wrap_socket(client, server_side=True)
             if self.config.get("tls_debug") is True:
                 with contextlib.suppress(Exception):
@@ -124,6 +260,11 @@ class ProxyServerExchange:
             self.log({**record, "event": "tls-refused", "error": str(exc),
                       "hint": f"the program did not accept the session CA; --no-inspect {name or address} passes "
                               "this host through unopened (then only its name is logged)"})
+            return
+        if spoken == "h2" and agent.selected_alpn_protocol() == "h2":
+            # Both sides chose HTTP/2, which the proxy does not read: relayed unread (parse safety off for the server)
+            self.raw_relay(agent, server, {**record, "alpn_chosen": "h2"}, "HTTP/2, negotiated by the program and the "
+                           "server (the proxy reads HTTP/1.1 only)", h2, started)
             return
         stream = Stream(agent)
         # Whoever speaks first: the agent (a request, read until it is clear what it is) or the server
@@ -190,16 +331,55 @@ class ProxyServerExchange:
             send_all(server, stream.buffer)
         if greeting:
             send_all(agent, greeting)
-        relay(agent, server, counts, **captured.hooks())
+        relay(agent, server, counts, idle=self.relay_idle(record), **captured.hooks())
         self.log({**record, "event": "tls", **captured.fields(record), "bytes_out": counts[0], "bytes_in": counts[1],
                   "ms": int((time.monotonic() - started) * 1000)})
 
-    def upstream_tls(self, upstream, name, address, port, record, handshake=None):
+    def mtls_relay(self, client, raw, record, started, decided, key=None, remembered=False):
+        """A connection to a target that asks for a client certificate, where the profile "all" (DECIDED: its name) holds -
+        Pentest Mode: passed through uninspected, the program speaks TLS with the target itself (its ClientHello was only
+        peeked). RAW: the TCP connection to the target, else a new one (the proxy's own handshake used up the first). KEY
+        (address, port, name) is remembered: its next connections pass at once (REMEMBERED). Logged as "tls-passthrough"
+        with "client_certificate"."""
+        address, _, port = str(record.get("destination", "")).rpartition(":")
+        if raw is None:
+            try:
+                raw = self.connect((address.strip("[]"), int(port)), timeout=30)
+            except (OSError, ValueError) as exc:
+                self.log({**record, "event": "error", "error": f"connect: {exc}", "stage": "connect",
+                          "client_certificate": {"asked": True}})
+                return
+            with self.lock:
+                entry = self.live.get(record.get("connection"))
+            if entry is not None:
+                self.track_upstream(entry, raw)
+            no_delay(raw)
+        if key is not None:
+            with self.lock:
+                targets = self.__dict__.setdefault("mtls_targets", {})
+                targets.pop(key, None)
+                while len(targets) >= MTLS_TARGETS:
+                    targets.pop(next(iter(targets)))
+                targets[key] = True
+        counts = [0, 0]
+        try:
+            relay(client, raw, counts, idle=self.relay_idle(record))
+        finally:
+            with contextlib.suppress(OSError):
+                raw.close()
+        self.log({**record, "event": "tls-passthrough", "client_certificate": {
+            "asked": True, "decided": PROFILE_KEY + decided, **({"remembered": True} if remembered else {})},
+            "reason": "the server asks for a client certificate: passed through uninspected (Pentest Mode)",
+            "bytes_out": counts[0], "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000)})
+
+    def upstream_tls(self, upstream, name, address, port, record, handshake=None, alpn=None, watch=False):
         """The TLS connection to the server NAME (else ADDRESS) at PORT over the TCP connection UPSTREAM, verified for
         that name (an old target's legacy handshake, still verified; the revocation check), or UPSTREAM itself when it
         is one kept idle from an earlier connection. ssl.SSLError or OSError when it is none - the caller decides what
         follows (intercept: the mirror, the record, the hint; quic_admit: a QUIC flow dropped, HTTPS over TCP instead).
-        HANDSHAKE: when it began (the debug record's time)."""
+        HANDSHAKE: when it began (the debug record's time). ALPN: what is offered instead of HTTP/1.1 alone (H2_ALPN,
+        h2_wanted) - never on a legacy target's handshake. WATCH: a CertificateRequest of the server is noted
+        (CERTIFICATE_ASKED: the profile "all" holds, mtls_relay)."""
         import ssl
         # The server is asked for, and must prove, the name without the dot of its absolute form ("cdn.example.com."):
         # the name the rules and the questions judged (they match it without the dot), the form a server name takes
@@ -214,9 +394,11 @@ class ProxyServerExchange:
             with self.lock:
                 kept = self.__dict__.setdefault("sessions", {}).get(key)
                 legacy = key in self.__dict__.setdefault("legacy_targets", {})
-            legacy = legacy and not self.strict_upstream(key[2], port)
+            legacy = legacy and (not self.strict_upstream(key[2], port) or self.logins_lifted(key[2]))
             if legacy:  # (an old target already met: legacy_handshake)
                 context = self.legacy_context(key[2])
+            elif alpn or watch:
+                context = self.alpn_context(context, alpn or ("http/1.1",), watch=watch)
             cas = tuple(self.upstream_cas((name or address).lower()))
             try:
                 server = context.wrap_socket(upstream, server_hostname=name or address,
@@ -250,7 +432,7 @@ class ProxyServerExchange:
         off for ORIGIN (parse-safety[@HOST]=off, the pentest profiles "everything") - relayed raw, logged as "raw"."""
         decided = self.parse_safety_off(origin)
         if decided is None:
-            self.log({**record, "event": "denied", "reason": reason})
+            self.log({**record, "event": "denied", "reason": self.parse_safety_way(reason, origin)})
             return
         data, stream.buffer = stream.buffer, b""
         self.raw_relay(agent, server, record, reason, decided, started, sent=data)
@@ -348,8 +530,8 @@ class ProxyServerExchange:
         bound to, the verified name (HTTPS) or, over plain http, the endpoint's name or pinned addresses (an --llm
         endpoint) or the host's loopback (a Git login for it). Never forwarded without the credential instead: the
         agent would learn nothing, and the human would not see the attempt."""
-        if not (token or llm or keys):
-            return None
+        if not (token or llm or keys) or self.logins_lifted(origin_host(origin)):
+            return None  # (Pentest Mode: "lift everything" - the user's own logins too, 2026-12-30)
         if scheme == "https":
             names = {origin.lower().rstrip(".")}
             shown = next(iter(names))
@@ -533,9 +715,27 @@ class ProxyServerExchange:
         return found
 
     def package_gate(self, found, method, url, host, path, entry, asked_by=None, exact=None):
+        """Why the package guard refuses the request FOUND (package_found), or None: it passes (package_judged). In
+        Pentest Mode (all_lifted: "lift everything") nothing of it holds - what a ruleset of the user's makes stricter
+        than the mode open's report, a path servers read differently, a lookup that failed: it passes, reported in
+        ENTRY ("pentest_all" with what it would have been, the package's "reported"), and nobody is asked (review P5)."""
+        lifted = self.all_lifted(host)
+        refusal = self.package_judged(found, method, url, host, path, entry, asked_by, exact, lifted=lifted)
+        if refusal is None or not lifted:
+            return refusal
+        was = {key: entry.pop(key) for key in ("decision", "rule", "ruleset") if key in entry}
+        entry.pop("approval", None)
+        entry.setdefault("package", {"ecosystem": found.get("ecosystem")})["reported"] = was.get("rule") or "package-guard"
+        entry["pentest_all"] = {"profile": lifted, "was": was.get("decision", "deny"), **({"rule": was["rule"]} if
+                                "rule" in was else {}), "reason": printable_text(refusal, 300)}
+        self.packages.release(found)
+        return None
+
+    def package_judged(self, found, method, url, host, path, entry, asked_by=None, exact=None, lifted=None):
         """Why the package guard refuses the request FOUND (package_found), or None: it passes. A download is judged
         (PackageGuard.verdict) and ENTRY, its record, gets "package"; what is held for a question waits for the
-        human's answer here. A known malicious version is refused unless the human allows that one download once."""
+        human's answer here (LIFTED, Pentest Mode: not asked - refused here, passed by package_gate). A known
+        malicious version is refused unless the human allows that one download once."""
         if found["kind"] == "ambiguous":
             entry.update(package={"ecosystem": found["ecosystem"]}, decision="deny", rule="ambiguous-path",
                          ruleset=PACKAGE_RULESET)
@@ -560,7 +760,7 @@ class ProxyServerExchange:
                           "looked up in the known malicious packages")
                 entry.update(decision="ask", rule="not-judged", ruleset=PACKAGE_RULESET)
                 answer = self.http_ask({"rule": "not-judged", "ruleset": PACKAGE_RULESET, "reason": reason}, method,
-                                       url, host, path, None, asked_by, exact)
+                                       url, host, path, None, asked_by, exact) if not lifted else {"decision": "deny"}
                 entry["approval"] = approval_record(answer)
                 if answer.get("decision") != "allow":
                     return (f"{not_approved(answer, reason)}; your answer to its question lets it pass not judged (an "
@@ -623,12 +823,15 @@ class ProxyServerExchange:
             return None
         if decision == "report":
             package["reported"] = check
+            if check == "malicious" and self.packages.first(("malicious", package["ecosystem"], package["name"],
+                                                             package.get("version"))):
+                package["reported_first"] = True  # (the security mode open: said once per version, every one logged)
             self.packages.release(found)
             return None
         spec = f"{package['ecosystem']}:{package['name']}" + (f"@{package['version']}" if package["version"] else "")
         malicious = check == "malicious"
         how = ("a known malicious version is never allowed by a list or for a run: only your answer to its "
-               "question allows this one download" if malicious else
+               "question allows this one download (or the security mode open, which reports it)" if malicious else
                f"to allow it in every run of the project: sandbox-ai packages allow {spec}")
         entry.update(decision="deny" if decision in ("deny", "block") else "ask", rule=check, ruleset=PACKAGE_RULESET)
         if decided and decision == "deny":  # refused without a question because the run says so
@@ -642,11 +845,11 @@ class ProxyServerExchange:
             return f"{verdict['reason']}; {how}" if decision == "deny" else verdict["reason"]
         shown = {key: printable_text(str(value), 300) if isinstance(value, str) else value
                  for key, value in package.items()}
-        answer = self.http_ask({"rule": check, "ruleset": PACKAGE_RULESET, "reason": verdict["reason"]}, method, url,
-                               host, path, None, asked_by, exact,
-                               more={"package": {**shown, **({} if malicious else {"allow": f"sandbox-ai packages allow {spec}"})},
-                                     **({} if malicious or check not in DECIDE_OF_CHECK
-                                        else {"category": DECIDE_OF_CHECK[check]})})
+        answer = {"decision": "deny"} if lifted else self.http_ask(
+            {"rule": check, "ruleset": PACKAGE_RULESET, "reason": verdict["reason"]}, method, url, host, path, None,
+            asked_by, exact, more={"package": {**shown, **({} if malicious else {"allow": f"sandbox-ai packages allow {spec}"})},
+                                   **({} if malicious or check not in DECIDE_OF_CHECK
+                                      else {"category": DECIDE_OF_CHECK[check]})})
         entry["approval"] = approval_record(answer)
         if answer.get("decision") == "allow":
             self.packages.release(found)
@@ -737,6 +940,19 @@ class ProxyServerExchange:
             return None
         return key if value == "off" else None
 
+    @staticmethod
+    def parse_safety_way(reason, origin):
+        """REASON (another protocol where only HTTP the proxy reads goes) with the human's switch that passes it, named
+        for ORIGIN's host: an address opened with --allow-net is every port and protocol, but on 80 and 443 (and where
+        HTTP rules hold) another protocol would carry HTTP past the checks - the refusal says how to lift it (the user
+        2026-12-30: "allow-net ... alle ports"; it said only what was refused)."""
+        try:
+            host = origin_host(origin)
+        except (ValueError, TypeError):
+            host = "HOST"
+        return (f"{reason}; the human passes other protocols there as they come: sandbox-ai approvals kinds RUN "
+                f"parse-safety@{printable_text(host, 253)}=off")
+
     def raw_relay(self, left, right, record, reason, decided, started=None, sent=b"", greeting=b"", **fields):
         """Relay LEFT (the client's side) and RIGHT (the server's) unread - SENT (what was read of the client) to the server
         and GREETING (of the server) to the client first - and log it as "raw": the setting that DECIDED, REASON, the bytes
@@ -764,7 +980,8 @@ class ProxyServerExchange:
                 raise OSError("a push in a connection relayed raw")  # (ends the relay: the piece is not sent)
         captured = CapturedRelay(self, None, capture_limit_of(self.config))  # (the bytes as they went: runtime_16)
         captured.seen(sent, greeting)
-        relay(left, right, counts, **captured.hooks(outbound=outbound, watch=lambda data: seen("in")(data)))
+        relay(left, right, counts, idle=self.relay_idle(record),
+              **captured.hooks(outbound=outbound, watch=lambda data: seen("in")(data)))
         if pushes is not None and pushes.found:
             captured.drop()
             self.raw_push_ended(record, decided, started)
@@ -779,7 +996,7 @@ class ProxyServerExchange:
         is on: a callable that is true for the piece of a connection relayed unread in which a Git push (receive-pack,
         across pieces) begins - its .found says one did - else None. The push check stays under --pentest-all (the
         human: review of ARTEX r5); the human's own parse-safety@HOST=off is his choice."""
-        if not str(decided or "").startswith(PROFILE_KEY) or not self.config.get("push_check"):
+        if not str(decided or "").startswith(PROFILE_KEY) or not self.push_checked():
             return None
         tail = [b""]
 
@@ -906,7 +1123,8 @@ class ProxyServerExchange:
                         return
                 fronted = self.by_name_host(record, scheme, int(str(record.get("destination", "")).rsplit(":", 1)[-1]
                                                                 or 0), headers)
-                if not fronted and getattr(upstream, "unverified", False) and host_claimed(headers, origin):
+                if not fronted and getattr(upstream, "unverified", False) and host_claimed(headers, origin) and \
+                        not self.fronting_lifted(origin):
                     # The SNI of a connection nobody verified is the agent's claim, and the rules, the push check and the
                     # privacy check judged that name: a request that names another site in its Host (which a front end
                     # routes by) is the same domain fronting as through an address that passed by name.
@@ -1119,7 +1337,8 @@ class ProxyServerExchange:
                     # The attack patterns (xss, sqli, ... destructive-sql): looked for only where a decision names one.
                     parts = attack_request(self, current, target, headers, parts, entry, record, origin, method,
                                            authority, path, claim, scheme, port_)
-                kind = lfs_request_kind(method, path, headers) if self.checker is not None else None
+                kind = lfs_request_kind(method, path, headers) if self.checker is not None and \
+                    not self.privacy_lifted() else None
                 if kind:
                     body = None
                     if kind == "batch":  # (a download's batch goes on: only an upload is held)
@@ -1142,9 +1361,10 @@ class ProxyServerExchange:
                             return
                 pending, captured = [], Capture(limit)
                 content_type = (header(headers, "content-type") or "").split(";")[0].strip().lower()
-                if (method.upper() == "POST" and path.endswith("git-receive-pack")) or \
-                        content_type == "application/x-git-receive-pack-request" or \
-                        (ambiguous_path(target) and "receive-pack" in urllib.parse.unquote(target).lower()):
+                if not self.privacy_lifted() and (
+                        (method.upper() == "POST" and path.endswith("git-receive-pack")) or
+                        content_type == "application/x-git-receive-pack-request" or
+                        (ambiguous_path(target) and "receive-pack" in urllib.parse.unquote(target).lower())):
                     # (a Host header that names another site than the one verified: a front that routes by it may
                     # take the push for that one - never remembered always; another port alone is no other site)
                     named = host_authority(header(headers, "host") or "")
@@ -1164,7 +1384,8 @@ class ProxyServerExchange:
                         self.log(entry)
                         current.pop("entry", None)
                         return
-                if getattr(self, "text_checker", None) is not None and method.upper() in PUBLISH_WRITES:
+                if getattr(self, "text_checker", None) is not None and method.upper() in PUBLISH_WRITES and \
+                        not self.privacy_lifted():
                     # The publish check: what this write publishes (an issue, a comment, a release, a package's
                     # README ...) against the privacy rules, before anything of it reaches the server. The run's model
                     # provider and its --llm server are the agent's conversation: never checked.
@@ -1425,7 +1646,7 @@ class ProxyServerExchange:
                     parts = secret_request(self, current, target, headers, parts, entry, record, proven, method,
                                            authority, path, claim)
                 ws_guarded = websocket and bool(canary_matchers(self)[0] or current.get("secret") is not None)
-                if ws_guarded:
+                if ws_guarded and not self.everything(origin):  # (--pentest-all: the offer goes on, the frames unread)
                     # (its frames are searched as they pass - WebSocketGuard - uncompressed: the offer is taken off)
                     head = re.sub(rb"(?im)^sec-websocket-extensions[ \t]*:[^\r\n]*\r\n", b"", head)
                 head_changes = header_changes(headers, head)
@@ -1466,7 +1687,13 @@ class ProxyServerExchange:
                     current["watch"] = LlmClientWatch(client, upstream)
                 limit_record, interim = None, []
                 while True:
-                    reply = replies.head()
+                    try:
+                        reply = replies.head()
+                    except ValueError as exc:  # (no HTTP head: relayed as it came where parse safety is off)
+                        if self.raw_answer(client, upstream, stream, replies, b"", entry, origin, exc, added):
+                            current.pop("entry", None)
+                            return
+                        raise
                     if reply is not None:
                         interim.append(reply)  # (as it came: the last one is the answer's own head)
                     if reply is None:
@@ -1476,13 +1703,23 @@ class ProxyServerExchange:
                         self.log(entry)
                         current.pop("entry", None)
                         return
-                    status_line, reply_headers = parse_head(reply)
-                    if debug and not DEBUG_TAP.tap.sealed:
-                        DEBUG_TAP.tap.first_byte, DEBUG_TAP.tap.sealed = time.monotonic(), True
+                    unread = None  # (what the proxy cannot read of the answer's head: relayed raw where parse safety is off)
+                    try:
+                        status_line, reply_headers = parse_head(reply)
+                    except ValueError as exc:
+                        status_line, reply_headers, unread = "", [], exc
                     try:
                         status = int(status_line.split(" ")[1])
                     except (IndexError, ValueError):
-                        raise ValueError("malformed HTTP status line") from None
+                        status, unread = None, unread or ValueError("malformed HTTP status line")
+                    if (unread is not None or not status_line.startswith("HTTP/")) and self.raw_answer(
+                            client, upstream, stream, replies, reply, entry, origin, unread or "no HTTP version", added):
+                        current.pop("entry", None)
+                        return
+                    if unread is not None:
+                        raise unread
+                    if debug and not DEBUG_TAP.tap.sealed:
+                        DEBUG_TAP.tap.first_byte, DEBUG_TAP.tap.sealed = time.monotonic(), True
                     if status == 101 and not upgrade_kept and not (websocket and (header(reply_headers, "upgrade") or
                                                                                   "").strip().lower() == "websocket"):
                         entry.update(event="denied", status=status, request={"headers": record_headers(headers)},
@@ -1784,7 +2021,7 @@ class ProxyServerExchange:
                         used_up = ws_usage is not None and ws_usage.feed(replies.buffer)
                     if not used_up:
                         relay(client, upstream, counts, watch=ws_usage.feed if ws_usage is not None else None,
-                              outbound=guard)
+                              outbound=guard, idle=self.relay_idle(record))
                     if pushes is not None and pushes.found:
                         current.pop("entry", None)
                         self.raw_push_ended(upgraded, upgrade_kept)

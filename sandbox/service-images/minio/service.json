@@ -1,0 +1,23 @@
+{
+  "spec": "port=9000,port=9001,user=1000:1000,env=MINIO_ROOT_USER=dev,env=HOME=/home/minio,data=/data,data=/home/minio,memory=1g",
+  "about": "S3 object storage, built from source",
+  "version": "2025-10-15",
+  "build_network": true,
+  "build_disk": "4g",
+  "connect": {
+    "passwords": [
+      "MINIO_ROOT_PASSWORD"
+    ],
+    "listen": {
+      "cmd": "server /data --address :{port} --console-address :{port2}"
+    },
+    "variables": {
+      "S3_ENDPOINT": "http://localhost:{port}",
+      "S3_ACCESS_KEY": "{MINIO_ROOT_USER}",
+      "S3_SECRET_KEY": "{pw}",
+      "MINIO_ROOT_USER": "{MINIO_ROOT_USER}",
+      "MINIO_ROOT_PASSWORD": "{pw}",
+      "MINIO_CONSOLE_URL": "http://localhost:{port2}"
+    }
+  }
+}

@@ -24,7 +24,7 @@ COMMANDS = (
     "checkpoint", "claude", "codex", "completion", "defaults", "delete", "demo-device", "devices", "dns-lists",
     "doctor", "dsh", "folder", "gc", "git-logins", "goose", "help", "hermes", "hosts", "identities", "images",
     "install", "keep", "kits", "letta", "limits", "list", "llm", "login", "logs", "mcp", "mode", "models", "nanobot",
-    "net", "notify", "omp", "opencode", "opencode2", "openhands", "outdated", "packages", "pause", "pi", "plugins",
+    "net", "notify", "omp", "opencode", "opencode2", "openhands", "outdated", "packages", "pause", "pentest", "pi", "plugins",
     "policy", "presets", "privacy-check", "prompts", "ps", "publish-logins", "qwen", "rename", "report", "resume",
     "rules", "safeguards", "scan", "schedule", "secret-guard", "secrets", "service", "session", "shell", "spend",
     "ssh-keys", "stats", "stop", "supply-chain", "team", "toolchain", "top", "tor", "uninstall", "update", "usage",

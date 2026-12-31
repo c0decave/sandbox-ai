@@ -116,20 +116,30 @@ def udp_entries(values, check=None):
     return found
 
 
-def udp_relay_lines(mapping):
+# The security mode open (Pentest Mode): HTTP/3 to ANY address. The proxy's QUIC gateway reaches only names the run
+# pinned - behind the NAT redirect the original destination of a datagram is not known (quic_admit) -, so a target's
+# HTTP/3 was refused and fell back to TCP. In the mode open the NAT chain "udp_relay" ends with this rule, after the
+# pairs' redirects: UDP to port 443 is not redirected to the gateway (accept ends the NAT hook), and the filter's
+# allowances (every destination in the mode open) let it out as any other UDP. Taken back with the mode.
+QUIC_DIRECT = "udp dport 443 accept"
+
+
+def udp_relay_lines(mapping, quic_direct=False):
     """The rules (no "add rule") of the NAT chain "udp_relay" for MAPPING ({pair: loopback port}): each pair's
-    datagrams redirected to its own loopback port. Nothing else of UDP is redirected."""
+    datagrams redirected to its own loopback port. Nothing else of UDP is redirected - QUIC_DIRECT (the mode open)
+    keeps HTTP/3 from the gateway's redirect too."""
     lines = []
     for (address, port), local in sorted(mapping.items(), key=lambda item: item[1]):
         ip = ipaddress.ip_address(address)
         lines.append(f"{'ip' if ip.version == 4 else 'ip6'} daddr {ip} udp dport {int(port)} redirect to :{int(local)}")
-    return lines
+    return [*lines, *([QUIC_DIRECT] if quic_direct else [])]
 
 
-def udp_relay_parts(mapping):
-    """(rules, sets) that replace the NAT chain "udp_relay" with MAPPING's redirects (RuntimeNetwork._commit)."""
+def udp_relay_parts(mapping, quic_direct=False):
+    """(rules, sets) that replace the NAT chain "udp_relay" with MAPPING's redirects (RuntimeNetwork._commit);
+    QUIC_DIRECT: HTTP/3 goes out directly (the mode open, udp_relay_lines)."""
     chain = f"{SET_TABLE} {UDP_RELAY_CHAIN}"
-    return [f"flush chain {chain}", *[f"add rule {chain} {line}" for line in udp_relay_lines(mapping)]], {}
+    return [f"flush chain {chain}", *[f"add rule {chain} {line}" for line in udp_relay_lines(mapping, quic_direct)]], {}
 
 
 def udp_relay_passes():

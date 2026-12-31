@@ -352,7 +352,8 @@ def given_with_warning(tmp_path, capsys, match, *options):
     return a
 
 
-def test_inside_agent_writable_trees_is_given_with_a_warning(tmp_path, capsys):
+def test_inside_agent_writable_trees_is_given_with_a_warning(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_DEBUG", "1")  # (a risk you chose: a note of what worked, said in debug mode)
     """Was refused; the human chose the file, so it is read, and the warning says the agent can change it."""
     work, state, rw = tmp_path / "work", tmp_path / "state", tmp_path / "rw"
     row = login("u", GIT_TOKEN, "https://git.example.org")

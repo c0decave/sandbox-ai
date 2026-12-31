@@ -684,7 +684,7 @@ def update_plan(names=(), fetch=None, catalogs=None, unsigned=False, mode=None):
                "why": "", "entry": None}
         rows.append(row)
         source, catalog = definition.get("source"), definition.get("catalog")
-        if not ("image" in definition or "rootfs" in definition) or not isinstance(source, str):
+        if not image_kind(definition) or not isinstance(source, str):
             row["why"] = "not a catalog server (its own definition: nothing to take from a catalog)"
             continue
         if not isinstance(catalog, str) and not catalogs:
@@ -780,7 +780,7 @@ def auto_updatable(definition):
     """Whether server DEFINITION may be updated by a start by itself: added from a catalog entry whose signature
     checked (signed_by), never one built here (mcp add --build), with an image (or a rootfs) its catalog pins."""
     return isinstance(definition, dict) and bool(definition.get("signed_by")) and "built" not in definition \
-        and isinstance(definition.get("source"), str) and ("image" in definition or "rootfs" in definition)
+        and isinstance(definition.get("source"), str) and image_kind(definition)
 
 
 def auto_update(names, out=print, say=print, fetch=None, mode=None, pull=True):
@@ -1030,7 +1030,7 @@ def configured_mode():
     """The security mode of your defaults (defaults.json "mode"), else medium."""
     with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
         mode = json.loads(Path(launcher().defaults_file()).read_text()).get("mode")
-        if mode in ("lax", "low", "medium", "high", "paranoid"):
+        if mode in ("open", "lax", "low", "medium", "high", "paranoid"):
             return mode
     return "medium"
 
@@ -1623,11 +1623,12 @@ def start_folders(a, name, definition, mounts=None):
             # workspace then (made before it starts, empty), said with where it is and how to give it another one. A
             # folder you give it (--mcp-mount, mcp set --mount) is yours to choose, as before.
             resolved[target] = {"host": str(workspace_folder(name, target, workspace)), "mode": mode, "project": True}
-            launcher().warner()(
+            # (not what the server was set up to get: a problem for you to resolve, said always)
+            launcher().warner()(launcher().Problem(
                 f"MCP server {name}: its {target} is the start's workspace by default, and this start's "
                 f"({workspace}) is {shared}, which your other programs share: it gets a folder of its own instead "
                 f"({resolved[target]['host']}: put there what it shall work on), or give it one: --mcp-mount "
-                f"{name}:{target}=FOLDER")
+                f"{name}:{target}=FOLDER"))
         else:
             resolved[target] = {"host": workspace, "mode": mode, "project": True}  # (project: with_mounts)
     return {**kept, **own, **resolved}
@@ -1720,10 +1721,10 @@ def make_workspace_folders(name, a, mounts, say=None):
                 text, loud = exchange_note(name, path)
                 if say is not None:
                     say(text, loud)
-                elif loud:
-                    launcher().warner()(text)
-                else:
-                    print(f"agent-sandbox: {text}", file=sys.stderr)
+                elif loud:  # (its disk is low: a problem, always said)
+                    launcher().warner()(launcher().Problem(text))
+                else:  # (where it is: a note, said in debug mode)
+                    launcher().LOG.note(text, lambda said: print(f"agent-sandbox: {said}", file=sys.stderr))
             continue
         if workspace and given.get("host") == str(workspace_folder(name, target, workspace)):
             make_own_folder(name, target, out=lambda line: None, workspace=workspace)
@@ -1857,8 +1858,8 @@ def exchange_cli(a):
             print(f"sandbox-ai mcp: {shown_text(name)}: only the first {EXCHANGE_SHOWN} {kind} folders are listed "
                   f"(sandbox-ai mcp exchange {shown_text(name)} NAME shows one)")
     if not rows:
-        print("sandbox-ai mcp: no exchange or empty folders (a server's /work is one of them by default; "
-              "sandbox-ai mcp set NAME --mount /work=exchange|empty|workspace|FOLDER)")
+        print("sandbox-ai mcp: no exchange or empty folders (a server's /work is one of them by default)")
+        print("  sandbox-ai mcp set NAME --mount /work=exchange|empty|workspace|FOLDER")
     return 0
 
 

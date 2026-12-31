@@ -306,3 +306,81 @@ def test_a_kit_given_to_a_paused_start_resumes_it_there_then_gives_it_again(page
     error = backend.live_refused(*refused("api is paused: resume it first", "paused", resume="api"))
     kits_live_view.given(page, sai, "ct1", "api", "Add kit", None, error, again=lambda: again.append(1))
     assert sai.ran == [("ct1", "resume", "api")] and again == [1]
+
+
+def test_the_mcp_check_offers_its_fixes_and_checks_again(ui, sai, monkeypatch):
+    """Dead-end round R20: MCP › Check put "Fix: sandbox-ai mcp login hosted" in its column's tooltip, and nothing
+    did it - Test offered its fixes, Check did not."""
+    monkeypatch.setattr(sai, "mcp_attach_supported", lambda: True)
+    monkeypatch.setattr(sai, "mcp_servers", lambda: [("hosted", "stopped", "remote https://mcp.example.org/mcp")])
+    monkeypatch.setattr(sai, "mcp_serving", lambda: {})
+    monkeypatch.setattr(sai, "mcp_attach_targets", lambda: [])
+    page = ui.McpPage(sai)
+    monkeypatch.setattr(page, "refresh", lambda: None)
+    build = item("image:mcp-fetch", "the image of fetch is not built", "build it", [["sandbox-ai", "build", "mcp-fetch"]])
+    checked = []
+    monkeypatch.setattr(sai, "host_mcp_check", lambda host, names: checked.append(names) or [
+        {"server": "fetch", "result": "ok", "tools": 3, "seconds": 1, "fixes": []}])
+    page.checked("local", "Check", [{"server": "fetch", "result": "failed", "reason": "no image",
+                                     "fix": "sandbox-ai build mcp-fetch", "fixes": [build]},
+                                    {"server": "other", "result": "ok", "tools": 1, "seconds": 1, "fixes": []}], None)
+    assert ("local", "build", "mcp-fetch") in sai.asked and checked == [["fetch"]]
+    assert page.checks["fetch"]["result"] == "ok"
+    # nothing to do from here: nothing asked, nothing checked again
+    sai.asked.clear()
+    page.checked("local", "Check", [{"server": "fetch", "result": "failed", "reason": "why", "fix": "",
+                                     "fixes": []}], None)
+    assert sai.asked == [] and checked == [["fetch"]]
+    page.close()
+
+
+def test_the_backend_reads_the_fixes_of_an_mcp_check(sai, monkeypatch):
+    login = item("login:mcp-hosted", "MCP server hosted needs your login at its provider", "log in in your browser",
+                 [["sandbox-ai", "mcp", "login", "hosted"]], terminal=True)
+    rows = [{"server": "hosted", "result": "failed", "reason": "needs your login", "fix": "sandbox-ai mcp login hosted",
+             "fixes": [login]}]
+    monkeypatch.setattr(sai, "host_run", lambda host, *args, timeout=120, input=None: (1, json.dumps(rows), ""))
+    (row,) = sai.host_mcp_check("local", ["hosted"])
+    assert [fix["id"] for fix in row["fixes"]] == ["login:mcp-hosted"]
+    assert row["fixes"][0]["commands"] == [["sandbox-ai", "mcp", "login", "hosted"]]
+
+
+def test_a_remote_server_is_added_from_the_page_and_its_login_follows(ui, sai, monkeypatch):
+    """Dead-end round R20: the MCP page had Log in… for a remote server, but no way to add one (only `sandbox-ai mcp
+    add NAME --url URL` on the host)."""
+    from sandbox_ai_app import mcp_remote_view
+    monkeypatch.setattr(sai, "mcp_attach_supported", lambda: True)
+    monkeypatch.setattr(sai, "mcp_servers", lambda: [])
+    monkeypatch.setattr(sai, "mcp_serving", lambda: {})
+    monkeypatch.setattr(sai, "mcp_attach_targets", lambda: [])
+    monkeypatch.setattr(mcp_remote_view, "background", lambda function, done, **kw: at_once(function, done=done))
+    page = ui.McpPage(sai)
+    monkeypatch.setattr(page, "host", lambda: "ct1")
+    refreshed, terminals = [], []
+    monkeypatch.setattr(page, "refresh", lambda: refreshed.append(1))
+
+    class Window:
+        def in_terminal(self, argv, title, ended=None):
+            terminals.append(argv[-4:])
+            ended()
+    monkeypatch.setattr(page, "window", lambda: Window())
+    sai.answers[("mcp", "add")] = (0, "sandbox-ai mcp: hosted added\nsandbox-ai mcp: log in to it once (your browser "
+                                      "opens): sandbox-ai mcp login hosted\n", "")
+    mcp_remote_view.add_remote(page, {"name": "hosted", "url": "https://mcp.example.org/mcp", "no_login": False,
+                                      "sse": False, "client_id": "", "scope": "read  write"})
+    assert ("ct1", "mcp", "add", "--url=https://mcp.example.org/mcp", "--oauth-scope=read write", "hosted") in sai.asked
+    assert terminals == [["login", "hosted", "--host", "ct1"]] and refreshed == [1]
+    # no login: none follows; a URL that is none is said before anything runs
+    sai.answers[("mcp", "add")] = (0, "sandbox-ai mcp: open added\n", "")
+    mcp_remote_view.add_remote(page, {"name": "open", "url": "https://o.example.org/", "no_login": True, "sse": True,
+                                      "client_id": "", "scope": ""})
+    assert ("ct1", "mcp", "add", "--url=https://o.example.org/", "--sse", "--no-login", "open") in sai.asked
+    assert len(terminals) == 1 and refreshed == [1, 1]
+    asked = len(sai.asked)
+    mcp_remote_view.add_remote(page, {"name": "x", "url": "http://plain.example.org/", "no_login": False,
+                                      "sse": False, "client_id": "", "scope": ""})
+    assert len(sai.asked) == asked and any("https://HOST/PATH" in text for _, text, _ in widgets.SHOWN)
+    dialog = mcp_remote_view.RemoteServerDialog(page, "ct1")
+    dialog.name.setText("elevenlabs")
+    assert dialog.values()["url"] == "" and "ct1" in dialog.windowTitle()
+    page.close()

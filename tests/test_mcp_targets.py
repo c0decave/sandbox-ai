@@ -71,12 +71,18 @@ def test_nothing_released_is_nothing_reached():
 
 
 @pytest.mark.parametrize("kind", rt.EGRESS_KINDS)
-def test_no_kind_reaches_a_metadata_service_whatever_was_opened(kind):
-    # (0.2.89: one named exactly as ADDRESS:PORT opens that one and that port alone - test_mcp_metadata_exact)
-    rules = rt.egress_rules(kind, allow_private=["169.254.0.0/16"], allow_tcp=["169.254.169.254:81"],
+def test_no_kind_reaches_a_metadata_service_but_as_you_name_it(kind):
+    # (0.2.89: one named exactly as ADDRESS:PORT opens that one and that port alone; 0.2.90, the user's decision
+    # 2026-12-28: a network you name that holds one opens it too - tests/test_mcp_metadata_exact.py. This test
+    # asserted the network's refusal before: changed by that decision.)
+    rules = rt.egress_rules(kind, allow_private=["169.254.1.0/24"], allow_tcp=["169.254.169.254:81"],
                             resolvers=["169.254.1.1"])
     for address in ("169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254"):
         assert verdict(rules, address, "tcp", 80) == "reject", (kind, address)
+    assert verdict(rules, "169.254.169.254", "tcp", 81) == "accept", kind
+    rules = rt.egress_rules(kind, allow_private=["169.254.0.0/16"], resolvers=["169.254.1.1"])
+    assert verdict(rules, "169.254.169.254", "tcp", 80) == "accept", kind
+    assert verdict(rules, "100.100.100.200", "tcp", 80) == "reject", kind
     with pytest.raises(ValueError, match="metadata"):
         rt.egress_rules("targets", pins=[("169.254.169.254", 80)])
 
@@ -115,11 +121,11 @@ def test_a_release_opens_exactly_its_targets_after_the_metadata_refusal():
     assert verdict(rules, "10.1.4.4", "tcp", 1, released=released) == "accept"
     assert verdict(rules, "93.184.216.34", "tcp", 443, released=released) == "accept"
     assert verdict(rules, "192.168.1.33", "tcp", 22, released=released) == "reject"
-    # (a metadata service named exactly as ADDRESS:PORT is released since 0.2.89, the user's decision 2026-12-27:
-    # tests/test_mcp_metadata_exact.py; as a network, a pin or another notation never)
-    for bad, why in (({"allow_tcp": ["[::ffff:169.254.169.254]:80"]}, "metadata"),
-                     ({"allow_private": ["0.0.0.0/0"]}, "every"),
-                     ({"allow_private": ["169.254.0.0/16"]}, "metadata"), ({"pins": [["fd00:ec2::254", 80]]}, "metadata"),
+    # (a metadata service named exactly as ADDRESS:PORT is released since 0.2.89, the user's decision 2026-12-27; in
+    # another notation or as a network you name since 0.2.90, the decision of 2026-12-28 - those two cases asserted a
+    # refusal here before: tests/test_mcp_metadata_exact.py; as a pin never)
+    for bad, why in (({"allow_private": ["0.0.0.0/0"]}, "every"), ({"allow_private": ["::ffff:0:0/96"]}, "every"),
+                     ({"pins": [["fd00:ec2::254", 80]]}, "metadata"),
                      ({"allow_tcp": ["nonsense"]}, "ADDRESS:PORT"), (None, "names")):
         with pytest.raises(ValueError, match=why):
             rt.egress_release_rules(bad)
@@ -466,10 +472,10 @@ def test_mcp_allow_is_refused_while_a_start_it_serves_runs_in_a_strict_mode(runn
 
 @pytest.mark.parametrize("wanted, why", [
     ({}, "give what to release"),
-    ({"allow_tcp": ["[::ffff:169.254.169.254]:80"]}, "metadata"),  # (0.2.89: only its plain notation, named)
-    ({"allow_private": ["169.254.0.0/16"]}, "metadata"),
-    ({"allow_private": ["169.254.169.254/32"]}, "metadata"),
+    # (a metadata service in another notation or as a network: released since 0.2.90, the user's decision 2026-12-28 -
+    # three refusals here before; test_mcp_metadata_exact.py)
     ({"allow_private": ["0.0.0.0/0"]}, "every address"),
+    ({"allow_private": ["::ffff:0:0/96"]}, "every address"),
     ({"allow_hosts": ["nohost"]}, "NAME:PORT"),
 ])
 def test_mcp_allow_refuses_what_is_never_released(running, wanted, why):
@@ -485,7 +491,7 @@ def test_mcp_allow_says_where_another_server_is_opened(home, monkeypatch):
     with pytest.raises(ValueError, match="its sandbox mcp-demo did not open it: .*no start named mcp-demo"):
         m.allow_running("demo", {"allow_tcp": ["10.0.0.1:1"]}, runs={})
     assert ran == [["sandbox-ai", "net", "allow", "mcp-demo", "--allow-tcp", "10.0.0.1:1"]]
-    with pytest.raises(ValueError, match="sandbox-ai net allow mcp-demo"):
+    with pytest.raises(ValueError, match="only a server of yours keeps what you release"):  # (built in: R30)
         m.allow_running("demo", {"allow_tcp": ["10.0.0.1:1"]}, keep=True, runs={})
     m.write_definition("calc", {"image": IMAGE, "network": "none"})
     with pytest.raises(ValueError, match="offline"):
@@ -504,10 +510,10 @@ def test_mcp_show_lists_what_was_released_and_refused(running, capsys):
     assert [record["address"] for record in records] == ["192.168.1.40"]
     m.show("frida")
     out = capsys.readouterr().out
-    assert "released while frida runs: 192.168.1.33:27042" in out
+    assert "released while frida runs: 192.168.1.33:27042" in " ".join(out.split())  # (its fields aligned)
     assert "192.168.1.40:5037/tcp" in out and "sandbox-ai mcp allow frida --allow-tcp 192.168.1.40:5037" in out
     assert m.cli(["list"]) == 0
-    listed = capsys.readouterr().out
+    listed = " ".join(capsys.readouterr().out.split())  # (its notes wrapped at the terminal's width)
     assert "frida: its network rules refused 192.168.1.40:5037/tcp" in listed
     assert "release it: sandbox-ai mcp allow frida --allow-tcp 192.168.1.40:5037" in listed
 

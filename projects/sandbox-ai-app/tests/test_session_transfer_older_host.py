@@ -82,3 +82,26 @@ def test_another_failure_shows_no_update(ui, sai, monkeypatch):
     QTest.mouseClick(dialog.go_button, Qt.MouseButton.LeftButton)
     assert not dialog.update_button.isVisible()
     dialog.close()
+
+
+def test_a_target_that_refuses_the_state_as_newer_gets_the_same_update_button(ui, sai, monkeypatch):
+    """Copy review 2026-12-29, C2: a host that refuses the archive as one of a newer sandbox-ai (the project's MCP
+    servers, a canary's mark) - what sandbox-ai says when its update was not done right there (no terminal) - shows
+    "Update sandbox-ai on HOST", then the same move once more."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("transfer_parts_for_app_test",
+                                                  Path(os.environ["SANDBOX_AI_HOME"]) / "sandbox/transfer_parts.py")
+    parts = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(parts)
+    for marked in (False, True):
+        asked = updates(monkeypatch, sai)
+        dialog, _ = dialog_of(ui, sai, monkeypatch, move=True)
+        dialog.show()
+        sai.answer = (1, "", parts.newer_message("move", "web", "ct1", marked)
+                      + "\nWhat fixes it (copy these lines), then move it again:\n  sandbox-ai hosts update ct1\n")
+        QTest.mouseClick(dialog.go_button, Qt.MouseButton.LeftButton)
+        assert dialog.update_button.isVisible() and "ct1" in dialog.update_button.text(), dialog.status.text()
+        QTest.mouseClick(dialog.update_button, Qt.MouseButton.LeftButton)
+        assert asked == ["ct1"]
+        dialog.close()

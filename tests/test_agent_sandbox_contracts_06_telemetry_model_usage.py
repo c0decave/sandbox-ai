@@ -823,6 +823,7 @@ def test_remembered_approvals_inside_a_workspace_are_read_with_a_warning(tmp_pat
     """The user's rule (2026-11-16, "read all, warn"): the remembered approvals in a folder you chose are applied like
     the trust store and the defaults file beside them, with a warning that the agent could have approved its own
     wishes there (it was: not read for that start)."""
+    monkeypatch.setenv("SANDBOX_AI_DEBUG", "1")  # (a risk you chose: a note of what worked, said in debug mode)
     work = tmp_path / "work"
     (work / ".config/sandbox-ai").mkdir(parents=True)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(work / ".config"))
@@ -2102,3 +2103,14 @@ def test_llm_tunnel_server_target(scenario):
     else:
         with pytest.raises(ValueError, match="loopback"):
             tunnel.server_target(module.check_record("l", {"kind": "ollama", "url": "http://127.0.0.1:11434"}))
+
+
+def test_kit_needs_notes(scenario):
+    if scenario == "happy":  # the key given as --api-key: nothing to say
+        a = s.parse_args(["claude", "--kit", "elevenlabs", "--api-key", "api.elevenlabs.io=ELEVENLABS_API_KEY"])
+        assert s.kit_needs_notes(a) == []
+    elif scenario == "sad":  # not given: the option to add, named
+        notes = s.kit_needs_notes(s.parse_args(["claude", "--kit", "elevenlabs"]))
+        assert len(notes) == 1 and "--api-key api.elevenlabs.io=ELEVENLABS_API_KEY" in notes[0]
+    else:  # no kit named: nothing
+        assert s.kit_needs_notes(s.parse_args(["claude"])) == []

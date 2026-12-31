@@ -373,7 +373,7 @@ def test_each_run_leads_to_its_terminal_and_its_row_on_the_starts_page(tmp_path)
                          capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
-    assert result["buttons"] == [["Terminal", "Session"], [], ["Terminal", "Session"]]
+    assert result["buttons"] == [["Terminal", "Session", "Limits…"], [], ["Terminal", "Session", "Limits…"]]  # (0.2.90)
     assert result["label"] == "Terminal web on ct1"
     assert result["opened"] == [[{"kind": "attach", "name": "web", "host": "ct1"}, "web"]]
     assert result["openedAfter"] == 1 and "api on ct1 has no terminal to attach to: runs in the foreground" in \

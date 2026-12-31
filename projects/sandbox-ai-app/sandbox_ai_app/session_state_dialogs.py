@@ -432,7 +432,19 @@ class ImportDialog(StateDialog):
         self.maps.setAccessibleName(tr("Folders mapped"))
         self.maps.setPlaceholderText(tr("one per line: FOLDER THERE=FOLDER HERE"))
         self.maps.setMaximumHeight(70)
-        form.addRow(tr("Folders mapped"), self.maps)
+        # (… puts a folder of where it becomes a session - this machine's, a host's over SSH - in at the cursor)
+        maps_browse = QToolButton()
+        maps_browse.setText("…")
+        maps_browse.setAccessibleName(tr("Choose a folder here…"))
+        maps_browse.setToolTip(tr("A folder of the machine it becomes a session on, put in at the cursor "
+                                  "(FOLDER HERE)"))
+        maps_browse.clicked.connect(lambda _=False: self.choose_here())
+        maps_row = QWidget()
+        maps_line = QHBoxLayout(maps_row)
+        maps_line.setContentsMargins(0, 0, 0, 0)
+        maps_line.addWidget(self.maps, 1)
+        maps_line.addWidget(maps_browse)
+        form.addRow(tr("Folders mapped"), maps_row)
         self.layout_.addLayout(form)
         self.no_workspace = self.check_box(tr("Leave the archive's workspace files out"), tr(
             "It starts on the folder that is here (--no-workspace)"))
@@ -456,6 +468,15 @@ class ImportDialog(StateDialog):
             box.toggled.connect(lambda _on: self.changed())
         self.finish_layout()
         self.update_buttons()
+
+    def choose_here(self):
+        """…: a folder of the machine it becomes a session on, put in at the cursor of Folders mapped."""
+        from . import remote_chooser
+        folder = remote_chooser.choose_folder(self, self.host, tr("Folders mapped"), "session-import-map",
+                                              sai=self.sai)
+        if folder:
+            self.maps.insertPlainText(folder)
+        return folder
 
     def browse(self):
         from .state import choose_file

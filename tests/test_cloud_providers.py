@@ -93,8 +93,8 @@ def test_providers_are_listed_as_text_and_json():
     for word in ("openrouter", "mistral", "melious", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "MELIOUS_API_KEY",
                  "https://openrouter.ai/api/v1", "https://api.mistral.ai/v1", "https://api.melious.ai/v1"):
         assert word in text
-    assert "anthropic API: none (Claude Code works via translation)" in text and "data:" in text
-    assert "responses API: none (Codex works via translation)" in text and "claude: cannot" not in text
+    assert "anthropic API  none (Claude Code works via translation)" in text and "\n  data " in text
+    assert "responses API  none (Codex works via translation)" in text and "cannot:" not in text
     assert run("add", "--provider", "list") == (0, text)  # the same, as the task names it
     status, out = run("providers", "--json")
     found = {entry["id"]: entry for entry in json.loads(out)}
@@ -135,7 +135,7 @@ def test_add_provider_fills_kind_url_anthropic_and_the_secret(provider):
     view = json.loads(run("show", "cloud", "--json")[1])
     assert view["provider"] == provider and "claude" in view["agents"]  # (Mistral's through the API translation)
     assert view["translation"]["messages"] == (not ANTHROPIC_URL[provider])
-    assert "cloud provider:" in run("show", "cloud")[1]
+    assert "\n  cloud provider  " in run("show", "cloud")[1]
     assert f"sandbox-ai llm models cloud" in out and "--no-provider-defaults" in out and "data:" in out
 
 

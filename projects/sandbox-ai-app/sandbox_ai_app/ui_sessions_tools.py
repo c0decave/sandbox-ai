@@ -358,15 +358,24 @@ class SessionToolsMixin:
                                                           tr("Other browser…"), tr("Stop its browser"))]
         has = vnc_view.browser_record(instance) is not None
         startable = browser_start.can_start(instance)
+        # (an older sandbox-ai runs it, which adds none while it runs: Open and Other browser… offer the restart with
+        # it - open_browser's own; dead-end round R16: both were greyed, the one naming a Restart the menu lacks)
+        restart = not has and browser_start.restartable(instance)
         # Open (or Start) it: as the Sessions page's Browser button - a click always answers, with the reason if need be.
-        can_open = has or startable or self.wants_browser(instance)
-        open_why = None if can_open else tr("This start has no browser of its own (start it with --browser).")
+        can_open = has or startable or restart or self.wants_browser(instance)
+        # (a stopped session: resumed first by this page's own Resume, then its browser - R16)
+        open_why = None if can_open else self.stopped_why(instance, tr(
+            "This start has no browser of its own (start it with --browser)."))
         reconnect_why = vnc_view.why_not(instance)
         running = browser_start.running(instance)
         if running:
             other_why = None
         elif startable:
             other_why = None
+        elif restart:
+            from . import live_fixes
+            other_why = live_fixes.with_fix(browser_start.why_not_now(instance), lambda widget, again=None: (
+                lambda: browser_start.restart_offer(self, instance)))
         elif getattr(instance, "state", None) == "running":
             other_why = browser_start.why_not_now(instance)
         else:

@@ -292,15 +292,32 @@ def method(spec, which=shutil.which):
     return "sudo"
 
 
+# FUSE-T (no kernel extension, nothing to allow in the system settings) and its sshfs, from FUSE-T's own tap
+MAC_SSHFS = (["brew", "install", "macos-fuse-t/homebrew-cask/fuse-t"],
+             ["brew", "install", "macos-fuse-t/homebrew-cask/fuse-t-sshfs"])
+
+
 def sshfs_fixes(missing=None, needed=True):
-    """The fix (fixes.py) for sshfs that is not installed: the distribution's package command (shown, never run: it
-    needs root), or on a Mac what brings macFUSE and sshfs."""
-    item = module("fixes").tool_fix(["sshfs"], missing=missing or
-                                    "sshfs is not installed on this host (remote folders: sshfs://)")
-    if not item["commands"] and sys.platform == "darwin":
-        item["why"] = install_hint("sshfs", "darwin")
+    """The fix (fixes.py) for sshfs that is not installed: the distribution's package command (on a terminal asked
+    once, then run with sudo; the app and the web open a terminal for it), on a Mac FUSE-T and its sshfs with
+    Homebrew (live 2026-12-28: only the commands were said - a dead end)."""
+    fixes = module("fixes")
+    missing = missing or "sshfs is not installed on this host (remote folders: sshfs://)"
+    if sys.platform == "darwin" and shutil.which("brew"):
+        item = fixes.fix("tool", "sshfs", missing, "install FUSE-T and its sshfs", MAC_SSHFS,
+                         manual=fixes.PACKAGE_WHY)
+    else:
+        item = fixes.tool_fix(["sshfs"], missing=missing)
+        if not item["commands"] and sys.platform == "darwin":
+            item["why"] = install_hint("sshfs", "darwin")
     item["needed"] = needed
     return [item]
+
+
+def client_fixes(helper):
+    """The fix for the kernel's NFS or SMB client HELPER (mount.nfs, mount.cifs) that is not installed: its
+    distribution package, offered as sshfs's is."""
+    return [module("fixes").tool_fix([helper], missing=f"{helper} is not installed on this host (remote folders)")]
 
 
 def tool(scheme="sshfs", which=shutil.which, how=None):
@@ -320,7 +337,10 @@ def tool(scheme="sshfs", which=shutil.which, how=None):
         return found
     helper = "mount.nfs" if scheme == "nfs" else "mount.cifs"
     if not which("sudo") or not (which(helper) or any(os.path.exists(f"{d}/{helper}") for d in SBIN)):
-        raise ValueError(f"{scheme}:// needs sudo and {helper} on this host: {install_hint(scheme)}")
+        error = ValueError(f"{scheme}:// needs sudo and {helper} on this host: {install_hint(scheme)}")
+        if which("sudo"):  # (its package offered and installed with sudo; without sudo nothing here can)
+            error.fixes = client_fixes(helper)
+        raise error
     return which("sudo")
 
 

@@ -15,7 +15,6 @@ Standard library only.
 import json
 from pathlib import Path
 import re
-import sys
 
 HERE = Path(__file__).resolve().parent
 
@@ -79,14 +78,8 @@ WEB_ONLY = ("DeepSeek Harness' web UI (-- web) runs on the sandbox's own loopbac
             "sandbox reaches: start with --browser to use it in the app's Browser tab (in the app: the Board's "
             "Browser part). The chat in the terminal: start without -- web; one task: sandbox-ai dsh -- headless "
             "\"TASK\"")
-# On a Mac (Podman in podman machine's VM) the session browser you see is refused (browser.check: its live view is
-# Linux-only for now), so these say what works there instead of --browser.
-MAC_LIVE_VIEW = "the session browser's live view (--browser) is Linux-only for now, not on this Mac"
-CHAT_NOTE_MAC = (CHAT_WHAT + ". " + APPROVALS + ". Its web UI, where DSH asks you, is shown in the session browser "
-                 "on Linux; " + MAC_LIVE_VIEW)
-WEB_ONLY_MAC = ("DeepSeek Harness' web UI (-- web) runs on the sandbox's own loopback, which no browser outside the "
-                "sandbox reaches, and " + MAC_LIVE_VIEW + ". The chat in the terminal: start without -- web; one "
-                "task: sandbox-ai dsh -- headless \"TASK\"")
+# (a Mac too: the session browser's view is served there since the live audit r3, R2 - browser.serve_view -, so the
+# notes are the same on every host; they said "Linux-only" there until dead-end round R21)
 IN_BROWSER = ("DeepSeek Harness' web UI opens in the session browser (the app's Browser tab) once it is up; this "
               "window shows its log (the chat in the terminal: start without -- web)")
 OPENED = "sandbox-ai: DeepSeek Harness' web UI opened in the session browser (the app's Browser tab)"
@@ -409,17 +402,11 @@ def note(a, opens):
     """What an interactive start says first (and its window): the chat's (with OPENS the web UI beside it), the web
     UI's (OPENS: it goes to the session browser, else how to reach it); None for a start of another profile."""
     args = getattr(a, "agent_args", None) or []
-    mac = on_machine(a)
     if chat_profile(args):
-        return CHAT_AND_BROWSER if opens else CHAT_NOTE_MAC if mac else CHAT_NOTE
+        return CHAT_AND_BROWSER if opens else CHAT_NOTE
     if not web_profile(args):
         return None
-    return IN_BROWSER if opens else WEB_ONLY_MAC if mac else WEB_ONLY
-
-
-def on_machine(a):
-    """A start on this Mac with its Podman in podman machine's VM (agent_sandbox.on_machine)."""
-    return sys.platform == "darwin" and getattr(a, "backend", None) == "podman" and not getattr(a, "podman_url", None)
+    return IN_BROWSER if opens else WEB_ONLY
 
 
 def command(a, binary, args, opens=False, port=WEB_PORT):

@@ -36,7 +36,8 @@ def run(*argv, stdin=None):
 
 def test_list_shows_the_templates_first_and_json_has_no_text(capsys):
     status, out = run("list")
-    assert status == 0 and out.splitlines()[0].split()[:3] == ["NAME", "KIND", "REPLACES"]
+    # (REPLACES only once a prompt replaces an agent's own: no column of dashes - cli review R2 2026-12-30)
+    assert status == 0 and out.splitlines()[0].split()[:3] == ["NAME", "KIND", "FROM"]
     assert "Code review" in out and "built-in" in out
     status, out = run("list", "--kind", "task", "-j")
     rows = json.loads(out)

@@ -36,9 +36,10 @@ completion = load("completion_for_skill_sync", "sandbox/completion.py")
 s = load("sandbox_for_skill_sync", "sandbox/agent_sandbox.py")
 
 # What an agent pays for in tokens each time it reads the skill (it had 497-527 lines before the sync, 623-639 lines
-# and 61-63 KB in 0.2.14; tightened to 528-544 lines and 50-52 KB: "Immer KURZ und PRÄGNANT erklären").
-MAX_LINES = 560
-MAX_BYTES = 54 << 10
+# and 61-63 KB in 0.2.14; tightened to 528-544 lines and 50-52 KB: "Immer KURZ und PRÄGNANT erklären"; 55 KB in
+# 0.2.91 for the modes open and Pentest Mode, why, safeguards, keep, login give and HOST:NAME, with other text cut).
+MAX_LINES = 565
+MAX_BYTES = 55 << 10
 # Options the skill names that are not sandbox-ai's: the agents' and other programs' own (each with where it is).
 FOREIGN_OPTIONS = {
     "--no-verify": "git", "--cert": "pip", "--socks5-hostname": "curl", "--proxy-server": "Chromium",
@@ -213,7 +214,7 @@ def test_the_bridge_tools_it_names_are_the_bridges(rendered):
 # --- every command line parses -----------------------------------------------------------------------------------
 
 # Placeholders a parser checks the value of, as a value it takes.
-SAMPLE = {"$SANDBOX_AI_RUN": "brisk-otter-lantern", "PORT": "8080", "KIND": "pypi", "AGENT": "codex"}
+SAMPLE = {"$SANDBOX_AI_RUN": "brisk-otter-lantern", "PORT": "8080", "KIND": "pypi", "AGENT": "codex", "NAME": "work"}
 
 
 def command_lines(text):
@@ -256,6 +257,8 @@ def parse_error(argv):
         argv = argv[:argv.index("--")]
     if command == "plugins" and argv[1:2] in (["attach"], ["detach"]):  # plugins.cli hands these to kits_live
         error = parse_only(lambda: kits_live.plugins_cli(argv[1:]))
+    elif command == "login" and argv[1:2] == ["give"]:  # login.cli hands `give` to session_login's own parser
+        error = parse_only(lambda: completion.module("session_login").give_parser().parse_args(argv[2:]))
     else:
         found = parser(command)
         if found is None:
@@ -333,6 +336,8 @@ def every_option():
     for command in completion.commands():
         if parser(command) is not None:
             walk(parser(command))
+    # `login give` has a parser of its own (session_login.give_parser: --unshadow, --name ...)
+    walk(load("session_login_for_skill_sync", "sandbox/session_login.py").give_parser())
     for command in ("build", "update"):
         shown = subprocess.run([sys.executable, str(ROOT / "sandbox/main.py"), command, "--help"],
                                capture_output=True, text=True, timeout=60).stdout

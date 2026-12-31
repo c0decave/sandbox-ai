@@ -407,7 +407,8 @@ def limits_prefix(definition, launcher):
     runtime = f"/run/user/{os.getuid()}"
     return ["env", f"XDG_RUNTIME_DIR={runtime}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus",
             "systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={memory}",
-            "-p", f"MemorySwapMax={memory}", *quota, "-p", f"TasksMax={definition.get('pids', 128)}", "--"]
+            # No swap beyond its memory, as its container has none (security review 2026-12-21, R8-04).
+            "-p", "MemorySwapMax=0", *quota, "-p", f"TasksMax={definition.get('pids', 128)}", "--"]
 
 
 def tmp_bytes(size):

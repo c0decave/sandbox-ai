@@ -269,7 +269,8 @@ def test_one_wireguard_profile_per_member_is_fine(home, capsys):
     assert [vpn_of(argv) for argv in runs] == [["wg1"], ["wg2"], ["wg3"]]
     record = team.load("t4")
     assert record["vpn"] == "wg1" and record["member_vpn"] == {"codex": "wg2", "qwen": "wg3"}
-    assert "vpn wg2" in "\n".join(_show(record["name"]))
+    shown = _show(record["name"])  # (a table of the members: its VPN column last)
+    assert any(line.split()[-1] == "wg2" and "-codex" in line for line in shown), shown
 
 
 def _show(name):

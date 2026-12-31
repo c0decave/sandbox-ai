@@ -312,11 +312,12 @@ def test_a_name_released_during_the_run_is_not_logged_as_refused_when_looked_up_
 
 # --- sandbox-ai net allow / revoke ----------------------------------------------------------------------------------
 
-def test_net_allow_host_pins_the_name_and_opens_https_of_its_addresses_only_until_revoked(box):
+def test_net_allow_host_pins_the_name_and_opens_https_of_its_addresses_only_until_revoked(box, monkeypatch):
     box.stub()
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode - dead-end R06)
     status, lines = box.net("allow", RUN, "--allow-host", "cdn.example.net")
     assert status == 0, lines
-    assert "allowed until the sandbox ends" in lines[-1] and "--keep" in lines[-1]
+    assert "allowed until the sandbox ends" in lines[-2] and "--keep" in lines[-1]
     assert sorted(box.pinned()["cdn.example.net"]) == sorted([CDN4, CDN6])
     assert box.lookup("cdn.example.net") == (0, [CDN4]) and box.lookup("cdn.example.net", 28) == (0, [CDN6])
     for address in (CDN4, CDN6):

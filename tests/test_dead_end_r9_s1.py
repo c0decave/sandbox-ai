@@ -386,6 +386,9 @@ REVIEWED = {
     "model_profiles.py:check_settings:stores",
     "model_usecases.py:use_case:llm",
     "presets.py:check_vpn_types:vpn",
+    # (a folder sandboxes can write: asked on a terminal first, No first; refused only after a No or without one - the
+    # human's choice, --writable; dead-end R14)
+    "presets.py:dirs_add:presets",
     "presets.py:dirs_remove:presets",
     "presets.py:host_presets:presets",
     "presets.py:load:presets",
@@ -397,6 +400,9 @@ REVIEWED = {
     "starts_01_names_history_gc.py:check_free:resume",
     "starts_01_names_history_gc.py:chosen_homes:list",
     "starts_01_names_history_gc.py:find:list",
+    # (OK-offered, round R03: a damaged start's removal is asked first - damaged_end_asked)
+    "starts_01_names_history_gc.py:rename:delete",
+    "starts_01_names_history_gc.py:shell:delete",
     "starts_01_names_history_gc.py:shell:shell",
     "starts_01_names_history_gc.py:shell:stop",
     "starts_02_packs_list_commands.py:home_entry:list",

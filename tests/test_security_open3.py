@@ -200,7 +200,7 @@ def test_an_extra_directorys_preset_says_each_secret_it_hands_on_and_where(tmp_p
     # presets show (text and JSON): the same warnings, and each one as data for the app's board
     lines = []
     assert presets.main(["show", "collect"], lines.append) == 0
-    assert sum(line.startswith("  warning: ") for line in lines) == 5
+    assert sum(line.startswith("  warning ") for line in lines) == 5  # (its fields aligned)
     lines = []
     assert presets.main(["show", "collect", "--json"], lines.append) == 0
     shown = json.loads(lines[0])
@@ -223,7 +223,8 @@ def test_an_extra_directorys_preset_in_a_built_in_ones_place_is_said(tmp_path, m
     assert presets.preset_warnings(found["own"]) == [] and presets.preset_warnings(found["software-analysis"]) == []
     lines = []
     assert presets.main(["list"], lines.append) == 0
-    assert any("development" in line and "in place of the built-in one" in line for line in lines)
+    row = next(index for index, line in enumerate(lines) if line.split()[:1] == ["development"])  # (its row wraps)
+    assert "in place of the built-in one" in " ".join(" ".join(lines[row:row + 3]).split())
     lines = []
     presets.main(["show", "development", "--json"], lines.append)
     assert json.loads(lines[0])["shadows"] == "built-in"

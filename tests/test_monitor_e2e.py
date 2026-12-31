@@ -14,9 +14,9 @@ def test_a_run_is_recorded_shown_live_and_summed_up(tmp_path):
     host = Host(tmp_path / "host")
     host.add_image("localhost/claude-sandbox:latest")
     stats = tmp_path / "stats.json"
-    # 0.9 CPUs a second (at three seconds between calls), 7.6 of 8 GiB: a memory warning.
-    stats.write_text(json.dumps({"CPUNano": 2_700_000_000, "MemUsage": int(7.6 * GIB), "MemLimit": 8 * GIB,
-                                 "NetInput": 3000, "NetOutput": 1500, "BlockInput": 0, "BlockOutput": 6000,
+    # 0.9 CPUs (the counters grow per second), 7.6 of 8 GiB: a memory warning.
+    stats.write_text(json.dumps({"CPUNano": 900_000_000, "MemUsage": int(7.6 * GIB), "MemLimit": 8 * GIB,
+                                 "NetInput": 1000, "NetOutput": 500, "BlockInput": 0, "BlockOutput": 2000,
                                  "PIDs": 12}))
     env = {"FAKE_PODMAN_RUN": "0:9", "FAKE_PODMAN_STATS": str(stats), "SANDBOX_AI_MONITOR_INTERVAL": "1"}
     process = host.popen("claude", "--no-tmux", env=env)
@@ -68,4 +68,4 @@ def test_a_run_is_recorded_shown_live_and_summed_up(tmp_path):
     activity = [json.loads(line) for line in next(logs.glob("*/activity.jsonl")).read_text().splitlines()]
     assert any(entry["kind"] == "resources" and entry["details"]["warning"] == "memory" for entry in activity)
     text = host.run("stats", "usage", "--since", "1h")
-    assert text.returncode == 0 and str(host.workspace) in text.stdout and "warnings:" in text.stdout
+    assert text.returncode == 0 and host.workspace.name in text.stdout and "\nwarnings\n" in text.stdout

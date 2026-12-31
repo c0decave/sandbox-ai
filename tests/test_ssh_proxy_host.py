@@ -376,7 +376,10 @@ def test_the_sessions_list_shows_a_forwards_end_and_never_lets_it_act_on_the_ter
     out = Said()
     args = SimpleNamespace(run=str(folder), json=False, live_only=False)
     assert P.sessions_command(args, out, runs={}, directories=[]) == 0
-    assert len(out) == 2 and "the target could not open" in out[0] and "ended closed" in out[1]
+    rows = [line for line in out[1:] if not line.startswith(" ")]  # (a table: its last column wraps under itself)
+    assert out[0].split()[:2] == ["ID", "KIND"] and len(rows) == 2
+    assert "the target could not open" in " ".join(" ".join(out).split())
+    assert "ended closed" in " ".join(" ".join(out[out.index(rows[1]):]).split())
     assert raw("\n".join(out)) == [] and all("\n" not in line and "\r" not in line for line in out)
 
 
@@ -411,7 +414,8 @@ def test_sessions_without_a_run_lists_every_running_sandbox_with_its_run_and_nam
     assert [(r["run"], r["name"]) for r in json.loads(one[0])] == [("run-2", "other-run")]
     text = Said()
     P.sessions_command(SimpleNamespace(run=None, json=False, live_only=False), text, runs=runs, directories=[])
-    assert len(text) == 2 and text[1].startswith("other-run: ") and "ls -l" in text[1]
+    assert len(text) == 3 and text[0].split()[:2] == ["RUN", "ID"] and text[2].startswith("other-run ")
+    assert "ls -l" in text[2]
     named = Said()   # a named run: as before, without the keys
     P.sessions_command(SimpleNamespace(run="web-run", json=True, live_only=False), named, runs=runs, directories=[])
     assert [r["command"] for r in json.loads(named[0])] == ["uptime"]

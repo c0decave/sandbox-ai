@@ -174,3 +174,42 @@ def test_devices_add_json_gives_the_udev_rule_as_a_fix(monkeypatch, capsys):
     said.clear()
     assert devices.main(["add", "r1", "/dev/ttyUSB0", "--json"], out=said.append) == 1
     assert one_line("\n".join(said))["code"] == "refused"
+
+
+def test_devices_add_on_a_terminal_offers_the_udev_rule_and_runs_it(monkeypatch, capsys):
+    """Dead-end round R03 (0.2.90): `devices add` on a terminal said the udev rule as lines to copy ("they need
+    root"); now it is asked once and its sudo lines run right there (fixes.with_root), as a start does."""
+    devices = load("livefix_devices_tty", "devices.py")
+    launcher = devices.module("agent_sandbox")
+    record = {"run": "r1"}
+    monkeypatch.setattr(devices.module("net"), "running", lambda: {"r1": record})
+    monkeypatch.setattr(devices.module("net"), "choose", lambda runs, run, command=None: record)
+    rule = launcher.FIXES.fix("device", "/dev/ttyUSB0", "your user cannot open /dev/ttyUSB0 directly",
+                              "give your user the device with a udev rule, then replug it",
+                              [["sudo", "udevadm", "trigger"]], needed=False, manual=launcher.FIXES.ROOT_WHY)
+    given = []
+
+    def add(record, value, out=print, launcher=None, fixes=None, **kw):
+        given.append(fixes)
+        if fixes is not None:
+            fixes.append(rule)
+        out("added")
+    monkeypatch.setattr(devices, "add", add)
+    fixes = launcher.FIXES
+    monkeypatch.setattr(fixes, "on_terminal", lambda: True)
+    monkeypatch.setattr(fixes, "answer", lambda question, read=None: "y")
+    ran = []
+    monkeypatch.setattr(fixes, "run", lambda chosen, **kw: ran.extend(item["commands"] for item in chosen)
+                        or [item["id"] for item in chosen])
+    said = []
+    assert devices.main(["add", "r1", "/dev/ttyUSB0"], out=said.append) == 0
+    assert ran == [[["sudo", "udevadm", "trigger"]]] and "added" in said
+    # declined: the device stays added, the rule is said once
+    ran.clear()
+    monkeypatch.setattr(fixes, "answer", lambda question, read=None: "n")
+    assert devices.main(["add", "r1", "/dev/ttyUSB0"], out=said.append) == 0 and ran == []
+    assert "udevadm trigger" in capsys.readouterr().err
+    # no terminal: as before (the note with the lines, said by add)
+    monkeypatch.setattr(fixes, "on_terminal", lambda: False)
+    given.clear()
+    assert devices.main(["add", "r1", "/dev/ttyUSB0"], out=said.append) == 0 and given == [None]

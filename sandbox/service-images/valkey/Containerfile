@@ -1,0 +1,12 @@
+# Valkey 9.0.8 (the Valkey project's Alpine image): a Redis-compatible key-value store beside the agent
+#
+# Build it once: sandbox-ai images build-image valkey --builtin valkey (a start with --service valkey offers it).
+# Nothing is added to the image: the FROM below names an exact release (Valkey 9.0.8, its image of 2026-12-05) pinned
+# by its digest. Like every image of yours it is marked UNCHECKED: sandbox-ai has not reviewed Valkey's image (BSD-3;
+# pulled from Docker Hub, never redistributed).
+#
+# As a service (--service valkey) it runs beside the agent in the sandbox's pod: no capabilities, a read-only root,
+# user 999:1000 (the valkey user of this image), its data in memory, its network the sandbox's. It has no password:
+# only the sandbox's own network reaches it. The agent gets VALKEY_URL and REDIS_URL (the clients of Redis speak it).
+FROM docker.io/valkey/valkey:9.0.8-alpine@sha256:872ac731782f040b1ce95c35b67e48bdcaaee7f229a314378e3124877940803a
+USER 999:1000

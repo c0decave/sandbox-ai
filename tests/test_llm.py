@@ -110,7 +110,8 @@ def test_add_list_show_remove(tmp_path):
     assert view["name"] == "gpu" and view["agents"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose",
                                                                  "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"] and KEY not in out
     status, out = run("show", "gpu")
-    assert "key: secret GPU_KEY" in out and "header X-Team: secret TEAM" in out and "VPN profile: office" in out
+    flat = " ".join(out.split())  # (its fields aligned)
+    assert "key secret GPU_KEY" in flat and "header X-Team secret TEAM" in flat and "VPN profile office" in flat
     assert run("add", "gpu", "--kind", "vllm", "--url", "https://x.example")[0] == 1  # exists: needs --replace
     assert run("add", "gpu", "--kind", "vllm", "--url", "https://x.example", "--replace")[0] == 0
     assert run("remove", "gpu") == (0, "gpu removed") and run("remove", "gpu")[0] == 1
@@ -129,7 +130,7 @@ def test_list_json_is_pure_json_with_a_damaged_entry(capsys):
     assert status == 0 and [e["name"] for e in json.loads(out)] == ["gpu"]
     assert "bad: unusable" in capsys.readouterr().err
     status, out = run("list")
-    assert status == 0 and "bad: unusable" in out and "gpu  ollama" in out
+    assert status == 0 and "bad: unusable" in out and out.splitlines()[2].split()[:2] == ["gpu", "ollama"]
 
 
 @pytest.mark.parametrize("argv, match", [
@@ -976,7 +977,9 @@ def test_llm_detect_command_and_register(monkeypatch):
     try:
         monkeypatch.setattr(llm, "DETECT_PORTS", (("ollama", server.server_address[1]),))
         status, text = run("detect")
-        assert status == 0 and f"ollama  http://127.0.0.1:{server.server_address[1]}  2 models, 1 loaded" in text
+        lines = text.splitlines()
+        assert status == 0 and lines[0].split() == ["SERVER", "URL", "MODELS", "LOADED"]
+        assert lines[1].split() == ["ollama", f"http://127.0.0.1:{server.server_address[1]}", "2", "1"]
         status, text = run("detect", "--json")
         assert json.loads(text)[0]["kind"] == "ollama"
         found = llm.register("local", "ollama", f"http://127.0.0.1:{server.server_address[1]}", out=lambda l: None,

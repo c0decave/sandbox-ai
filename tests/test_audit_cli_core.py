@@ -357,7 +357,9 @@ def test_rename_of_a_damaged_start_gives_the_fix_delete_gives(host):
     renamed = host.run("rename", "broken", "fine")
     assert renamed.returncode != 0
     assert "delete it" not in renamed.stderr, renamed.stderr
-    assert f"see {folder}/session.json); repair that file, or remove that directory" in renamed.stderr, renamed.stderr
+    # (0.2.90 round R03: the command that removes it, offered on a terminal - test_dead_end_090_r03.py)
+    assert f"see {folder}/session.json); repair that file, or remove it: sandbox-ai delete broken --damaged --yes" \
+        in renamed.stderr, renamed.stderr
 
 
 # --- checkpoint restore's preview: "this changes: ... 3 deleted" for files the restore writes back ------------------
@@ -727,7 +729,7 @@ def test_list_names_the_log_and_the_fix_of_a_start_without_a_terminal(host):
             "pid": supervisor.pid, "started": "2026-11-20T10:00:01Z", "run": "claude-nt1", "mode": "tmux"}))
         listed = host.run("list")
         text = " ".join(listed.stdout.split())
-        assert "running (no terminal: see its log)" in text, text
+        assert "running (no terminal)" in text, text
         assert f"nt1 runs without a terminal to attach to; its log: {state / 'supervisor.log'}; end it with: " \
                "sandbox-ai stop nt1, then start it again: sandbox-ai resume nt1" in text, text
     finally:

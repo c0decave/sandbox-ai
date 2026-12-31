@@ -116,11 +116,18 @@ def image_entrypoint(image, podman=("podman",), run=subprocess.run):
 
 # tool: its package (one name everywhere, or {package manager: package}; "": none there)
 PACKAGES = {
-    "catatonit": {"brew": ""}, "podman": "podman", "pasta": "passt", "tmux": "tmux", "slirp4netns": "slirp4netns",
+    "catatonit": {"brew": ""}, "podman": "podman",
+    "pasta": {"apt": "passt", "dnf": "passt", "pacman": "passt", "zypper": "passt", "apk": "passt", "brew": ""},
+    "tmux": "tmux", "slirp4netns": "slirp4netns",
     "sshfs": {"dnf": "fuse-sshfs", "brew": ""}, "bwrap": "bubblewrap", "firejail": "firejail", "git": "git",
     "nft": "nftables", "nsenter": "util-linux", "setpriv": "util-linux",
     "ssh-keygen": {"apt": "openssh-client", "dnf": "openssh", "pacman": "openssh", "zypper": "openssh",
                    "apk": "openssh-keygen", "brew": ""},  # (signed catalogs and releases are checked with it)
+    # (remote folders, remotefs.py: the kernel's NFS and SMB clients mount.nfs, mount.cifs)
+    "mount.nfs": {"apt": "nfs-common", "dnf": "nfs-utils", "pacman": "nfs-utils", "zypper": "nfs-client",
+                  "apk": "nfs-utils", "brew": ""},
+    "mount.cifs": {"apt": "cifs-utils", "dnf": "cifs-utils", "pacman": "cifs-utils", "zypper": "cifs-utils",
+                   "apk": "cifs-utils", "brew": ""},
     "newuidmap": {"apt": "uidmap", "dnf": "shadow-utils", "pacman": "shadow", "zypper": "shadow",
                   "apk": "shadow-uidmap", "brew": ""},
     "newgidmap": {"apt": "uidmap", "dnf": "shadow-utils", "pacman": "shadow", "zypper": "shadow",

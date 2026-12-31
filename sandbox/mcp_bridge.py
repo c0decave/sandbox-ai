@@ -164,15 +164,21 @@ def mcp_bridge(socket_path):
                 sock.sendall(data)
 
     def upstream():
-        buffer = b""
+        # The agent's line so far, in PIECES joined once at its newline: adding each read to all before it (and
+        # splitting all of it again) copied an 8 MiB request 128 times - 0.25 s of the bridge (perf round 0.2.91).
+        pieces = []
         try:
             while data := os.read(0, 65536):
-                buffer += data
-                *lines, buffer = buffer.split(b"\n")
+                *lines, last = data.split(b"\n")
+                if lines:
+                    lines[0] = b"".join([*pieces, lines[0]])
+                    pieces = []
+                if last:
+                    pieces.append(last)
                 for line in lines:
                     send(line + b"\n", remember(line))
-            if buffer:
-                send(buffer)
+            if pieces:
+                send(b"".join(pieces))
         except OSError:
             pass
         input_ended.set()
@@ -190,7 +196,12 @@ def mcp_bridge(socket_path):
             view = view[os.write(1, view):]
         tail[0] = data[-1:] or tail[0]
 
-    heard = {"partial": b"", "skipping": False}
+    # PARTIAL: the pieces of the server's line so far (SIZE: their bytes), joined once at its newline, as upstream's
+    heard = {"partial": [], "size": 0, "skipping": False}
+
+    def unheard():
+        """A new connection: nothing of a line of the old one is kept."""
+        heard.update(partial=[], size=0, skipping=False)
 
     def hear(data):
         """The server's DATA carries answers: a request answered is no longer open."""
@@ -199,9 +210,15 @@ def mcp_bridge(socket_path):
             if not newline:
                 return
             heard["skipping"] = False
-        *lines, heard["partial"] = (heard["partial"] + data).split(b"\n")
-        if len(heard["partial"]) > MCP_BRIDGE_REMEMBER:
-            heard["partial"], heard["skipping"] = b"", True
+        *lines, last = data.split(b"\n")
+        if lines:
+            lines[0] = b"".join([*heard["partial"], lines[0]])
+            heard["partial"], heard["size"] = [], 0
+        if last:
+            heard["partial"].append(last)
+            heard["size"] += len(last)
+        if heard["size"] > MCP_BRIDGE_REMEMBER:
+            heard.update(partial=[], size=0, skipping=True)
         if not pending:
             return
         for line in lines:
@@ -232,7 +249,7 @@ def mcp_bridge(socket_path):
     try:
         while True:
             carried, began = False, time.monotonic()
-            heard["partial"], heard["skipping"] = b"", False
+            unheard()
             try:
                 while data := state["sock"].recv(65536):
                     carried = True
@@ -261,7 +278,7 @@ def mcp_bridge(socket_path):
                 write(b"\n")
             write(MCP_TOOLS_CHANGED)
             give_up(old, answer[0] if answer else None)
-            heard["partial"], heard["skipping"] = b"", False
+            unheard()
             if rest:
                 hear(rest)
                 write(rest)

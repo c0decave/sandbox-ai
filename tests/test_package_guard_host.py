@@ -1,6 +1,7 @@
 """The package guard on the host, beside its command: doctor's line about the offline copy, the sync that goes along
 with an update, the approvals list's JSON (what the web interface and other hosts' apps read), the safeguard records
 and the report's findings."""
+import calendar
 import importlib.util
 import json
 from pathlib import Path
@@ -102,7 +103,9 @@ def test_an_update_syncs_the_copy_along_and_never_fails_for_it(tmp_path, home, d
     folder = published(tmp_path, dump, key, generated=made)
     info = pk.sync_with_update(said.append, source=folder)
     assert info["signed"] and info["total"] == 9  # (format 2: the Maven advisory too)
-    assert said == [f"sandbox-ai: synced the known malicious packages: 9 entries, made {made}"]
+    # (its time in this machine's zone, to the minute - cli review R2 2026-12-30)
+    shown = time.strftime("%Y-%m-%d %H:%M", time.localtime(calendar.timegm(time.strptime(made, "%Y-%m-%dT%H:%M:%SZ"))))
+    assert said == [f"sandbox-ai: synced the known malicious packages: 9 entries, made {shown}"]
     # at most once a day
     del said[:]
     assert pk.sync_with_update(said.append, source=folder) is None and said == []
@@ -377,7 +380,7 @@ def test_rules_check_and_show_say_what_a_ruleset_has_the_guard_decide(tmp_path):
     env = {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "config"), "NO_COLOR": "1"}
     done = subprocess.run([str(ROOT / "sandbox-ai"), "rules", "check", str(rules), str(broken)], capture_output=True,
                           text=True, env=env, timeout=120, cwd=tmp_path)
-    said = done.stdout + done.stderr
+    said = " ".join((done.stdout + done.stderr).split())  # (a table's last column wraps at the terminal's width)
     assert done.returncode != 0
     assert "package guard: min_age_days 30, new_names ask" in said
     assert '"packages" takes "malicious" (deny, block), "min_age" and "new_names" (report, ask, deny)' in said

@@ -186,6 +186,16 @@ def terminal_command(query, runner=None):
         return host, fix_argv(host, query.get("ids"), start_name(named) if named not in (None, "") else None)
     if kind == "plan-fix":  # a fix of the plan that is sandbox-ai's own command, before a start that takes no --fix-only
         return host, plan_fix_argv(host, query.get("id"), query.get("step"))
+    if kind == "mcp-login":
+        # A remote MCP server's OAuth login (sandbox-ai mcp login NAME): the browser where this service is; for another
+        # host's server the login runs here as well and its tokens go there (--host), as the app and the CLI do it.
+        server = query.get("server")
+        if not (isinstance(server, str) and MCP_NAME.fullmatch(server)):
+            raise Refused(400, "server is an MCP server's name")
+        if host != hosts.LOCAL and host not in hosts_file():
+            raise Refused(404, "no such host", code="no-host", params={"host": host})
+        args = ["mcp", "login", server, *(["--host", host] if host != hosts.LOCAL else [])]
+        return hosts.LOCAL, hosts.argv(hosts.LOCAL, args, tty=True)
     if kind == "install":
         # The host's install where sudo may ask for its password (hosts install said it wants one): the local
         # sandbox-ai's hosts install in this terminal, which asks there (ssh -tt ... sudo).
@@ -204,10 +214,11 @@ def terminal_command(query, runner=None):
     args = tool_command(kind, query, runner)
     if args is None:
         raise Refused(400, "kind is attach, start, update, install, uninstall, login, plugins, build, trust-hooks, "
-                           "team-start, demo-device, install-items, toolchain-update, outdated-update, burp-extension, ssh-watch, "
+                           "team-start, demo-device, install-items, toolchain-update, outdated-update, outdated-follow, burp-extension, "
+                           "ssh-watch, web-user, "
                            "doctor-fix, "
                            "fix-root, "
-                           "fix or plan-fix")
+                           "fix, plan-fix or mcp-login")
     older = newer_needed(host, args)  # an option that host's sandbox-ai does not know: said, not run
     if older:
         raise older
@@ -491,6 +502,11 @@ def tool_command(kind, query, runner=None):
             raise Refused(400, "logout is 1 or 0")
         if logout:
             terminal_confirmed(query, "login-logout", agent)
+        make = {"1": True, "0": False, None: False, "": False}.get(query.get("make_setup_token"), "bad")
+        if make == "bad" or (make and (agent != "claude" or logout)):
+            raise Refused(400, "make_setup_token is 1 or 0, for claude's login only")
+        if make:  # (claude setup-token run in a sandbox, the token it prints kept - dead-end round R17)
+            return ["login", "claude", "--setup-token", "--make"]
         return ["login", *(["--logout"] if logout else []), agent]
     if kind == "wizard":
         # the project wizard, interactive in its terminal (review 5 W6): a new project file (it asks for the folder),
@@ -593,7 +609,14 @@ def tool_command(kind, query, runner=None):
         only = query.get("only") or ""
         if only and not set(only.split(",")) <= {"mcp", "toolchain", "image"}:
             raise Refused(400, "only is a comma-separated list of mcp, toolchain, image")
-        return ["outdated", "--update", "--yes", *([f"--only={only}"] if only else [])]
+        # (--background: a process of its own there, only followed in this terminal - the page's terminal closed
+        # ends the following, never the update; a host before it: as before - live bug 2026-12-29)
+        return ["outdated", "--update", "--yes", *([f"--only={only}"] if only else []),
+                *(["--background"] if follows_updates(query.get("host") or module("hosts").LOCAL) else [])]
+    if kind == "outdated-follow":
+        # sandbox-ai outdated --follow: the update of what runs there that goes on now (one started in a terminal
+        # closed since, the app's, another page's), followed in this terminal to its end
+        return ["outdated", "--follow"]
     if kind == "update-rollback":
         # sandbox-ai update --rollback: that host's version before, in this terminal (sudo asks there for a system
         # installation); running=1: also while sandboxes, sessions or MCP servers run (the page asked) - R11
@@ -617,6 +640,13 @@ def tool_command(kind, query, runner=None):
                 isinstance(session, str) and SSH_SESSION.fullmatch(session)) or typing == "bad":
             raise Refused(400, "run: a run's name; session: s0001 ...; type: 1 or 0")
         return ["ssh-keys", "watch", *(["--type"] if typing else []), run, session]
+    if kind == "web-user":
+        # sandbox-ai web user add|reset NAME: a login of that host's web interface, its password and TOTP app typed in
+        # this terminal, never through the page (the Hosts page's Web logins; dead-end R09)
+        action, name = query.get("action"), query.get("name")
+        if action not in ("add", "reset") or not (isinstance(name, str) and USER_NAME.fullmatch(name)):
+            raise Refused(400, "action: add or reset; name: a login's name (lower-case letters, digits, '_', '.', '-')")
+        return ["web", "user", action, name]
     if kind == "install-items":
         # sandbox-ai install ITEM...: each item's own command (build, mcp add, toolchain add) in this terminal, its
         # questions asked there (a pending MCP server's build); signed entries only (install.py)
@@ -857,6 +887,7 @@ def bridge(ws, argv, cols=100, rows=30, alive=None, every=2.0, clock=time.monoto
                         set_size(master, cols, rows)
     finally:
         ending.set()
+        kill_noted(pid, signal.SIGHUP, "the web interface", "its terminal was closed")
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pid, signal.SIGHUP)
         if reader is None:
@@ -870,9 +901,18 @@ def bridge(ws, argv, cols=100, rows=30, alive=None, every=2.0, clock=time.monoto
                     break
                 time.sleep(0.1)
             else:
+                kill_noted(pid, signal.SIGKILL, "the web interface", "its terminal's processes did not end within 5 s "
+                           "of SIGHUP")
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
+
+
+def kill_noted(pid, sig, who, why):
+    """The kill of a terminal's process group PID, kept in kills.jsonl (lifesigns.record_kill: `sandbox-ai why` says
+    it of a supervisor that ran in that terminal); never in its way."""
+    with contextlib.suppress(Exception):  # noqa: BLE001
+        module("lifesigns").record_kill(pid, sig, who, why, group=True)
 
 
 def set_size(fd, cols, rows):
@@ -1107,6 +1147,26 @@ class Service:
         host = (headers.get("Host") or "").strip().lower()
         return bool(host) and host in self.names
 
+    def reached_at(self, sockname):
+        """The address a connection reached (its socket's own, SOCKNAME): an address of this machine, which a
+        browser there names as it is - one of this service's names from then on (dead-end R28: a Mac's browser at the
+        machine's LAN address got 421 "start the service with --hostname NAME"; the names of a service listening on
+        every address were only what this machine's name resolves to). Never a name: DNS rebinding comes with a name
+        of the attacker's, while an address in the Host header is the origin the browser itself was given."""
+        try:
+            address = ipaddress.ip_address(str(sockname[0]).split("%", 1)[0])
+            port = int(sockname[1])
+        except (ValueError, TypeError, IndexError):
+            return
+        if address.version == 6 and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        if address.is_unspecified:
+            return
+        shown = str(address) if address.version == 4 else f"[{address}]"
+        new = {f"{shown}:{port}", *([shown] if port == 443 else [])}
+        if not new <= self.names:
+            self.names = self.names | new  # (a new set: a request's thread reads the one it got)
+
     def console_allowed(self, headers):
         """A request to a console proxy (artex_web_proxy, a port of its own beside this one): one of this service's
         names (any port) and a live session of it."""
@@ -1217,7 +1277,7 @@ class Service:
             LOG.debug("webui", "where: " + " <- ".join(
                 f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
                 for frame in reversed(__import__("traceback").extract_tb(exc.__traceback__)[-6:])))
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(Exception):  # noqa: BLE001 - the audit never fails
                 audit("error", address=address, method=method, path=urllib.parse.urlsplit(target).path,
                       why=f"{type(exc).__name__}: {printable(exc)[:300]}")
             return self.error(500, f"the service failed: {type(exc).__name__}")
@@ -1271,6 +1331,9 @@ class Service:
                 audit("logout", user=session["user"], address=address)
                 return self.json(200, {"ok": True}, [("Set-Cookie", self.set_cookie("", 0))])
             REQUEST.address = address
+            # The page in its Debug mode (X-Debug: 1): the commands of this request say their notes of what worked
+            # too (launchlog.note: a risk you chose, where to look, what was kept), which the page then shows.
+            REQUEST.notes = (headers.get("X-Debug") or "").strip() == "1"
             result = self.api.dispatch(method, path, data)
             if method != "GET":
                 LOG.info("webui", f"{session['user']} from {address}: {method} {path}: done")
@@ -1450,11 +1513,21 @@ class Service:
         return argv, session
 
     @staticmethod
+    @functools.lru_cache(maxsize=1)
     def version():
+        """The launcher's __version__, read off its line (as main.py's --version does): loading agent_sandbox for
+        it cost the service 12 MiB and 70 ms at the page's first /api/me (performance round 0.2.91, web). Read
+        once, as the module was loaded once: the version of the service that runs."""
+        if "agent_sandbox" in _modules:
+            return _modules["agent_sandbox"].__version__
         try:
-            return module("agent_sandbox").__version__
-        except Exception:  # noqa: BLE001 - the page works without it
-            return None
+            with open(HERE / "agent_sandbox.py", encoding="utf-8") as source:  # (1.1 MB; the line is near the top)
+                for line in source:
+                    if line.startswith("__version__ = "):
+                        return line.rstrip("\n").split('"')[1]
+        except (OSError, IndexError, UnicodeDecodeError):
+            pass
+        return None  # (the page works without it)
 
     def static(self, path, headers=None):
         name = "index.html" if path in ("/", "/index.html") else path[len("/static/"):] \
@@ -1627,7 +1700,7 @@ class Reaper:
                     continue
             for sock, hook in zip(expired, hooks):
                 if hook is not None:
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(Exception):  # noqa: BLE001 - a hook never stops
                         hook()
                 with contextlib.suppress(OSError):
                     # the plain socket's shutdown (an SSLSocket's own would drop its TLS state under its reader)
@@ -1698,6 +1771,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # terminal sets its own (WS_DEADLINE: it may be quiet for long, its browser answers the pings).
         self.timeout = GUEST_KEEPALIVE
         super().setup()
+        with contextlib.suppress(OSError, AttributeError):  # (a socket gone already: its request fails on its own)
+            self.service.reached_at(self.connection.getsockname())
 
     def keep_alive(self, headers):
         """KEEPALIVE seconds for the next request once this one carried a live session or made one (a login's
@@ -2055,11 +2130,11 @@ class Server(http.server.ThreadingHTTPServer):
         self.write_refused(*last, count)
 
     def write_refused(self, address, why, counted_as, count):
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception):  # noqa: BLE001 - the audit never fails
             audit("connection-refused", address=address, why=why, **({"counted_as": counted_as} if counted_as else {}),
                   refused_since_last=count)
         if self.out is not None:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(Exception):  # noqa: BLE001 - its line never fails
                 more = f" ({count} connections refused since the last such line)" if count > 1 else ""
                 self.out(f"sandbox-ai web: refused a connection from {address}: {why}{more}")
 
@@ -2207,6 +2282,11 @@ def service_names(host, port, extra):
     names = {"localhost", "127.0.0.1", "[::1]", host if ":" not in host else f"[{host}]", *extra}
     if ipaddress.ip_address(host).is_unspecified:
         names |= {socket.gethostname(), socket.getfqdn()}
+        # its mDNS name (Bonjour, Avahi: what a Mac's browser finds it by on the LAN - dead-end R28); .local is never a
+        # name of the Internet's DNS (RFC 6762), so no page elsewhere can point it here
+        short = socket.gethostname().split(".")[0]
+        if short:
+            names.add(f"{short}.local")
         with contextlib.suppress(OSError):
             names |= {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)}
     # An IPv6 address as a browser's Host header names it: in brackets ("[fd00::7]:8443"; an address found here or
@@ -2343,7 +2423,9 @@ def enrol(name, from_stdin, out, totp=True, read_password=None, read=None, check
     if read_password("Again: ") != password:
         raise ValueError("the two passwords differ")
     if not totp:
-        out(f"warning: {name}: {NO_TOTP_RISK} (add it later: sandbox-ai web user reset {name})")
+        # (in the warning's colour - folded on a terminal by main's FittedOut: review R4)
+        out(module("textout").style(f"warning: {name}: {NO_TOTP_RISK} (add it later: sandbox-ai web user reset {name})",
+                                    "warn"))
         return {"password": hash_password(password), "totp": None, "totp_counter": None,
                 "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     secret, counter = totp_enrolled(name, from_stdin, out, read, check, terminal)
@@ -2490,8 +2572,13 @@ def cli(argv, out=print):
         users_private_offered(out)
     if a.command == "user":
         if a.action == "list":
-            for name, record in sorted(load_users().items()):
-                out(f"{name}  since {record.get('created', '?')}" + ("" if record.get("totp") else "  (no TOTP)"))
+            t = module("textout")
+            users = sorted(load_users().items())
+            if not users:  # (on standard error: the app and the web read standard output as the list, as team list)
+                print(t.style("no logins", "muted", t.colour_enabled(sys.stderr)), file=sys.stderr)
+            for name, record in users:  # (these lines as they are: the app and the web read them)
+                out(f"{name}  since {record.get('created', '?')}"
+                    + ("" if record.get("totp") else "  " + t.style("(no TOTP)", "warn")))
             return 0
         if not USER_NAME.fullmatch(a.name):
             raise ValueError("a user name is 1-32 lowercase letters, digits, '_', '.' or '-', starting with a letter")
@@ -2511,7 +2598,12 @@ def cli(argv, out=print):
                 raise ValueError(f"user {a.name} exists; sandbox-ai web user reset {a.name} gives it a new password")
             a.action = "reset"
         if a.action == "reset" and not exists:
-            raise ValueError(f"no user {a.name}")
+            # (asked on a terminal and made here: the add is the same questions - dead-end R18, the mirror of add)
+            if a.stdin or not typing_possible() or module("fixes").answer(
+                    f"no user {a.name}: add it now? [y/N]") not in module("fixes").YES[1:5]:
+                raise ValueError(f"no user {a.name}" + (f"; sandbox-ai web user add {a.name} makes it"
+                                                         if not typing_possible() or a.stdin else ""))
+            a.action = "add"
         record = enrol(a.name, a.stdin, out, totp=not a.no_totp)
         with users_locked() as current:
             current[a.name] = record
@@ -2525,7 +2617,7 @@ def cli(argv, out=print):
     if a.command == "cert":
         host, port = parse_listen(a.listen)
         made, _ = make_certificate(service_names(host, port, a.hostname)[0], renew=a.renew)
-        out(f"{made}: SHA-256 {fingerprint(made)}")
+        out(f"{module('textout').home_short(made)}: SHA-256 {fingerprint(made)}")
         return 0
     if not load_users():
         first_login(out)

@@ -87,9 +87,8 @@ scripts/release.py X.Y.Z --ci-from-main  # X.Y.Z on PyPI, its tag's ci.yml red: 
 - **--gitea-only** (any day): prepare, merge, tag, gitea-push, then `make_dist.py --videos --sign` in a clean clone
   of the tag (every file but the AppImages and disk images, which only GitHub's CI builds), gitea-osv,
   `publish_release.py --partial` and `release_check.py` of Gitea (only those files may be missing); exit 3, naming
-  what is done and what is left. `--status` shows the release as PARTIAL; the weekend run completes it.
-- **Guardrails:** GitHub and PyPI only on Saturday and Sunday (`--any-day` with the human's go: exit 3 until then,
-  naming what is done and what is left); refuses a dirty tree, the wrong branch, a missing token, credentials file, key, videos or file,
+  what is done and what is left. `--status` shows the release as PARTIAL; the next full run completes it.
+- **Guardrails:** refuses a dirty tree, the wrong branch, a missing token, credentials file, key, videos or file,
   red CI, a privacy finding; never `--no-verify`, no force push except the tags `--retag` moves (on GitHub it
   deletes the tag of a red CI, the stage ci pushes the new one).
 - **State and log:** `~/.local/state/sandbox-ai-release/X.Y.Z.json` and `.log` (hints only; secrets masked).

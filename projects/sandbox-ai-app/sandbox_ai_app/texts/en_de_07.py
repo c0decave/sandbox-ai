@@ -350,9 +350,6 @@ TEXTS = {
     'Select a server first.': {
         'en': 'Select a server first.',
         'de': 'Wählen Sie zuerst einen Server.'},
-    'No kept agent start to attach it to: start one (a run without a kept start takes no new server).': {
-        'en': 'No kept agent start to attach it to: start one (a run without a kept start takes no new server).',
-        'de': 'Kein aufbewahrter Agenten-Start, mit dem er verbunden werden kann: Starten Sie einen (ein Lauf ohne aufbewahrten Start nimmt keinen neuen Server auf).'},
     'Agent start': {
         'en': 'Agent start',
         'de': 'Agenten-Start'},
@@ -950,9 +947,6 @@ TEXTS = {
     'these categories:': {
         'en': 'these categories:',
         'de': 'diese Kategorien:'},
-    'To change the address, the port or the key: remove the host and add it again (its host key is learnt anew).': {
-        'en': 'To change the address, the port or the key: remove the host and add it again (its host key is learnt anew).',
-        'de': 'Um Adresse, Port oder Schlüssel zu ändern: Entfernen Sie den Host und fügen Sie ihn neu hinzu (sein Host-Schlüssel wird neu gelernt).'},
     'Reachable': {
         'en': 'Reachable',
         'de': 'Erreichbar'},
@@ -1852,15 +1846,9 @@ TEXTS = {
     '{start} has no MCP server in its options.': {
         'en': '{start} has no MCP server in its options.',
         'de': '{start} hat keinen MCP-Server in seinen Optionen.'},
-    'Add a workspace first: without one the sandbox would get the folder the app runs in - often your HOME - as its writable /work.': {
-        'en': 'Add a workspace first: without one the sandbox would get the folder the app runs in - often your HOME - as its writable /work.',
-        'de': 'Fügen Sie zuerst einen Arbeitsordner hinzu: Ohne einen bekäme die Sandbox den Ordner, in dem die App läuft - oft Ihr HOME -, als beschreibbares /work.'},
     'Choose a host above (or select a start of the host to clean up on).': {
         'en': 'Choose a host above (or select a start of the host to clean up on).',
         'de': 'Wählen Sie oben einen Host (oder einen Start des Hosts, auf dem aufgeräumt werden soll).'},
-    'Choose the workspace first (the tab Workspace of the options: {where}). Without one the sandbox would get the folder the app runs in - often your HOME - as its writable /work.': {
-        'en': 'Choose the workspace first (the tab Workspace of the options: {where}). Without one the sandbox would get the folder the app runs in - often your HOME - as its writable /work.',
-        'de': 'Wählen Sie zuerst den Arbeitsordner (Reiter Arbeitsordner der Optionen: {where}). Ohne einen bekäme die Sandbox den Ordner, in dem die App läuft - oft Ihr HOME -, als beschreibbares /work.'},
     'Choose…': {
         'en': 'Choose…',
         'de': 'Wählen…'},
@@ -1903,12 +1891,6 @@ TEXTS = {
     'The workspace was empty: the project folder {path} is the workspace.': {
         'en': 'The workspace was empty: the project folder {path} is the workspace.',
         'de': 'Der Arbeitsordner war leer: Der Projektordner {path} ist der Arbeitsordner.'},
-    'a folder of this machine, or open a project folder above': {
-        'en': 'a folder of this machine, or open a project folder above',
-        'de': 'ein Ordner dieses Rechners, oder öffnen Sie oben einen Projektordner'},
-    'a folder on {host}, typed in': {
-        'en': 'a folder on {host}, typed in',
-        'de': 'ein Ordner auf {host}, eingetippt'},
     "A login for {name} is there already: its token is replaced by the secret {secret}'s for every later start that uses it. Replace it?": {
         'en': "A login for {name} is there already: its token is replaced by the secret {secret}'s for every later start that uses it. Replace it?",
         'de': 'Eine Anmeldung für {name} gibt es schon: Ihr Token wird für jeden späteren Start, der sie nutzt, durch das des Geheimnisses {secret} ersetzt. Ersetzen?'},

@@ -333,7 +333,8 @@ def test_net_allow_refuses_it_where_nothing_would_open_the_names(sandbox, capsys
     assert tn.run_net(["allow", "--allow-domain", "glama.ai"])[0] == 1
     err = capsys.readouterr().err
     assert "started with real DNS (--dns or --nameserver) and address_by_name ask" in err
-    assert "name the hosts one by one (--allow-host NAME)" in err
+    # (the restart that gives it is offered - dead-end R06: restart_refusal; naming the hosts stays the other way)
+    assert "a restart with --address-by-name verified (or name the hosts one by one)" in err
 
 
 def test_a_way_to_start_takes_out_a_flag_alone_and_an_option_with_its_value():

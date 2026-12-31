@@ -15,10 +15,15 @@ step a line of the timer's log. A start of an outdated image goes on with the im
 the background (`sandbox-ai update --refresh-image IMAGE`, the same lock): the next restart takes it. A missing image
 is the start's own (built first, as always).
 
+Never with SANDBOX_AI_NO_AUTO_BUILD=1 (a test copy of sandbox-ai, the tests: nothing built, nothing removed), and a
+start with an explicit --image or --offline begins none (opted_out; updates.cli_hint hands that on to the run it
+begins). User report 2026-12-28: a test copy's run replaced the image the user's sessions ran on.
+
 A build that fails leaves the image there as it is; it is said once (a desktop notification) and shown by
-`sandbox-ai outdated` and the doctor until it went through. After a build that went through, the image it replaced
-is removed as soon as no container uses it (statedirs.dangling_images and remove_images: gc --images' own, never
-forced) - a session that still runs on it keeps it until its restart, and the next run of the timer removes it.
+`sandbox-ai outdated` and the doctor until it went through. The image a build replaces keeps a name, IMAGE:previous
+(`podman tag NAME:previous NAME:latest` puts it back), until a container of the new one is there; then it is removed as
+soon as no container uses it (statedirs.dangling_images and remove_images: gc --images' own, never forced, never one a
+container - running, or a pod's - uses) - a session that still runs on it keeps it until its restart.
 
 Running sessions are never restarted by this: `sandbox-ai list` marks those on an older image (older_image), the app
 and the web offer "Restart with it" (sandbox-ai resume NAME --restart).
@@ -48,7 +53,32 @@ STALE = ("rebuild", "base-changed", "outdated")
 MARK_SECONDS = 30.0                   # how long a process keeps Podman's answer for the older_image marks
 TARGET = re.compile(r"[a-z0-9][a-z0-9_.-]{0,29}(?:@[a-z0-9]{1,20})?")
 IMAGE = re.compile(r"localhost/[a-z0-9][a-z0-9_.-]{0,80}:latest")
+AUTO_BUILD_OFF = "SANDBOX_AI_NO_AUTO_BUILD"  # =1: nothing built or removed by itself (launcher's AUTO_BUILD_OFF)
 _marks = {}
+
+
+def opted_out(argv=()):
+    """Whether no image is rebuilt by itself for this process: SANDBOX_AI_NO_AUTO_BUILD=1, or ARGV (a start's words)
+    names its image itself (--image, -i) or starts offline (--offline, -o, --profile offline)."""
+    return os.environ.get(AUTO_BUILD_OFF) == "1" or pins_its_image(argv)
+
+
+def pins_its_image(argv):
+    """Whether ARGV (a start's words) names its image itself (--image, -i) or starts offline (--offline, -o,
+    --profile offline): such a start begins no rebuild of its image."""
+    words = [str(word) for word in argv or ()]
+    for index, word in enumerate(words):
+        if word == "--":
+            break
+        if word in ("--image", "-i", "--offline", "-o") or word.startswith("--image=") or word == "--profile=offline" \
+                or (word == "--profile" and words[index + 1:index + 2] == ["offline"]):
+            return True
+    return False
+
+
+def previous_name(image):
+    """IMAGE:previous - the name the image a rebuild replaced keeps (localhost/NAME:latest -> localhost/NAME:previous)."""
+    return str(image).rsplit(":", 1)[0] + ":previous"
 
 
 def load_module(name):
@@ -299,6 +329,7 @@ def build_one(entry, machine, out, tell, at):
             out(f"images: {printable(entry['target'], 60)} is being built already: left to that build")
             return "busy"
         old, old_base = image_ids(machine, image)
+        kept = keep_previous(machine, image, old)
         out(f"images: building {printable(entry['target'], 60)} ({entry['why']}; used by "
             f"{', '.join(entry.get('used_by') or []) or 'a start'})")
         with changing() as state:
@@ -314,15 +345,24 @@ def build_one(entry, machine, out, tell, at):
             last = image_state(state, image)
             if status == 0:
                 state.setdefault("images", {})[image] = {"time": at, "want": entry["want"], "ok": True}
-                replaced = [i for i in (old, old_base) if i and i != new]
+                # (the old image itself keeps its name IMAGE:previous until the new one started: release_previous)
+                replaced = [i for i in (old_base,) if i and i not in (new, old)] if kept else \
+                    [i for i in (old, old_base) if i and i != new]
+                if kept and old != new:
+                    state.setdefault("previous", {})[image] = {"id": old, "new": new}
                 if replaced and old != new:
                     state["replaced"] = list(dict.fromkeys([*(state.get("replaced") or []), *replaced]))
             else:
                 told = last.get("told") == entry["want"]
                 state.setdefault("images", {})[image] = {"time": at, "want": entry["want"], "ok": False,
                                                          "error": why, "told": entry["want"]}
+        if kept and (status != 0 or old == new):
+            untag(machine, old, previous_name(image))  # (nothing replaced: no name of the old one needed)
         if status == 0:
-            out(f"images: {printable(entry['target'], 60)} built" + ("" if old != new else " (unchanged)"))
+            out(f"images: {printable(entry['target'], 60)} built" + (
+                f" (the one before is {previous_name(image)} until the new one has started: podman tag "
+                f"{previous_name(image)} {image} puts it back)" if kept and old != new else
+                "" if old != new else " (unchanged)"))
             return "built" if old != new else "unchanged"
         out(f"images: the build of {printable(entry['target'], 60)} failed ({why}): the image there stays as it was")
         if not told:
@@ -333,9 +373,80 @@ def build_one(entry, machine, out, tell, at):
         return "failed"
 
 
+def keep_previous(machine, image, old):
+    """The image OLD (IMAGE now, about to be rebuilt) named IMAGE:previous, so it stays and can be put back: True once
+    named. The one that had the name before (an earlier rebuild's) goes once unused (replaced)."""
+    if not old:
+        return False
+    name = previous_name(image)
+    before = (load_state().get("previous") or {}).get(image)
+    try:
+        done = machine.run(["podman", "tag", old, name], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if done.returncode != 0:
+        return False
+    with changing() as state:
+        if isinstance(before, dict) and isinstance(before.get("id"), str) and before["id"][:12] != old[:12]:
+            state["replaced"] = list(dict.fromkeys([*(state.get("replaced") or []), before["id"][:12]]))
+        state.setdefault("previous", {}).pop(image, None)
+        if not state["previous"]:
+            state.pop("previous")
+    return True
+
+
+def untag(machine, ident, name):
+    """`podman untag IDENT NAME` (NAME only where it still names IDENT): whether it went through."""
+    try:
+        return machine.run(["podman", "untag", ident, name], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def container_images(machine):
+    """{12-character id} of the images of every container there (running or not, a pod's too), or None when Podman
+    does not answer."""
+    try:
+        done = machine.run(["podman", "ps", "--all", "--format", "json"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        rows = json.loads(done.stdout or "[]") if done.returncode == 0 else None
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    return {str(row.get("ImageID") or row.get("Image") or "")[:12] for row in rows if isinstance(row, dict)} - {""}
+
+
+def release_previous(machine, used, out):
+    """IMAGE:previous untagged for each image whose new one has started (a container of it is there, USED): the old
+    one then goes once unused (replaced)."""
+    for image, entry in list((load_state().get("previous") or {}).items()):
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or \
+                str(entry.get("new") or "")[:12] not in used:
+            continue
+        untag(machine, entry["id"], previous_name(image))
+        with changing() as state:
+            state.setdefault("previous", {}).pop(image, None)
+            if not state["previous"]:
+                state.pop("previous")
+            state["replaced"] = list(dict.fromkeys([*(state.get("replaced") or []), entry["id"][:12]]))
+        out(f"images: {printable(image, 80)} has started: the one before ({previous_name(image)}) goes once unused")
+
+
 def clean(machine, out):
     """The images replaced by a build that went through removed once no container uses them (gc --images' own:
-    those of sandbox-ai's without a name, `podman image rm` never forced): [ids removed]."""
+    those of sandbox-ai's without a name, `podman image rm` never forced, never one a container uses - running or
+    not, a pod's): [ids removed]. The one a rebuild replaced keeps its name IMAGE:previous until the new one has
+    started (release_previous)."""
+    state = load_state()
+    if not state.get("replaced") and not state.get("previous"):
+        return []
+    used = container_images(machine)
+    if used is None:
+        return []  # (Podman does not answer: tried again at the next run)
+    release_previous(machine, used, out)
     state = load_state()
     waiting = [str(i)[:12] for i in state.get("replaced") or [] if isinstance(i, str)]
     if not waiting:
@@ -345,11 +456,11 @@ def clean(machine, out):
     if unnamed is None:
         return []  # (Podman does not answer: tried again at the next run)
     present = {row["id"][:12] for row in unnamed}
-    removable = [ident for ident in waiting if ident in present]
+    removable = [ident for ident in waiting if ident in present and ident not in used]
     removed, stayed = statedirs.remove_images(removable, run=machine.run) if removable else ([], {})
     with changing() as state:
         state["replaced"] = [ident for ident in state.get("replaced") or [] if isinstance(ident, str)
-                             and ident[:12] in stayed]
+                             and (ident[:12] in stayed or ident[:12] in used)]
         if not state["replaced"]:
             state.pop("replaced")
     if removed:
@@ -380,7 +491,7 @@ def refresh(out=print, machine=None, clock=now, tell=None, image=None, force=Fal
     start's), then the images they replaced removed where no container uses them. {"built", "failed", "busy",
     "skipped": [images], "removed": [ids]}. Nothing with images_refresh off (FORCE: a start's own, which asked)."""
     done = {"built": [], "failed": [], "busy": [], "skipped": [], "removed": []}
-    if setting() == "off" and not force:
+    if (setting() == "off" and not force) or opted_out():
         return done
     if os.geteuid() == 0:
         return done  # (root's own Podman store is no start's - a start refuses root: nothing of it is rebuilt)
@@ -418,7 +529,7 @@ def refresh(out=print, machine=None, clock=now, tell=None, image=None, force=Fal
 def wanted_now(at=None):
     """Whether a run is due without a timer (updates.cli_hint starts one in the background then): once a day, at once
     after an update of sandbox-ai, or while a replaced image waits to be removed. Never for root."""
-    if setting() == "off" or os.geteuid() == 0:
+    if setting() == "off" or os.geteuid() == 0 or opted_out():
         return False
     state = load_state()
     return look_due(state, now() if at is None else at, EVERY) or bool(state.get("replaced"))
@@ -455,7 +566,7 @@ def start_check(image):
 
     def look():
         with contextlib.suppress(Exception):  # (a start note is a hint; the start goes on without it)
-            if setting() != "off" and os.geteuid() != 0:
+            if setting() != "off" and os.geteuid() != 0 and not opted_out():
                 found["note"] = start_note(image, row_for(image))
     thread = threading.Thread(target=look, daemon=True)
     thread.start()
@@ -472,7 +583,7 @@ def start_note(image, row, at=None, popen=subprocess.Popen):
     current, images_refresh is off, or its build failed today for the same reason (said once already: outdated and
     the doctor show it)."""
     if not isinstance(row, dict) or not row.get("present") or row.get("status") not in STALE or setting() == "off" \
-            or os.geteuid() == 0:
+            or os.geteuid() == 0 or opted_out():
         return None
     at = now() if at is None else at
     if building(image):

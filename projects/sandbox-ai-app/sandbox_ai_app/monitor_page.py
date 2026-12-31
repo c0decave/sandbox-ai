@@ -56,7 +56,11 @@ WARNING_COLUMNS = (N_("Since"), N_("Run"), N_("Warning"), N_("What to do"))
 WARNING_TITLES = {"memory": N_("memory near the limit"), "oom": N_("out of memory: the kernel ended processes"),
                   "cpu": N_("held back by the CPU limit"), "io": N_("waiting for the disk (IO pressure)"),
                   "idle": N_("idle, holding memory"), "pids": N_("processes and threads near the limit"),
-                  "host-memory": N_("the host is low on memory"), "host-swap": N_("the host is swapping")}
+                  "host-memory": N_("the host is low on memory"), "host-swap": N_("the host is swapping"),
+                  # (working at a limit for most of the last minutes, load_watch.py; the -95 ones: at 95 %, in red)
+                  "load-memory": N_("working at its memory limit"), "load-swap": N_("working at its swap limit"),
+                  "load-cpu": N_("working at its CPU limit")}
+WARNING_TITLES.update({f"{kind}-95": WARNING_TITLES[kind] for kind in ("load-memory", "load-swap", "load-cpu")})
 
 
 def gib(value):
@@ -110,6 +114,15 @@ def spend_cost(entry):
     if not parts and local:
         parts.append(tr("0 (local)"))
     return " + ".join(parts) or f"USD {l10n.decimal(0, 2)}"
+
+
+def at_limit_text(row):
+    """"memory 5 min, CPU 2 min": how long the run of ROW (stats usage --json) worked at 80 % or more of its limits
+    in the window; "" for not at all (or an older host's, which does not say)."""
+    from . import load_marks as LM
+    at_limit = row.get("at_limit") if isinstance(row, dict) and isinstance(row.get("at_limit"), dict) else {}
+    return ", ".join(f"{LM.word(resource)} {duration_text(at_limit[resource])}" for resource in LM.RESOURCES
+                     if number(at_limit.get(resource)) and at_limit[resource] >= 1)
 
 
 def with_role(warning, row):
@@ -185,6 +198,16 @@ def warning_texts(warning, name):
         if kind == "host-swap":
             return (tr("The host is swapping ({rate} pages a second)", rate=f"{v['swap_in']:.0f}"),
                     tr("It runs slowly: stop idle runs or lower their --memory"))
+        if str(kind).startswith("load-"):  # (its resource in its kind: load-memory, load-swap-95 ...)
+            from . import load_marks as LM
+            resource = str(kind).split("-")[1]
+            return (tr("{name} works at {percent} % of its {resource} limit ({limit}) for {minutes} of the last "
+                       "{window} minutes", name=name, percent=f"{v['percent']:.0f}", resource=LM.word(resource),
+                       limit=LM.limit_text(resource, v["limit"]), minutes=max(1, round(v["seconds"] / 60)),
+                       window=max(1, round(v["window"] / 60))),
+                    tr("Raise its {resource} limit to {value} for the rest of the run (you choose the value), or run "
+                       "fewer things at once in it", resource=LM.word(resource), value=value) if argv
+                    else tr("Run fewer things at once"))
     except (KeyError, TypeError, ValueError):
         pass
     return printable(warning.get("text") or ""), printable(warning.get("advice") or "")
@@ -433,7 +456,12 @@ class MonitorPage(QWidget):
         self.apply_button.clicked.connect(lambda _=False: self.apply_suggestion())
         self.stop_button = QPushButton(tr("Stop run…"))
         self.stop_button.clicked.connect(lambda _=False: self.stop_run())
-        for button in (self.apply_button, self.stop_button):
+        # Its limits - memory, swap, CPUs, processes - changed for the rest of its run: the Sessions page's dialog.
+        self.limits_button = QPushButton(tr("Limits…"))
+        self.limits_button.setToolTip(tr("Change the chosen run's memory, swap, CPUs and processes until it ends "
+                                         "(sandbox-ai limits)"))
+        self.limits_button.clicked.connect(lambda _=False: self.edit_limits())
+        for button in (self.apply_button, self.stop_button, self.limits_button):
             buttons.addWidget(button)
         buttons.addStretch()
         warnings_layout.addLayout(buttons)
@@ -443,8 +471,10 @@ class MonitorPage(QWidget):
         # A right click on a run also leads to its terminal tab (opened when there is none) and to its row on the
         # Sessions page (go_terminal, go_session: given by the window; this page alone has neither).
         self.go_terminal = self.go_session = None
-        list_menu(self.tree, lambda: [self.stop_button, self.raise_button, None, *self.goto_entries()])
-        list_menu(self.warnings, lambda: [self.apply_button, self.stop_button])
+        self.go_limits = None  # (host, run): the Sessions page's limits dialog for it (given by the window)
+        list_menu(self.tree, lambda: [self.stop_button, self.limits_button, self.raise_button, None,
+                                      *self.goto_entries()])
+        list_menu(self.warnings, lambda: [self.apply_button, self.stop_button, self.limits_button])
         self.data, self.history, self.history_key, self.history_at = None, None, None, 0.0
         # The looks at top (a ring per run and the host, bounded) and the history's points per run (made once per
         # history read): the charts.
@@ -915,9 +945,12 @@ class MonitorPage(QWidget):
             row = next((row for row in runs if row.get("run") == key[1]), None)
             points = row.get("series") if row else []
             item = self.tree.currentItem()
+            title = tr("{name}: CPUs and memory, the last {window}", name=printable(
+                item.text(0) if item is not None else key[1]), window=window)
+            at_limit = at_limit_text(row)  # (how long it worked at 80 % or more of its limits: stats usage)
             self.chart.set_points(points, (tr("CPU"), tr("Memory")),
-                                  tr("{name}: CPUs and memory, the last {window}", name=printable(
-                                      item.text(0) if item is not None else key[1]), window=window))
+                                  tr("{title} · at its limits: {what}", title=title, what=at_limit) if at_limit
+                                  else title)
         elif key and key[0] == "project":
             slots = {}
             for row in runs:
@@ -1361,6 +1394,9 @@ class MonitorPage(QWidget):
         set_enabled(self.apply_button, step is not None, why)
         run = self.chosen_run()
         set_enabled(self.stop_button, run is not None, None if run else tr("Choose a run."))
+        set_enabled(self.limits_button, run is not None and self.go_limits is not None,
+                    tr("Choose a run.") if run is None else None if self.go_limits is not None else
+                    tr("Not available here"))
         set_enabled(self.raise_button, run is not None, None if run else tr("Choose a run."))
 
     def apply_suggestion(self):
@@ -1379,7 +1415,7 @@ class MonitorPage(QWidget):
         if argv[:1] == ["stop"]:
             self.stop_run((run, name), host=host)
             return
-        if argv[:1] != ["limits"] or len(argv) < 4 or argv[2] not in ("--memory", "--cpus", "--pids"):
+        if argv[:1] != ["limits"] or len(argv) < 4 or argv[2] not in ("--memory", "--cpus", "--pids", "--swap"):
             return
         option, value = argv[2], argv[3]
         if not ask_first(self, "limits-raise", tr("Raise a limit"),
@@ -1392,6 +1428,14 @@ class MonitorPage(QWidget):
         background(lambda: self.sai.set_limits(run, host=host, **values), owner=self, work=True, timeout=180,
                    source=self.apply_button, what=f"sandbox-ai limits {run} {option} {value}",
                    done=lambda result, error: self.acted(host, tr("Limit raised"), result, error))
+
+    def edit_limits(self):
+        """Limits… of the run chosen (a warning's, or the tree's): the dialog of the Sessions page, filled with what it
+        has now - memory, swap, CPUs, processes - on the host shown."""
+        chosen = self.chosen_run()
+        if chosen is None or self.go_limits is None:
+            return
+        self.go_limits(self.host(), chosen[0])
 
     def stop_server(self, host, server):
         """Stop the MCP server SERVER on HOST (asked first: it ends for every sandbox that uses it)."""

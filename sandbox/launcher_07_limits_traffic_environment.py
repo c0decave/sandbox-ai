@@ -415,6 +415,8 @@ def register_run(a, run, session):
         # question); `sandbox-ai net show` has the run's own now (approvals kinds changes them).
         **({"decide": decide_config(a)} if proxy_enabled(a) and decide_config(a) else {}),
         "pod": pod_name(a, run) if a.backend == "podman" else None, "podman_url": a.podman_url,
+        # --swap as given (None: as much as the memory limit): `sandbox-ai limits --memory` keeps a swap of its own.
+        "swap": resource_limits(a).get("swap"),
         # --vpn: its container in the pod; names allowed during the run are looked up through it (vpn.resolver_for_run).
         "vpn_container": load_vpn_module().container_name(a.vpn_pod) if getattr(a, "vpn_pod", None) else None,
         # `sandbox-ai net allow --api-key` refuses a host the proxy does not open (as the start does).
@@ -534,6 +536,8 @@ def register_run(a, run, session):
         # then records the mode of the start as "started".
         "mode": a.runtime_mode,
         **({"mode_live": 1} if proxy_enabled(a) and not a.probe and not a.mcp_socket_dir else {}),
+        # (its proxy takes the privacy check off while it runs - the mode open, Pentest Mode: mode_cmd.parts)
+        **({"privacy_live": 1} if proxy_enabled(a) and not a.probe and not a.mcp_socket_dir else {}),
         # What it may reach from its start, each with its source (sandbox-ai net show, the app, the web: reach()).
         "reach": recorded_reach(a),
         # The network profiles it started with (--profile; sandbox-ai net list shows them), and whether it is offline.
@@ -765,6 +769,8 @@ def kit_managed_paths(a):
     paths = []
     if not a.no_default_kit or a.kit or a.kit_dir:
         paths += kits.LAYOUT[a.agent].values()
+    if not a.no_default_kit:  # (each agent --with: its sandbox-ai skill, kits.stage_companion_skills)
+        paths += [kits.LAYOUT[agent]["skills"] for agent in companions(a) if "skills" in kits.LAYOUT.get(agent, {})]
     if not a.no_memory:
         paths += [path for path, _ in kits.memory_paths(a.agent)]
     if a.agent == "claude" and not a.no_plugins:
@@ -800,20 +806,37 @@ def check_enable_agents(a):
 
 def check_kits_there(a):
     """--kit NAME: a kit that is not in the kits folder (for this agent) is refused as kits.sources refuses it, with
-    what makes it (fixes.py): an empty kit of that name for the agent - its skills are yours to add."""
+    what makes it (fixes.py): an empty kit of that name for the agent - its skills are yours to add. A built-in kit
+    that is not for this agent, and a --kit-dir without the agent's folder, likewise with their ways on (dead-end round
+    R11): the start without that option, or the agent's folder of the --kit-dir made, empty."""
     kits = load_kits_module()
+    builtin = kits.kit_names(kits.BUILTIN_KITS)
     lacking = [name for name in dict.fromkeys(a.kit) if not kits.kit_path(name, a.agent).is_dir()
-               and name not in kits.kit_names(kits.BUILTIN_KITS)]
-    if not lacking or not kits_apply(a):
+               and name not in builtin]
+    other = [name for name in dict.fromkeys(a.kit) if not kits.kit_path(name, a.agent).is_dir() and name in builtin]
+    folders = [Path(os.path.normpath(Path(value).expanduser().absolute())) / a.agent
+               for value in dict.fromkeys(getattr(a, "kit_dir", None) or [])]
+    folders = [folder for folder in folders if not folder.is_dir()]
+    if not (lacking or other or folders) or not kits_apply(a):
         return
     try:
         kits.sources(a)
     except ValueError as exc:
-        raise FIXES.Missing(str(exc), [FIXES.fix(
-            "kit", name, f"the kit {name} is not in the kits folder for {a.agent}",
-            "make it, empty (add its skills later: sandbox-ai kits add-skill)",
-            [["sandbox-ai", "kits", "new", name, "--agent", a.agent]], duration="seconds")
-            for name in lacking]) from None
+        found = [FIXES.fix("kit", name, f"the kit {name} is not in the kits folder for {a.agent}",
+                           "make it, empty (add its skills later: sandbox-ai kits add-skill)",
+                           [["sandbox-ai", "kits", "new", name, "--agent", a.agent]], duration="seconds")
+                 for name in lacking]
+        if other:
+            found.append(without_options_fix(a, {"--kit": len(other)}, f"sandbox-ai's built-in kit "
+                                             f"{', '.join(other)} is not for {a.agent}", "kit:builtin"))
+        for folder in folders:
+            choice = f"kit-dir:{folder.parent}"
+            missing = f"the --kit-dir {printable(str(folder.parent))} has no {a.agent}/ folder"
+            found.append(FIXES.fix("folder", str(folder), missing, f"make {a.agent}/ in it, empty (its skills are "
+                                   "yours to put there)", [["sandbox-ai", "folder", "create", "--", str(folder)]],
+                                   duration="seconds", choice=choice))
+            found.append(without_options_fix(a, {"--kit-dir": 1}, missing, choice))
+        raise FIXES.Missing(str(exc), found) from None
 
 
 def plugin_fix(a):
@@ -852,6 +875,35 @@ def hook_fixes(a):
     return found
 
 
+def plugin_hook_fixes(a):
+    """The fixes (fixes.py) for the plugins of the start A's kits that run only once approved and are not (new, or
+    changed since): a Codex plugin's hooks, an OpenCode 2 plugin (code in its own process), a Claude Code plugin's hooks
+    where managed hooks run them - `plugins AGENT trust-hooks PLUGIN`, which shows them and asks, in this terminal. Not
+    needed (the start goes on without them, its notes say so), so they join what else it lacks, as the kits' hooks do
+    (hook_fixes; dead-end R24: only the command to type was said). [] where kits or plugins do not apply."""
+    if not kits_apply(a) or getattr(a, "no_plugins", False) or a.agent not in ("claude", "codex", "opencode2"):
+        return []
+    plan = kit_plan(a)
+    plugins = (plan or {}).get("plugins")
+    if not isinstance(plugins, dict):
+        return []
+    if a.agent == "claude":  # (without managed hooks Claude Code runs a plugin's hooks itself, as always)
+        if not (hooks_active(a) or any(item["trusted"] and item["hooks"] and not item["errors"]
+                                       for item in plan.get("hooks") or [])):
+            return []
+        kits = load_kits_module()
+        waiting = [item["plugin"] for item in kits.stage_plugin_hooks(plugins.get("enabled") or [],
+                                                                      kits.installed("claude")[1])
+                   if not item["trusted"] and not item["errors"]]
+    else:
+        waiting = [plugin for plugin, state in (plugins.get("approval") or {}).items() if state == "not approved"]
+    what = "its code is not loaded" if a.agent == "opencode2" else "its hooks do not run"
+    return [FIXES.fix("plugin", plugin, f"plugin {plugin}: not approved for {a.agent}: {what}",
+                      "review and approve it, in this terminal",
+                      [["sandbox-ai", "plugins", a.agent, "trust-hooks", plugin]], duration="seconds", terminal=True,
+                      needed=False, ident=f"plugin-hooks:{a.agent}:{plugin}") for plugin in waiting]
+
+
 def hooks_asked(a, read=None, terminal=None, run_command=None):
     """The kits' hooks of the start A that are not approved (hook_fixes), asked about on this terminal before the
     sandbox is made - "...: review and approve them, in this terminal? [y/N]" - and `kits trust-hooks` run right here
@@ -862,18 +914,38 @@ def hooks_asked(a, read=None, terminal=None, run_command=None):
         return []
     if not (sys.stdin.isatty() and sys.stdout.isatty() if terminal is None else terminal):
         return []
-    done = []
-    try:
-        items = hook_fixes(a)
-    except Exception as exc:  # noqa: BLE001 - only an offer: the start says what its hooks are later
-        LOG.debug("kits", "the kits' hooks were not looked at before the start", exc)
-        return []
+    done, items = [], []
+    for found in (hook_fixes, plugin_hook_fixes):  # (the kits' hooks, then their plugins' - dead-end R24)
+        try:
+            items += found(a)
+        except Exception as exc:  # noqa: BLE001 - only an offer: the start says what its hooks are later
+            LOG.debug("kits", "the hooks were not looked at before the start", exc)
     for item in items:
         if FIXES.answer(f"{item['missing']}: {item['title']}? [y/N]", read) not in FIXES.YES[1:5]:
             continue
         if (run_command or FIXES.run_one)(item["commands"][0], True)[0] == 0:
             done.append(item["id"])
     return done
+
+
+def kit_needs_notes(a):
+    """Notes for the built-in kits of the start whose declared needs it does not give (kits.needs_notes): the option
+    to add, e.g. kit elevenlabs: --api-key api.elevenlabs.io=ELEVENLABS_API_KEY."""
+    given = [(host, name) for host, name, _ in api_key_values(a, check=False)]
+    return load_kits_module().needs_notes(a, given, set(allowed_hosts(a)))
+
+
+def kit_needs_fixes(a):
+    """The fixes (fixes.py) of what the built-in kits of the start A need and it does not give (kits.needs_missing):
+    --api-key HOST=VARIABLE added to the start - one whose secret is not kept is then asked for as every --api-key's
+    (fixes.recognised). Not needed: the start goes on without (kit_needs_notes says it), so they join what else it
+    lacks - the app's and the web's plan, --fix-only (dead-end R05: only the option to type was said)."""
+    given = [(host, name) for host, name, _ in api_key_values(a, check=False)]
+    return [FIXES.fix("option", f"api-key:{host}={variable}", f"kit {kit}: its skills call {host} with {variable}, "
+                      "which this start does not give", f"give it: --api-key {host}={variable} (the agent gets a "
+                      "placeholder, the key goes in on the wire)", options={"add": ["--api-key", f"{host}={variable}"]},
+                      needed=False)
+            for kit, host, variable in load_kits_module().needs_missing(a, given)]
 
 
 def kit_plan(a):
@@ -893,7 +965,7 @@ def kit_plan(a):
               "entries": kits.summary(plan), "hooks": hooks,
               "memory_template": plan["memory"][0] if plan["memory"] else None,
               "memory": None if a.no_memory else str(kits.memory_store(a.workspaces[0], a.agent, memory_scope(a))),
-              "notes": plan["notes"] + notes + kits.description_notes(a.agent, plan)}
+              "notes": plan["notes"] + notes + kits.description_notes(a.agent, plan) + kit_needs_notes(a)}
     if not a.no_default_kit and not kits.default_home(a.agent).is_dir():
         result["notes"].append(f"the default kit {kits.default_home(a.agent)} is created with examples on the "
                                "first start")
@@ -1163,7 +1235,9 @@ def prepare_kits(a, home, staging):
         note = joined_text(load_llm_module().goose_loop_text(a) if a.llm else None, start_note(a))
         if note:
             staged = vibe_note_skill(staging, staged, note, a.agent)
-    notes += more + kit_source_notes(plan, a)
+    if not a.no_default_kit:  # the agents --with: each its own sandbox-ai skill, where it reads its skills
+        staged = [*staged, *kits.stage_companion_skills(a.agent, companions(a), staging, staged)]
+    notes += more + kit_source_notes(plan, a) + kit_needs_notes(a)
     a.kit_hooks = kits.stage_hooks(a.agent, kits.sources(a), staging / "hooks", KIT_HOOKS_TARGET)
     notes += kit_hook_notes(a.agent, a.kit_hooks)
     for source, dest in staged:
@@ -1474,6 +1548,9 @@ def agent_environment(a):
     if getattr(a, "services", None):  # the services beside it (--service), for the agent: NAME=localhost:PORT,...
         env["SANDBOX_AI_SERVICES"] = " ".join(
             service["name"] + "=" + ",".join(f"localhost:{port}" for port in service["ports"]) for service in a.services)
+        # a ready service's (--service postgres ...): DATABASE_URL, PGHOST ... (service_ready.py), never your own
+        env.update({name: value for name, value in load_services_module().ready_module().agent_environment(a).items()
+                    if name not in env})
     if getattr(a, "browser_container", None):  # the sandbox's browser (--browser): whether and how it may drive it
         env.update(load_browser_module().agent_environment(a))
     if getattr(a, "cairn_container", None):  # Cairn's board (--cairn): its address
@@ -1522,6 +1599,8 @@ def agent_environment(a):
         env["NODE_EXTRA_CA_CERTS"] = str(CA_DIR / "ca.pem")
     if getattr(a, "run_id", None):
         env["SANDBOX_AI_RUN"] = a.run_id
+    if host_loopback(a):  # (the mode open: where this host's 127.0.0.1 is - its every port)
+        env["SANDBOX_AI_HOST_LOOPBACK"] = host_loopback(a)["address"]
     if tor_run(a):
         # Behind Tor only: it is told so, and where tor maps .onion names (a command MCP server that refuses private
         # targets takes exactly that network; the agent knows why .onion names resolve to 10.192.x.x).
@@ -1576,8 +1655,8 @@ def check_model_effort(a):
             where = {"dsh": "a model route's reasoningEfforts in a cordis.patch.yml",
                      "letta": "its /model command, per model",
                      "opencode2": "opencode.json, a model's variants"}.get(a.agent, "opencode.json, a model's options")
-            raise ValueError(f"--effort: {a.agent} sets its effort per model in its own configuration "
-                             f"({where}); start without --effort")
+            raise option_ways(a, f"--effort: {a.agent} sets its effort per model in its own configuration "
+                                 f"({where}); start without --effort", "--effort", [])  # (R11: a way of the plan)
         if effort not in levels:
             raise ValueError(f"--effort for {a.agent} is one of {', '.join(levels)}: {effort!r}")
         if model is not None:
@@ -1602,7 +1681,8 @@ def check_show_thinking(a):
     if value is None:
         return
     if a.agent in THINKING_NONE:
-        raise ValueError(f"--show-thinking: {THINKING_NONE[a.agent]}; start without --show-thinking")
+        raise option_ways(a, f"--show-thinking: {THINKING_NONE[a.agent]}; start without --show-thinking",
+                          "--show-thinking", [])  # (the start without it, a way of the plan - dead-end round R11)
     given = a.agent_args[:a.agent_args.index("--")] if "--" in a.agent_args else a.agent_args
     if a.agent == "codex" and any(re.match(r"(?:hide_agent_reasoning|show_raw_agent_reasoning)\s*=", arg)
                                   for arg in given):
@@ -1988,7 +2068,10 @@ def isolation_config(a):
     the run's isolation to. "strict": a mode in which nothing starts without each part."""
     wanted = getattr(a, "policy_lsm", None)
     return {"strict": strict_mode(a), "syscall_filter": syscall_filter(a), "mounts": host_folders(a),
-            "disk": disk_watch(a), **({"lsm": dict(wanted)} if wanted else {})}
+            "disk": disk_watch(a), **({"lsm": dict(wanted)} if wanted else {}),
+            # (a start in the mode open - Pentest Mode's restart: the agent keeps NET_RAW and packet sockets - nmap -sS
+            # and -O, scapy, arping, raw ICMP; the user 2026-12-30)
+            **({"raw_sockets": True} if MODES.open_addresses(a) else {})}
 
 
 def host_lsm(security=Path("/sys/kernel/security"), selinux=Path("/sys/fs/selinux/enforce")):
@@ -2009,14 +2092,18 @@ def isolation_plan(a):
     filters = {}
     if syscall_filter(a) == "on" and os.uname().machine in RUNTIME.SECCOMP_MACHINES:
         for name, policy in (("container", RUNTIME.seccomp_policy("container")),
-                             ("sandbox", RUNTIME.seccomp_policy("sandbox", nested=nested(a)))):
+                             ("sandbox", RUNTIME.seccomp_policy("sandbox", nested=nested(a),
+                                                                raw=bool(isolation_config(a).get("raw_sockets"))))):
             account = RUNTIME.seccomp_account(policy)
             filters[name] = {key: account[key] for key in ("sha256", "instructions", "new_namespaces",
                                                            "socket_families", "netlink_protocols", "unknown_calls")}
     return {"strict": strict_mode(a), "syscall_filter": syscall_filter(a), "filters": filters,
-            "firejail": ["--seccomp", "--caps.drop=all", "--nonewprivs",
+            "firejail": ["--seccomp", "--caps.keep=net_raw" if isolation_config(a).get("raw_sockets") else
+                         "--caps.drop=all", "--nonewprivs",
                          *RUNTIME.firejail_narrowing("--restrict-namespaces --protocol=", nested(a),
-                                                     {"syscall_filter": syscall_filter(a)},
+                                                     {"syscall_filter": syscall_filter(a),
+                                                      **({"raw_sockets": True}
+                                                         if isolation_config(a).get("raw_sockets") else {})},
                                                      BWRAP_FIREJAIL_HELPERS if a.backend == "bwrap" else None)],
             "host_folders": host_folders(a), "disk": disk_watch(a),
             "lsm": getattr(a, "policy_lsm", None) or "unconfined",
@@ -2079,7 +2166,9 @@ def pod_commands(a, name, session, home):
            f"--tmpfs={WORKSPACES_DIR}:{WORKSPACES_TMPFS}", "--workdir=/work", "--interactive")
     limits = enforced_limits(a)[0]
     if "memory" in limits:
-        run += ["--memory", limits["memory"]]
+        # Its swap said, never left to Podman's default (twice --memory): --swap, else as much as the memory (as
+        # Bubblewrap's MemorySwapMax and `sandbox-ai limits` keep it; podman_memory_swap).
+        run += ["--memory", limits["memory"], "--memory-swap", podman_memory_swap(limits)]
     if "cpus" in limits:
         run += ["--cpus", limits["cpus"]]
     if "pids" in limits:
@@ -2088,7 +2177,8 @@ def pod_commands(a, name, session, home):
     if a.pod_name or on_machine(a):
         # Named so that `sandbox-ai attach` can exec into it (macOS: also `sandbox-ai net`, run.json "container").
         run += ["--name", f"{name}-agent"]
-    for cap in CAPS + (["NET_BIND_SERVICE"] if a.log_dir else []):
+    for cap in CAPS + (["NET_BIND_SERVICE"] if a.log_dir else []) + (
+            ["NET_RAW"] if isolation_config(a).get("raw_sockets") else []):  # (Firejail keeps it for the agent then)
         run += ["--cap-add", cap]
     if nested(a):
         # The supervisor maps the sandbox's root into the agent's own user namespace (runtime.nested_setup): the
@@ -2237,11 +2327,13 @@ def check_nested(a):
     if not nested(a):
         return
     if a.backend != "podman":
-        raise ValueError("--nested-containers needs the Podman backend (the agent's user namespace is made in the "
-                         "pod's container)")
+        raise backend_ways(a, "--nested-containers needs the Podman backend (the agent's user namespace is made in the "
+                              "pod's container)", "--nested-containers")
     if a.podman_url:
-        raise ValueError("--nested-containers with --podman-url: the devices it needs are checked on this host; "
-                         "start it on the machine of that Podman service")
+        # (the way on here: the start without it; on that machine itself - a host of `sandbox-ai hosts` - it is checked
+        # there)
+        raise conflict_ways(a, "--nested-containers with --podman-url: the devices it needs are checked on this host; "
+                               "start it on the machine of that Podman service", ["--nested-containers"])
     if tor_run(a):
         raise ValueError(f"--nested-containers is refused behind Tor (--vpn {a.vpn}): the kill switch would still "
                          "hold (tor's user is never mapped for the agent), but the namespaces and system calls it "
@@ -2378,10 +2470,17 @@ def check_tmp_size(a):
     if not re.fullmatch(r"[1-9][0-9]{0,12}[kmg]?", str(value).strip().lower()):
         raise ValueError(f"--tmp-size expects a size such as 6g or 512m, or a number of bytes: {value!r}")
     if a.backend != "podman":
-        raise ValueError("--tmp-size needs the Podman backend (Bubblewrap's /tmp has no size of its own)")
+        raise backend_ways(a, "--tmp-size needs the Podman backend (Bubblewrap's /tmp has no size of its own)",
+                           "--tmp-size")
     if size_bytes(value) < 16 << 20:
         raise ValueError(f"--tmp-size is at least 16m: {value!r}")
     ceiling, what = tmp_ceiling(a)
     if ceiling is not None and size_bytes(value) > ceiling:
-        raise ValueError(f"--tmp-size {value} is more than {what}: /tmp and /var/tmp each get it, and files there "
-                         "are memory that counts against the limit; raise --memory as well (twice the size)")
+        # (the ways on as fixes of the plan, one question - R11: the memory limit twice the size, where a limit is
+        # what bounds it, or the start without --tmp-size)
+        number, unit = re.fullmatch(r"([0-9]+)([kmg]?)", str(value).strip().lower()).groups()
+        twice = f"{int(number) * 2}{unit}"
+        raise option_ways(a, f"--tmp-size {value} is more than {what}: /tmp and /var/tmp each get it, and files there "
+                             "are memory that counts against the limit; raise --memory as well (twice the size)",
+                          "--tmp-size", [], add={"add": ["--memory", twice], "remove": ["--memory"]}
+                          if resource_limits(a).get("memory") else None, title=f"start with --memory {twice}")

@@ -305,13 +305,14 @@ def limits_world(tmp_path, memory="8589934592", high="7902739251", cpu="400000 1
 def test_limits_show_reads_what_the_run_has_now(tmp_path):
     root, finder = limits_world(tmp_path)
     shown = d.current_limits({"run": "mine"}, finder, root)
-    assert shown == {"memory": 8 << 30, "memory_high": 7902739251, "cpus": 4.0, "pids": 4096}
-    assert d.limits_line(shown) == "memory 8g, memory.high 7.4g, cpus 4, pids 4096"
+    assert shown == {"memory": 8 << 30, "memory_high": 7902739251, "cpus": 4.0, "pids": 4096, "swap": None,
+                     "swap_used": None}  # (no memory.swap.max: no swap limit; 0.2.90)
+    assert d.limits_line(shown) == "memory 8g, swap none, memory.high 7.4g, cpus 4, pids 4096"
     # No limit: null, "none"; half a CPU stays a fraction.
     root, finder = limits_world(tmp_path / "b", memory="max", high="max", cpu="max 100000", pids="max")
     shown = d.current_limits({"run": "mine"}, finder, root)
-    assert shown == {"memory": None, "memory_high": None, "cpus": None, "pids": None}
-    assert d.limits_line(shown) == "memory none, memory.high none, cpus none, pids none"
+    assert shown == {"memory": None, "memory_high": None, "cpus": None, "pids": None, "swap": None, "swap_used": None}
+    assert d.limits_line(shown) == "memory none, swap none, memory.high none, cpus none, pids none"
     root, finder = limits_world(tmp_path / "c", cpu="150000 100000", memory="536870912")
     assert d.current_limits({}, finder, root)["cpus"] == 1.5 and d.limits_line(d.current_limits({}, finder, root)) \
         .startswith("memory 512m, ")
@@ -339,10 +340,14 @@ def test_limits_show_on_the_command_line(world, tmp_path, monkeypatch, capsys):
     lines = []
     assert d.main(["mine", "--show", "--json"], out=lines.append, prog="limits") == 0
     data = json.loads(lines[0])
-    assert list(data) == ["memory", "memory_high", "cpus", "pids"]
-    assert data == {"memory": 8589934592, "memory_high": 7902739251, "cpus": 4.0, "pids": 4096}
+    assert list(data) == ["memory", "memory_high", "cpus", "pids", "swap", "swap_used"]  # (swap: 0.2.90)
+    assert data == {"memory": 8589934592, "memory_high": 7902739251, "cpus": 4.0, "pids": 4096, "swap": None,
+                    "swap_used": None}
     assert d.main(["mine", "--show"], out=lines.append, prog="limits") == 0
-    assert lines[-1] == "memory 8g, memory.high 7.4g, cpus 4, pids 4096"
+    # (one field a line, the keys aligned: cli-tables review 2026-12-30)
+    assert [line.split()[-1] for line in lines[-5:]] == ["8g", "none", "7.4g", "4", "4096"]
+    assert lines[-6].startswith("limits of ")
+    assert lines[-5] == "  memory       8g" and lines[-3] == "  memory.high  7.4g"
     assert changed == [] and {path: path.read_text() for path in root.rglob("*") if path.is_file()} == before
     for extra in (["--memory", "4g"], ["--cpus", "2"], ["--pids", "10"]):
         with pytest.raises(SystemExit) as exc:
@@ -814,6 +819,49 @@ def test_a_forged_device_does_not_take_a_replugged_grants_place(usb, run):
     assert str(usb.dev / "ttyACM5") in d.load(run.record)[0]["nodes"]
 
 
+def test_an_ask_rule_of_devices_add_on_a_terminal_is_asked_right_there(usb, run, monkeypatch):
+    """Dead-end round R29: on a terminal `devices add` said "answer within 120 s with sandbox-ai approvals allow ID"
+    and waited - a second terminal to type it in. The question is asked where the command runs (No first); the app
+    and the notification still see it filed, and its answer closes it."""
+    usb.plug()
+    asking = ruleset({"version": 1, "devices": [device_rule("ask-usb", "ask", usb="2e8a:000a")]})
+    asked = []
+    run.add("usb:2e8a:000a", rules=asking, wait=0.2, ask=lambda question: asked.append(question) or True)
+    assert "ask-usb" in asked[0] and "usb:2e8a:000a" in asked[0] and "approvals allow" not in asked[0], asked
+    grant = d.load(run.record)[0]
+    assert grant["approved"] == "run" and grant["state"] == "attached"
+    assert run.events() == ["ask", "answer", "grant", "attach"]
+    done = list((Path(run.record["directory"]) / "approvals").glob("*.done"))
+    assert len(done) == 1 and json.loads(done[0].read_text())["decision"] == "allow"
+    d.remove(run.record, "1", out=lambda line: None, runner=run.runner, finder=run.finder)
+    with pytest.raises(ValueError, match="not approved"):
+        run.add("usb:2e8a:000a", rules=asking, wait=0.2, ask=lambda question: False)
+    # (an answer the app gave meanwhile is the one that counts)
+    def answered_meanwhile(question):
+        ident = next(p.stem for p in (Path(run.record["directory"]) / "approvals").glob("*.json")
+                     if not p.with_suffix(".done").exists())
+        (Path(run.record["directory"]) / "approvals" / f"{ident}.answer").write_text(
+            json.dumps({"decision": "deny", "scope": "once"}))
+        return True
+    with pytest.raises(ValueError, match="not approved"):
+        run.add("usb:2e8a:000a", rules=asking, wait=0.2, ask=answered_meanwhile)
+
+
+def test_devices_add_on_a_terminal_hands_add_its_question(monkeypatch):
+    """The command's own entry point: on a terminal add gets ask (fixes.choice_asked), for --json it does not."""
+    record, given = {"run": "r1", "directory": "/nonexistent"}, []
+    monkeypatch.setattr(d, "add", lambda record, value, **kw: given.append(kw.get("ask")))
+    fixes = types.SimpleNamespace(on_terminal=lambda: True, choice_asked=lambda question: True,
+                                  plan_json=lambda *a: {"fixes": []}, resolve=lambda *a, **k: None)
+    launcher = types.SimpleNamespace(FIXES=fixes)
+    real = d.module
+    monkeypatch.setattr(d, "module", lambda name: types.SimpleNamespace(
+        running=lambda: {"r1": record}, choose=lambda runs, run, command=None: record) if name == "net" else real(name))
+    assert d.main(["add", "r1", "/dev/null"], out=lambda line: None, launcher=launcher) == 0
+    assert d.main(["add", "r1", "/dev/null", "--json"], out=lambda line: None, launcher=launcher) == 0
+    assert given == [fixes.choice_asked, None]
+
+
 def test_an_ask_rule_asks_again_at_a_replug_unless_approved_for_the_run(usb, run):
     usb.plug()
     run.add("usb:2e8a:000a")
@@ -898,7 +946,7 @@ def test_list_shows_identity_rule_and_state(usb, run, capsys, monkeypatch):
     assert entries[0]["device"]["serial"] == d.serial_shown("E6609CB2") and entries[0]["rule"] == "pico"
     assert entries[0]["state"] == "attached" and entries[0]["by"] == "identity"
     lines = d.list_lines(run.record, entries)
-    assert lines[0].split()[:5] == ["ID", "STATE", "NODES", "DEVICE", "RULE"] and "pico (r1)" in lines[1]
+    assert lines[0].split() == ["ID", "STATE", "GIVEN", "RULE", "DEVICE"] and "pico (r1)" in lines[1]
     assert "2e8a:000a 'Pico'" in lines[1] and "E6609CB2" not in lines[1]
     net = d.module("net")
     monkeypatch.setattr(net, "running", lambda: {"mine": run.record})

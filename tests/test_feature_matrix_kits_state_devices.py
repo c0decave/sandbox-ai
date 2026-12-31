@@ -469,8 +469,9 @@ def default_limits(m):
     assert m.plan()["limits"] == {"memory": "8g", "cpus": "4", "pids": 4096}
     run = m.run()
     if m.backend == "podman":
-        assert ["--memory", "8g", "--cpus", "4", "--pids-limit", "4096"] == run.command[
-            run.command.index("--memory"):run.command.index("--memory") + 6]
+        # (its swap said, as much as the memory: Podman's --memory-swap counts both - the swap merge of 0.2.90)
+        assert ["--memory", "8g", "--memory-swap", str(16 * 1024 ** 3), "--cpus", "4", "--pids-limit", "4096"] == \
+            run.command[run.command.index("--memory"):run.command.index("--memory") + 8]
     else:
         prefix = s.limits_prefix(run.a)
         assert "MemoryMax=8G" in prefix and "CPUQuota=400%" in prefix and "TasksMax=4096" in prefix
@@ -492,7 +493,7 @@ def limits_without_systemd_or_controllers(m):
     assert plan["limits"] == {"pids": 4096}
     m.monkeypatch.setattr(s, "user_manager_running", lambda: False)
     assert m.plan()["limits"] == {}
-    assert "--memory, --cpus and --pids are not enforced" in m.run().err
+    assert "--memory, --swap, --cpus and --pids are not enforced" in m.run().err
 
 
 @limits

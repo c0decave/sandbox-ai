@@ -56,6 +56,10 @@ FIX_LIMIT = 400
 WINDOW = 60.0               # seconds a group of equal events is counted before it is told again
 RATE = 4                    # warnings told per WINDOW at most (errors always are)
 INTERVAL = 2.0              # seconds between two looks at the run's logs
+# DNS blocklist hits counted per name, list, asker and way (Watch.coalesce): a new one past it is no longer counted, its
+# record is still kept at its 1st, 10th, 100th ... refusal (an agent that asks for random names of a listed domain grew
+# the count without end: about 2 KiB a name, the supervisor's memory for the whole run).
+DNS_HITS_LIMIT = 4096
 MUTE_KEY = "safeguard_mute"
 LEVELS = ("warning", "error")
 HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z][a-z0-9-]{0,62}")
@@ -561,6 +565,18 @@ def from_package(entry, run, redact):
                       f"{known}; its downloads are asked about in the modes high and paranoid, or with a ruleset's "
                       "\"packages\": {\"new_names\": \"ask\"}", run, entry.get("process"), label, "new-name",
                       source="proxy", when=when, redact=redact, details=details)
+    if package.get("reported") == "malicious":
+        # (the security mode open: a known malicious version passes, recorded; said once per version - the record of
+        # every download names it)
+        if not package.get("reported_first"):
+            return None
+        where = "Datadog's malicious-software-packages-dataset" if package.get("source") == "datadog" \
+            else f"https://osv.dev/vulnerability/{package.get('malicious')}"
+        return record("package", f"download of {label}",
+                      f"a known malicious package ({where}): passed, reported only - the security mode open refuses "
+                      "nothing", "a stricter mode refuses it (sandbox-ai mode RUN lax); check what it installed",
+                      run, entry.get("process"), label, "malicious", source="proxy", when=when, redact=redact,
+                      details=details, level="warning")
     if package.get("reported") == "min-age":
         return record("package", f"download of {label}",
                       f"released {package.get('age_days')} days ago: younger than the run's minimum release age "
@@ -1210,10 +1226,14 @@ class Watch:
                 kept.append(entry)
                 continue
             key = (details.get("host"), details.get("list"), details.get("asker"), details.get("via"))
-            state = self.dns_hits.setdefault(key, [entry, 0, 0])
             hits = details.get("hits") if isinstance(details.get("hits"), int) else 1
-            if len(self.dns_hits) > 4096 and key not in self.dns_hits:
-                continue
+            state = self.dns_hits.get(key)
+            if state is None:
+                if len(self.dns_hits) >= DNS_HITS_LIMIT:  # (bounded: kept as it comes, not counted for the end)
+                    if hit_due(hits):
+                        kept.append(entry)
+                    continue
+                state = self.dns_hits[key] = [entry, 0, 0]
             state[0], state[1] = entry, max(state[1], hits)
             if hit_due(hits) and hits > state[2]:
                 state[2] = hits
@@ -1332,11 +1352,13 @@ def phone_event(notification):
     kind = notification.get("kind")
     if kind == "canary":
         return None
+    entry = notification.get("entry") if isinstance(notification.get("entry"), dict) else {}
+    if kind == "resources" and str(entry.get("target") or "").startswith("load-"):
+        return None  # (working at 80 % of a limit: the app, the web, the desktop; the phone only at 95 %, on its own)
     event = "limits" if kind in LIMIT_KINDS else "safeguards"
     count = notification.get("count") if isinstance(notification.get("count"), int) else 1
     if kind == "summary":
         return event, f"{count} more safeguard events", ", ".join(notification.get("kinds") or [])
-    entry = notification.get("entry") if isinstance(notification.get("entry"), dict) else {}
     label = KINDS[kind][1] if kind in KINDS else "a safeguard acted"
     return event, (f"{label} ({count} times)" if count > 1 else label), entry.get("target") or entry.get("what")
 
@@ -1468,7 +1490,7 @@ def collect(files, keep=None, tail=0):
 def show(entry, out=print, colour=None):
     t = module("textout")
     when = str(entry.get("time") or "")[:19].replace("T", " ")
-    level = "fail" if entry.get("level") == "error" else "warn"
+    level = "bad" if entry.get("level") == "error" else "warn"  # (was "fail": no colour of textout's - errors plain)
     count = f" ×{entry['count']}" if isinstance(entry.get("count"), int) and entry["count"] > 1 else ""
     out(f"{when}  {t.style(str(entry.get('kind')).ljust(16), level, colour)}  {printable(entry.get('run') or '-', 40)}"
         f"  {printable(entry.get('what'), 400)}{count}")
@@ -1487,7 +1509,8 @@ def kinds_table(out, as_json):
         out(json.dumps(rows, indent=2))
         return 0
     t = module("textout")
-    t.table(["KIND", "LEVEL", "WHAT", "MUTED"], [[r["kind"], r["level"], r["title"], "yes" if r["muted"] else ""]
+    t.table(["KIND", "LEVEL", "WHAT", "MUTED"], [[r["kind"], t.state(r["level"]), r["title"],
+                                                  "yes" if r["muted"] else ""]
                                                   for r in rows], out, indent=0)
     out(f"Mute kinds: sandbox-ai defaults set {MUTE_KEY} '[\"firewall\", \"dns\"]' (still recorded, never announced)")
     return 0

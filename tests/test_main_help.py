@@ -50,7 +50,8 @@ def test_every_command_of_the_dispatcher_is_listed_once():
     assert set(listed()) == known, ("not listed:", known - set(listed()), "not a command:", set(listed()) - known)
     assert not set(listed()) & set(main.REMOVED)
     assert names("Agents") == list(completion.AGENTS)
-    assert names("Global Options") == ["-h", "--help", "-V", "--version", "--color WHEN", "-nc", "--no-color"]
+    assert names("Global Options") == ["-h", "--help", "-V", "--version", "--color WHEN", "-nc", "--no-color",
+                                       "--debug"]
 
 
 def test_the_help_is_docker_like_and_fits_80_columns():
@@ -104,11 +105,12 @@ def test_a_management_command_s_help_is_laid_out_like_docker_network_help(comman
     assert shown | hidden == set(subcommands.choices), "every subcommand is listed (or hidden on purpose)"
 
 
-def test_an_error_keeps_argparse_s_usage_line_with_every_subcommand():
+def test_an_error_s_usage_line_names_COMMAND_not_every_subcommand():
+    """(cli review R1: mcp's usage line in an error named its 28 subcommands in braces, 206 characters)"""
     result = sandbox_ai("net", "bogus")
     assert result.returncode == 2
-    assert result.stderr.startswith("usage: sandbox-ai net [-h] {list,show,")
-    assert "invalid choice: 'bogus'" in result.stderr
+    assert result.stderr.startswith("usage: sandbox-ai net [-h] COMMAND ...\n")
+    assert "invalid choice: 'bogus'" in result.stderr and "choose from" not in result.stderr
 
 
 def test_help_of_a_command_and_the_subcommands_own_help():
@@ -151,7 +153,7 @@ def test_the_formatter_itself(monkeypatch):
     assert "internal" not in text and "More." not in text
     assert "  --json          As JSON\n" in text
     assert "  sandbox-ai thing add NAME     laid out\n  by hand\n\nRun 'sandbox-ai thing COMMAND --help'" in text
-    assert parser.format_usage() == "usage: sandbox-ai thing [-h] [--json] {add,delete,remove,plain,internal} ...\n"
+    assert parser.format_usage() == "usage: sandbox-ai thing [-h] [--json] COMMAND ...\n"
     # the subparsers' prog is argparse's own; their help keeps argparse's layout until style() gives them this one
     assert commands.choices["add"].prog == "sandbox-ai thing add"
     assert commands.choices["add"].format_help().startswith("usage: sandbox-ai thing add [-h] name\n")

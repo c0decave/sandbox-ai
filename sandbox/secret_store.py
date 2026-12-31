@@ -105,13 +105,65 @@ LazyRegex = _lazy_regex()
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 LIMIT = 8192
+# Why: a secret's name is the variable the agent gets (--secret-env NAME, secrets give --env: the name by default) and
+# stands in option values split at = and , (--api-key HOST=VAR=NAME, --git-token-secret URL=NAME, --mcp-env S:V@NAME).
+NAME_RULE = ("a secret's name becomes an environment variable: letters, digits and _ only, at most 64 characters, "
+             "not starting with a digit")
 
+
+def nearest_name(name):
+    """The valid secret name nearest to NAME - every other character a _, a leading digit after a _, cut to 64
+    characters -, or None for an empty one."""
+    if not isinstance(name, str) or not name:
+        return None
+    fixed = re.sub(r"[^A-Za-z0-9_]", "_", name)
+    return (f"_{fixed}" if fixed[0].isdigit() else fixed)[:64]
+
+
+class BadName(ValueError):
+    """NAME is not a valid secret name; SUGGESTED: the nearest one (nearest_name), or None."""
+
+    def __init__(self, name):
+        self.given, self.suggested = name, nearest_name(name)
+        super().__init__(f"{name!r} is not a valid secret name: {NAME_RULE}"
+                         + (f" - use {self.suggested} instead" if self.suggested else ""))
 
 
 def check_name(name):
     if not isinstance(name, str) or not NAME.fullmatch(name):
-        raise ValueError(f"a secret's name is letters, digits and _ (up to 64), not starting with a digit: {name!r}")
+        raise BadName(name)
     return name
+
+
+def name_offered(name, nothing="nothing was kept", ask=None, on_terminal=None):
+    """NAME when it is a valid secret name; else its nearest one once a yes takes it - asked once on a terminal
+    ("Use NAME instead? [Y/n]"; ASK(question) -> bool instead, ON_TERMINAL: whether there is one), never a dead end
+    (0.2.91). BadName without a terminal (its message names the nearest one); a no: ValueError saying NOTHING."""
+    if isinstance(name, str) and NAME.fullmatch(name):
+        return name
+    refused = BadName(name)
+    if not refused.suggested:
+        raise refused
+    question = f"{name!r} is not a valid secret name: {NAME_RULE}. Use {refused.suggested} instead?"
+    if ask is None:
+        if not (terminal() if on_terminal is None else on_terminal):
+            raise refused
+        agreed = ask_line(f"sandbox-ai secrets: {question} [Y/n] ").lower() in ("", "y", "yes", "j", "ja")
+    else:
+        agreed = ask(question)
+    if not agreed:
+        raise ValueError(f"{name!r} is not a valid secret name: {nothing}")
+    return refused.suggested
+
+
+def name_fix(refused):
+    """The fix of the BadName REFUSED for a program (--json: the app, the web page): keep it under the nearest name -
+    fixes.py's fix, with its command in one line."""
+    fixes = fixes_module()
+    item = fixes.fix("secret", refused.suggested, f"{refused.given!r} is not a valid secret name",
+                     f"keep it as {refused.suggested} instead", [["sandbox-ai", "secrets", "set", refused.suggested]],
+                     duration="seconds", terminal=True, ident=f"secret-name:{refused.suggested}")
+    return {**item, "command": fixes.command_text(item["commands"][0]), "text": fixes.what(item)}
 
 
 def files_dir():
@@ -176,6 +228,11 @@ class Throttled(ValueError):
 
 class Locked(ValueError):
     """The secret is encrypted and nothing here holds the key."""
+
+
+class StoreRefused(ValueError):
+    """The system keyring (or the Keychain) answered and refused to keep a secret (no default collection, a locked one
+    whose prompt was dismissed): `secrets set` keeps it in sandbox-ai's own files instead (kept_in_files)."""
 
 
 class NoPrimaryPassword(ValueError):
@@ -1801,8 +1858,7 @@ class KeyringStore:
         result = self.tool("store", f"--label=sandbox-ai {check_name(name)}", "service", "sandbox-ai", "name", name,
                            data=value)
         if result.returncode != 0:
-            raise ValueError(f"the keyring refused the secret: {result.stderr.strip()[:200]} (keep it in sandbox-ai's "
-                             f"private files instead: SANDBOX_AI_SECRETS=file sandbox-ai secrets set {name})")
+            raise StoreRefused(f"the keyring refused it: {result.stderr.strip()[:200] or f'exit status {result.returncode}'}")
 
     def delete(self, name):
         return self.tool("clear", "service", "sandbox-ai", "name", check_name(name)).returncode == 0
@@ -1847,9 +1903,7 @@ class KeychainStore:
         command = f"add-generic-password -U -s {self.SERVICE} -a {check_name(name)} -X {value.encode().hex()}\n"
         result = self.tool("-i", data=command)
         if result.returncode != 0 or "error" in result.stderr.lower() or self.get(name) != value:
-            raise ValueError(f"the Keychain refused the secret: {result.stderr.strip()[:200]} (keep it in "
-                             f"sandbox-ai's private files instead: SANDBOX_AI_SECRETS=file sandbox-ai secrets set "
-                             f"{name})")
+            raise StoreRefused(f"the Keychain refused it: {result.stderr.strip()[:200] or f'exit status {result.returncode}'}")
 
     def delete(self, name):
         return self.tool("delete-generic-password", "-s", self.SERVICE, "-a", check_name(name)).returncode == 0
@@ -1894,6 +1948,22 @@ def store():
     if os.environ.get("SANDBOX_AI_SECRETS") != "file" and keyring_usable():
         return KeyringStore()
     return FileStore()
+
+
+def unshadow(system, name, value):
+    """The secret NAME is kept in the files while the keyring SYSTEM (None: none) is read first (get): an older value
+    of it there is removed, else that one would win. ValueError when it stays there."""
+    if system is None:
+        return
+    with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
+        system.delete(name)
+    try:
+        older = system.get(name)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        older = None
+    if older is not None and older != value:
+        raise ValueError(f"the {system.name} keeps an older value of {name}, which it would not remove (it is read "
+                         "first): nothing was changed")
 
 
 def kept_names():
@@ -2225,9 +2295,15 @@ def rename(backend, old, new, out):
             break
     if holder is None:
         raise ValueError(f"no secret {old} (sandbox-ai secrets list)")
-    if any(candidate.get(new) is not None for candidate in stores):
+    taken = [candidate for candidate in stores if candidate.get(new) is not None]
+    if taken and not fixes_module().choice_asked(
+            f"a secret {new} is kept already: replace its value with {old}'s (everything that names {new} gets it)"):
         raise ValueError(f"a secret {new} is kept already: choose another name, or delete it first (sandbox-ai "
                          f"secrets delete {new})")
+    for candidate in taken:  # (the yes on a terminal, No first: NEW's value goes, OLD's takes its place - round R15)
+        candidate.delete(new)
+        if candidate.get(new) is not None:
+            raise ValueError(f"the {candidate.name} kept {new}: {old} was not renamed")
     refs = credrefs()
     own = [ref["what"] for ref in refs.secret_references(old) if ref["kind"] == "vpn-own"]
     if own:
@@ -2363,14 +2439,19 @@ def send_from(source, name, host, out, remote_name, replace, yes, hosts, ask, pl
         raise ValueError(f"{source} is where the secret is")
     there = remote_names(hosts, host)
     shown = "this machine" if host == local else host
-    if remote_name in there and not replace:
+    # (on a terminal the one question says that it replaces the secret there, and a yes does - as a send from this
+    # machine asks it, dead-end round R15; --yes alone never replaces)
+    if remote_name in there and not replace and (yes or ask is None and not (sys.stdin.isatty() and
+                                                                            sys.stderr.isatty())):
         raise ValueError(f"{shown} keeps a secret {remote_name} already: add --replace to replace its value there, "
                          "or send it under another name (--as NAME)")
     if not yes:
         question = (f"Send the secret {name} from {source} to {shown}"
                     + (f" (kept there as {remote_name})" if remote_name != name else "")
                     + "? Its value goes over SSH from the one into the other's secret store and is kept there from "
-                      "then on: whoever controls that host can use it.")
+                      "then on: whoever controls that host can use it" + ("; the secret of that name there is "
+                                                                         "replaced" if remote_name in there else "")
+                    + ".")
         if ask is None:
             if not (sys.stdin.isatty() and sys.stderr.isatty()):
                 raise ValueError("there is no terminal to ask: add --yes to send it")
@@ -2447,8 +2528,8 @@ def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None
     (ASK(question), default: the terminal) unless YES; a secret of that name there is replaced only with REPLACE. PLAIN:
     kept unencrypted there (`secrets set --plain`, the host's private files without a primary password: your choice)."""
     check_name(name)
-    remote_name = remote_name or name
-    check_name(remote_name)
+    # (a name there that is no secret's: its nearest one, asked once - ASK or the terminal - never a dead end)
+    remote_name = name_offered(remote_name or name, "nothing was sent", ask=ask, on_terminal=terminal)
     hosts = hosts or hosts_module()
     if source:  # (the secret is another host's: relayed from it - send_from)
         return send_from(source, name, host, out, remote_name, replace, yes, hosts, ask, plain, popen, terminal, call)
@@ -2464,7 +2545,10 @@ def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None
         raise ValueError(f"{name} is not one line of 1-{LIMIT} characters (a key file, bridge lines): sandbox-ai "
                          "secrets set takes one line, so it is not sent")
     there = remote_names(hosts, host)
-    if remote_name in there and not replace:
+    # (on a terminal the one question says that it replaces the secret there, and a yes does: no --replace to add and
+    # repeat - dead-end round R06; --yes alone never replaces)
+    if remote_name in there and not replace and (yes or ask is None and not (sys.stdin.isatty() and
+                                                                            sys.stderr.isatty())):
         raise ValueError(f"{host} keeps a secret {remote_name} already: add --replace to replace its value there "
                          "(everything that names it on that host gets the new one), or send it under another name "
                          "(--as NAME)")
@@ -2534,7 +2618,9 @@ def move(name, target, out, replace=False, plain=False):
         there = dest.get(name)
         raise ValueError(f"{name} is in the {'files' if target == 'files' else dest.name} already: nothing to move"
                          if there is not None else f"no secret {name} in the {source.name} (sandbox-ai secrets list)")
-    if dest.get(name) is not None and not replace:
+    if dest.get(name) is not None and not replace and not fixes_module().choice_asked(
+            f"{name} is kept in the {dest.name} already: replace it with the one from the {source.name}"):
+        # (asked on a terminal, No first: a yes replaces it right here - dead-end round R15)
         raise ValueError(f"{name} is kept in the {dest.name} already: add --replace to replace it with the one from the "
                          f"{source.name}")
     if dest is files:
@@ -2566,7 +2652,8 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
     setting.add_argument("--json", action="store_true",
                          help="say the result as JSON: {name, backend, encrypted}, or {error, message}; a store "
                               f"without a primary password and no choice: error no-primary-password, exit status "
-                              f"{EXIT_NO_PASSWORD}")
+                              f"{EXIT_NO_PASSWORD}; a name that is not valid: error bad-name, with the nearest valid "
+                              "one (name) and its fix")
     password = commands.add_parser("password", allow_abbrev=False,
                                    help="the primary password that encrypts the private files: set, change, remove",
                                    description="The primary password of sandbox-ai's private files (used where no "
@@ -2683,7 +2770,9 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
             else:
                 out("no secrets")
         elif args.command == "rename":
-            return rename(backend, args.old, args.new, out)
+            check_name(args.old)
+            return rename(backend, args.old, name_offered(args.new, "nothing was renamed",
+                                                          on_terminal=None if stdin is sys.stdin else False), out)
         elif args.command == "move":
             return move(args.name, args.target, out, replace=args.replace, plain=args.plain)
         elif args.command == "send":
@@ -2692,11 +2781,16 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
         elif args.command == "relay":
             return relay_out(args.name)
         elif args.command == "set":
-            check_name(args.name)
+            # (a name that is no secret's: its nearest one, asked once on a terminal; --json says it with its fix)
+            args.name = check_name(args.name) if args.json else \
+                name_offered(args.name, on_terminal=None if stdin is sys.stdin else False)
+            system, refused = None, None
+            if args.plain and backend.name != "file":
+                # (plain files, your choice - the app's and the web's answer to "no primary password" after the
+                # keyring refused it: taken, its older value there removed - dead-end round R06)
+                system, backend = backend, FileStore()
             if backend.name == "file":  # the primary password first (asked or said), then the value
                 backend.ready(args.plain)
-            elif args.plain:
-                raise ValueError(f"--plain is for the private files; here the secrets go to the {backend.name}")
             if args.from_env:
                 if args.from_env not in os.environ:
                     raise ValueError(f"the variable {args.from_env} is not set")
@@ -2713,15 +2807,23 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
             if not value or len(value) > LIMIT or any(ord(c) < 32 for c in value):
                 raise ValueError("the value must be one line of 1-8192 characters")
             encrypted = True
+            if backend.name != "file":
+                try:
+                    backend.set(args.name, value)
+                except StoreRefused as exc:
+                    # (kept in sandbox-ai's own files instead, as where no keyring is - its primary password asked or
+                    # said as there; no variable to set and no command to repeat: dead-end round R06)
+                    system, backend, refused = backend, FileStore(), exc
+                    backend.ready(args.plain)
             if backend.name == "file":
+                unshadow(system, args.name, value)
                 encrypted = backend.set(args.name, value, plain=args.plain)
-            else:
-                backend.set(args.name, value)
+            why = f"; {refused}" if refused else ""
             if args.json:
                 out(json.dumps({"name": args.name, "backend": backend.name, "encrypted": encrypted}))
             elif backend.name == "file":
-                out(f"{args.name} kept (file, encrypted)" if encrypted else
-                    f"{args.name} kept (file, not encrypted: {SET_PASSWORD})")
+                out(f"{args.name} kept (file, encrypted{why})" if encrypted else
+                    f"{args.name} kept (file, not encrypted: {SET_PASSWORD}{why})")
             else:
                 out(f"{args.name} kept ({backend.name})")
         else:
@@ -2741,7 +2843,10 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         refused = isinstance(exc, NoPrimaryPassword)
-        if args.command == "set" and args.json:
+        if args.command == "set" and args.json and isinstance(exc, BadName) and exc.suggested:
+            out(json.dumps({"error": "bad-name", "message": str(exc), "name": exc.suggested,
+                            "fixes": [name_fix(exc)]}))
+        elif args.command == "set" and args.json:
             out(json.dumps({"error": "no-primary-password" if refused else "failed", "message": str(exc)}))
         else:
             print(f"sandbox-ai secrets: {exc}", file=err or sys.stderr)

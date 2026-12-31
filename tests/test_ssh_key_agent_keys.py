@@ -63,14 +63,15 @@ def add_agent(*more, name="ag", target="deploy@192.0.2.7"):
 
 def test_add_mode_agent_says_what_it_cannot_do_and_keeps_the_confirm_setting():
     status, text = add_agent("--confirm")
+    text = " ".join(text.split())  # (wrapped at the terminal's width since review R4)
     assert status == 0 and "--ssh-key ag" in text
     assert k.LIMIT_NOTICE in text and "only mode mcp" in text
     key = keys.find("ag")
     assert key["mode"] == "agent" and key["confirm"] is True and key["known_hosts"] == [HOST.line("192.0.2.7")]
     assert "not built" not in text and "pinned" not in text.replace("pinned: ", "")  # (a pinned key: no note about it)
     listed = run("list")[1]
-    assert "mode agent (a key container with an SSH agent socket; asks before each signature)" in listed
-    shown = run("show", "ag")[1]
+    assert "agent socket; asks each signature" in listed  # (list is a table since the cli-tables review)
+    shown = " ".join(run("show", "ag")[1].split())  # (show wraps its fields at the terminal's width)
     assert "no MCP server and no rules" in shown and k.LIMIT_NOTICE in shown
     data = json.loads(run("show", "ag", "--json")[1])
     assert data["server"] is None and data["rules"] is None and data["targets_allowed"] == ["192.0.2.7:22"]
@@ -78,6 +79,7 @@ def test_add_mode_agent_says_what_it_cannot_do_and_keeps_the_confirm_setting():
 
 def test_add_mode_agent_without_a_pin_says_the_start_will_refuse_it():
     status, text = run("add", "ag", "--secret", "AG_KEY", "--for", "192.0.2.7", "--mode", "agent")
+    text = " ".join(text.split())  # (wrapped at the terminal's width since review R4)
     assert status == 0 and "no pinned host key" in text and "refused until every target's host key is pinned" in text
     with pytest.raises(ValueError, match="has no pinned host key"):
         L_start_checks("ag")

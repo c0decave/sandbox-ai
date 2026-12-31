@@ -195,3 +195,63 @@ def test_a_message_said_as_an_error():
     assert red in t.message("agent-sandbox: the image x is gone", True, error=True)
     assert red not in t.message("agent-sandbox: warning: x", True, error=True)
     assert t.message("agent-sandbox: the image x is gone", False, error=True) == "agent-sandbox: the image x is gone"
+
+
+def test_a_row_or_footer_short_of_cells_is_padded_not_an_index_error():
+    """gc --usage of 59 kept starts crashed (user report 2026-12-30): a footer one cell short of the headers."""
+    lines = []
+    t.grid(["A", "B", "C"], [["1", "2", "3"], ["x"]], out=lines.append, colour=False, footer=["Total", "9"])
+    assert len(lines) >= 4 and any(line.strip().startswith("Total") and "9" in line for line in lines)
+    lines.clear()
+    t.grid(["A", "B"], [["1", "2", "3"]], out=lines.append, colour=False)
+    assert "2 3" in lines[-1]
+
+
+def test_a_state_word_gets_its_one_colour_everywhere():
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location("t_out", os.path.join(os.path.dirname(__file__), "..", "sandbox", "textout.py"))
+    out = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(out)
+    assert out.state("running", True) == "\033[32mrunning\033[0m"
+    assert out.state("stopped", True) == "\033[90mstopped\033[0m"
+    assert out.state("failed", True) == "\033[31mfailed\033[0m"
+    assert out.state("paused", True) == "\033[33mpaused\033[0m"
+    assert out.state("whatever", True) == "whatever"
+    assert out.state("running", False) == "running"
+
+
+def test_fields_align_their_keys_and_wrap_their_values_under_themselves(monkeypatch):
+    monkeypatch.setattr(t, "width", lambda: 60)
+    lines = []
+    t.fields([("key", "secret X"), ("anthropic API", "word " * 20), ("", "a second line")], out=lines.append,
+             colour=False)
+    assert lines[0] == "  key            secret X"
+    assert lines[1].startswith("  anthropic API  word") and all(len(line) <= 60 for line in lines)
+    assert lines[2].startswith(" " * 17 + "word") and lines[-1] == " " * 17 + "a second line"
+    coloured = []
+    t.fields([("key", "v")], out=coloured.append, colour=True)
+    assert coloured == ["  \033[1mkey\033[0m  v"]
+    t.fields([], out=coloured.append)
+    assert len(coloured) == 1
+
+
+def test_sizes_and_local_times_as_people_read_them():
+    assert [t.size_text(n) for n in (0, 104, 12 * 1024, 3.4 * 1024 ** 2, 5 * 1024 ** 5)] == \
+        ["0 B", "104 B", "12.0 KiB", "3.4 MiB", "5120.0 TiB"]
+    assert t.size_text(None) == t.size_text(-1) == t.size_text(True) == "-"
+    import time as clock
+    seconds = t.utc_seconds("2026-12-30T14:05:09Z")
+    assert t.local_time("2026-12-30T14:05:09Z") == clock.strftime("%Y-%m-%d %H:%M", clock.localtime(seconds))
+    assert t.local_time("no time") == t.local_time(None) == "-"
+
+
+def test_a_wrapped_last_column_of_table_stays_inside_the_terminal(monkeypatch):
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location("t_out2", os.path.join(os.path.dirname(__file__), "..", "sandbox", "textout.py"))
+    out = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(out)
+    monkeypatch.setattr(out, "width", lambda: 60)
+    lines = []
+    out.table(["NAME", "WHAT"], [["web", " ".join(["a"] * 200)]], out=lines.append, colour=False)
+    assert len(lines) > 2
+    assert max(len(line) for line in lines) <= 60, lines

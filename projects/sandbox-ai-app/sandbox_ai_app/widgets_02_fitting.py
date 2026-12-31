@@ -1265,3 +1265,187 @@ def confirm(parent, title_text, text, accept, destructive=False, details=None, r
     exec_dropped(box)  # (made anew for each question)
     log_answer(parent, title_text, text, accept if chosen else reject or tr("Cancel"))
     return bool(chosen)
+
+
+# -- a list or a long text in a dialog, a panel or a message box: a bounded room that scrolls (bounded) --
+
+BOUNDED_ROWS = 6  # a list (folders, hosts, servers, findings) shows this many rows; the rest scrolls
+BOUNDED_LINES = 8  # a long text (warnings, a plan, problems) shows this many lines; the rest scrolls
+
+
+def explicitly_hidden(widget):
+    """Whether WIDGET was hidden by its code (hide(), setVisible(False)) - not only not shown yet."""
+    return widget.isHidden() and widget.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide)
+
+
+def row_count(layout):
+    """The rows of LAYOUT: a form's or a grid's rows, a box layout's items (its stretch not counted)."""
+    if layout is None:
+        return 0
+    if isinstance(layout, (QFormLayout, QGridLayout)):
+        return layout.rowCount()
+    return sum(1 for i in range(layout.count()) if layout.itemAt(i).widget() is not None or
+               layout.itemAt(i).layout() is not None)
+
+
+class Bounded(QScrollArea):
+    """WIDGET in a room of its own as high as WIDGET up to ROWS of its rows (a list: one tick box, folder or host per
+    row) or LINES lines of its font (a long text), beyond that it scrolls: a dialog, a panel or a message box never
+    grows with the length of the list or the text it shows (user 2026-12-28: "das muellt sonst immer komplett die
+    Fenster zu"). Shown and hidden with WIDGET (its code hides a label while it has nothing to say)."""
+
+    def __init__(self, widget, rows=None, lines=None, name=None):
+        super().__init__()
+        self.setObjectName("bounded")
+        self.rows_shown = rows if rows is not None or lines is not None else BOUNDED_ROWS
+        self.lines_shown = lines
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        hidden = explicitly_hidden(widget)
+        self.followed = widget
+        if isinstance(widget, QLabel):
+            # (a label in a holder of its own: the fix its words name - Unlock…, Update… - is put right after it, in
+            # the holder's layout, as beside any label of the app's own: NoticeLabel)
+            holder = QWidget()
+            column = QVBoxLayout(holder)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.addWidget(widget)
+            column.addStretch(1)
+            widget = holder
+        self.setWidget(widget)  # (shows it: hidden by its code before, it stays hidden - and this room with it)
+        # (the dialog's own background behind it; never a style sheet on the viewport - it reaches the tick boxes in it,
+        # whose boxes were not drawn)
+        for part in (self, self.viewport(), widget):
+            part.setAutoFillBackground(False)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        if name:
+            self.setAccessibleName(str(name))
+        self.followed.installEventFilter(self)
+        if widget is not self.followed:
+            widget.installEventFilter(self)
+        if hidden:
+            self.followed.hide()
+            self.hide()
+
+    def bound(self, width=None):
+        """The most this room is high at WIDTH (px; None: the whole list, it has no more than ROWS rows)."""
+        widget = self.widget()
+        if widget is None:
+            return None
+        frame = 2 * self.frameWidth()
+        if self.lines_shown is not None:
+            margins = widget.contentsMargins()
+            return self.lines_shown * self.followed.fontMetrics().lineSpacing() + margins.top() + margins.bottom() + \
+                frame + 4
+        count = row_count(widget.layout())
+        if count <= self.rows_shown:
+            return None
+        # (its rows as high as they are at that width: a row's text wraps in a narrow dialog)
+        whole = self.needed(width) - frame if width else widget.sizeHint().height()
+        return int(whole * self.rows_shown / count) + frame
+
+    def needed(self, width):
+        """The height WIDGET needs whole at WIDTH (this room's width)."""
+        widget = self.widget()
+        if widget is None or explicitly_hidden(self.followed):
+            return 0
+        inner = max(1, width - 2 * self.frameWidth())
+        height = widget.heightForWidth(inner) if widget.hasHeightForWidth() else -1
+        if height < 0:
+            height = widget.sizeHint().height()
+        return max(height, widget.minimumSizeHint().height()) + 2 * self.frameWidth()
+
+    def shown_height(self, width):
+        need, most = self.needed(width), self.bound(width)
+        if most is not None and need > most:
+            return most
+        widget = self.widget()
+        if widget is not None and widget.minimumSizeHint().width() + 2 * self.frameWidth() > width > 0:
+            need += self.horizontalScrollBar().sizeHint().height()  # (it scrolls sideways: room for that bar)
+        return need
+
+    def bar_width(self):
+        return self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, self)
+
+    def sizeHint(self):  # noqa: N802
+        widget = self.widget()
+        if widget is None:
+            return super().sizeHint()
+        width = widget.sizeHint().width() + 2 * self.frameWidth()
+        most = self.bound(width)
+        if most is not None and self.needed(width) > most:
+            width += self.bar_width()
+        return QSize(width, self.shown_height(width))
+
+    def minimumSizeHint(self):  # noqa: N802
+        widget = self.widget()
+        if widget is None:
+            return super().minimumSizeHint()
+        width = min(widget.minimumSizeHint().width() + 2 * self.frameWidth() + self.bar_width(), 240)
+        return QSize(width, self.shown_height(self.sizeHint().width()))
+
+    def hasHeightForWidth(self):  # noqa: N802
+        return self.widget() is not None
+
+    def heightForWidth(self, width):  # noqa: N802
+        return self.shown_height(width)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if watched is self.widget() or watched is self.followed:
+            kind = event.type()
+            if watched is self.followed and kind in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
+                if self.parentWidget() is None and not explicitly_hidden(watched):
+                    # (not in its dialog's layout yet: shown now it would be a window of its own, mapped for a moment -
+                    # the flicker of test_flicker_toplevel; no longer hidden, it is shown with the parent it gets)
+                    self.setAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide, False)
+                else:
+                    self.setVisible(not explicitly_hidden(watched))
+                self.updateGeometry()
+            elif kind == QEvent.Type.LayoutRequest:
+                self.updateGeometry()
+        return super().eventFilter(watched, event)
+
+
+def bounded(widget, rows=None, lines=None, name=None):
+    """WIDGET (a holder of rows, a label of a long text) in a Bounded room: ROWS of its rows shown (BOUNDED_ROWS by
+    default) or LINES lines, the rest scrolls. NAME: the room's accessible name. The one way a dialog, a panel or a
+    message box shows a list or a text whose length it does not know."""
+    return Bounded(widget, rows=rows, lines=lines, name=name)
+
+
+def bounded_rows(kind="box", rows=None, name=None):
+    """An empty Bounded list to add rows to: its .rows is the layout (KIND: "box" a QVBoxLayout, "form" a QFormLayout,
+    "grid" a QGridLayout), without margins."""
+    holder = QWidget()
+    layout = {"form": QFormLayout, "grid": QGridLayout}.get(kind, QVBoxLayout)(holder)
+    layout.setContentsMargins(0, 0, 0, 0)
+    area = Bounded(holder, rows=rows, name=name)
+    area.rows = layout
+    return area
+
+
+def bounded_text(text="", lines=None, role=None, name=None):
+    """A long text (warnings, a plan, problems) in a selectable label in a Bounded room of LINES lines
+    (BOUNDED_LINES); the label is .label (setText on it: the room follows; hidden while TEXT is empty, show it with
+    its text)."""
+    label = plain_label(str(text or ""), role=role, selectable=True)
+    label.setVisible(bool(str(text or "").strip()))
+    area = Bounded(label, lines=lines if lines is not None else BOUNDED_LINES, name=name)
+    area.label = label
+    return area
+
+
+def room_of(widget):
+    """The Bounded room WIDGET is shown in (bounded), or WIDGET itself: where it stands in its dialog's layout."""
+    parent = widget.parentWidget()
+    for _ in range(3):  # (the room's viewport, the holder of a label)
+        if parent is None:
+            break
+        if isinstance(parent, Bounded):
+            return parent
+        parent = parent.parentWidget()
+    return widget

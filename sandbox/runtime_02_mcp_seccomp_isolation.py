@@ -1017,7 +1017,7 @@ class McpSocket:
         # UNREACHABLE: made again after a switch, the new instance could not be reached; SWITCHES: the switches seen;
         # RENEWING: one side makes it again (the other waits for that: never two connections to the new instance).
         self.unreachable, self.switches, self.renewing, self.closed = False, 0, False, False
-        self.sock, self.reader, self.writer = sock, sock.makefile("rb"), sock.makefile("wb")
+        self.sock, self.reader, self.writer = sock, sock.makefile("rb", buffering=MCP_READ_BUFFER), sock.makefile("wb")
         self.stdin, self.stdout = self.Input(self), self.Output(self)
 
     def switched(self, why, generation):
@@ -1099,7 +1099,7 @@ class McpSocket:
                 if (self.switches == switches and not self.closed and self.reader is reader
                         and self.stale is not None and not self.carried and generation > self.generation):
                     old = (self.sock, self.reader, self.writer)
-                    self.sock, self.reader, self.writer = sock, sock.makefile("rb"), sock.makefile("wb")
+                    self.sock, self.reader, self.writer = sock, sock.makefile("rb", buffering=MCP_READ_BUFFER), sock.makefile("wb")
                     self.generation, self.stale, self.unreachable, self.ended_why = generation, None, False, None
             if old is None:  # switched again while it was made (or ended meanwhile): anew, for the newest instance
                 sock.close()
@@ -1557,7 +1557,7 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
                         process = spawn()
                     else:
                         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=cwd,
-                                                   stderr=subprocess.PIPE)
+                                                   stderr=subprocess.PIPE, bufsize=MCP_READ_BUFFER)
                 except OSError as exc:
                     print(f"agent-sandbox: MCP server failed: {exc}", file=sys.stderr)
                     if relay is not None:  # never kept until the detach (the answer below is bounded on its own)
@@ -1592,7 +1592,7 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
                     session = McpConnection(gate, connection, process, ended=ended, name=name)
                     pump = threading.Thread(target=session.pump, daemon=True)
                     pump.start()
-                    stream = connection.makefile("rb")
+                    stream = connection.makefile("rb", buffering=MCP_READ_BUFFER)
                     while True:
                         line = stream.readline(MCP_LINE_LIMIT + 1)
                         if not line:
@@ -1801,8 +1801,9 @@ BPF_LOAD, BPF_JUMP, BPF_EQUAL, BPF_ABOVE, BPF_FROM, BPF_BITS, BPF_RETURN = 0x20,
 SYSCALL_FILTERS = ("on", "off")  # the launcher's SANDBOX_AI_SYSCALL_FILTER (never off in the modes high and paranoid)
 
 
-def seccomp_policy(profile, nested=False):
-    """What the filter PROFILE ("container", "sandbox": see above; NESTED: the sandbox of --nested-containers)
+def seccomp_policy(profile, nested=False, raw=False):
+    """What the filter PROFILE ("container", "sandbox": see above; NESTED: the sandbox of --nested-containers; RAW: a
+    start in the mode open, whose agent keeps NET_RAW - packet sockets too)
     refuses, by names: {"profile", "nested", "refuse": {call: errno name}, "namespaces": refused?, "families",
     "netlink": the protocols (None: every one), "unknown": numbers the table does not know refused?}."""
     if profile == "container":
@@ -1816,7 +1817,7 @@ def seccomp_policy(profile, nested=False):
     if not nested:
         refuse.update({"setns": "EPERM", "clone3": "ENOSYS"})
     return {"profile": profile, "nested": bool(nested), "refuse": refuse, "namespaces": not nested,
-            "families": ["unix", "inet", "inet6", "netlink"] + (["packet"] if nested else []),
+            "families": ["unix", "inet", "inet6", "netlink"] + (["packet"] if nested or raw else []),
             "netlink": None if nested else sorted(NETLINK_PROTOCOLS, key=NETLINK_PROTOCOLS.get), "unknown": True}
 
 
@@ -2064,7 +2065,7 @@ def own_filter(profile, settings, nested=False, install=None, probe=None, machin
             say(f"note: sandbox-ai has no table of the system calls of {machine or os.uname().machine} (its own "
                 "filters are made for x86-64 and arm64): the agent runs with Firejail's filter alone")
         return None
-    policy = seccomp_policy(profile, nested=nested)
+    policy = seccomp_policy(profile, nested=nested, raw=settings.get("raw_sockets") is True)
     try:
         (install or seccomp_install)(seccomp_program(policy, machine))
         missing = (probe or seccomp_probe)(policy, machine)
@@ -2114,8 +2115,9 @@ def firejail_narrowing(help_text, nested=False, settings=None, helpers=None):
     (HELPERS: firejail_helpers_unusable's reason; bwrap) - sandbox-ai's own filter refuses both all the same."""
     if nested or (settings or {}).get("syscall_filter") == "off" or helpers:
         return []
+    families = "unix,inet,inet6,netlink" + (",packet" if (settings or {}).get("raw_sockets") is True else "")
     return [option for option, marker in (("--restrict-namespaces", "--restrict-namespaces"),
-                                          ("--protocol=unix,inet,inet6,netlink", "--protocol="))
+                                          (f"--protocol={families}", "--protocol="))
             if marker in help_text]
 
 
@@ -2367,7 +2369,7 @@ def isolation_manifest(cfg, settings, container, firejail, proxy_pid=None, proc=
     nested = isinstance(cfg.get("nested"), dict)
     filters = {"container": container,
                "sandbox": None if settings["syscall_filter"] == "off" else
-               {**seccomp_account(seccomp_policy("sandbox", nested=nested)),
+               {**seccomp_account(seccomp_policy("sandbox", nested=nested, raw=settings.get("raw_sockets") is True)),
                 "installed_by": "the guard, inside Firejail: the agent does not start without it"}
                if os.uname().machine in SECCOMP_MACHINES else None,
                "firejail": [option for option in firejail

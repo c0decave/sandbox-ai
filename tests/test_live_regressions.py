@@ -790,7 +790,8 @@ def test_session_status_says_what_it_sees(starting):
     found = json.loads(host.run("session", "status", "q1", "--json").stdout)
     assert found["terminal"] == "ready" and found["relay"] is True and found["attach_why"] is None
     words = host.run("session", "status", "q1")
-    assert words.returncode == 0 and "q1: running" in words.stdout and "qwen" in words.stdout
+    # (its first line "q1  running", its facts aligned below, since the CLI tables of 0.2.91; was "q1: running")
+    assert words.returncode == 0 and words.stdout.split()[:2] == ["q1", "running"] and "qwen" in words.stdout
     missing = host.run("session", "status", "nothing-here", "--json")
     assert missing.returncode == 1 and "No session named nothing-here" in missing.stderr
 
@@ -1134,7 +1135,7 @@ def test_a_large_workspace_is_looked_through_for_sockets_in_full(host):
         finally:
             os.chdir(here)
         listener.listen(1)
-        result = host.run("claude", "--dry-run")
+        result = host.run("claude", "--dry-run", "--debug")  # (a risk you chose: a note, said with --debug)
     assert result.returncode == 0, result.stderr
     assert f"holds the socket {target}" in result.stderr, result.stderr
 

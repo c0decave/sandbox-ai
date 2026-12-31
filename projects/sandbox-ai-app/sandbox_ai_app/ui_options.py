@@ -199,6 +199,17 @@ class ListField(QWidget):
         menu.clear()
         for name in names or []:
             menu.addAction(name, lambda n=name: self.add(n))
+        ready = getattr(self, "ready", None) or []
+        if self.option == "--service" and ready:  # the ready services: postgres, redis ... (built on first use)
+            from .ready_services import label, ready_line, tooltip
+            menu.addSection(tr("Ready services"))
+            for row in ready:
+                action = menu.addAction(label(row), lambda kind=row["template"]: self.edit.appendPlainText(
+                    ready_line(kind, self.value())))
+                action.setToolTip(safe_tooltip(tooltip(row)))
+            menu.setToolTipsVisible(True)
+            if not names:
+                menu.addSection(tr("Your images"))
         if not names:
             from .name_fields import go_add
             kind = OptionsForm.NONE_YET.get(self.option)
@@ -532,7 +543,8 @@ class OptionsForm(QTabWidget):
             widget.changed.connect(self.changed)
             widget.opening.connect(self.choices_wanted)
             if option.long == "--service":  # a service of your image: the "+" names it and gives its image
-                widget.edit.setPlaceholderText(tr("NAME:image=IMAGE,port=PORT per line - \"+\" adds one of your images"))
+                widget.edit.setPlaceholderText(tr("NAME:image=IMAGE,port=PORT per line - \"+\" adds a ready service "
+                                                  "(postgres, redis …) or one of your images"))
             return widget
         if option.long in self.HOST_CHOICES and option.kind == "value":
             from .board_view import OpeningCombo
@@ -562,6 +574,11 @@ class OptionsForm(QTabWidget):
             from . import ask_choice as AC  # its values in words, "allow" marked (sandbox-ai 0.1.80)
             widget = AC.AskChoice(option.choices, option.default)
             widget.currentTextChanged.connect(self.changed)
+        elif option.kind == "choice" and option.long in ("--mode", "--mode-at-least"):
+            from .security_mode import ModeChoice  # each mode by its label (open: "Everything allowed"), its line a tip
+            widget = ModeChoice(([""] if option.default is None else []) + [str(c) for c in option.choices],
+                                option.default)
+            widget.currentIndexChanged.connect(self.changed)
         elif option.kind == "choice":
             widget = QComboBox()
             widget.addItems(([""] if option.default is None else []) + [str(c) for c in option.choices])
@@ -652,6 +669,8 @@ class OptionsForm(QTabWidget):
             widget = self.widgets.get(long)
             names = None if found is None else found.get(long, [] if long not in problems else None)
             if isinstance(widget, ListField):
+                if long == "--service":  # (the ready services of HOST: host_start_choices, an older host none)
+                    widget.ready = (found or {}).get("ready services") or []  # (ready_services.READY)
                 widget.set_choices(names if names is not None or long not in problems else [], host,
                                    problems.get(long))
             elif isinstance(widget, QComboBox) and widget.isEditable():

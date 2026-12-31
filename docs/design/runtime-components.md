@@ -67,7 +67,7 @@ difference), **restart** (only a new start gives it; why), **n/a** (decided at a
 | `--audio` | none | - | another image | **restart, technical** |
 | `--device`, `--gpu dri` | `devices add START PATH` | as at a start (the device rules) | - | **live** (built) |
 | `--gpu nvidia`, `--gpu rocm` | none | - | driver libraries and hooks at the container's creation | **restart, technical** |
-| `--memory`, `--cpus`, `--pids` | `limits START --memory ...` | - | - | **live** (built) |
+| `--memory`, `--swap`, `--cpus`, `--pids` | `limits START --memory ...` (`--swap`: 0.2.91) | - | - | **live** (built) |
 | `--tmp-size` | none: `sandbox-ai resume START --restart --tmp-size SIZE` | - | a remount of the tmpfs in every mount namespace the agent sees; not certain by construction (see "--tmp-size" below) | **restart** (decided 2026-11-27) |
 | `--backend`, `--image`, `--image-variant`, `--binary`, `--runtime`, `--podman-url` | none | - | another sandbox | **restart, technical** |
 | `--nested-containers` | none | user namespaces and a seccomp filter set before the agent | - | **restart, security** |

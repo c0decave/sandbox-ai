@@ -97,11 +97,13 @@ Angeboten wird:
 Einzelheiten der Angebote:
 
 - **Was sandbox-ai nicht für Sie tun kann,** steht mit seinem Befehl in der Liste: ein Paket des Hosts (`sudo apt install -y catatonit`, sshfs; im Terminal gefragt, dann ausgeführt - **sudo fragt selbst nach dem Passwort**; nie durch `--fix` allein), die udev-Regel eines Geräts, Art und Adresse eines LLM-Servers, Ihr eigenes `--service`-Image. Ein LLM-Server, der nicht antwortet, wird mit `sandbox-ai llm check NAME` genannt; der Start geht weiter.
+- **Ein Arbeitsordner unter einem Ordner, den nur root beschreiben kann** (`/srv/project`, `/srv` gehört root): `sudo install -d -o SIE -g IHRE-GRUPPE DIR`, im Terminal gefragt, von App und Web in einem Terminal ausgeführt.
 - **Ein fehlender `--mount`-Ordner:**
   - Eine Quelle, die sich wie eine Datei liest (`~/.npmrc`, `data.json`), wird gezeigt, nicht angelegt; ob Datei oder Ordner, sagen Sie.
   - Ohne Frage angelegt: sandbox-ais eigener `~/sandbox-ai/PRESET/NAME`, der Standardordner einer Vorlage (`android-debugging`: `~/sandbox-ai/android-debugging/apks` und `.../out`; der Wert der Vorlage sagt `"create": true`). Der Start legt ihn an, leer (0700), und sagt es; ein Probelauf und `--fix-plan` legen nichts an. Nie über einen Link, der aus `~/sandbox-ai` hinausführt.
 - **Ein Weg, den nur Sie wählen,** wird einzeln gefragt, Vorgabe Nein: ein Tor-Profil für ein VPN-Profil, das es nicht gibt (`sandbox-ai vpn add NAME --tor`; der Befehl für Ihr eigenes VPN daneben); für Bubblewrap ohne das Programm des Agenten derselbe Start mit `--backend podman`. "alle" und `--fix` nehmen ihn nie; `--fix-only vpn:NAME` tut es.
 - **Eine Wahl zwischen Wegen zu starten** wird angeboten, wo ein Start nennt, was seine eigenen Optionen ihm nicht geben: `--cairn-workers claude` in einer Sitzung ohne claude, ein `--AGENT-enable` ohne diesen Agenten.
+  - Und wo seine eigenen Optionen nicht zusammenpassen: eine Option, die den Sicherheitsmodus weitet (`--mode paranoid --gui`: der Start in `high` oder ohne `--gui`), eine des anderen Backends (`--backend bwrap --allow-host-port 3000`: mit Podman oder ohne sie), eine, die neben `--no-proxy` den Proxy braucht (mit dem Proxy oder ohne sie), `--gui-wayland` ohne Wayland (`--gui`). Eine Option der Projektdatei oder eines Presets wird dort herausgenommen (genannt, nicht für Sie erledigt).
   - "alle" und `--fix` wählen nie; `--fix-only option:with-claude` nennt eine. Ohne Terminal endet die Ablehnung mit jedem Weg als ganzer Befehlszeile (`Start it one of these ways instead:`).
 
 Regeln:
@@ -909,6 +911,8 @@ sandbox-ai mcp add mcp:imap --env IMAP_HOST=imap.example.org --env IMAP_USER=me@
 - Ein Wert der Art `choice` bietet wenige benannte Auswahlen, jede eine Option ohne Wert oder keine: `{"kind": "choice", "default": "fine-grained", "choices": {"fine-grained": {"label": "...", "value": ""}, "all": {"label": "...", "value": "--pentest-all"}}}`, sein `"{mode}"` ein eigenes Token in den Optionen (die App und die Weboberfläche zeigen eine Auswahl, kein Feld zum Tippen). Eine Auswahl mit Option darf auch `"options"` mitbringen: Tokens, die bei dieser Wahl nach ihrer Option folgen, nur `--pentest-scope`, `--pentest-rate` und `--pentest-window` mit ihren Werten (`"options": ["--pentest-scope", "{target}"]`; mehrmals angegebenes `--pentest-scope` zählt zusammen).
 
 **Weitere Preset-Verzeichnisse** (eine private Sammlung oder der Checkout eines Teams) werden mit `sandbox-ai presets dirs add DIR` hinzugefügt (aufgelistet mit `presets dirs`, entfernt mit `presets dirs remove DIR`; als `"preset_dirs"` in `~/.config/sandbox-ai/defaults.json` behalten, auch in der App unter Einstellungen > sandbox-ai).
+
+- Eines in einem Ordner, den Sandboxen schreiben können (ein Arbeitsordner, ein rw-Mount), wird erfragt (`presets dirs add` auf einem Terminal, Hinzufügen… in App und Web: ein Agent dort könnte ändern, womit ein Preset daraus startet); ohne Terminal wählt `--writable` es. Nie der Ordner von sandbox-ai oder Ihr eigener.
 
 - Ein solches Preset ist fremder Text, also sagen der Start, `presets show` (und sein `--json`: `"warnings"`, `"secrets_handed_on"`, `"shadows"`) und das Board der App vor dem Lauf:
   - wenn es den Platz eines eingebauten Presets desselben Namens einnimmt (`presets list` markiert es „in place of the built-in one“);

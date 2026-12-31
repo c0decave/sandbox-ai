@@ -70,7 +70,7 @@ def isolated(tmp_path, monkeypatch, key):
     monkeypatch.setitem(m.release_keys().MCP, "signers", key / "signers")
     monkeypatch.setattr(o, "podman_there", lambda: False)  # (images: their own tests below)
     monkeypatch.setattr(m, "pull_image", lambda image, local, out: None)
-    monkeypatch.setattr(t, "users_of", lambda sha256, runs=None: [])
+    monkeypatch.setattr(t, "users_of", lambda sha256, runs=None, records=False: [])
     yield
     for directory, dirs, _ in os.walk(tmp_path):  # (unpacked trees are read-only)
         for name in dirs:
@@ -362,7 +362,8 @@ def test_toolchain_update_adds_beside_and_removes_the_old_once_unmounted(tmp_pat
     t.add("jdk@17", source, keys=trusted(key), out=lambda line: None)
     tc_catalog(tmp_path, [toolchain(tmp_path, "jdk", "17.0.21+9"), toolchain(tmp_path, "jdk", "21.0.13+9")], key)
     mounted = {old["sha256"]: ["brisk-otter"]}
-    monkeypatch.setattr(t, "users_of", lambda sha256, runs=None: mounted.get(sha256, []))
+    monkeypatch.setattr(t, "users_of", lambda sha256, runs=None, records=False: [  # (records: R05's remove)
+        (name, {"name": name}, "start") if records else name for name in mounted.get(sha256, [])])
     said = []
     result = t.update(["jdk"], source, yes=True, keys=trusted(key), out=said.append, mode="medium")
     assert result["updated"] == ["jdk@17.0.21+9"] and result["removed"] == []

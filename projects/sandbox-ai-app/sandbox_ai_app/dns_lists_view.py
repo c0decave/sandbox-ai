@@ -316,6 +316,11 @@ class DnsListsView(QWidget):
         self.project_edit.setPlaceholderText(tr("the project's folder, e.g. /home/me/project"))
         self.project_edit.setMinimumWidth(220)
         self.project_edit.textChanged.connect(lambda _="": self.update_buttons())
+        # (… chooses the project's folder from the folders of the host shown: remote_chooser, over SSH for a host)
+        self.project_browse = QPushButton("…")
+        self.project_browse.setAccessibleName(tr("Choose…"))
+        self.project_browse.setToolTip(tr("Choose the project's folder on the host shown"))
+        self.project_browse.clicked.connect(lambda _=False: self.choose_project())
         self.add_button = QPushButton(tr("Allow…"))
         self.add_button.setToolTip(tr("The name, and the names below it, pass in every run of the project(s), whatever a "
                                       "list says (sandbox-ai dns-lists allow); asked first"))
@@ -326,7 +331,8 @@ class DnsListsView(QWidget):
         self.forget_button.clicked.connect(lambda _=False: self.forget())
         name_label = plain_label(tr("Allow"), word_wrap=False)
         name_label.setBuddy(self.name_edit)
-        layout.addWidget(widgets.flow(name_label, self.name_edit, self.scope_box, self.project_edit, self.add_button,
+        layout.addWidget(widgets.flow(name_label, self.name_edit, self.scope_box, self.project_edit,
+                                      self.project_browse, self.add_button,
                                       self.forget_button))
         self.exception_status = plain_label(role="secondary", selectable=True, log="dns-lists")
         self.exception_status.setAccessibleName(tr("Exceptions status"))
@@ -550,6 +556,15 @@ class DnsListsView(QWidget):
         ident = item.data(0, ROW_ROLE) if item is not None else None
         return ident if isinstance(ident, str) and ident in self.entries else None
 
+
+    def choose_project(self):
+        """…: the project's folder, chosen from the folders of the host shown (this machine's file dialog here)."""
+        from . import remote_chooser as RC
+        path = RC.choose_folder(self, self.host, tr("Project folder"), "project",
+                                start=self.project_edit.text().strip(), sai=self.sai)
+        if path:
+            self.project_edit.setText(path)
+        return path
     def update_buttons(self):
         ident, working = self.chosen_id(), self.task.running
         set_enabled(self.sync_button, bool(self.enabled) and not working,
@@ -574,6 +589,7 @@ class DnsListsView(QWidget):
         name = self.name_edit.text().strip()
         project = self.scope_box.currentData() == ONE_PROJECT
         self.project_edit.setEnabled(project)
+        self.project_browse.setEnabled(project)
         set_enabled(self.add_button, bool(name) and (not project or bool(self.project_edit.text().strip())),
                     tr("Type the name to allow first.") if not name else tr("Type the project's folder first.")
                     if project and not self.project_edit.text().strip() else None)

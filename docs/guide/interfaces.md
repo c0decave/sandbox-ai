@@ -19,7 +19,7 @@ The two graphical ways to work: the web interface and the desktop app.
 
 `sandbox-ai web` is the desktop app's counterpart in the browser, with the same themes. One service on one machine manages it and every host of [`sandbox-ai hosts`](hosts.md#other-hosts) over SSH.
 
-- **Sessions:** attach in a terminal in the page, start, pause, resume, stop, delete.
+- **Sessions:** attach in a terminal in the page, start, pause, resume, stop, delete (one that runs: stopped first, after one question).
   - While one runs: its network, workspaces, devices and resource limits (a writable workspace, a device or a forced removal is confirmed first).
   - *Security mode...* changes the [security mode](security.md#changing-the-mode-of-a-running-sandbox-sandbox-ai-mode) while it runs or with a restart: what holds at once and what needs the restart is shown first; a laxer mode and a restart are confirmed first.
   - *Workspace files...* looks through its workspace on its host: a file down to your computer, one up (*Replace* when it is there), *Take ownership*.
@@ -28,7 +28,7 @@ The two graphical ways to work: the web interface and the desktop app.
 - **Prompts:** the host's prompt library: show, save (*Replace* when the name is kept), delete.
 - **Other pages:** *Approvals* (badge for open questions), *Terminals*, *Doctor*, *Logs*, *LLM servers* (*For all hosts*), *VPN profiles*, *Bridges*, *SSH sessions* (the SSH proxy's sessions: list and replay), *Kits*, *Canaries*, *Safeguards*, *Workspace review*, *MCP tool pins*, *Secrets*, *Logins*, *Projects*, *MCP servers* (*Check all*, *Update all*), *Presets*, *Teams*, *Images and tools* (an Install card), *Activity*, *System monitor*, *Defaults* (each host's: the agents' telemetry, the security mode, the canaries), *Hosts*, *Help*.
 - **A running start's card:** *Agents* (add or remove an agent, *Make it a team...*, *Add member...*), *Logs...*, *Security mode...*, its toolchains, and the Network card's table *From its start* (what it may reach, and why).
-- **Terminals** lists every start running on the host, however it began (terminal, desktop app, page, another machine). One click attaches a start in tmux (one tab per start). A start in the foreground (`--no-tmux`, a task, no terminal) has nothing to attach; the page says why (`attach_why` in `list --json`).
+- **Terminals** lists every start running on the host, however it began (terminal, desktop app, page, another machine). One click attaches a start in tmux (one tab per start). A start in the foreground (`--no-tmux`, a task, no terminal) has nothing to attach; the page says why (`attach_why` in `list --json`). A tab whose connection ended (the Mac slept, another network) has *Open again*.
 
 ```bash
 sandbox-ai web user add admin      # a password (12+ characters) and a TOTP app (the otpauth URI is shown once)
@@ -40,11 +40,13 @@ sandbox-ai web serve --listen 0.0.0.0:8443 --hostname box.lan   # reachable from
 | Command | What it does |
 |---|---|
 | `web user list` | shows the logins |
-| `web user reset NAME` | a new password and TOTP secret |
+| `web user reset NAME` | a new password and TOTP secret (a login that is not there: added after one question on a terminal) |
 | `web user remove NAME` | deletes the login (its sessions end at their next request) |
 | `web user add`, `reset` with `--stdin` | read the password twice and the code from standard input (the app and the web's Hosts page do that in a terminal) |
 | `web cert` | prints the certificate's SHA-256 fingerprint |
 | `web cert --renew` | makes a new certificate (with the names of `--listen` and `--hostname`, as `serve` would) |
+
+In the web interface, *Web logins…* of each host on the page Hosts lists the logins of that host's web interface, removes one (asked first) and adds one or gives it a new password in a terminal there (password and TOTP typed there, never through the page).
 
 `serve` says when its certificate does not name a name it serves now (a `--hostname` added later) and gives the command.
 On a terminal, `serve` on an address in use (or a port below 1024 that is not yours) offers the next free port and goes on; `web serve` and `web user ...` make a `users.json` readable by others private after one question.
@@ -57,7 +59,7 @@ Security of the service:
   - The password is a scrypt hash in `~/.config/sandbox-ai/web/users.json` (0600); a TOTP code counts once.
   - Failed logins slow down per address, and per address and user (doubling waits). Many failures for one user slow every address that fails again, but never lock the owner out. Only the connection's own address counts (`X-Forwarded-For` is never read).
 - **Sessions** live in memory: 30 minutes without use (the page's own polls do not count), 12 hours at most. Cookie: `__Host-`, `HttpOnly`, `Secure`, `SameSite=Strict`.
-- **Every change** needs the session's CSRF token, a same-origin request and JSON; the `Host` header must be one of the service's names (no DNS rebinding). Strict Content Security Policy; server text is shown only as text.
+- **Every change** needs the session's CSRF token, a same-origin request and JSON; the `Host` header must be one of the service's names (no DNS rebinding): `--listen` and `--hostname`, and on `0.0.0.0` this machine's name, its `.local` name and every address of it a browser reached (a Mac's browser at the machine's LAN address needs no `--hostname`). Strict Content Security Policy; server text is shown only as text.
 - **Limits:** at most 64 connections at once (one without a session is kept 10 seconds), at most 16 from one address (IPv6: its /64); TLS handshake, request line and headers within 10 seconds of the first byte, the body within 30. A connection refused at a limit is said in the audit log (`connection-refused`: its `address`, `why`, `counted_as` when its address's share was the reason, `refused_since_last`) and the service's output, at most once a minute: those refused within the minute are said when it ends, and when the service stops.
 - **Every action is one sandbox-ai command**, each argument quoted on its own, on this machine or over SSH: the browser cannot send a shell command. Terminals are a WebSocket into a pty running `sandbox-ai attach`, `sandbox-ai shell` or a start there (`ssh -tt` for a host); closing the tab detaches, the start runs on (a shell's tab ends that shell).
 - **An audit log** (`~/.local/state/sandbox-ai/web/audit.jsonl`) records logins, failures, changes and terminals, secrets left out.

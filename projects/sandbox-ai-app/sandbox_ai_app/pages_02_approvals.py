@@ -1436,6 +1436,9 @@ class ApprovalsPage(BulkMixin, QWidget):
         if scope == "always":
             text += "\n\n" + tr("Also for its later starts: written into the project's trusted .sandbox-ai.json "
                                  "(--allow-net {address}).", address=printable(address))
+        if backend.metadata_held(address):  # (a cloud's metadata service: opened as you choose, its risk said)
+            text += "\n\n" + tr("Warning: {target} is a cloud's metadata service: the sandbox can take this host's "
+                                 "cloud credentials there (its instance role, tokens).", target=printable(address))
         if not ask_first(parent or self, "net-allow", title, text, tr("Allow")):
             return
         self.release(entry, scope, address=True)
@@ -1970,7 +1973,7 @@ class ApprovalsPage(BulkMixin, QWidget):
         self.message.setText(tr("Undoing…"))
 
     def answer(self, decision, scope=None, entry=None, parent=None, open_here=False, asked=False, name=False,
-               all_of_kind=False, keep_host=False, every_address=False, mirrors=False):
+               all_of_kind=False, keep_host=False, every_address=False, mirrors=False, private=False):
         """Send the answer in the background (`sandbox-ai approvals` may take up to a minute; on another host through
         `sandbox-ai hosts run HOST --`), one per question: a slow host's answer holds up no other question. It goes
         at once, as clicked - no question first, also not for "always" (Undo beside the note takes it back): Allow
@@ -1984,7 +1987,8 @@ class ApprovalsPage(BulkMixin, QWidget):
         only its address (--name). ALL_OF_KIND: the answer for every question of its kind in this run, the open ones and
         the rest of it (--all-of-kind; scope run). KEEP_HOST (an allow with ALL_OF_KIND): for the push's host only and
         kept in the project file (--host --keep: pushes@HOST, later starts never ask). MIRRORS (an allow for the
-        run): every package mirror its workbench question offers (--mirrors)."""
+        run): every package mirror its workbench question offers (--mirrors). PRIVATE (an allow of a lookup whose name
+        points only at non-public addresses, the human's yes in private_offered): opened all the same (--private)."""
         entry = entry or self.current()
         if not entry or self.key_of(entry) in self.answers or self.key_of(entry) in self.answered_there:
             return False
@@ -2065,7 +2069,9 @@ class ApprovalsPage(BulkMixin, QWidget):
         elif host == LOCAL:
             # sandbox-ai answers within 60 s; a call that hangs past that (e.g. on a stuck pipe) frees the buttons.
             # (--open-only: answered elsewhere meanwhile, it is not changed from here - "no open question", r3 M6)
-            self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, open_only=True),
+            private = bool(private) and decision == "allow"
+            self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, open_only=True,
+                                                                   **({"private": True} if private else {})),
                                            timeout=ANSWER_WAIT, work=True, done=done)
         elif not self.sai.question_id.fullmatch(str(ident)):
             self.message.setText(tr("Not a question of sandbox-ai: {ident}", ident=printable(ident)[:60]))
@@ -2076,6 +2082,7 @@ class ApprovalsPage(BulkMixin, QWidget):
                 (["--mirrors"] if mirrors else []) + \
                 (["--all-of-kind"] if all_of_kind else []) + \
                 (["--host", "--keep"] if keep_host else []) + \
+                (["--private"] if private and decision == "allow" else []) + \
                 (["--open-only"] if self.sai.takes_open_only(host) else [])
             if url is not None and decision == "allow" and isinstance(question.get("callback"), dict):
                 # A login's callback to the sandbox's loopback: this machine's catcher relays it (oauth_relay.py).
@@ -2226,6 +2233,20 @@ class ApprovalsPage(BulkMixin, QWidget):
             from .short_notices import short_notice
             short_notice(self, tr("Not answered"), " ".join(said), error=True)
 
+    def private_offered(self, text, decision, scope, entry):
+        """An allow refused because the name points only at non-public addresses (TEXT says PRIVATE_SAID: the LAN,
+        this host, a VPN): asked here whether to open them all the same - yes sends the answer again with --private,
+        no leaves the question open. Never the option to type (dead-end round R06). True when it was asked."""
+        if decision != "allow" or entry is None or PRIVATE_SAID not in text:
+            return False
+        why = text.removeprefix("sandbox-ai approvals: ").split("; open them anyway")[0].strip()
+        if widgets.confirm(self, tr("Not a public address"), tr("{why}. Open it for the sandbox all the same?",
+                                                                why=why), tr("Open anyway")):
+            self.answer("allow", scope, entry=entry, private=True)
+        else:
+            self.message.setText(tr("Not answered: {why}", why=why))
+        return True
+
     def answered(self, result, error, decision="deny", scope="once", host=LOCAL, url=None, key=None, entry=None,
                  undoing=False, batch=None, was_open=False, all_of_kind=False, keep_host=None):
         self.answers.pop(key, None)
@@ -2264,7 +2285,9 @@ class ApprovalsPage(BulkMixin, QWidget):
             # No box with OK to click: a short notice in the error colour that goes by itself, and the same in the
             # note line below the table (to read it again; the log has it too). Several rows: said once (batch_said).
             why = text or tr("sandbox-ai refused the answer.")
-            if report is None:
+            if report is None and self.private_offered(text, decision, scope, entry):
+                pass  # (a name of the LAN: the human's choice asked, the answer sent again with it)
+            elif report is None:
                 self.message.setText(tr("Not answered: {why}", why=why))
                 from .short_notices import short_notice
                 short_notice(self, tr("Not answered"), why, error=True)

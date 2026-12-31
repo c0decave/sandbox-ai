@@ -33,6 +33,10 @@ memory or swapping. Each goes to the run's safeguard records (the app's and the 
 notification), to its activity (kind "resources") and to its series, with a suggestion: the command that helps
 ("sandbox-ai limits RUN --memory 12g", "sandbox-ai stop NAME").
 
+A run that keeps working at its limits - memory (its working set), swap, CPU at 80 % or more for most of the last
+10 minutes - is warned about once per episode (load_watch.py: kinds load-memory, load-swap, load-cpu; at 95 % also
+load-*-95, which alone go to the phone); each sample says its seconds at the limit (atl_*), `stats usage` sums them.
+
 Readers are bounded (READ_LIMIT bytes per file) and take every file as untrusted data. Standard library only.
 """
 import argparse
@@ -96,9 +100,15 @@ KINDS = {  # kind: (level, title)
     "host-memory": ("warning", "the host is low on memory"),
     "host-swap": ("warning", "the host is swapping"),
 }
+# Working at a limit for most of the last minutes (load_watch.py): memory, swap, CPU; their 95 % ones go to the phone.
+LOAD_KINDS = ("load-memory", "load-swap", "load-cpu", "load-memory-95", "load-swap-95", "load-cpu-95")
+KINDS.update({kind: ("error" if kind.endswith("-95") else "warning",
+                     f"working at its {kind.split('-')[1].replace('cpu', 'CPU')} limit"
+                     + (" (95 %)" if kind.endswith("-95") else "")) for kind in LOAD_KINDS})
+AT_LIMIT_KEYS = {"memory": "atl_mem", "swap": "atl_swap", "cpu": "atl_cpu"}  # seconds at the limit (load_watch)
 # Kept as they are in a rollup (the last value), summed, at their highest; every other number is averaged.
-LAST_KEYS = {"cpu_lim", "mem_lim", "pids_lim", "mem_total", "swap_total", "cpus"}
-SUM_KEYS = {"oom", "high", "n", "dt", "self_us"}
+LAST_KEYS = {"cpu_lim", "mem_lim", "pids_lim", "mem_total", "swap_total", "cpus", "swap_lim"}
+SUM_KEYS = {"oom", "high", "n", "dt", "self_us", *AT_LIMIT_KEYS.values()}
 MAX_KEYS = {"peak"}
 PEAK_KEYS = ("cpu", "cpu_pct", "mem", "rd", "wr", "rx", "tx", "pids", "thr", "psi_io", "psi_mem", "psi_cpu", "gpu",
              "load1", "swap_in")
@@ -295,15 +305,18 @@ def cgroup_of(pid, proc=PROC, root=CGROUP_ROOT):
 
 
 def limits_on_path(leaf, top):
-    """{"mem_lim", "cpu_lim", "pids_lim"}: the smallest limit set from LEAF up to TOP (a pod's or a container's),
-    0 where there is none."""
-    found = {"mem_lim": 0, "cpu_lim": 0.0, "pids_lim": 0}
+    """{"mem_lim", "cpu_lim", "pids_lim", "swap_lim"}: the smallest limit set from LEAF up to TOP (a pod's or a
+    container's), 0 where there is none."""
+    found = {"mem_lim": 0, "cpu_lim": 0.0, "pids_lim": 0, "swap_lim": 0}
     leaf, top = Path(leaf), Path(top)
     path = [leaf, *[p for p in leaf.parents if p == top or top in p.parents]] if leaf != top else [top]
     for directory in path:
         memory = read_int(directory / "memory.max")
         if memory and (not found["mem_lim"] or memory < found["mem_lim"]):
             found["mem_lim"] = memory
+        swap = read_int(directory / "memory.swap.max")
+        if swap and (not found["swap_lim"] or swap < found["swap_lim"]):
+            found["swap_lim"] = swap
         pids = read_int(directory / "pids.max")
         if pids and (not found["pids_lim"] or pids < found["pids_lim"]):
             found["pids_lim"] = pids
@@ -342,6 +355,11 @@ def cgroup_counters(top, leaf=None, pid=None, proc=PROC, clock=time.time, own_ne
                         throttled=cpu.get("nr_throttled", 0))
     stat, events = pairs(top / "memory.stat"), pairs(top / "memory.events")
     counters.update(tmpfs=stat.get("shmem", 0), oom=events.get("oom_kill", 0), high=events.get("high", 0))
+    if "inactive_file" in stat:  # its working set: the file cache the kernel may drop is no use of its limit
+        counters["mem_ws"] = max(0, (memory or 0) - stat["inactive_file"])
+    swap = read_int(top / "memory.swap.current")
+    if swap is not None:
+        counters["swap"] = swap
     io = io_bytes(top / "io.stat")
     if io is not None:
         counters["rbytes"], counters["wbytes"] = io
@@ -694,8 +712,9 @@ def sample(before, after, host_cpus=None):
     if periods > 0:
         found["thr"] = round(100 * max(0, after.get("throttled", 0) - before.get("throttled", 0)) / periods, 1)
     for key in ("cpu_lim", "mem", "mem_lim", "peak", "tmpfs", "pids", "pids_lim", "procs", "psi_cpu", "psi_mem",
-                "psi_mem_full", "psi_io", "psi_io_full", "gpu", "gpu_mem"):
-        if after.get(key) not in (None, "") and (after.get(key) or key not in ("cpu_lim", "mem_lim", "pids_lim")):
+                "psi_mem_full", "psi_io", "psi_io_full", "gpu", "gpu_mem", "mem_ws", "swap", "swap_lim"):
+        if after.get(key) not in (None, "") and (after.get(key) or key not in ("cpu_lim", "mem_lim", "pids_lim",
+                                                                                "swap_lim")):
             found[key] = after[key]
     if after.get("mem_lim"):
         found["mem_pct"] = round(100 * after["mem"] / after["mem_lim"], 1)
@@ -1199,6 +1218,8 @@ class Recorder:
         self.root = Path(root) if root is not None else monitor_root()
         self.series = Series(directory, self.run, header, interval)
         self.assessor = Assessor(self.run, header.get("name"), host_cpus, *idle_role(header))
+        L = module("load_watch")  # (working at its limits for most of the last minutes: load_watch.py)
+        self.load = L.LoadWatch(self.run, header.get("name"), window=L.window_setting(), host_cpus=host_cpus)
         self.host_cpus, self.warn, self.host, self.gpu, self.clock = host_cpus, warn, host, gpu, clock
         self.before, self.spark, self.latest, self.source = None, [], None, None
         self.host_lock, self.host_before, self.host_series, self.host_assessor = HostLock(self.root), None, None, None
@@ -1244,6 +1265,7 @@ class Recorder:
 
     def record(self, found):
         self.samples += 1
+        found.update(module("load_watch").marks(found))  # (its seconds at each limit: summed in the rollups)
         if self.samples % 6 == 0:  # (every minute at 10 s: the collector's own CPU in its minute rollup)
             found["self_us"] = int(self.cost * 1e6)
             self.cost = 0.0
@@ -1254,9 +1276,10 @@ class Recorder:
                            (found.get("rx") or 0) + (found.get("tx") or 0)])
         del self.spark[:-SPARK]
         started, ended = self.assessor.feed(found)
-        for warning in started:
+        load_started, load_ended = self.load.feed(found)
+        for warning in started + load_started:
             self.say(warning, True)
-        for warning in ended:
+        for warning in ended + load_ended:
             self.say(warning, False)
         self.write_live()
 
@@ -1269,7 +1292,8 @@ class Recorder:
             return
         if started:
             last = self.told.get(warning["kind"])
-            if last is not None and self.clock() - last < RENOTIFY:
+            # (a load episode is said each time: it takes most of the window to begin, a while below to end)
+            if last is not None and self.clock() - last < RENOTIFY and warning["kind"] not in LOAD_KINDS:
                 return  # (it came back soon: recorded, not said again)
             self.told[warning["kind"]] = self.clock()
         with contextlib.suppress(Exception):
@@ -1280,7 +1304,7 @@ class Recorder:
             **{key: self.header.get(key) for key in ("run", "name", "agent", "workspace", "kind", "mcp_name",
                                                      "helper_of", "backend")},
             "updated": int(self.clock()), "interval": self.interval, "source": self.source, "sample": self.latest,
-            "warnings": list(self.assessor.active.values()), "spark": self.spark,
+            "warnings": list(self.assessor.active.values()) + self.load.shown(), "spark": self.spark,
             "collector": {"cpu_seconds": round(self.spent, 4), "seconds": round(self.clock() - self.cost_from, 1)}})
 
     def tick_host(self):
@@ -1544,7 +1568,8 @@ def summarise(samples, interval=INTERVAL):
     found = {"seconds": 0.0, "cpu_seconds": 0.0, "cpu_avg": 0.0, "cpu_max": 0.0, "mem_avg": 0, "mem_max": 0,
              "mem_lim": 0, "cpu_lim": 0, "read": 0, "written": 0, "received": 0, "sent": 0, "pids_max": 0,
              "idle_seconds": 0.0, "idle_memory": 0, "oom": 0, "throttled_seconds": 0.0, "io_pressure_max": 0.0,
-             "first": None, "last": None, "self_cpu_seconds": 0.0}
+             "first": None, "last": None, "self_cpu_seconds": 0.0,
+             "at_limit": {resource: 0.0 for resource in AT_LIMIT_KEYS}}
     memory_seconds = idle_memory = 0.0
     for entry in samples:
         dt = number(entry.get("dt")) or interval * (number(entry.get("n")) or 1)
@@ -1565,6 +1590,8 @@ def summarise(samples, interval=INTERVAL):
         found["io_pressure_max"] = max(found["io_pressure_max"], number(entry.get("psi_io_max"))
                                        or number(entry.get("psi_io")) or 0.0)
         found["self_cpu_seconds"] += (number(entry.get("self_us")) or 0) / 1e6
+        for resource, key in AT_LIMIT_KEYS.items():
+            found["at_limit"][resource] += number(entry.get(key)) or 0
         if cpu < IDLE_CPUS and mem >= IDLE_MEMORY:
             found["idle_seconds"] += dt
             idle_memory += mem * dt
@@ -1579,6 +1606,7 @@ def summarise(samples, interval=INTERVAL):
         found["idle_memory"] = int(idle_memory / found["idle_seconds"])
     for key in ("seconds", "cpu_seconds", "idle_seconds", "throttled_seconds", "self_cpu_seconds"):
         found[key] = round(found[key], 1 if key != "self_cpu_seconds" else 4)
+    found["at_limit"] = {resource: round(value, 1) for resource, value in found["at_limit"].items()}
     return found
 
 
@@ -1733,7 +1761,8 @@ def usage(since_text="7d", by="project", project=None, series=False, now=None, f
         key = {"project": row.get("project") or "(none)", "agent": row.get("agent") or "(none)"}.get(by, row["run"])
         group = groups.setdefault(key, {"key": key, "runs": 0, "seconds": 0.0, "cpu_seconds": 0.0, "cpu_max": 0.0,
                                         "mem_max": 0, "memory_seconds": 0.0, "read": 0, "written": 0, "received": 0,
-                                        "sent": 0, "warnings": 0, "idle_seconds": 0.0, "oom": 0})
+                                        "sent": 0, "warnings": 0, "idle_seconds": 0.0, "oom": 0,
+                                        "at_limit": {resource: 0.0 for resource in AT_LIMIT_KEYS}})
         group["runs"] += 1
         for name in ("seconds", "cpu_seconds", "read", "written", "received", "sent", "idle_seconds", "oom"):
             group[name] += row[name]
@@ -1741,6 +1770,8 @@ def usage(since_text="7d", by="project", project=None, series=False, now=None, f
         group["cpu_max"] = max(group["cpu_max"], row["cpu_max"])
         group["mem_max"] = max(group["mem_max"], row["mem_max"])
         group["warnings"] += len(row["warnings"])
+        for resource, value in row["at_limit"].items():
+            group["at_limit"][resource] = round(group["at_limit"][resource] + value, 1)
         if series:
             group.setdefault("_series", []).append(row["series"])
     for group in groups.values():
@@ -1878,6 +1909,13 @@ def live_record(run, root=None, now=None):
     return found
 
 
+def load_of(run, root=None, now=None):
+    """The load warnings of RUN now (load_watch.summary of its fresh live record: one per resource that keeps
+    working at its limit), [] when there are none or nothing is recorded."""
+    live = live_record(run, root, now) if isinstance(run, str) and RUN_ID.fullmatch(run) else None
+    return module("load_watch").summary(live) if live else []
+
+
 def measure_live(records, interval=1.0, sleep=time.sleep, proc=PROC, root=CGROUP_ROOT, podman=None):
     """{run: sample} of RECORDS that have no fresh live record, measured now over INTERVAL: their cgroup where this
     host sees it (usage.py finds it), else one `podman stats` for those with Podman (PODMAN: its command prefix)."""
@@ -1981,29 +2019,31 @@ def top_table(rows, host):
             parts.append(f"disk {size_text(s.get('rd'), True)} read, {size_text(s.get('wr'), True)} written")
         lines.append("host: " + ", ".join(parts))
         for warning in host.get("warnings") or []:
-            lines.append(f"  warning: {printable(warning.get('text'))}")
+            lines.append("  " + module("textout").style(f"warning: {printable(warning.get('text'))}", "warn"))
     if not rows:
         lines.append("no sandbox is running")
         return "\n".join(lines)
-    header = f"{'RUN':<24} {'PROJECT':<18} {'AGENT':<9} {'CPU':>12} {'MEMORY':>17} {'IO r/w':>19} " \
-             f"{'NET in/out':>19} {'PIDS':>6}  WARNINGS"
-    lines.append(header)
+    t = module("textout")
+    table = []
     for row in rows:
         s = row["sample"] or {}
-        name = row["name"] + (f" <{row['parent']}" if row.get("parent") else "")
-        project = os.path.basename(row.get("project") or "") or "-"
-        cpu = f"{s['cpu']:.2f} {s.get('cpu_pct', 0):>3.0f}%" if s.get("cpu") is not None else "-"
+        name = t.shortened(printable(row["name"]) + (f" <{printable(row['parent'])}" if row.get("parent") else ""), 22)
+        project = t.shortened(printable(os.path.basename(row.get("project") or "")) or "-", 16)
+        cpu = f"{s['cpu']:.2f} {s.get('cpu_pct', 0):.0f}%" if s.get("cpu") is not None else "-"
         mem = f"{gib_text(s.get('mem'))}/{gib_text(s['mem_lim'])} GiB" if s.get("mem_lim") else \
             f"{gib_text(s.get('mem'))} GiB" if s.get("mem") is not None else "-"
         io = f"{size_text(s.get('rd'))}/{size_text(s.get('wr'))}" if s.get("rd") is not None else "-"
         net = f"{size_text(s.get('rx'))}/{size_text(s.get('tx'))}" if s.get("rx") is not None else "-"
-        warnings = ",".join(w["kind"] for w in row["warnings"]) or ""
-        lines.append(f"{name[:24]:<24} {project[:18]:<18} {(row.get('agent') or '-')[:9]:<9} {cpu:>12} {mem:>17} "
-                     f"{io:>19} {net:>19} {s.get('pids', '-')!s:>6}  {warnings}")
+        warnings = ", ".join(t.style(printable(w["kind"]), "warn") for w in row["warnings"]) or ""
+        table.append([name, project, printable(row.get("agent") or "-"), cpu, mem, io, net, str(s.get("pids", "-")),
+                      warnings])
+    # (a table that fits the terminal, the numbers right-aligned - before: fixed widths, 140 columns, names cut)
+    t.grid(["RUN", "PROJECT", "AGENT", "CPU", "MEMORY", "IO r/w", "NET in/out", "PIDS", "WARNINGS"], table,
+           right=(3, 4, 5, 6, 7), out=lines.append, indent=0)
     for row in rows:
         for warning in row["warnings"]:
             if warning.get("advice"):
-                lines.append(f"  {row['name']}: {printable(warning['advice'], 400)}")
+                lines.append(f"  {t.style(printable(row['name']), 'warn')}: {printable(warning['advice'], 400)}")
     return "\n".join(lines)
 
 
@@ -2159,50 +2199,74 @@ def top_main(argv, out=print, sleep=time.sleep, clear=None):
 
 
 def usage_text(data):
-    lines = [f"usage since {time.strftime('%Y-%m-%d %H:%M', time.localtime(data['since']))} ({data['window']}), "
-             f"by {data['by']}:"]
+    """The text of `stats usage`: a heading, then a grid each - the groups, the top consumers, the idle runs, the
+    warnings, the model requests - the numbers right-aligned, the names last (they wrap, never cut); the host's and the
+    collector's figures as fields. Before: one sentence of ~300 characters per group."""
+    t = module("textout")
+    lines = []
+    t.section(f"usage since {time.strftime('%Y-%m-%d %H:%M', time.localtime(data['since']))}", out=lines.append,
+              note=f"{data['window']}, by {data['by']}")
+    by = data["by"].upper()
+
+    def key_shown(key):
+        return t.path_shortened(t.home_short(printable(key, 300)), 32) if data["by"] == "project" else \
+            t.shortened(printable(key, 80), 32)
     if not data["groups"]:
-        lines.append("  nothing recorded in this window")
-    for group in data["groups"]:
-        lines.append(f"  {printable(group['key'], 80)}: {group['runs']} run{'s' if group['runs'] != 1 else ''}, "
-                     f"CPU {group['cpu_seconds'] / 3600:.2f} CPU-hours (on average {group['cpu_avg']:g} CPUs, at most "
-                     f"{group['cpu_max']:g}), memory on average {gib_text(group['mem_avg'])} GiB, at most "
-                     f"{gib_text(group['mem_max'])} GiB, disk {size_text(group['read'])} read, "
-                     f"{size_text(group['written'])} written, network {size_text(group['received'])} in, "
-                     f"{size_text(group['sent'])} out" + (f", {group['warnings']} warnings" if group['warnings'] else ""))
+        lines.append("  " + t.style("nothing recorded in this window", "muted"))
+    else:
+        t.grid(["RUNS", "CPU-H", "CPUS avg/max", "GiB avg/max", "DISK read/written", "NET in/out", "WARN", by],
+               [[group["runs"], f"{group['cpu_seconds'] / 3600:.2f}", f"{group['cpu_avg']:g}/{group['cpu_max']:g}",
+                 f"{gib_text(group['mem_avg'])}/{gib_text(group['mem_max'])}",
+                 f"{size_text(group['read'])}/{size_text(group['written'])}",
+                 f"{size_text(group['received'])}/{size_text(group['sent'])}",
+                 t.style(str(group["warnings"]), "warn") if group["warnings"] else "-", key_shown(group["key"])]
+                for group in data["groups"]], right=(0, 1, 2, 3, 4, 5, 6), out=lines.append)
     if data["top"]:
-        lines.append("top consumers (CPU):")
-        for row in data["top"][:5]:
-            lines.append(f"  {printable(row['name'], 60)} ({os.path.basename(row['project'] or '') or '-'}): "
-                         f"{row['cpu_seconds'] / 3600:.2f} CPU-hours, memory at most {gib_text(row['mem_max'])} GiB")
+        t.section("top consumers (CPU)", out=lines.append)
+        t.grid(["CPU-HOURS", "MEMORY max", "PROJECT", "RUN"],
+               [[f"{row['cpu_seconds'] / 3600:.2f}", f"{gib_text(row['mem_max'])} GiB",
+                 printable(os.path.basename(row["project"] or ""), 40) or "-", printable(row["name"], 60)]
+                for row in data["top"][:5]], right=(0, 1), out=lines.append)
     if data["idle"]:
-        lines.append("idle while holding memory:")
-        for row in data["idle"][:10]:
-            lines.append(f"  {printable(row['name'], 60)}: {gib_text(row['memory'])} GiB for "
-                         f"{duration_text(row['seconds'])}")
+        t.section("idle while holding memory", out=lines.append)
+        t.grid(["MEMORY", "FOR", "RUN"], [[f"{gib_text(row['memory'])} GiB", duration_text(row["seconds"]),
+                                           printable(row["name"], 60)] for row in data["idle"][:10]],
+               right=(0, 1), out=lines.append)
+    at_limit = [row for row in data.get("runs") or [] if any((row.get("at_limit") or {}).values())]
+    if at_limit:  # (how long each run worked at 80 % or more of its limits: load_watch.py)
+        t.section("at the limit", out=lines.append, note="80 % or more of it")
+        t.grid(["AT ITS LIMITS", "RUN"],
+               [[", ".join(f"{word} {duration_text(row['at_limit'][resource])}"
+                           for resource, word in (("memory", "memory"), ("swap", "swap"), ("cpu", "CPU"))
+                           if row["at_limit"].get(resource)), printable(row["name"], 60)]
+                for row in sorted(at_limit, key=lambda r: -sum(r["at_limit"].values()))[:10]], out=lines.append)
     if data["warnings"]:
-        lines.append("warnings:")
-        for warning in data["warnings"][-10:]:
-            when = time.strftime("%m-%d %H:%M", time.localtime(warning.get("t") or 0))
-            lines.append(f"  {when} {printable(warning.get('name'), 60)}: {printable(warning.get('text'), 300)}"
-                         + (f" - {printable(warning['advice'], 300)}" if warning.get("advice") else ""))
+        t.section("warnings", out=lines.append)
+        t.table(["TIME", "RUN", "WARNING"],
+                [[time.strftime("%m-%d %H:%M", time.localtime(warning.get("t") or 0)),
+                  printable(warning.get("name"), 60),
+                  t.style(printable(warning.get("text"), 300)
+                          + (f" - {printable(warning['advice'], 300)}" if warning.get("advice") else ""), "warn")]
+                 for warning in data["warnings"][-10:]], lines.append)
     host = data.get("host")
     if host:
-        lines.append(f"host: CPU busy {host['cpu_pct_avg']:g} % on average ({host['cpu_pct_max']:g} % at most), load "
-                     f"at most {host['load_max']:g}, free memory at least {gib_text(host['mem_avail_min'])} of "
-                     f"{gib_text(host['mem_total'])} GiB")
+        t.section("host", out=lines.append)
+        t.fields([("CPU busy", f"{host['cpu_pct_avg']:g} % on average, {host['cpu_pct_max']:g} % at most"),
+                  ("load", f"at most {host['load_max']:g}"),
+                  ("free memory", f"at least {gib_text(host['mem_avail_min'])} of {gib_text(host['mem_total'])} GiB")],
+                 out=lines.append)
     spent = data.get("spend")
     if spent and spent["groups"]:
-        lines.append(f"model requests (sandbox-ai spend), by {data['by']}:")
         spend = module("spend")
-        for group in spent["groups"][:20]:
-            lines.append(f"  {printable(group['key'], 80)}: {spend.cost_text(group)} - {group['requests']} requests, "
-                         f"input {spend.tokens_text(group['in'] + group['cached'] + group['write'])} (cached "
-                         f"{spend.tokens_text(group['cached'])}), output {spend.tokens_text(group['out'])}")
-        lines.append(f"  total: {spend.cost_text(spent['total'])}")
+        t.section("model requests", out=lines.append, note=f"sandbox-ai spend, by {data['by']}")
+        t.grid(["COST", "REQUESTS", "INPUT", "CACHED", "OUTPUT", by],
+               [[spend.cost_text(group), group["requests"],
+                 spend.tokens_text(group["in"] + group["cached"] + group["write"]), spend.tokens_text(group["cached"]),
+                 spend.tokens_text(group["out"]), key_shown(group["key"])] for group in spent["groups"][:20]],
+               right=(0, 1, 2, 3, 4), out=lines.append, footer=[spend.cost_text(spent["total"]), "", "", "", "", "total"])
     collector = data["collector"]
     if collector.get("percent_of_a_cpu") is not None:
-        lines.append(f"the collector itself: {collector['percent_of_a_cpu']:.3f} % of one CPU")
+        lines.append(t.style(f"the collector itself: {collector['percent_of_a_cpu']:.3f} % of one CPU", "muted"))
     return "\n".join(lines)
 
 

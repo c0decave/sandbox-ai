@@ -1,0 +1,23 @@
+{
+  "spec": "port=8123,port=9000,user=101:101,env=CLICKHOUSE_USER=dev,env=CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1,env=CLICKHOUSE_WATCHDOG_ENABLE=0,data=/var/lib/clickhouse,data=/var/log/clickhouse-server,data=/etc/clickhouse-server/users.d,memory=2g,pids=4096",
+  "about": "column SQL database for analytics",
+  "version": "26.8.66.20",
+  "connect": {
+    "passwords": [
+      "CLICKHOUSE_PASSWORD"
+    ],
+    "listen": {
+      "env": {
+        "CLICKHOUSE_HTTP_PORT": "{port}",
+        "CLICKHOUSE_TCP_PORT": "{port2}"
+      }
+    },
+    "variables": {
+      "CLICKHOUSE_URL": "http://{CLICKHOUSE_USER}:{pw}@localhost:{port}",
+      "CLICKHOUSE_HOST": "localhost",
+      "CLICKHOUSE_PORT": "{port2}",
+      "CLICKHOUSE_USER": "{CLICKHOUSE_USER}",
+      "CLICKHOUSE_PASSWORD": "{pw}"
+    }
+  }
+}

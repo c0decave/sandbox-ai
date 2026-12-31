@@ -137,9 +137,20 @@ sagen kann:
 - der Anbieter: die letzten Antworten seiner Modell-API im Lauf (401: neu
   anmelden; 429: ein Raten- oder Nutzungslimit; abgelehnte oder abgelaufene
   Verbindungen);
-- ein Supervisor, der ohne ein Wort beendet wurde (SIGKILL, der OOM-Killer des
-  Kernels): der Rechner startete nach dem Start des Laufs neu, sonst die
-  OOM-Kills seiner cgroup und das Journal des Kernels, wo es ohne root lesbar ist.
+- ein Supervisor, der ohne ein Wort endete: der Rechner startete nach dem Start
+  des Laufs neu, sonst was es belegt - sein `crash.log` (ein fatales Signal oder
+  ein eigener Fehler, mit Datei und Zeile), der OOM-Killer des Kernels,
+  systemd-oomd, earlyoom oder nohang, das Stoppen der systemd-Unit, in der er
+  lief (und welche Unit das war: seine eigene, die eines Terminals oder der App,
+  eine Login-Sitzung), ein Abmelden, ein Coredump, ein Kill, den sandbox-ai
+  selbst schickte (`kills.jsonl` in `~/.local/state/sandbox-ai`: `stop`, die
+  Terminals der App und der Weboberfläche); auf einem Mac sein Absturzbericht
+  und die Speicher-Kills von macOS. Was nichts fand, wird als ausgeschlossen
+  genannt, dazu, wann er zuletzt lebte (sein Herzschlag alle 15 s: sein
+  Speicher, Speicher und Speicherdruck des Hosts). Ein Systemjournal, das Sie
+  nicht lesen dürfen, wird gesagt, und Sie in die Gruppe `systemd-journal`
+  aufzunehmen angeboten (einmal gefragt; App und Weboberfläche öffnen ein
+  Terminal, in dem sudo fragt).
 
 Starts auf verschiedenen Hosts, die innerhalb einer Minute endeten, deuten auf
 etwas zwischen ihnen - das Netzwerk oder den Anbieter. Die App schickt eine
@@ -162,8 +173,11 @@ Was ein Start gefragt wurde, was er entschied und warum er abgelehnt wurde
 oder endete, steht in `~/.local/state/sandbox-ai/launcher.log` (die eigene
 Ausgabe jeder Sitzung auch in ihrem `supervisor.log`), ebenso jeder andere
 Befehl, der etwas ändert (`stop`, `net cut`, `mcp attach`, ...), mit seinem
-Ausgang; mit `SANDBOX_AI_DEBUG=1` kommt jeder Podman-, SSH- und Build-Befehl
-mit Dauer und Exit-Status hinzu (auch auf der Standardfehlerausgabe). Das Log
+Ausgang, und die Hinweise einer Aktion, die geklappt hat (ein gewähltes Risiko
+und was es bedeutet, wo nachsehen, was behalten wurde), die ein Befehl nur im
+Debug-Modus sagt; mit `SANDBOX_AI_DEBUG=1` (oder `--debug` vor oder nach dem
+Befehl) sehen Sie diese Hinweise, und jeder Podman-, SSH- und Build-Befehl
+kommt mit Dauer und Exit-Status hinzu (auch auf der Standardfehlerausgabe). Das Log
 wird bei 2 MiB rotiert (drei ältere Dateien bleiben), ein Zustand, der sich
 nicht ändert, wird einmal gesagt, und nichts Geheimes wird geschrieben: Tokens,
 Schlüssel, Passwörter in URLs und jeder Wert aus `sandbox-ai secrets` werden
@@ -218,8 +232,9 @@ hinzu.
 
 1. **P1 – Zustandstrennung:** `/`, HOME, das temporäre Verzeichnis,
    `XDG_RUNTIME_DIR` und das Verzeichnis des Starters werden als Workspace nur
-   mit einer Warnung gegeben, die das Risiko nennt (Sie entscheiden), und ein
-   `--state-dir`, das zwei Läufe gleichzeitig nutzen, ist nicht gesperrt.
+   mit einer Warnung gegeben, die das Risiko nennt (Sie entscheiden); ein
+   `--state-dir` sperrt der Lauf, der es nutzt, ein zweiter Lauf darauf wird
+   abgelehnt.
 2. **P1 – macOS:** Die Sandboxen laufen in einer rootless `podman machine`. Die
    Host-Seite ist im Code portiert; gegen eine echte `podman machine` prüfen sie
    die macOS-Schritte der Live-Prüfung (`macos-doctor`, `macos-devices`,

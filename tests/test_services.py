@@ -322,7 +322,8 @@ def test_listing_and_remove(config, capsys):
     assert "Alpine" in rows[0]["base_problem"] or "Debian 12" in rows[0]["base_problem"]
     lines = []
     sv.show_rows(rows, lines.append)
-    assert "UNCHECKED" in lines[0] and "user 999:1000" in lines[1]
+    assert lines[0].split() == ["NAME", "REVIEW", "KIND", "IMAGE"], "a table (cli tables 2026-12-30)"
+    assert "UNCHECKED" in lines[1] and "user 999:1000" in lines[2]
     assert sv.listing(["podman"], Podman({}))[0]["present"] is False
     assert sv.remove("redis", podman=["podman"], run=podman) == []
     assert ["podman", "image", "rm", f"docker.io/library/redis@{DIGEST}"] in podman.calls
@@ -471,8 +472,11 @@ def test_the_builtin_containerfiles_are_pinned_and_run_as_a_service_can(config):
         for _, ref in external:
             parsed = sv.parse_reference(ref)
             assert parsed["domain"] == "docker.io" and parsed["tag"], ref  # the registry written out
-            # (nginx 1.28.0-alpine; Debian's releases have two numbers: 12.12-slim)
-            assert sv.re.fullmatch(r"\d+\.\d+(\.\d+)?(-[a-z0-9.]+)?", parsed["tag"]), f"{ref}: an exact release"
+            # (nginx 1.28.0-alpine; Debian's releases have two numbers: 12.12-slim; ClickHouse's four: 26.8.66.20;
+            # RabbitMQ's 4.3.7-management-alpine) - and pinned by its digest (the ready services: service_ready.py)
+            assert sv.re.fullmatch(r"\d+(\.\d+){1,3}(-[a-z0-9.]+)*", parsed["tag"]), f"{ref}: an exact release"
+            if sv.template_info(name).get("connect"):
+                assert parsed["digest"], f"{ref}: pinned by its digest"
         info = sv.template_info(name)
         lines = [line.strip() for line in sv.re.sub(r"\\\n", " ", text).splitlines()
                  if line.strip() and not line.startswith("#")]
@@ -492,9 +496,15 @@ def test_the_builtin_containerfiles_are_pinned_and_run_as_a_service_can(config):
         # your user alone); it gets no capability either way.
         assert (int(users[-1].split(":")[0]) == 0) == bool(info.get("root")), name
         shared = {f"shared/{Path(item).name}" for item in info.get("context", [])}
+        stages = {line.split()[-1].lower() for line in lines if line.split()[0] == "FROM" and len(line.split()) >= 4
+                  and line.split()[-2].upper() == "AS"}
         for line in lines:
             if line.split()[0] == "COPY":
-                for source in line.split()[1:-1]:
+                words = line.split()[1:-1]
+                if words and words[0].startswith("--from="):  # (from a stage of its own: minio's build)
+                    assert words[0][len("--from="):].lower() in stages, (name, line)
+                    continue
+                for source in words:
                     assert not source.startswith("--") and ((folder / source).is_file() or source in shared), \
                         (name, line)
         for item in info.get("context", []):  # files of sandbox-ai itself: never a link, never outside sandbox/
@@ -1224,7 +1234,7 @@ def test_prep_and_build_layers(config, capsys):
     build = next(call for call in store.calls if call[1] == "build")
     assert "sandbox-ai.base-id=sha256:own" in build
     assert im.build_layers("py", run=Podman({"localhost/claude-sandbox:base": base}), out=lambda _: None) == 1
-    assert "no base image localhost/claude-sandbox-py:base" in capsys.readouterr().err
+    assert "the base image localhost/claude-sandbox-py:base is not built yet" in capsys.readouterr().err
 
 
 def test_images_commands(config, capsys):
@@ -1271,8 +1281,11 @@ def test_dry_run_shows_services_and_bases(config, capsys, tmp_path, monkeypatch)
     assert plan["image_base"]["name"] == "pyimg" and "UNCHECKED" in err and plan["services"] == []
     with pytest.raises(ValueError, match="paranoid"):
         s.main(["claude", "--dry-run", "--mode", "paranoid", "--service", "cache:image=redis"])
+    # (a dry run's refusal with fixes is one JSON line: the laxer mode offered - dead-end round R02)
+    assert "option:mode-high" in [f["id"] for f in json.loads(capsys.readouterr().out)["fixes"]]
     with pytest.raises(ValueError, match="nobody reviewed"):
         s.main(["claude", "--dry-run", "--mode", "high", "--image-variant", "py"])
+    capsys.readouterr()
     plan, _ = dry_run(capsys, "--mode", "high", "--service", "cache:image=redis")
     assert plan["services"][0]["name"] == "cache"
 
@@ -1418,7 +1431,7 @@ def test_the_listing_of_images_names_yours(config, capsys):
                                                              "Size": 1, "Config": {"Labels": {}}}})
     assert im.main([], run=podman) == 0
     out = capsys.readouterr().out
-    assert "on your image pyimg (UNCHECKED)" in out and "your images: pyimg (UNCHECKED" in out
+    assert "on your image pyimg (UNCHECKED)" in " ".join(out.split()) and "your images: pyimg (UNCHECKED" in out
     assert next(row for row in im.images(run=podman) if row["target"] == "py")["base_image"] == "pyimg"
 
 
@@ -1660,12 +1673,13 @@ def cli(tmp_path, *args):
 
 def test_class_review_r2c7_a_registry_reference_for_image_says_how_to_take_it(tmp_path):
     """Class review R2C-7: --service web:image=docker.io/library/nginx:1.28.0-alpine was refused with "image='…' is
-    the name of one of your images" - the opposite of the problem, and without the step that helps."""
+    the name of one of your images" - the opposite of the problem, and without the step that helps. Dead-end round
+    R29: its pull is the start's fix (asked first, then the start), no longer a line to type."""
     reference = "docker.io/library/nginx:1.28.0-alpine"
     done = cli(tmp_path, "claude", "-n", "--service", f"web:image={reference},port=80")
     said = done.stderr
     assert "is the name of one of your images" not in said, said[-1500:]
-    assert f"sandbox-ai images pull {reference} --as nginx, then image=nginx" in said, said[-1500:]
-    assert "not a registry reference" in said
+    assert f"image={reference} is not pulled on this host yet" in said, said[-1500:]
+    assert f"sandbox-ai images pull {reference} --as nginx" in said, said[-1500:]
     with pytest.raises(ValueError, match=r"image='Bad Name' is not the name of one of your images"):
         sv.parse_spec("web:image=Bad Name")

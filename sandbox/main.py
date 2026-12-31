@@ -37,7 +37,7 @@ PYTHON_COMMANDS = {"claude": ("agent_sandbox.py", "claude"), "codex": ("agent_sa
                    "approvals": ("approvals.py",), "packages": ("packages.py",), "dns-lists": ("dns_lists.py",), "secret-guard": ("secret_guard.py",), "canaries": ("canary.py",), "safeguards": ("safeguards.py",), "secrets": ("secret_store.py",), "ssh-keys": ("ssh_keys.py",), "llm": ("llm.py",), "vpn": ("vpn.py",), "hosts": ("hosts.py",), "web": ("webui.py",), "defaults": ("defaults_cmd.py",), "keep": ("keep.py",), "team": ("team.py",), "agents": ("agents_live.py",), "browser": ("browser_live.py",), "tor": ("tor_live.py",), "service": ("service_live.py",), "presets": ("presets.py",), "prompts": ("prompts.py",), "demo-device": ("demo_device.py",), "git-logins": ("git_logins.py",), "publish-logins": ("publish_logins.py",), "identities": ("identities.py",), "completion": ("completion.py",), "__complete": ("completion.py", "__complete"),
                    "images": ("images.py",), "devices": ("devices.py",), "limits": ("devices.py", "--limits"),
                    "workspace": ("workspaces.py",), "toolchain": ("toolchains.py",), "usage": ("usage.py",),
-                   "rules": ("rules_cmd.py",), "cairn": ("cairn_workers.py",), "mode": ("mode_cmd.py",),
+                   "rules": ("rules_cmd.py",), "cairn": ("cairn_workers.py",), "mode": ("mode_cmd.py",), "pentest": ("pentest_mode.py",),
                    "top": ("monitor.py", "top"), "stats": ("monitor.py", "stats"),
                    "report": ("report.py",), "scan": ("lint.py",), "schedule": ("schedule.py",), "spend": ("spend.py",), "supply-chain": ("supply_chain.py",), "models": ("cloud_models.py",), "artex": ("artex.py",),
                    "install": ("install.py",), "uninstall": ("uninstall.py",), "outdated": ("outdated.py",),
@@ -135,6 +135,7 @@ HELP = (
         ("mode", "Change a running sandbox's security mode"),
         ("models", "The cloud models of each agent and their effort levels"),
         ("outdated", "What runs and has an update: MCP servers, toolchains, images"),
+        ("pentest", "Pentest Mode of a running sandbox: every restriction lifted"),
         ("plugins", "Install the plugins the kits declare; every marketplace"),
         ("privacy-check", "What the next push would publish that should stay private"),
         ("report", "One report of runs: stats, network, security"),
@@ -150,10 +151,27 @@ HELP = (
         ("-h, --help", "Show this help"),
         ("-V, --version", "Show the version"),
         ("--color WHEN", "Colour: auto (on a terminal, the default), always, never"),
-        ("-nc, --no-color", "Without colour (also NO_COLOR=1); after a command too"))),
+        ("-nc, --no-color", "Without colour (also NO_COLOR=1); after a command too"),
+        ("--debug", "Debug mode: notes of actions that worked, debug lines"))),
 )
 # Commands that reach another user's start for root (USER:NAME, --user USER; allusers.py).
 OTHER_USER_COMMANDS = ("stop", "logs", "report", "list", "ps")
+# Commands whose start may be HOST:NAME - a start of a host of `sandbox-ai hosts` (as bridge and session take it): run
+# there (hosts run HOST ...), as the app and the web interface do for a host's sandboxes. Before, "no start named
+# nas:web; nothing runs" (dead-end round R19).
+HOST_RUN_COMMANDS = ("limits", "usage", "devices", "checkpoint", "service", "pentest",
+                     # (and the commands of a start itself - dead-end round R22: "nothing named nas:web runs or is kept")
+                     "attach", "shell", "pause", "resume", "stop", "delete", "rename", "why", "keep")
+# The `session` subcommands whose start may be HOST:NAME so too (copy, move and import name a host of their own).
+SESSION_HOST_RUN = ("attach", "pause", "resume", "stop", "delete", "status", "options", "parts", "duplicate", "memory",
+                    "files")
+# The same for the commands whose start stands at one place only - SUBCOMMAND RUN (or --run RUN): net, secrets give,
+# git-logins give, approvals blocked ... and mode RUN MODE. Before, "no start named nas:web; nothing runs" there too
+# (dead-end round R25). {command: (its subcommands that name a start first, or None: the first word is the start)}.
+HOST_RUN_PLACES = {"net": ("show", "untaint", "resume-writes", "peek", "cut", "stop", "allow", "revoke"),
+                   "secrets": ("give", "revoke", "list"), "git-logins": ("give", "revoke", "list"),
+                   "approvals": ("blocked", "decided", "kinds", "profile", "all", "allow", "deny", "list", "history"),
+                   "mode": None}
 # Commands for sandbox-ai's own use, not shown: the bridge's stub in a sandbox, the shell completion's questions.
 HIDDEN = {"bridge-stub", "__complete"}
 
@@ -194,6 +212,32 @@ def colour_options(argv):
     return kept + argv[stop:], choice
 
 
+def debug_option(argv):
+    """(ARGV without --debug, whether it was given): sandbox-ai's debug mode, before the command or after it, up to
+    "--" (an agent's own arguments after it are never touched) and not in the words a command passes on to run
+    elsewhere (hosts run NAME ...) nor in those of a hidden command (a Tab press). Without it a command that worked
+    says only its result: its notes (a risk you chose and what it means, where to look, what was kept) go to
+    launcher.log (launchlog.note)."""
+    argv, wanted, kept, index, command = list(argv), False, [], 0, None
+    stop = argv.index("--") if "--" in argv else len(argv)
+    while index < stop:
+        word = argv[index]
+        if command is not None and ((command, word) in PASSED_ON or command in HIDDEN):
+            stop = index if command in HIDDEN else min(stop, index + 1 + PASSED_ON[(command, word)])
+            if command not in HIDDEN:
+                kept.append(word)
+                index += 1
+            continue
+        if word == "--debug":
+            wanted = True
+        else:
+            if command is None and not word.startswith("-"):
+                command = word
+            kept.append(word)
+        index += 1
+    return kept + argv[index:], wanted
+
+
 def apply_colour(choice):
     """The colour CHOICE for this process and every program it starts (the commands' scripts, the agents' launcher,
     build_image.sh, install.sh): never sets NO_COLOR, always FORCE_COLOR (over NO_COLOR: the option is the later
@@ -217,8 +261,14 @@ def textout():
 
 
 def say(text):
-    """One of sandbox-ai's own messages on standard error (an error red, a warning yellow on a terminal)."""
-    print(textout().message(text, stream=sys.stderr), file=sys.stderr)
+    """One of sandbox-ai's own messages on standard error (an error red, a warning yellow on a terminal), folded at a
+    terminal's width (textout.fitted - the dispatcher's own, said before a command runs: build's note ran past 80
+    columns; cli review R5)."""
+    shown = textout().message(text, stream=sys.stderr)
+    if not isinstance(sys.stderr, LastLines):  # (a command's standard error folds its messages itself)
+        room = terminal_columns(sys.stderr)
+        shown = textout().fitted(shown, room) if room else shown
+    print(shown, file=sys.stderr)
 
 
 def plain_output():
@@ -231,8 +281,30 @@ def plain_output():
     return not (bool(getattr(sys.stdout, "isatty", lambda: False)()) and os.environ.get("TERM", "") != "dumb")
 
 
+def help_columns(fallback=100):
+    """The terminal's columns as shutil.get_terminal_size says them (COLUMNS, else standard output's terminal, else
+    FALLBACK) - without shutil, which --help and --version never load (test_performance_core_r2)."""
+    try:
+        columns = int(os.environ.get("COLUMNS", "0"))
+    except ValueError:
+        columns = 0
+    if columns > 0:
+        return columns
+    try:
+        columns = os.get_terminal_size(sys.__stdout__.fileno()).columns
+    except (AttributeError, ValueError, OSError):
+        columns = 0
+    return columns or fallback
+
+
 def show_help(text):
-    """A help page on standard output, coloured on a terminal (textout.help_page)."""
+    """A help page on standard output, coloured on a terminal (textout.help_page); one written by hand that is wider
+    than the terminal laid out anew within it (helpstyle.fitted)."""
+    width = help_columns()
+    # (never wider than a parser's page either - 100 columns at most - on a wide terminal: cli review R3)
+    if any(len(line) > min(width, 100) for line in text.split("\n")):
+        install_help_style()
+        text = sys.modules["sandbox_ai_helpstyle"].fitted(text, max(40, min(width, 100) - 2))
     print(text if plain_output() else textout().help_page(text, stream=sys.stdout))
 
 
@@ -247,7 +319,13 @@ def help_text():
 
 # The commands with a `list` that run it when given alone (approvals does it itself: also with --json alone).
 LISTED_ALONE = {"mcp", "vpn", "llm", "secrets", "identities", "hosts", "presets", "devices", "canaries", "net",
-                "git-logins", "publish-logins", "ssh-keys"}
+                "git-logins", "publish-logins", "ssh-keys", "board", "bridge", "checkpoint", "notify", "prompts",
+                "schedule", "service", "session", "team", "toolchain", "workspace"}
+# The commands whose one look is the thing to do alone (policy: show it; stats: the usage; cairn: its workers), and
+# those that need a subcommand and show their help alone, as `docker network` does - never argparse's "the following
+# arguments are required: command" (cli review R3; R5: a command that has a list lists alone, as above).
+SHOWN_ALONE = {"policy": ["show"], "stats": ["usage"], "cairn": ["workers"]}
+HELP_ALONE = {"agents", "artex", "browser", "demo-device", "folder", "rules", "tor", "web"}
 
 
 def version():
@@ -404,6 +482,18 @@ SAID_LABEL = r"^(?:sandbox-ai(?: [a-z][\w./-]*)*|agent-sandbox(?: [a-z][\w-]*)?)
 SAID_MOST = 40  # labelled lines of one command written to launcher.log; then how many more there were
 
 
+def terminal_columns(stream):
+    """The width of the terminal STREAM writes to (COLUMNS where it is set), or None when STREAM is no terminal (a pipe,
+    a file: what a program reads stays as it was said)."""
+    try:
+        if not stream.isatty():
+            return None
+        columns = os.environ.get("COLUMNS", "")
+        return int(columns) if columns.isdigit() and int(columns) > 0 else os.get_terminal_size(stream.fileno()).columns
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 class LastLines:
     """Standard error while a command runs: everything written goes on to STREAM - on a terminal with sandbox-ai's own
     messages marked (textout.message: an error red, a warning yellow), else unchanged; the last few whole lines are
@@ -415,8 +505,10 @@ class LastLines:
     def __init__(self, stream, keep=8, said=None, held=SAID_LINES):
         self.stream, self.keep, self.lines, self._pending = stream, keep, [], ""
         self._colour = None  # decided at the first write (a command that says nothing loads no textout)
+        self._room = None  # the terminal's width (0: no terminal) - its own messages are fitted to it (textout.fitted)
         self._said, self._held, self._recent, self._count = said, held, [], 0
         self._label = None
+        self._room = False  # the terminal's width (decided at the first write: None when it is no terminal)
 
     def write(self, text):
         shown = text
@@ -424,8 +516,14 @@ class LastLines:
             if not self._pending and text:  # (a text that starts a line: one of sandbox-ai's messages, marked)
                 if self._colour is None:
                     self._colour = textout().colour_enabled(self.stream)
+                if self._room is False:
+                    self._room = terminal_columns(self.stream)
                 if self._colour:
                     shown = textout().message(text, True)
+                if self._room is None:
+                    self._room = textout().stream_columns(self.stream) or 0 if self.stream.isatty() else 0
+                if self._room:
+                    shown = textout().fitted(shown, self._room)
             *whole, self._pending = (self._pending + text).split("\n")
             self._pending = self._pending[-2000:]
             self.lines = [*self.lines, *(line for line in whole if line.strip())][-self.keep:]
@@ -475,6 +573,68 @@ class LastLines:
         return getattr(self.stream, name)
 
 
+class FittedOut:
+    """Standard output on a terminal while a command runs: each whole line of prose wider than the terminal broken at
+    its spaces (textout.fit: its rest indented by 2 more) - "no toolchain is in the store (sandbox-ai toolchain
+    catalog, then: ...)" ran past 80 columns (cli review R5); a line without a space, with a carriage return or a
+    cursor movement (a progress line, a screen), and a text whose line has not ended yet (a question: written when
+    flushed, as input() does first) go on as they are. ROOM: the terminal's width."""
+
+    def __init__(self, stream, room):
+        import threading
+        self.stream, self.room, self._pending = stream, room, ""
+        self._lock = threading.Lock()  # (a command's threads print too: a progress line, a watcher)
+
+    def write(self, text):
+        if not isinstance(text, str):
+            return self.stream.write(text)
+        with self._lock:
+            *whole, self._pending = (self._pending + text).split("\n")
+            if whole:
+                self.stream.write("".join(self._shown(line) + "\n" for line in whole))
+        return len(text)
+
+    def _shown(self, line):
+        if "\r" in line or " " not in line.strip() or steering(line) or len(line) <= self.room:
+            return line
+        shown = textout()
+        return line if shown.visible_len(line) <= self.room else "\n".join(shown.fit(line, self.room))
+
+    def flush(self):
+        with self._lock:
+            pending, self._pending = self._pending, ""
+            if pending:
+                self.stream.write(pending)
+        self.stream.flush()
+
+    def __getattr__(self, name):  # (fileno, isatty, encoding, buffer ...: the terminal's own)
+        return getattr(self.stream, name)
+
+
+# An escape sequence that is no colour (a cursor movement, a screen cleared): its line is a screen's, never broken.
+# (compiled on its first line: `re` costs every --version and --help 5 ms - test_performance_core_r2)
+STEERING_PATTERN = r"\033(?:\[[0-9;?]*[A-Za-ln-z]|[^\[])"
+_STEERING = []
+
+
+def steering(line):
+    """Whether LINE holds an escape sequence that is no colour (STEERING_PATTERN)."""
+    if not _STEERING:
+        _STEERING.append(__import__("re").compile(STEERING_PATTERN))
+    return _STEERING[0].search(line) is not None
+# What prints for a program, or draws a screen of its own: its standard output is never broken into lines.
+UNFITTED = {"completion", "__complete", "top", "attach", "shell"}
+
+
+def fitted_stdout(command, rest):
+    """sys.stdout as FittedOut when it is a terminal and COMMAND REST prints for a human (not --json), else None."""
+    if command in UNFITTED or any(word in ("--json", "-j", "--jsonl", "--raw", "--") or word.startswith("--json=")
+                                  for word in rest):
+        return None
+    room = terminal_columns(sys.stdout)
+    return FittedOut(sys.stdout, room) if room and room >= 40 else None
+
+
 def logged_command(command, rest, call):
     """CALL() - the command COMMAND REST of sandbox-ai - with what was asked and how it ended in launcher.log: its
     command line (secret values taken out), its exit status, time and, when it failed, what it said last; a command
@@ -489,8 +649,11 @@ def logged_command(command, rest, call):
     if not looks:  # (a look: its one end line says it, with SANDBOX_AI_DEBUG=1 - the app polls them)
         log.info("command", f"asked: sandbox-ai {shown}")
     begun, status, said = time.monotonic(), 1, None
-    saved = sys.stderr
+    saved, printed = sys.stderr, sys.stdout
     tee = sys.stderr = LastLines(saved, said=None if looks else lambda level, line: log.log(level, "command", line))
+    fitted = fitted_stdout(command, rest)
+    if fitted is not None:
+        sys.stdout = fitted
     try:
         status = call()
         return status
@@ -506,6 +669,10 @@ def logged_command(command, rest, call):
     finally:
         if sys.stderr is tee:
             sys.stderr = saved
+        if fitted is not None and sys.stdout is fitted:
+            sys.stdout = printed
+            with __import__("contextlib").suppress(OSError, ValueError):
+                fitted.flush()  # (a text without its line end, at the end: as it is - a reader gone is the caller's)
         seconds = time.monotonic() - begun
         if isinstance(status, str) and status != "interrupted":  # sys.exit("message"): said as Python exits
             status, said = 1, status
@@ -611,12 +778,18 @@ def verbose_version():
         count, when = module("outdated").last_count()
         if count is not None:
             print(f"outdated: {count} (as of {time_text(when)}; sandbox-ai outdated)")
+    with contextlib.suppress(Exception):  # (hosts list reads it: the update of what runs that goes on there now)
+        running = module("outdated").running_update()
+        if running is not None:
+            print(f"updating: {module('outdated').running_text(running) or 'yes'} (sandbox-ai outdated --follow)")
     return 0
 
 
 def time_text(seconds):
+    """A time as every command shows one: this machine's, to the minute ("2026-12-30 14:05"; an ISO time in UTC
+    before - review R4); "?" for none. (hosts.installation reads only the count before it.)"""
     import time
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds)) if isinstance(seconds, (int, float)) else "?"
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds)) if isinstance(seconds, (int, float)) else "?"
 
 
 HOMES = ("/home/", "/root/", "/Users/", "/var/home/")
@@ -926,6 +1099,10 @@ def build_all(args, run=None, out=None):
 
 def bash(script, args):
     executable = find_bash()
+    import signal
+    # (Python ignores SIGPIPE, and a signal ignored at its start a script cannot take back: `sandbox-ai build --help |
+    # head` said "printf: write error: Broken pipe" - review R4. The script ends as any program whose reader went.)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     os.execv(executable, [executable, str(script), *args])
 
 
@@ -964,10 +1141,10 @@ def needs_folder(command, rest):
 # (resume it, start it again, build what it lacks): `--fix` is that answer given ahead, for scripts and for `hosts run
 # HOST -- ...` without a terminal (fixes.assumed; dead-end audit r4, Q11). Never a command with a --fix of its own
 # (an agent's start, doctor, hosts, session, team) or one that passes its words on to a start.
-FIX_ANSWERS = frozenset(("resume", "mode", "limits", "devices", "attach", "shell", "net", "workspace", "kits", "agents",
+FIX_ANSWERS = frozenset(("resume", "mode", "pentest", "limits", "devices", "attach", "shell", "net", "workspace", "kits", "agents",
                          "browser", "service", "toolchain", "secrets", "git-logins", "publish-logins", "mcp",
                          "rules", "usage", "tor", "bridge", "images", "keep", "presets", "llm", "login",
-                         "approvals", "dns-lists", "packages"))  # (round 9: their next steps, --fix for scripts)
+                         "approvals", "dns-lists", "packages", "demo-device"))  # (round 9: their next steps, --fix for scripts)
 
 
 # The host tools a command of sandbox-ai's own cannot work without, checked before it runs: a missing one is asked
@@ -998,6 +1175,103 @@ def tools_first(command, rest, platform=None):
     return None
 
 
+def on_host(command, rest, load=None):
+    """(HOST, REST with NAME in place of HOST:NAME) when REST of a HOST_RUN_COMMANDS command names a start as
+    HOST:NAME, HOST one of `sandbox-ai hosts` (LOAD: hosts.load) - one such word before a "--", NAME a start's name
+    (never a usb:VENDOR:PRODUCT, which has two colons); else None."""
+    if command == "session" and rest[:1] and rest[0] in SESSION_HOST_RUN:
+        found = on_host("session-" + rest[0], rest[1:], load)  # (its subcommand first, as that host takes it)
+        return None if found is None else (found[0], [rest[0], *found[1]])
+    if command not in HOST_RUN_PLACES and command.removeprefix("session-") not in (
+            SESSION_HOST_RUN if command.startswith("session-") else HOST_RUN_COMMANDS) \
+            or not any(":" in word for word in rest):
+        return None
+    import re
+    words = rest[:rest.index("--")] if "--" in rest else rest
+    if any(word in ("-h", "--help") for word in words):
+        return None
+    named = r"[a-z0-9][a-z0-9_-]{0,31}:[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+    if command in HOST_RUN_PLACES:
+        found = placed_start(HOST_RUN_PLACES[command], words, named)
+        if found is None:
+            return None
+        index, word, before = found
+        try:
+            hosts = (load or module("hosts").load)()
+        except (OSError, ValueError):
+            return None
+        host, name = word.split(":", 1)
+        if host not in hosts:
+            return None
+        return host, [*rest[:index], before + name, *rest[index + 1:]]
+    found = [(index, word.split(":", 1)) for index, word in enumerate(words)
+             if re.fullmatch(named, word)]
+    if len(found) != 1:
+        return None
+    try:
+        hosts = (load or module("hosts").load)()
+    except (OSError, ValueError):
+        return None
+    index, (host, name) = found[0]
+    if host not in hosts or command in OTHER_USER_COMMANDS and os.geteuid() == 0 and local_user(host):
+        return None  # (root's USER:NAME of stop and logs: another user's start here - allusers.py)
+    if command in START_NAMED and not start_named(command, rest, index):
+        return None  # (a value of an option - --allow-host nas:8443 - is never the start's host)
+    return host, [*rest[:index], name, *rest[index + 1:]]
+
+
+# The commands of a start whose HOST:NAME is taken only where it stands as the start's own name (on_host): starts.py's
+# by its parser, the others' NAME comes first.
+START_NAMED = ("attach", "shell", "pause", "resume", "stop", "delete", "rename", "why", "keep",
+               *(f"session-{sub}" for sub in SESSION_HOST_RUN))
+
+
+def start_named(command, rest, index):
+    """Whether the word at INDEX of REST is the start's name of COMMAND (attach ... rename: as starts.py's parser reads
+    REST; why, keep and the session subcommands: their first word)."""
+    if command in ("why", "keep") or command.startswith("session-"):
+        return index == 0
+    starts = module("starts")
+    words = rest[:rest.index("--")] if "--" in rest else rest
+    try:
+        parsed, _ = starts.parser().parse_known_args(starts.launcher_long_forms([command, *words]))
+    except SystemExit:
+        return False
+    return (getattr(parsed, "old", None) if command == "rename" else getattr(parsed, "name", None)) == rest[index]
+
+
+def local_user(name):
+    """Whether NAME is a user of this machine (root's USER:NAME of OTHER_USER_COMMANDS means that user's start)."""
+    import pwd
+    try:
+        pwd.getpwnam(name)
+    except (KeyError, OSError):
+        return False
+    return True
+
+
+def placed_start(subcommands, words, named):
+    """(index, HOST:NAME, what stands before it in that word: "" or "--run=") of the start WORDS of a HOST_RUN_PLACES
+    command name at its place: the first word (SUBCOMMANDS None), the word after one of SUBCOMMANDS, or the value of
+    --run; None when that is no HOST:NAME (NAMED: its pattern)."""
+    import re
+    places = []
+    if subcommands is None:
+        places.append(0)
+    elif words[:1] and words[0] in subcommands:
+        places.append(1)
+    for index, word in enumerate(words):
+        if word == "--run":
+            places.append(index + 1)
+        elif word.startswith("--run="):
+            if re.fullmatch(named, word[len("--run="):]):
+                return index, word[len("--run="):], "--run="
+    for index in places:
+        if index < len(words) and re.fullmatch(named, words[index]):
+            return index, words[index], ""
+    return None
+
+
 def fix_answer(command, rest, environ=None):
     """REST without `--fix` (before a "--") for a command of FIX_ANSWERS, the answer kept for the command
     (fixes.FIX_ENV); any other command's words as they are."""
@@ -1019,6 +1293,9 @@ def main(argv):
             pass
     argv, choice = colour_options(argv)
     apply_colour(choice)
+    argv, debug = debug_option(argv)
+    if debug:  # (for this process and every program it starts: the launcher, a command run on its behalf)
+        os.environ["SANDBOX_AI_DEBUG"] = "1"
     if argv[:1] == ["help"] and argv[1:2] and argv[1] != "help":
         return main([*argv[1:2], "--help"])  # sandbox-ai help net: the help of that command
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -1053,11 +1330,16 @@ def main(argv):
             pass
     if command in LISTED_ALONE and not rest:
         rest = ["list"]  # (alone it lists, as images, kits, plugins and defaults alone do)
+    elif not rest and (command in SHOWN_ALONE or command in HELP_ALONE):
+        rest = list(SHOWN_ALONE.get(command, ["--help"]))
     if command in NEEDS_TOOLS:
         lacking = tools_first(command, rest)
         if lacking is not None:
             return lacking
     update_hint(command, rest)
+    remote = on_host(command, rest) if not os.environ.get("SANDBOX_AI_VIA_HOST") else None
+    if remote is not None:
+        return main(["hosts", "run", remote[0], "--", command, *remote[1]])
     if command in OTHER_USER_COMMANDS and any(word == "--user" or word.startswith("--user=") or ":" in word
                                               for word in rest):
         # Another user's start (USER:NAME, --user USER): root runs the command as that user, with root's own copy
@@ -1096,6 +1378,7 @@ def main(argv):
                 pass
         if any(word in ("-h", "--help") for word in rest):  # (only a help page is laid out: nothing else loads it)
             install_help_style()
+        pipe_guarded()
         return logged_command(command, rest, lambda: full_said(command, lambda: run_script(os.path.join(HERE, script),
                                                                                          [*prefix, *rest])))
     if command == "build":
@@ -1244,8 +1527,67 @@ def ended(exc):
     return exc.code
 
 
+def pipe_gone(stream=None):
+    """The reader of standard output (STREAM: sys.stdout) went (sandbox-ai models | head): what is left goes nowhere -
+    no traceback, the status a shell gives a program its pipe ended (128 + SIGPIPE). Standard output points at
+    /dev/null first, so Python's own flush at the exit cannot fail on it again."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(null, (stream or sys.stdout).fileno())
+        os.close(null)
+    except (OSError, ValueError):  # (no standard output to point anywhere: nothing more is written to it)
+        pass
+    return 141
+
+
+class PipeGuard:
+    """Standard output for a command run in this process when it is no terminal: a reader that went (sandbox-ai
+    wizard options | head) ends the command at its next write - SystemExit(141), which no command's own `except
+    OSError` catches - instead of a command saying "[Errno 32] Broken pipe" (review R4). The stream points at
+    /dev/null from then on (pipe_gone), so what is still buffered and the flush at the exit go nowhere; a reader that
+    goes after the command's last write is the dispatcher's (__main__: pipe_gone)."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text):
+        try:
+            return self._stream.write(text)
+        except BrokenPipeError:
+            raise SystemExit(pipe_gone(self._stream)) from None
+
+    def flush(self):
+        try:
+            self._stream.flush()
+        except BrokenPipeError:
+            pipe_gone(self._stream)
+            try:
+                self._stream.flush()
+            except OSError:
+                pass
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def pipe_guarded():
+    """Standard output guarded (PipeGuard) when it is a pipe or a file; a terminal's as it is."""
+    try:
+        if not sys.stdout.isatty() and not isinstance(sys.stdout, PipeGuard):
+            sys.stdout = PipeGuard(sys.stdout)
+    except (AttributeError, ValueError):  # (no standard output, or a closed one)
+        pass
+
+
 if __name__ == "__main__":
     try:
-        sys.exit(main(sys.argv[1:]))
-    except SystemExit as exc:
-        sys.exit(ended(exc))
+        try:
+            code = main(sys.argv[1:])
+        except SystemExit as exc:
+            code = ended(exc)
+        # (what is still buffered written here, where a reader gone is caught - mcp catalog | head: Python's own
+        #  flush at the exit said "Exception ignored ... BrokenPipeError"; cli review R5)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        code = pipe_gone()
+    sys.exit(code)

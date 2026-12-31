@@ -204,6 +204,11 @@ class Proxy:
     def decisions(self):
         return {}
 
+    def all_lifted(self, *hosts, record=None):  # (no Pentest Mode here)
+        return None
+
+    package_judged = rt.ProxyServer.package_judged
+
     def http_ask(self, verdict, method, url, host, path, body, asked_by=None, exact=None, more=None):
         self.asked.append((verdict["rule"], url, more))
         return {"decision": self.answer, "scope": "once", "reason": "answered"}

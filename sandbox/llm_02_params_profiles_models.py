@@ -1422,7 +1422,7 @@ def loaded_lines(entry):
         elif kept == "explicit":
             parts.append("explicit (stays until unloaded)")
         elif kept == "timed" and item.get("expires_at"):
-            parts.append(f"unloaded at {item['expires_at']} unless used")
+            parts.append(f"unloaded at {textout().zoned_local_time(item['expires_at'])} unless used")
         users = entry["used_by"].get(item["model"])
         if users:
             parts.append(f"used by {', '.join(users)}")
@@ -1438,6 +1438,18 @@ def loaded_lines(entry):
 def in_use_refusal(endpoint, model, users, what):
     return f"{model} on {endpoint['name']} is used by the running sandbox(es) {', '.join(users)}: {what} would " \
            f"take it from them (their next request loads it again, or fails); --force does it all the same"
+
+
+def taken_anyway(endpoint, model, users, what, read=None, terminal=None):
+    """WHAT (unloading MODEL, loading it again) while the running sandboxes USERS use it: on a terminal asked once - No
+    first, it takes the model from them - and then done as --force does it. True when it is to be done; else the
+    refusal (in_use_refusal) is raised. Before, the refusal named --force to type and the command again (dead-end
+    round R19)."""
+    if fixes_module().choice_asked(f"{model} on {endpoint['name']} is used by the running sandbox(es) "
+                                   f"{', '.join(users)}: {what} all the same (their next request loads it again, "
+                                   "or fails)", read, terminal):
+        return True
+    raise ValueError(in_use_refusal(endpoint, model, users, what))
 
 
 PULL_TIMEOUT = 6 * 3600  # seconds a model's download on its server may take (llm load --pull)
@@ -1497,7 +1509,7 @@ def load_model(endpoint, model, client, context=None, ttl=None, force=False, run
         if explicit and context and have and context != have:
             instance = explicit[0]["instance"]
             if users and not force:
-                raise ValueError(in_use_refusal(endpoint, model, users, f"loading it again with context {context}"))
+                force = taken_anyway(endpoint, model, users, f"loading it again with context {context}")
             # (unloaded and loaded with CONTEXT when asked - No first - dead-end r9 s5a: the unload was a line to
             # type, then the load again)
             if not fixes_module().choice_asked(f"{model} is loaded explicitly with context {have} ({instance}): "
@@ -1513,7 +1525,7 @@ def load_model(endpoint, model, client, context=None, ttl=None, force=False, run
                 + (f", context {have}" if have else "") + "): it stays until it is unloaded")
             return 0
         if mine and users and not force:
-            raise ValueError(in_use_refusal(endpoint, model, users, "reloading it"))
+            force = taken_anyway(endpoint, model, users, "reloading it")
         context = context or next((item["context"] for item in mine if item.get("context")), None)
         for item in mine:  # JIT: unloaded first, never two copies in memory
             client.json("/api/v1/models/unload", body={"instance_id": item["instance"]})
@@ -1533,7 +1545,7 @@ def load_model(endpoint, model, client, context=None, ttl=None, force=False, run
                              f"llm load {endpoint['name']} {model} --pull)")
         have = next((item.get("context") for item in mine if item.get("context")), None)
         if mine and users and not force and context and have and context != have:
-            raise ValueError(in_use_refusal(endpoint, model, users, f"loading it again with context {context}"))
+            force = taken_anyway(endpoint, model, users, f"loading it again with context {context}")
         body = {"model": model, "keep_alive": ttl if ttl is not None else -1, "stream": False}
         if context:
             body["options"] = {"num_ctx": context}
@@ -1576,7 +1588,7 @@ def unload_model(endpoint, target, client, force=False, runs=None, out=print):
     model = chosen[0]["model"]
     users = model_users(endpoint, runs).get(model) or []
     if users and not force:
-        raise ValueError(in_use_refusal(endpoint, model, users, "unloading it"))
+        force = taken_anyway(endpoint, model, users, "unloading it")
     for item in chosen:
         if kind == "lmstudio":
             client.json("/api/v1/models/unload", body={"instance_id": item["instance"]})

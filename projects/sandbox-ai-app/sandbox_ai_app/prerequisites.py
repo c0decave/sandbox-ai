@@ -858,6 +858,17 @@ class Prerequisites:
         """The MCP servers the start's project defines itself (none known: a page may say)."""
         return set()
 
+    def prerequisite_named_logins(self):
+        """{agent: NAME} of the start's --login NAME (its lead's named login), or {}: checked and made (R3)."""
+        name, argv = None, [str(token) for token in self.prerequisite_argv()]
+        for index, token in enumerate(argv):
+            option, equals, value = token.partition("=")
+            if option == "--":
+                break
+            if option in ("--login", "-lg"):
+                name = value if equals else (argv[index + 1] if index + 1 < len(argv) else None)
+        return {self.prerequisite_agent(): name} if name and name != "default" else {}
+
     def prerequisite_login_agents(self):
         """The agents whose login the start's host must have (login_needs: the start's agent and those --with; a
         page that starts several - the Board's Team part, each member - says which)."""
@@ -991,7 +1002,8 @@ class Prerequisites:
                 # This machine's own: read here and now from the login files (no process). With every login there the
                 # start is held up by nothing; one that is missing is asked about below.
                 try:
-                    there = self.sai.logged_in_here(logins, self.prerequisite_session())
+                    named = self.prerequisite_named_logins()
+                    there = self.sai.logged_in_here(logins, self.prerequisite_session(), *([named] if named else []))
                 except Exception as exc:  # noqa: BLE001 - not read: the launcher says what is missing
                     applog.log("INFO", "prerequisites", f"{why}: this machine's logins could not be read "
                                                         f"({applog.error_text(exc)}): the launcher checks them")
@@ -1117,7 +1129,8 @@ class Prerequisites:
                        "--image-variant": variants,
                        "--vpn": lambda: [e["profile"] for e in self.sai.host_vpn_profiles(host)],
                        "--mcp": lambda: [row[0] for row in self.sai.host_mcp_servers(host)],
-                       LOGIN: lambda: self.sai.host_logged_in(host, needs[LOGIN], session),
+                       LOGIN: lambda: self.sai.host_logged_in(host, needs[LOGIN], session, *(
+                           [self.prerequisite_named_logins()] if self.prerequisite_named_logins() else [])),
                        LLM_TUNNEL: lambda: self.read_tunnel_offers(host, needs[LLM_TUNNEL]),
                        IMAGE: lambda: self.agent_images_built(host, needs[IMAGE]),
                        PLAN: plan}
@@ -2082,7 +2095,8 @@ class Prerequisites:
             name = left.pop(0)
             stages[context] = (time.monotonic(), f"the login of {name} in a terminal on {host}")
             try:
-                argv = self.sai.login_argv(host, name)
+                named = self.prerequisite_named_logins().get(name)
+                argv = self.sai.login_argv(host, name, **({"name": named} if named else {}))
             except Exception as exc:  # noqa: BLE001 - said; the start waits
                 warn(self, tr("Not started"), printable_text(exc))
                 over()

@@ -563,8 +563,8 @@ def ask_values(args, read=None, terminal=None):
         return
     fixes = module("fixes", "_fixes")
     if not (fixes.on_terminal() if terminal is None else terminal):
-        raise ValueError(f"ssh-keys add {args.name}: --secret SECRET (the private key) and --for TARGET (where it may "
-                         "reach) are needed; on a terminal both are asked")
+        raise ValueError(f"the key {args.name} needs --secret SECRET (the private key) and --for TARGET (where it may "
+                         "reach); on a terminal both are asked")
     read = read or input
     if not args.targets:
         args.targets = str(read(f"The targets the key {args.name} may reach ([USER@]HOST[:PORT], several with a "
@@ -585,14 +585,20 @@ def add(args, out, check_secret=None, read=None, terminal=None):
         raise ValueError(f"a key's name is lower case letters, digits, - and _ (at most 27): {args.name!r}")
     ask_values(args, read, terminal)
     if not SECRET.fullmatch(args.secret):
-        raise ValueError(f"--secret {args.secret!r}: the name of a secret of sandbox-ai secrets")
+        # (why, and its nearest valid name: asked once on a terminal - secret_store.name_offered)
+        store = module("secret_store", "_store")
+        args.secret = store.name_offered(args.secret, "nothing was added",
+                                         on_terminal=module("fixes", "_fixes").on_terminal() if terminal is None
+                                         else terminal)
     mode = args.mode or DEFAULT_MODE
     commands = args.commands or ["read-free"]
     if commands[0] not in COMMANDS or (commands[0] == "allowlist") != (len(commands) == 2) or len(commands) > 2:
         raise ValueError("--commands is ask-all, read-free, free, or allowlist FILE")
     allowlist = read_allowlist(commands[1]) if commands[0] == "allowlist" else []
     size = parse_size(args.max_transfer) if args.max_transfer else DEFAULT_MAX_TRANSFER
-    targets = checked_targets(args.targets, "--for", args.name)
+    # (--for repeated: every one of them - the last alone was kept before, review R4)
+    targets = checked_targets(",".join(args.targets) if isinstance(args.targets, list) else args.targets, "--for",
+                              args.name)
     known = [checked_known_host(text, targets) for text in args.known_host or []]
     record = checked_record({"name": args.name, "secret": args.secret, "targets": targets, "mode": mode,
                              "known_hosts": known, "commands": commands[0], "allowlist": allowlist,
@@ -611,15 +617,17 @@ def add(args, out, check_secret=None, read=None, terminal=None):
                                  "forgets it")
             keys = [entry for entry in keys if entry["name"] != args.name]
         save([*keys, record])
+    # (the host keys said once - the same "no host key is pinned" twice before, review R4; lines folded on a terminal
+    # by main's FittedOut)
     out(f"the key {args.name} is kept ({', '.join(targets)}): start with --ssh-key {args.name}")
-    for line in key_lines(record)[1:]:
-        out(line)
+    for line in key_lines(record)[1:2 if not known and mode != "agent" else None]:
+        out("  " + line.strip())
     if mode == "proxy":
         proxy = proxy_module()
-        out(f"  {proxy.RECORDING_NOTICE[0].upper() + proxy.RECORDING_NOTICE[1:]}.")
-        out(f"  {proxy.WATCH_NOTICE[0].upper() + proxy.WATCH_NOTICE[1:]}.")
-        out(f"  {proxy.FORWARD_NOTICE[0].upper() + proxy.FORWARD_NOTICE[1:]}. Needs Podman (not Bubblewrap) and the SSH image: "
-            "sandbox-ai build ssh")
+        out("  " + f"{proxy.RECORDING_NOTICE[0].upper() + proxy.RECORDING_NOTICE[1:]}.")
+        out("  " + f"{proxy.WATCH_NOTICE[0].upper() + proxy.WATCH_NOTICE[1:]}.")
+        out("  " + f"{proxy.FORWARD_NOTICE[0].upper() + proxy.FORWARD_NOTICE[1:]}. Needs Podman (not Bubblewrap) and the "
+                  "SSH image: sandbox-ai build ssh")
         fixes = module("fixes", "_fixes")
         if fixes.on_terminal() if terminal is None else terminal:  # (not there, or of other files: asked, built here)
             _, built, stale = image_reference()
@@ -627,15 +635,15 @@ def add(args, out, check_secret=None, read=None, terminal=None):
                 fixes.next_offered("build the SSH image" + (" again" if built else ""), ["sandbox-ai", "build", "ssh"],
                                    read=read, terminal=True)
     if mode == "agent":
-        out(f"  {agent_module().LIMIT_NOTICE}")
+        out("  " + agent_module().LIMIT_NOTICE)
         try:
             agent_module().pinned_for(record)
         except ValueError as exc:
-            out(f"  note: {exc} (a start with this key is refused until every target's host key is pinned: the container "
-                "signs for pinned host keys only, and nobody can be asked on a first connection)")
+            out("  " + f"note: {exc} (a start with this key is refused until every target's host key is pinned: the "
+                      "container signs for pinned host keys only, and nobody can be asked on a first connection)")
     if not known and mode != "agent":
-        out("  no host key is pinned: the first connection to each target asks you, showing the fingerprint (--known-host "
-            "pins it for good: ssh-keyscan -p PORT HOST prints it)")
+        out("  " + "no host key is pinned: the first connection to each target asks you, showing the fingerprint "
+                  "(--known-host pins it for good: ssh-keyscan -p PORT HOST prints it)")
     return 0
 
 
@@ -664,7 +672,8 @@ def keep_key_file(secret, file, out, run=subprocess.run):
     if done.returncode != 0:
         raise ValueError(f"the key file was not kept as the secret {secret}: "
                          + (done.stderr or done.stdout or b"").decode("utf-8", "replace").strip()[-400:])
-    out(f"{secret}: the private key of {path_} is kept as a secret (its file stays where it is)")
+    out(f"{secret}: the private key of {textout().home_short(str(path_))} is kept as a secret (its file stays where "
+        "it is)")
 
 
 def secret_problem(secret):
@@ -690,12 +699,34 @@ def listing(args, out):
     if args.json:
         out(json.dumps([public(key) for key in keys], indent=2))
         return 0
+    t = textout()
     if not keys:
-        out("no SSH keys: sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET")
-    for key in keys:
-        for line in key_lines(key):
-            out(line)
+        t.paragraph("no SSH keys: sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET", "muted", out)
+        return 0
+    # (a table, what the key may do last - before: three lines of prose per key)
+    t.table(["NAME", "MODE", "SECRET", "PINNED", "POLICY", "TARGETS"],
+            [[key["name"], key["mode"], key["secret"],
+              str(len(key["known_hosts"])) if key["known_hosts"] else t.style("none", "warn"), policy_text(key, True),
+              ", ".join(key["targets"])] for key in keys], out, indent=0)
     return 0
+
+
+def textout():
+    return module("textout", "_textout")
+
+
+def policy_text(key, short=False):
+    """What a key's mode lets the agent do, in a few words (SHORT: list's column, else show's field)."""
+    if key["mode"] == "proxy":
+        return "recorded; watch, type, end" if short else \
+            "its plain ssh, scp, sftp and git through a proxy; everything recorded; you can watch, type and end it"
+    if key["mode"] == "agent":
+        return ("agent socket" if short else "an SSH agent socket") + \
+            ("; asks each signature" if key["confirm"] else "")
+    return (("" if short else "MCP tools; ") + f"commands {key['commands']}"
+            + (f" ({len(key['allowlist'])} prefixes)" if key["commands"] == "allowlist" else "")
+            + f"; transfers {key['transfers']}" + (f" <= {size_text(key['max_transfer'])}" if short else
+                                                   f", at most {size_text(key['max_transfer'])}"))
 
 
 def show(args, out):
@@ -713,26 +744,45 @@ def show(args, out):
     if args.json:
         out(json.dumps({**public(key), "server": server_name(key["name"]), "egress": egress(key), "rules": ruleset}, indent=2))
         return 0
-    for line in key_lines(key):
-        out(line)
+    t = textout()
+    # (one key: its name as the heading, its fields aligned, the notes wrapped, its rules a table - before: prose lines)
+    t.section(key["name"], out=out, note=f"mode {key['mode']}")
+    fields = [("targets", ", ".join(key["targets"])), ("secret", key["secret"]), ("may do", policy_text(key)),
+              ("host keys", f"{len(key['known_hosts'])} pinned" if key["known_hosts"] else
+               t.style("none pinned: the first connection asks you with the fingerprint", "warn"))]
+    if key["mode"] == "mcp":
+        fields += [("MCP server", f"{server_name(key['name'])} (its sandbox: sandbox-ai list; end it: sandbox-ai mcp "
+                                  "stop)"), ("network", egress_words(egress(key)))]
+    t.fields(fields, out=out)
     if key["mode"] == "proxy":
         proxy = proxy_module()
-        out("  no MCP server and no rules: a container beside the agent holds the key and the agent's own ssh goes through it "
-            "(sandbox-ai ssh-keys sessions|watch|inject|kill|replay RUN)")
-        out(f"  {proxy.RECORDING_NOTICE[0].upper() + proxy.RECORDING_NOTICE[1:]}.")
-        out(f"  {proxy.FORWARD_NOTICE[0].upper() + proxy.FORWARD_NOTICE[1:]}.")
+        t.paragraph("no MCP server and no rules: a container beside the agent holds the key and the agent's own ssh "
+                    "goes through it (sandbox-ai ssh-keys sessions|watch|inject|kill|replay RUN)", out=out, indent=2)
+        t.paragraph(f"{proxy.RECORDING_NOTICE[0].upper() + proxy.RECORDING_NOTICE[1:]}.", "warn", out, indent=2)
+        out("  " + f"{proxy.FORWARD_NOTICE[0].upper() + proxy.FORWARD_NOTICE[1:]}.")
         return 0
     if key["mode"] == "agent":
-        out("  no MCP server and no rules: the key container's agent socket (sandbox-ai ssh-keys log shows each signature "
-            "and refusal)")
-        out(f"  {agent_module().LIMIT_NOTICE}")
+        t.paragraph("no MCP server and no rules: the key container's agent socket (sandbox-ai ssh-keys log shows each "
+                    "signature and refusal)", out=out, indent=2)
+        out("  " + agent_module().LIMIT_NOTICE)
         return 0
-    out(f"  MCP server: {server_name(key['name'])} (its sandbox: sandbox-ai list; end it: sandbox-ai mcp stop); network: {json.dumps(egress(key))}")
-    out("  rules (the first that matches decides):")
-    for item in ruleset["mcp"]:
-        tools = item["tool"] if isinstance(item["tool"], str) else ",".join(item["tool"])
-        out(f"    {item['decision']:5} {tools}: {item['reason']}")
+    out(t.style("  rules (the first that matches decides):", "bold"))
+    t.table(["DECISION", "TOOLS: WHY"],
+            [[t.style(item["decision"], DECISION_KINDS.get(item["decision"], "")),
+              (item["tool"] if isinstance(item["tool"], str) else ", ".join(item["tool"])) + f": {item['reason']}"]
+             for item in ruleset["mcp"]], out, indent=4)
     return 0
+
+
+# A rule's decision in the colour of its state (textout.STATES: allowed, asked, denied).
+DECISION_KINDS = {"allow": "ok", "ask": "warn", "deny": "bad"}
+
+
+def egress_words(found):
+    """What egress() lets the key's server reach, in words: "hosts www.example.org:22; addresses 192.0.2.9:22"."""
+    labels = {"allow_hosts": "hosts", "allow_tcp": "addresses"}
+    return "; ".join(f"{labels.get(key, key)} {', '.join(map(str, value))}" for key, value in found.items()
+                     if value) or "none"
 
 
 def remove(args, out):
@@ -967,19 +1017,43 @@ def log(args, out):
     if args.json:
         out(json.dumps(found, indent=2))
         return 0
+    t = textout()
     if not found:
-        out("no uses of SSH keys" + (" refused" if args.refused else "") + " recorded" + (f" for {args.run}" if args.run else ""))
+        t.paragraph("no uses of SSH keys" + (" refused" if args.refused else "") + " recorded"
+                    + (f" for {args.run}" if args.run else ""), "muted", out)
+        return 0
     # The command, the paths and the target of a call are the agent's words, its process's name too, a failed login's
-    # error the target's: shown, one line each, never acting on this terminal (--json above is for programs).
+    # error the target's: shown, never acting on this terminal (--json above is for programs). A table, the outcome in
+    # its state's colour, what was done last (it wraps) - before: one line of up to 1000 characters each.
     shown = agent_module().one_line
+    rows = []
     for item in found:
         who = f" by {item['process'].get('name') or item['process'].get('exe')}" if isinstance(item.get("process"), dict) and (
             item["process"].get("name") or item["process"].get("exe")) else ""
-        text = f"{item['time']}  {item['key']}  {item['outcome'].upper():24} {item.get('tool') or ''} {item['target']} {item['what']}".rstrip()
-        out(shown(text + (f"  [{item['rule']}]" if item.get("rule") else "") + who, 1000))
-        if item.get("reason") and item["outcome"] != "allowed":
-            out(f"    {shown(item['reason'], 500)}")
+        what = " ".join(part for part in (item.get("tool") or "", item["what"]) if part) \
+            + (f"  [{item['rule']}]" if item.get("rule") else "") + who
+        reason = str(item.get("reason") or "") if item["outcome"] != "allowed" else ""
+        what += f" - {reason}" if reason and reason not in what else ""
+        rows.append([log_time(item["time"]), shown(item["key"], 64), t.style(shown(item["outcome"].upper(), 40),
+                     outcome_kind(item["outcome"])), t.shortened(shown(item["target"], 200), 40) or "-",
+                     shown(what, 1000)])
+    t.table(["TIME", "KEY", "OUTCOME", "TARGET", "WHAT"], rows, out, indent=0)
     return 0
+
+
+def outcome_kind(outcome):
+    """The colour of a use's OUTCOME (entries()): that of its state word (textout.STATES)."""
+    if outcome in ("refused", "not allowed by you", "circumvention"):
+        return "bad"
+    return textout().STATE_KIND.get(str(outcome).split(" ")[0], "")
+
+
+def log_time(value):
+    """A log's UTC time ("2026-12-10T10:00:00Z") as this machine's local time, to the second; any other text shown."""
+    seconds = textout().utc_seconds(value)
+    if seconds is None:
+        return agent_module().one_line(value, 40) or "-"
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(seconds))
 
 
 BUILDERS["mcp"] = definition
@@ -1024,9 +1098,9 @@ def parser():
                                                           "(without it: asked on a terminal, with the key's file)")
     added.add_argument("--key-file", metavar="FILE",
                        help="the private key's file: kept as the secret SECRET now (when no secret of that name is kept)")
-    added.add_argument("--for", dest="targets", metavar="TARGET[,TARGET...]",
+    added.add_argument("--for", dest="targets", metavar="TARGET[,TARGET...]", action="append",
                        help="[USER@]HOST[:PORT], a name with a dot or an address: the only places the key reaches "
-                            "(without it: asked on a terminal)")
+                            "(repeatable; without it: asked on a terminal)")
     added.add_argument("--mode", choices=MODES, help="proxy (the default): an SSH proxy beside the agent holds the key, the "
                                                       "agent uses plain ssh/scp/sftp/git and everything is recorded; you can "
                                                       "watch, type into and end its sessions. mcp: an MCP server holds the key "

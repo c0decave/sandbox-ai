@@ -16,6 +16,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import os
 from pathlib import Path
 import secrets
@@ -142,6 +143,7 @@ def fake_profile_account(access_token, timeout=None):
 @pytest.fixture(autouse=True)
 def account_lookup(monkeypatch):
     monkeypatch.setattr(s, "claude_profile_account", fake_profile_account)
+    monkeypatch.setattr(s, "CHOSEN_LOGINS", {})  # (a named login chosen by one test is never another's)
 
 
 class FakeClaude:
@@ -233,12 +235,13 @@ def store_login(oauth):
 class Run:
     """A sandbox's start (prepare_home and the write-back state, as main() makes them), its Claude, its end."""
 
-    def __init__(self, tmp_path, name, server, state_dir=False):
+    def __init__(self, tmp_path, name, server, state_dir=False, login=None):
         self.home = tmp_path / name
         self.home.mkdir(mode=0o700)
         (tmp_path / "work").mkdir(exist_ok=True)
         options = ["claude", "--workspace", str(tmp_path / "work")] + (["--state-dir", str(self.home)] if state_dir else [])
-        self.a = s.parse_args(options)
+        self.a = s.parse_args(options + (["--login", login] if login else []))
+        s.apply_login(self.a)  # (as launch() does after the defaults: the named login's store from here on)
         with contextlib.redirect_stderr(io.StringIO()):
             s.prepare_home(self.a, self.home)
         self.pair = s.claude_credential_pair(self.a, self.home)
@@ -402,7 +405,7 @@ def test_an_expired_access_token_is_handed_in_and_refreshed_at_the_first_request
     stored = store_login(server.login(lifetime=-10 * HOUR))  # the last run ended ten hours ago
     assert s.login_state("claude") == ("store", None)
     assert login.status() == 0
-    assert "access token refreshes on use" in capsys.readouterr().out
+    assert re.search(r"claude +central .* refreshes on use", capsys.readouterr().out)
     run = Run(tmp_path, "run", server)
     assert s.claude_token_status(run.home / ".claude/.credentials.json").startswith("Claude access token expired")
     # Onboarding is marked done, so Claude does not offer a new login instead of refreshing.
@@ -416,13 +419,14 @@ def test_a_refresh_token_past_its_expiry_needs_a_new_login(tmp_path, host, serve
     stored = store_login({**server.login(), "refreshTokenExpiresAt": int((time.time() - 60) * 1000)})
     assert s.login_state("claude") == ("store", "expired")
     login.status()
-    assert "expired, log in again" in capsys.readouterr().out
+    assert re.search(r"claude +central +user@\S+ +subscription +expired +",
+                     capsys.readouterr().out)
     run = Run(tmp_path, "run", server)
     assert "hasCompletedOnboarding" not in json.loads((run.home / ".claude.json").read_text() or "{}")
     # A login with time left says how long it can still be renewed (the provider's own figure).
     store_login({**s.claude_oauth(stored), "refreshTokenExpiresAt": int((time.time() + 30 * 86400 + 600) * 1000)})
     login.status()
-    assert "renewable for 30 more days" in capsys.readouterr().out
+    assert "renew 30 d" in capsys.readouterr().out
 
 
 # --- question 3: a long idle run can refresh: the token endpoint is the provider's, open in every mode ----------
@@ -692,3 +696,144 @@ def test_main_keeps_the_stored_login_when_the_sandbox_logs_in_with_another_accou
     assert f"{ANOTHER} to sandbox-ai's login store; sandbox-ai's login store keeps its own login" in err.getvalue()
     printed = err.getvalue() + out.getvalue()
     assert not any(token in printed for token in server.tokens())
+
+
+# --- named logins: two sessions of two accounts, refreshed at the same time (coordinator 2026-12-30) ---------------
+
+
+def test_two_named_logins_of_two_accounts_refresh_at_once_each_into_its_own(tmp_path, host, server, monkeypatch):
+    """`--login alpha` and `--login beta`: two accounts kept side by side; both sandboxes refresh at the same moment,
+    each refresh goes back into the named login it came from (never the other one or the default), and the
+    same-account check holds per name: the other account's login planted in one of them is not taken back."""
+    monkeypatch.setattr(login, "_launcher", s)  # (`sandbox-ai login claude --name NAME` keeps it with this launcher)
+    stores = {}
+    for name in ("alpha", "beta"):
+        s.use_login(name, ["claude"])
+        stores[name] = store_login(server.login())
+    s.use_login(None, ["claude"])
+    assert stores["alpha"] != stores["beta"] and "named" in stores["alpha"].parts
+    assert not s.store_login("claude"), "the default stays as it was: none"
+    runs = {name: Run(tmp_path, name, server, login=name) for name in stores}
+    for name, run in runs.items():
+        assert run.claude.memory["accessToken"] == s.claude_oauth(stores[name])["accessToken"]
+    expire(*runs.values())
+    done = {}
+    threads = [threading.Thread(target=lambda n=name, r=run: done.__setitem__(n, r.claude.use()))
+               for name, run in runs.items()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert done == {"alpha": True, "beta": True}
+    synced = {name: [None] for name in runs}
+    threads = [threading.Thread(target=lambda n=name, r=run: synced[n].__setitem__(0, r.sync()))
+               for name, run in runs.items()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    for name, run in runs.items():
+        assert "written back" in str(synced[name][0]), synced
+        assert s.claude_oauth(stores[name])["refreshToken"] == run.claude.memory["refreshToken"]
+    accounts = {name: server.account(s.claude_oauth(stores[name])["accessToken"]) for name in stores}
+    assert accounts["alpha"] != accounts["beta"] and None not in accounts.values()
+    # beta's login planted in alpha's sandbox (a /login of the other account there): alpha's store keeps its own
+    before = s.claude_oauth(stores["alpha"])
+    planted = json.loads(runs["beta"].claude.path.read_text())
+    planted["claudeAiOauth"] = {**planted["claudeAiOauth"], "expiresAt": before["expiresAt"] + 60_000}
+    runs["alpha"].claude.path.write_text(json.dumps(planted))
+    runs["alpha"].sync()
+    assert s.claude_oauth(stores["alpha"])["refreshToken"] == before["refreshToken"], "another account: not taken"
+
+
+# --- auth review R2: a login given while it runs (sandbox-ai login give RUN) is its source from then on -------------
+
+def given(run, path, kind="claude"):
+    """What `sandbox-ai login give RUN` does to the running sandbox RUN (session_login.give_login): first its launcher
+    is told (LOGIN_GIVEN in the run's directory: the login file given, digests), then the login is put into its HOME
+    and Claude reads it."""
+    control = run.home.parent / f"{run.home.name}-control"
+    control.mkdir(exist_ok=True)
+    written = run.claude.path.read_bytes() if path is None else \
+        s.merge_claude_login(run.claude.path.read_bytes(), s.claude_oauth(path))
+    (control / s.LOGIN_GIVEN).write_text(json.dumps({"version": 1, "given": {kind: {
+        "at": time.time(), "path": str(path) if path else None, "store": s.credential_digest(path) if path else None,
+        "sandbox": __import__("hashlib").sha256(written).hexdigest()}}}))
+    run.state["given_dir"] = str(control)
+    run.claude.path.write_bytes(written)
+    run.claude.memory = run.claude.read()
+    return control
+
+
+def test_the_central_login_given_to_a_sandbox_of_the_hosts_login_is_refreshed_into_the_store_not_the_host(
+        tmp_path, host, server):
+    """A sandbox started with the host's own Claude login (no login store yet); then `sandbox-ai login claude` (a
+    second login of the same account) and `login give RUN claude`. Before, the live sync took the given login for a
+    refresh of the host's and wrote it over the host's own login (same account: the check let it through) - host and
+    store then shared one rotating refresh token and logged each other out."""
+    credentials = host_login(host, server)
+    run = Run(tmp_path, "run", server)
+    family = server.access[json.loads(credentials.read_text())["claudeAiOauth"]["accessToken"]][0]
+    second = server.pair(family)  # (the same account, a login of its own)
+    stored = store_login({"accessToken": second["access_token"], "refreshToken": second["refresh_token"],
+                          "expiresAt": int((time.time() + HOUR) * 1000), "scopes": ["user:inference"]})
+    host_before = credentials.read_bytes()
+    given(run, stored)
+    assert run.sync() is None, "the given login is the store's: nothing to write"
+    expire(run)
+    assert run.claude.use()
+    assert run.sync() == "refreshed Claude credentials written back to sandbox-ai's login store"
+    assert credentials.read_bytes() == host_before, "the host keeps its own login"
+    assert s.claude_oauth(stored)["refreshToken"] == run.claude.memory["refreshToken"]
+    expire(run)
+    assert run.claude.use() and run.end() == "refreshed Claude credentials written back to sandbox-ai's login store"
+    assert credentials.read_bytes() == host_before and server.reuses == 0
+
+
+def test_another_sessions_login_given_is_written_back_nowhere(tmp_path, host, server):
+    stored = store_login(server.login())
+    before = stored.read_bytes()
+    run = Run(tmp_path, "run", server)
+    other = server.login()
+    sandbox_relogin(run, other)  # (the login of another session, put in by login give --from-session)
+    given(run, None)
+    expire(run)
+    assert run.claude.use()
+    assert run.sync() is None and run.end() is None
+    assert stored.read_bytes() == before, "the store keeps its own"
+
+
+def test_a_named_login_given_to_a_qwen_sandbox_never_lands_in_the_unnamed_store(tmp_path, host, monkeypatch):
+    """Qwen's write-back compares no account (merge_refreshed: its resource URL only): a named login given to a sandbox
+    of the unnamed one went into the unnamed store at its end."""
+    monkeypatch.setattr(login, "_launcher", s)
+    work = tmp_path / "work"
+    work.mkdir()
+    default = {"access_token": "qa-default", "refresh_token": "qr-default", "resource_url": "portal.qwen.ai",
+               "expiry_date": int(time.time() * 1000) + 3_600_000, "token_type": "Bearer"}
+    login.write_store("qwen", {s.AUTH_TARGETS["qwen"]: json.dumps(default).encode()})
+    s.use_login("work", ["qwen"])
+    named = {**default, "access_token": "qa-work", "refresh_token": "qr-work"}
+    login.write_store("qwen", {s.AUTH_TARGETS["qwen"]: json.dumps(named).encode()})
+    named_path = s.auth_store("qwen") / s.AUTH_TARGETS["qwen"]
+    s.use_login(None, ["qwen"])
+    home = tmp_path / "qwen-home"
+    home.mkdir(mode=0o700)
+    a = s.parse_args(["qwen", "--workspace", str(work)])
+    with contextlib.redirect_stderr(io.StringIO()):
+        s.prepare_home(a, home)
+    before = s.store_writeback_state(a, home)
+    assert before is not None
+    default_path = s.auth_store("qwen") / s.AUTH_TARGETS["qwen"]
+    # login give RUN qwen --name work: told first, then put into its HOME; then Qwen refreshes it
+    a.control_dir = tmp_path / "control"
+    a.control_dir.mkdir()
+    (a.control_dir / s.LOGIN_GIVEN).write_text(json.dumps({"version": 1, "given": {"qwen": {
+        "at": time.time(), "path": str(named_path), "store": s.credential_digest(named_path),
+        "sandbox": __import__("hashlib").sha256(named_path.read_bytes()).hexdigest()}}}))
+    (home / s.AUTH_TARGETS["qwen"]).write_bytes(named_path.read_bytes())
+    (home / s.AUTH_TARGETS["qwen"]).write_text(json.dumps({**named, "access_token": "qa-work-2",
+                                                            "refresh_token": "qr-work-2"}))
+    message = s.store_writeback(home, a, before)
+    assert json.loads(default_path.read_text())["refresh_token"] == "qr-default", "the unnamed login stays its own"
+    assert json.loads(named_path.read_text())["refresh_token"] == "qr-work-2", message

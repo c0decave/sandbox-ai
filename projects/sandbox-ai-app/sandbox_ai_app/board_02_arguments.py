@@ -129,7 +129,7 @@ def values(board, sai=None):
 MODE_CHOICES = ("--ask", "--privacy-check")
 
 
-MODE_ORDER = ("lax", "low", "medium", "high", "paranoid")
+MODE_ORDER = ("open", "lax", "low", "medium", "high", "paranoid")
 
 
 def board_mode(board, plan=None):
@@ -151,7 +151,7 @@ def board_mode(board, plan=None):
                 floor = value
         index += 1
     mode = mode or str(board.document_extra.get("mode") or "")
-    if floor in MODE_ORDER[3:] and (mode not in MODE_ORDER or MODE_ORDER.index(floor) > MODE_ORDER.index(mode)):
+    if floor in ("high", "paranoid") and (mode not in MODE_ORDER or MODE_ORDER.index(floor) > MODE_ORDER.index(mode)):
         return floor
     return mode
 
@@ -209,6 +209,8 @@ def document_argv(board):
         argv += ["--project-name", extra["name"]]
     if "budget" in extra and not isinstance(extra["budget"], (bool, dict, list)) and extra["budget"] is not None:
         argv += ["--budget", str(extra["budget"])]  # (as the launcher takes it from the file: merge_config)
+    if isinstance(extra.get("login"), str) and extra["login"]:
+        argv += ["--login", extra["login"]]  # (the project's named login: sandbox-ai login AGENT --name NAME)
     return argv
 
 
@@ -653,7 +655,7 @@ def parse_command(sai, text, known=()):
 
 
 DOCUMENT_OPTIONS = {"--mode": "mode", "--canaries": "canaries", "--no-canaries": "canaries", "--keep": "keep",
-                    "--no-keep": "keep", "--project-name": "name", "--budget": "budget"}
+                    "--no-keep": "keep", "--project-name": "name", "--budget": "budget", "--login": "login"}
 
 
 def _document_of(sai, board, argv):
@@ -661,7 +663,7 @@ def _document_of(sai, board, argv):
     of the keys the board's file has already (its mode, canaries, kept HOME, name, budget, debug logs: document_argv)
     is that key again, changed or - no longer in ARGV - gone; any other option stays an option (Other options)."""
     before = json.loads(json.dumps(board.document_extra))
-    held = {key for key in ("mode", "canaries", "keep", "name", "budget") if key in before
+    held = {key for key in ("mode", "canaries", "keep", "name", "budget", "login") if key in before
             and document_argv(_only(board, key))}
     tokens = list(backend.canonical_of(sai)(list(argv))) if sai is not None else list(argv)
     found, rest = {}, []
@@ -669,7 +671,8 @@ def _document_of(sai, board, argv):
         name, equals, attached = group[0].partition("=")
         key = DOCUMENT_OPTIONS.get(name)
         value = attached if equals else (group[1] if len(group) == 2 else None)
-        if key not in held or (name in ("--mode", "--canaries", "--project-name", "--budget") and value is None):
+        if key not in held or (name in ("--mode", "--canaries", "--project-name", "--budget", "--login")
+                               and value is None):
             rest += group
         elif name == "--canaries":
             found[key] = [item for item in value.split(",") if item]

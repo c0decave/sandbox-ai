@@ -113,7 +113,7 @@ def server_list(served=None):
     for name, d in sorted(definitions().items()):
         defaults = default_limits(d)
         running = []
-        older = older_instances(name, d) if "image" in d or "rootfs" in d else []
+        older = older_instances(name, d) if image_kind(d) else []
         for instance in instances(name):
             state = load_state(instance)
             limits = state.get("limits") if isinstance(state.get("limits"), dict) else \
@@ -139,40 +139,43 @@ def server_list(served=None):
         found.append({"name": name, "status": "running" if running else "stopped",
                       "command": (burp_module().label(d) if "burp" in d else
                                   endpoints_module().label(d) if "endpoint_entry" in d else
+                                  remote_module().label(d) if is_remote(d) else
                                   d["image"] if "image" in d else f"rootfs {d['rootfs']['sha256'][:12]}" if "rootfs" in d
                                   else " ".join(d["command"])) + (f"  (vpn {d['vpn']})" if d.get("vpn") else ""),
                       "serves": served.get(name, []), "limits": defaults, "instances": running,
-                      "kind": "image" if "image" in d else "rootfs" if "rootfs" in d else
+                      "kind": "image" if "image" in d else "rootfs" if "rootfs" in d else "remote" if is_remote(d) else
                       "helper" if "helper" in d else "command", "own": name in own,
                       "definition": {key: value for key, value in d.items() if key != "rootfs"},
                       # Its folders as people read them ("the start's workspace", "its own folder PATH"): folders_of.
-                      "folders": folders_of(name, d) if "image" in d or "rootfs" in d else [],
-                      "folder_warnings": folder_warnings(name, d) if "image" in d or "rootfs" in d else [],
+                      "folders": folders_of(name, d) if image_kind(d) else [],
+                      "folder_warnings": folder_warnings(name, d) if image_kind(d) else [],
                       # Its variables, each with where its value comes from (variables_of; a secret's value never).
-                      "variables": variables_of(d) if "image" in d or "rootfs" in d else [],
-                      "builtin_defaults": default_limits({"image": ""} if "image" in d or "rootfs" in d
+                      "variables": variables_of(d) if image_kind(d) else [],
+                      "builtin_defaults": default_limits({"image": ""} if image_kind(d)
                                                          else {"command": []}) if "helper" not in d else None,
                       "last_problem": problem,
-                      "below_recommended": below_recommended(d) if "image" in d or "rootfs" in d else {},
+                      "below_recommended": below_recommended(d) if image_kind(d) else {},
                       # The newer image (or rootfs) its catalog pins, as that catalog was last read here: mcp update.
-                      "newer": newer_pin(d) if name in own and ("image" in d or "rootfs" in d) else None,
+                      "newer": newer_pin(d) if name in own and image_kind(d) else None,
                       # Its running instances that run an older image than it names (updated since): mcp restart.
                       "older": older,
                       # Where it reaches (an image server: network_label; a command server: its sandbox's own
                       # rules), and what to say of it (egress_note).
-                      "network": network_label(d) if "image" in d or "rootfs" in d else None,
-                      "egress_note": egress_note(name, d, cached_entry(d)) if "image" in d or "rootfs" in d
+                      "network": network_label(d) if image_kind(d) else None,
+                      "egress_note": egress_note(name, d, cached_entry(d)) if image_kind(d)
                       else None,
                       # What its network rules refused last (the newest 5; mcp show: 20) and what was released while
                       # it runs (sandbox-ai mcp allow): the app's Properties show them.
-                      "refused": refused_records(name, 5) if "image" in d or "rootfs" in d else [],
+                      "refused": refused_records(name, 5) if image_kind(d) else [],
                       # (reached at its endpoint: no container, no network of its own - nothing to release)
                       "endpoint": bool(d.get("endpoint")),
+                      # A remote server's login (never a token): {"needed", "logged_in", "expires_at", ...}.
+                      **({"login": remote_module().login_status(name, d)} if is_remote(d) else {}),
                       # What it is made for and is not given here (a device, Tor): a word, not a failure.
                       "needs": server_needs(d, behind=next((vpn_type(i["vpn"]) for i in running if i.get("vpn")),
                                                            None)),
                       "released": {i: released_of(i) for i in instances(name) if released_of(i)}
-                      if "image" in d or "rootfs" in d else {},
+                      if image_kind(d) else {},
                       **origin(name, d)})
     return found
 
@@ -189,42 +192,57 @@ def show(name, as_json=False, out=print):
     if as_json:
         out(json.dumps(found, indent=2))
         return 0
-    printable = shown_text
-    lines = [f"{name}: {found['command']} ({found['kind']}, {found['status']})"]
+    printable, t = shown_text, textout()
+    home = t.home_short
+    items = []  # (KEY, value): its fields, aligned; KEY "" continues the field above
     if found.get("network"):
-        lines.append(f"  network: {found['network']}")
-    lines.append(f"  limits: {limits_text(found['limits'])}")
-    if found["folders"]:
-        lines.append("  folders (in its container: on this machine):")
-        lines += [f"    {folder['target']}: {folder['shown']}" for folder in found["folders"]]
-        if any(folder["default"] == "workspace" for folder in found["folders"]):
-            lines.append("    (the start's workspace: the first workspace of the start that uses it, bound at each "
-                         "start in an instance of that workspace's own)")
+        items.append(("network", found["network"]))
+    if found["kind"] == "remote":
+        login = found.get("login") or {}
+        if login.get("needed") and login.get("kind") == "key":
+            items.append(("login", "its API key cannot be read (sandbox-ai secrets unlock)" if login.get("locked")
+                                   else "an API key, kept" if login.get("logged_in") else
+                                   f"an API key, none kept (sandbox-ai mcp login {name})"))
+        elif login.get("needed"):
+            items.append(("login", remote_module().oauth_module().status_text(login).replace("NAME", name)))
+    else:
+        items.append(("limits", limits_text(found["limits"])))
+    for index, folder in enumerate(found["folders"]):
+        items.append(("folders" if index == 0 else "", f"{folder['target']}: {home(folder['shown'])}"))
+    if any(folder["default"] == "workspace" for folder in found["folders"]):
+        items.append(("", "(in its container: on this machine; the start's workspace: the first workspace of the "
+                          "start that uses it, bound at each start in an instance of that workspace's own)"))
+    elif found["folders"]:
+        items.append(("", "(in its container: on this machine)"))
     elif found["kind"] in ("image", "rootfs"):
-        lines.append("  folders: none")
-    lines += [f"  warning: {text}" for text in found.get("folder_warnings") or []]
+        items.append(("folders", "none"))
+    items += [("warning", text) for text in found.get("folder_warnings") or []]
     if found.get("variables"):
-        lines.append("  variables: " + ", ".join(str(v.get("name")) for v in found["variables"] if isinstance(v, dict)))
+        items.append(("variables", ", ".join(str(v.get("name")) for v in found["variables"] if isinstance(v, dict))))
     if found.get("newer"):
-        lines.append("  " + newer_text(name, found["newer"]))
+        items.append(("image", newer_text(name, found["newer"])))
     if found.get("older"):
-        lines.append("  " + older_text(name, found["older"]))
-    lines += [f"  instance {i['instance']}: " + ", ".join(f"{m.get('target')}={m.get('host')}:{m.get('mode')}"
-                                                         for m in i.get("mounts") or [] if isinstance(m, dict))
+        items.append(("image", older_text(name, found["older"])))
+    items += [(f"instance {i['instance']}", ", ".join(f"{m.get('target')}={home(m.get('host'))}:{m.get('mode')}"
+                                                      for m in i.get("mounts") or [] if isinstance(m, dict)))
               for i in found["instances"] if i["instance"] != name and i.get("mounts")]
     for instance, released in (found.get("released") or {}).items():
-        lines.append(f"  released while {instance} runs: " + ", ".join(v for values in released.values() for v in values))
+        items.append(("released", f"while {instance} runs: "
+                                  + ", ".join(v for values in released.values() for v in values)))
     if found.get("refused"):
-        lines.append(f"  refused connections (newest {len(found['refused'])}; its log: "
-                     f"{state_dir(name) / egress_module().REFUSED_LOG}):")
+        items.append(("refused", f"the newest {len(found['refused'])} connections; its log: "
+                                 f"{home(state_dir(name) / egress_module().REFUSED_LOG)}"))
         for record in found["refused"]:
-            lines.append(f"    {record.get('time')} {record.get('address')}:{record.get('port')}/"
-                         f"{record.get('protocol')}: {record.get('why')}"
-                         + (f" - {record['release']}" if record.get("release") else ""))
-    lines.append(f"  log: {state_dir(name) / 'supervisor.log'}")
-    lines += problem_lines(found.get("last_problem"))
-    for line in lines:
-        out(printable(line))
+            items.append(("", f"{record.get('time')} {record.get('address')}:{record.get('port')}/"
+                              f"{record.get('protocol')}: {record.get('why')}"
+                              + (f" - {record['release']}" if record.get("release") else "")))
+    items.append(("log", home(state_dir(name) / "supervisor.log")))
+    problem = found.get("last_problem")
+    if isinstance(problem, dict):  # its last failure: when, what, why, the fix, its log
+        items += [("last failure", f"{problem.get('time')}: {problem.get('what')}"), ("why", problem.get("why")),
+                  ("fix", problem.get("fix"))] + ([("its log", home(problem["log"]))] if problem.get("log") else [])
+    out(printable(f"{name}: {found['command']} ({found['kind']}, ") + t.state(printable(found["status"])) + ")")
+    t.fields([(key, printable(str(value))) for key, value in items], out=out)
     return 0
 
 
@@ -674,8 +692,11 @@ def check_servers(names=(), backend="podman", vpn=None, timeout=CHECK_SECONDS, o
     servers = definitions()
     unknown = [name for name in names if name not in servers]
     if unknown:
-        raise ValueError(f"Unknown MCP server: {', '.join(unknown)}; defined: {', '.join(sorted(servers)) or 'none'}"
-                         "; add it with sandbox-ai mcp add NAME (sandbox-ai mcp catalog lists the catalogs' servers)")
+        error = ValueError(f"Unknown MCP server: {', '.join(unknown)}; defined: {', '.join(sorted(servers)) or 'none'}"
+                           "; add it with sandbox-ai mcp add NAME (sandbox-ai mcp catalog lists the catalogs' servers)")
+        # (what adds them, for lacking_offered: dead-end round R20)
+        error.fixes, error.mode = adding_fixes(launcher().parse_args(["codex", "--backend", backend]), unknown)
+        raise error
     rows = []
     for name in list(dict.fromkeys(names)) or sorted(servers):
         out(f"sandbox-ai mcp check: {name} ...")
@@ -685,38 +706,47 @@ def check_servers(names=(), backend="podman", vpn=None, timeout=CHECK_SECONDS, o
     return rows
 
 
-def lacking_offered(work, about, again):
+def lacking_offered(work, about, again, rounds=3):
     """WORK() - a command's own check - and, when it is refused with fixes (fixes.py: an image to build), those
     offered as a start offers them (launcher.offer_fixes: asked on a terminal, with --fix without asking - never
-    a `sudo ...` line unasked), then WORK() once more. Without fixes, declined or nobody to ask: the refusal."""
-    try:
-        return work()
-    except ValueError as exc:
-        if not getattr(exc, "fixes", None):
-            raise
-        l = launcher()
-        l.offer_fixes(exc, about=f"sandbox-ai {about}", again=again, yes=l.FIXES.assumed(), flag="--fix")
-        return work()
+    a `sudo ...` line unasked), then WORK() once more - and so on while what it lacks next is new (a server added,
+    then its login: dead-end round R20), at most ROUNDS times. Without fixes, declined or nobody to ask: the
+    refusal."""
+    offered = set()
+    for _ in range(rounds):
+        try:
+            return work()
+        except ValueError as exc:
+            fixes = getattr(exc, "fixes", None) or []
+            ids = {item.get("id") for item in fixes}
+            if not fixes or ids <= offered:
+                raise
+            offered |= ids
+            l = launcher()
+            l.offer_fixes(exc, mode=getattr(exc, "mode", None), about=f"sandbox-ai {about}", again=again,
+                          yes=l.FIXES.assumed(), flag="--fix")
+    return work()
 
 
-def rows_fixed(rows, check_again, offer=None):
-    """`mcp check`'s ROWS after what the failed ones lack was offered (their "fixes": an image to build - asked once
+def rows_fixed(rows, check_again, offer=None, key="server", about="mcp check"):
+    """`mcp check`'s ROWS (`mcp selftest`'s: KEY "name", ABOUT "mcp selftest" - dead-end round R20, its fixes were
+    lines to copy) after what the failed ones lack was offered (their "fixes": an image to build, a login - asked once
     on a terminal for all of them, with --fix without asking) and those servers were checked again
     (CHECK_AGAIN(names) -> rows). Nobody to ask, declined or nothing sandbox-ai can do: ROWS as they are."""
     l = launcher()
-    failed = [row for row in rows if row["result"] == "failed" and any(
+    failed = [row for row in rows if (row.get("result") == "failed" if key == "server" else not row.get("ok")) and any(
         item.get("verdict") == "offered" for item in row.get("fixes") or [])]
     if not failed or not (l.FIXES.on_terminal() or l.FIXES.assumed()):
         return rows
     error = ValueError("; ".join(str(row["reason"]) for row in failed))
     error.fixes = l.FIXES.unique([item for row in failed for item in row["fixes"]])
     try:
-        (offer or l.offer_fixes)(error, about="sandbox-ai mcp check", again="check again",
+        (offer or l.offer_fixes)(error, about=f"sandbox-ai {about}", again=f"{about.split()[-1]} again",
                                  yes=l.FIXES.assumed(), flag="--fix")
     except ValueError:
         return rows  # (declined: the rows say what each lacks, with its fix)
-    again = {row["server"]: row for row in check_again([row["server"] for row in failed])}
-    return [again.get(row["server"], row) for row in rows]
+    again = {row[key]: row for row in check_again([row[key] for row in failed])}
+    return [again.get(row[key], row) for row in rows]
 
 
 def check_line(row):
@@ -1029,14 +1059,37 @@ def build_cli(a, sources):
     return 0
 
 
+def endpoint_asked(name, read=None):
+    """The address of server NAME on a machine of yours (x64dbg's plugin in your VM), typed on the terminal: its URL,
+    or None (empty, the end of input)."""
+    try:
+        text = (read or (lambda prompt: (print(prompt, end="", file=sys.stderr, flush=True), input())[1]))(
+            f"agent-sandbox: {name} is not added: its address on your machine, to add it now (http://ADDRESS:9094/; "
+            "empty: cancel): ")
+    except (EOFError, KeyboardInterrupt):
+        return None
+    return str(text or "").strip() or None
+
+
 def endpoint_cli(a):
     """`sandbox-ai mcp endpoint NAME files|check [--json]` (endpoints.py): an endpoint entry's server on a machine of
     yours - its files written with the steps there, or whether it answers."""
     E = endpoints_module()
     definition = definitions().get(a.name)
     if not isinstance(definition, dict) or "endpoint_entry" not in definition:
-        raise ValueError(f"no server {a.name} on a machine of yours: sandbox-ai mcp add x64dbg --endpoint "
-                         "http://ADDRESS:9094/ (an endpoint entry of the catalog)")
+        said = f"no server {a.name} on a machine of yours"
+        # (on a terminal its address asked right there, then it is added and this goes on - dead-end round R30)
+        url = None if a.json or not launcher().FIXES.on_terminal() else endpoint_asked(a.name)
+        if not url:
+            raise ValueError(f"{said}: sandbox-ai mcp add x64dbg --endpoint http://ADDRESS:9094/ (an endpoint entry "
+                             "of the catalog)")
+        command = ["sandbox-ai", "mcp", "add", "x64dbg", *(["--as", a.name] if a.name != "x64dbg" else []),
+                   "--endpoint", url]
+        if launcher().FIXES.run_one(command, True)[0] != 0:
+            raise ValueError(f"{said}: it was not added")
+        definition = definitions().get(a.name)
+        if not isinstance(definition, dict) or "endpoint_entry" not in definition:
+            raise ValueError(f"{said}: it was not added")
     if a.endpoint_command == "files":
         written = E.files(a.name, definition, destination=a.out)
         steps = E.steps(a.name, definition, written)
@@ -1076,8 +1129,19 @@ def burp_cli(a):
     B = burp_module()
     definition = definitions().get(a.local)
     if not B.is_burp(definition):
-        raise ValueError(f"no Burp server {a.local}: sandbox-ai mcp add burp (host mode: your own Burp; --burp-mode "
-                         "container --burp-jar PATH: your jar in the server's container)")
+        # (what adds it - host mode, your own Burp - asked once on a terminal and done, then this goes on; without
+        # one its fix block, which the app and the web page run in a terminal: dead-end round R30)
+        said = f"no Burp server {a.local}"
+        command = ["sandbox-ai", "mcp", "add", "burp", *(["--as", a.local] if a.local != "burp" else [])]
+        F = launcher().FIXES
+        if a.json or F.step_offered(f"{said}: add it (host mode: your own Burp)", command) != 0:
+            raise ValueError(F.refusal(said, [F.fix("mcp", a.local, said, "add it (host mode: your own Burp; "
+                                                    "--burp-mode container --burp-jar PATH: your jar in its "
+                                                    "container)", [command], duration="a download")],
+                                       flag=None, again="run it again"))
+        definition = definitions().get(a.local)
+        if not B.is_burp(definition):
+            raise ValueError(f"{said}: it was not added")
     record = definition["burp"]
     if a.burp_command == "extension":
         written = B.extension(definition)
@@ -1126,8 +1190,11 @@ def parser():
     pinned.add_argument("name", nargs="?", metavar="NAME", help="one server: its pinned tools with their definitions")
     pinned.add_argument("--project", metavar="DIR", default=".", help="the project (its main workspace; default: here)")
     pinned.add_argument("--forget", action="store_true", help="drop NAME's pin: its next list is pinned anew")
-    pinned.add_argument("--repin", action="store_true", help="pin the list NAME's relay saw last instead (refused "
-                                                             "when the hidden-text checker finds something in it)")
+    pinned.add_argument("--repin", action="store_true", help="pin the list NAME's relay saw last instead (where the "
+                                                             "hidden-text checker finds something in it: shown, and "
+                                                             "asked on a terminal)")
+    pinned.add_argument("--force", action="store_true", help="with --repin: pin it even with findings of the "
+                                                             "hidden-text checker (for scripts)")
     pinned.add_argument("--all", action="store_true", help="the pins of every project, each with its folder")
     pinned.add_argument("--json", action="store_true", help="as JSON (for programs)")
     listing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
@@ -1141,7 +1208,8 @@ def parser():
     start.add_argument("-r", "--restart", action="store_true",
                        help="with --for: a running start is restarted with it now (the agent continues its "
                             "conversation)")
-    start.add_argument("-j", "--json", action="store_true", help="with --for: the result as JSON")
+    start.add_argument("-j", "--json", action="store_true",
+                       help="the result as JSON (for programs); a refusal with its fixes")
     starts_module().module("sessions").add_again_options(start)  # (with --restart: what the restart does with them)
     starts_module().module("sessions").add_kept_options(start)  # (so too: what you kept 'always', R2-7)
     attaching = commands.add_parser("attach", help="Connect a server to an agent start (kept for its later starts)",
@@ -1202,9 +1270,10 @@ def parser():
                     "such as nft and nsenter, its image by its pinned digest, its rules and folders; a folder bound to "
                     "the start's workspace gets an empty temporary one), answers MCP initialize and tools/list "
                     "(and the catalog's own smoke calls when this host has the catalog checkout), and is stopped "
-                    "again if the test started it; a running one is only asked for its tools. Nothing is asked and "
-                    "nothing new opened. One result per server: ok (tools, seconds) or the reason and the fix. The "
-                    "exit status is 0 only if every server passed.")
+                    "again if the test started it; a running one is only asked for its tools. No network question is "
+                    "asked and nothing new opened. One result per server: ok (tools, seconds) or the reason and the "
+                    "fix - on a terminal what the failed ones lack is offered (with --fix done without asking) and "
+                    "they are tested again. The exit status is 0 only if every server passed.")
     selftesting.add_argument("names", nargs="*", metavar="NAME", help="the servers to test (default: every defined one)")
     selftesting.add_argument("-b", "--backend", choices=["podman", "bwrap"], default="podman",
                              help="the sandbox backend to start them with: podman or bwrap")
@@ -1216,8 +1285,8 @@ def parser():
         "allow", help="Release a target for a running server now (--keep: every start too)",
         description="Open a target for the running server NAME (and its instances) now: its connections and the next "
                     "ones reach it within a second, until it stops. --keep keeps it in its definition for every later "
-                    "start. A cloud's metadata service only as --allow-tcp ADDRESS:PORT, named exactly (with a warning: it hands the "
-                    "server this host's cloud credentials), never as a network or a name; refused while a start it "
+                    "start. A cloud's metadata service as you name it, --allow-tcp ADDRESS:PORT or a network that holds it (with a "
+                    "warning: it hands the server this host's cloud credentials), never by a name; refused while a start it "
                     "serves runs in the security "
                     "modes high or paranoid. What its rules refused, and the command that opens it: sandbox-ai mcp "
                     "show NAME, sandbox-ai logs.")
@@ -1262,6 +1331,14 @@ def parser():
     showing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     commands.add_parser("stop", help="Stop a server sandbox: all of its instances (NAME.HASH: that one)").add_argument(
         "name")
+    removing = commands.add_parser("remove", help="Remove a server of yours (mcp.json): stopped, detached, deleted",
+                                   description="Take server NAME out of your mcp.json: its running instances stop, the "
+                                               "starts that name it go without it (taken out of their options; a "
+                                               "running one's relay closed), a remote server's login is deleted here. "
+                                               "Asked first; its image stays (sandbox-ai gc).")
+    removing.add_argument("name")
+    removing.add_argument("-y", "--yes", action="store_true", help="Without the question (scripts)")
+    removing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     setting = commands.add_parser("set", help="change a server of yours (mcp.json)",
                                          description="Change a server of yours (mcp.json): its limits for every "
                                                      "start, its network, folders, variables, VPN; checked as add "
@@ -1337,7 +1414,7 @@ def parser():
     updating.add_argument("-U", "--unsigned", action="store_true",
                           help="a server added unsigned: take its unsigned catalog's image (never in the security "
                                "modes high and paranoid)")
-    updating.add_argument("--mode", choices=["lax", "low", "medium", "high", "paranoid"],
+    updating.add_argument("--mode", choices=["open", "lax", "low", "medium", "high", "paranoid"],
                           help="the security mode it is judged in (default: your defaults' mode, else medium)")
     updating.add_argument("-c", "--catalog", action="append", default=[], metavar="FILE_OR_URL",
                           help="read this catalog instead of each server's own; repeatable")
@@ -1444,6 +1521,7 @@ def parser():
                        help="An endpoint entry: the sandbox-ai secret with its token (default: the entry's, x64dbg: "
                             "X64DBG_TOKEN; sandbox-ai secrets set NAME), sent by the relay as the Bearer token - the "
                             "agent never sees it")
+    remote_module().add_parser_options(added)
     added.add_argument("-B", "--build", action="store_true",
                        help="An entry with no signed image yet (not published): build it here with Podman from its "
                             "reviewed source - the catalog's repository at the catalog's exact commit, servers/NAME, "
@@ -1480,6 +1558,7 @@ def parser():
         burp_command.add_argument("-a", "--as", dest="local", default="burp", metavar="NAME",
                                   help="the server's name (default burp)")
         burp_command.add_argument("-j", "--json", action="store_true", help="the result as JSON")
+    remote_module().login_parser(commands)
     endpointing = commands.add_parser("endpoint", help="a server on a machine of yours (x64dbg): its files, its check",
                                       description="An endpoint entry's server (sandbox-ai mcp add x64dbg --endpoint "
                                                   "URL) runs on a machine of yours - x64dbg in your Windows VM - and "
@@ -1598,6 +1677,27 @@ def cli(argv):
         return copier.load_image(a.ref, out=lambda text: print(text, file=sys.stderr))
     if a.command == "burp":
         return burp_cli(a)
+    if a.command == "login":
+        return remote_module().login_main(a, definitions(), write_definition, added=remote_added)
+    if a.command == "logout":
+        return remote_module().logout_main(a, definitions())
+    if a.command == "add" and (a.url or (a.name in remote_module().REMOTE_PRESETS and not a.catalog)):
+        if a.local and a.url:
+            raise ValueError("with --url NAME is the server's name: --as is not needed")
+        if a.api_key_header and not a.api_key:
+            raise ValueError("--api-key-header goes with --api-key")
+        if a.api_key and (a.no_login or a.oauth_client_id or a.oauth_scope or a.oauth_client_document):
+            raise ValueError("--api-key is the server's login: not with --no-login or --oauth-*")
+        add_remote(a.local or a.name, a.url, transport="sse" if a.sse else "http", login=not a.no_login,
+                   client_id=a.oauth_client_id, scope=a.oauth_scope, client_document=a.oauth_client_document,
+                   key=a.api_key, header=a.api_key_header,
+                   offer=lambda name: launcher().FIXES.next_offered(
+                       f"type the API key of {name}" if a.api_key else f"log in to {name} in your browser",
+                       ["sandbox-ai", "mcp", "login", name]))
+        return 0
+    if a.command == "add" and (a.sse or a.no_login or a.oauth_client_id or a.oauth_scope or a.oauth_client_document
+                               or a.api_key or a.api_key_header):
+        raise ValueError("--sse, --no-login, --api-key and --oauth-* are for a remote server (--url)")
     if a.command == "endpoint":
         return endpoint_cli(a)
     if a.command in ("catalog", "add"):
@@ -1612,20 +1712,21 @@ def cli(argv):
             return 0
         for problem in problems:
             print(f"sandbox-ai mcp: catalog not read: {problem}", file=sys.stderr)
+        t, rows = textout(), []
+
+        def shown(text):  # (one cell, whatever a catalog holds: a newline in a title never makes another row)
+            return shown_text(" ".join(str(text).split()))
         for prefix, entry in sorted(entries, key=lambda pe: (pe[0], str(pe[1].get("name")))):
-            signature = entry.get("_signature") or {}
-            state = ("" if entry.get("digest") else "  (not published yet)") + (
-                "  signed" if signature.get("state") == "good" else "  SIGNATURE BAD" if signature.get("state") == "bad"
-                else "  unsigned")
-            network = ("targets" if network_value(entry.get("network")) == "full" and own_target_entry(entry) else
-                       str(network_word(network_value(entry.get("network", "none"))))) + (
-                f" {','.join(entry.get('hosts', []))}" if entry.get("hosts") else "")
-            # One line per entry, whatever a catalog holds: its texts printable (a newline in an unsigned
-            # catalog's title would otherwise forge another, "signed" row for the readers of these lines).
-            def shown(text):
-                return shown_text(" ".join(str(text).split()))
-            print(f"{shown(prefix)}:{shown(str(entry.get('name')))}  [{shown(network)}]  "
-                  f"{shown(str(entry.get('title', '')))}{state}")
+            signature = (entry.get("_signature") or {}).get("state")
+            network = "targets" if network_value(entry.get("network")) == "full" and own_target_entry(entry) else \
+                str(network_word(network_value(entry.get("network", "none"))))
+            what = shown(str(entry.get("title", ""))) + ("" if entry.get("digest") else " (not published yet)") + (
+                f"; hosts {shown(', '.join(entry.get('hosts', [])))}" if entry.get("hosts") else "")
+            rows.append([f"{shown(prefix)}:{shown(str(entry.get('name')))}", shown(network),
+                         t.state("signed" if signature == "good" else "SIGNATURE BAD" if signature == "bad"
+                                 else "unsigned"), what])
+        t.table(["ENTRY", "NETWORK", "SIGNATURE", "WHAT"], rows, out=print, indent=0,
+                empty="no catalog entries (sandbox-ai mcp catalog --catalog URL|FILE)")
         return 0
     if a.command == "add" and (a.build or a.build_plan):
         try:
@@ -1689,10 +1790,26 @@ def cli(argv):
         if a.json:
             print(json.dumps(result, indent=2))
         return 1 if result["not_restarted"] else 0
+    if a.command == "remove":
+        interactive = sys.stdin.isatty() and sys.stderr.isatty() and not a.json
+
+        def ask(question):
+            print(f"sandbox-ai mcp: {shown_text(question)}", file=sys.stderr)
+            return input("Remove it? [y/N] ").strip().lower() in ("y", "yes", "j", "ja")
+        result = remove_server(a.name, yes=a.yes, ask=ask if interactive else None,
+                               out=(lambda text: print(text, file=sys.stderr)) if a.json else print)
+        if a.json:
+            print(json.dumps(result, indent=2))
+        return 0 if result["removed"] else 1
     if a.command == "set":
-        result = set_server(a.name, set_changes(a), stop_running=a.stop,
-                            out=(lambda text: print(text, file=sys.stderr)) if a.json else print,
-                            allow_given=a.allow_given)
+        changes = set_changes(a)
+
+        def changed():
+            return set_server(a.name, changes, stop_running=a.stop,
+                              out=(lambda text: print(text, file=sys.stderr)) if a.json else print,
+                              allow_given=a.allow_given)
+        # (a catalog's server that is not added: what adds it offered on a terminal, then the change - R30)
+        result = changed() if a.json else lacking_offered(changed, "mcp set", "set it again")
         if a.json:
             print(json.dumps(result, indent=2))
         return 0
@@ -1706,12 +1823,14 @@ def cli(argv):
         if a.json:
             print(json.dumps(found, indent=2))
             return 0
-        printable = shown_text
-        rows = [["NAME", "STATUS", "LIMITS", "SERVES", "CATALOG", "COMMAND"]]
-        notes = []
+        printable, t = shown_text, textout()
+        rows, notes = [], []
         for e in found:
-            rows.append([e["name"], e["status"] + (f" (needs {e['needs']})" if e.get("needs") else "")
-                         + (" (older image)" if e.get("older") else "") + (" (!)" if e["last_problem"] else ""),
+            login = e.get("login") or {}
+            rows.append([e["name"], t.state(e["status"]) + (f" (needs {e['needs']})" if e.get("needs") else "")
+                         + (" (older image)" if e.get("older") else "") + (" (!)" if e["last_problem"] else "")
+                         + (" (needs login)" if login.get("needed") and not login.get("logged_in") else ""),
+                         "-" if e["kind"] == "remote" else
                          limits_text(e["limits"]) + (" (below its catalog's)" if e["below_recommended"] else ""),
                          printable(", ".join(e["serves"]) or "-"),
                          printable(e["catalog"] + (", built here, not signed" if e.get("built") else
@@ -1743,19 +1862,21 @@ def cli(argv):
                                        f". Fix: {problem.get('fix')}" + (f" (its log: {problem['log']})"
                                                                          if problem.get("log") else "")))
             # Its instances with limits or folders of their own (--mcp-limits, --mcp-mount), below it.
-            rows += [[f"  {i['instance']}", i["status"], limits_text(i["limits"]), "-", "",
+            rows += [[f"  {i['instance']}", t.state(i["status"]), limits_text(i["limits"]), "-", "",
                       printable(", ".join([f"{m.get('target')}={m.get('host')}:{m.get('mode')}"
                                            for m in i.get("mounts") or [] if isinstance(m, dict)] + (
                           [f"linked to {i['linked'].get('service')}:{i['linked'].get('port')} of the run "
                            f"{i['linked'].get('run')}"] if isinstance(i.get("linked"), dict) else [])))]
                      for i in e["instances"] if i["instance"] != e["name"]]
-        widths = [max(len(row[i]) for row in rows) for i in range(5)]
-        for row in rows:
-            print(("  ".join(cell.ljust(width) for cell, width in zip(row[:5], widths)) + f"  {row[5]}").rstrip())
+        # (a narrow terminal: LIMITS, CATALOG, SERVES left out - mcp show and --json say them)
+        headers, rows = t.fit_columns(["NAME", "STATUS", "LIMITS", "SERVES", "CATALOG", "COMMAND"], rows, (2, 4, 3))
+        t.table(headers, rows, out=print, indent=0,
+                empty="no MCP servers (sandbox-ai mcp catalog lists those to add)")
         if notes:
             print()
             for note in notes:
-                print(note)
+                for part in t.wrap(note, t.width()):
+                    print(part)
         list_fixes_offered(found)
         return 0
     if a.command == "exchange":
@@ -1778,6 +1899,9 @@ def cli(argv):
             raise ValueError("--timeout must be 5 to 3600 seconds")
         rows = selftest_servers(a.names, a.timeout, out=(lambda text: print(text, file=sys.stderr)) if a.json
                                 else print, backend=a.backend)
+        if not a.json:  # (what the failed ones lack offered on a terminal, then they are tested again)
+            rows = rows_fixed(rows, lambda names: selftest_servers(names, a.timeout, out=print, backend=a.backend),
+                              key="name", about="mcp selftest")
         if a.json:
             print(json.dumps(rows, indent=2))
         else:
@@ -1790,7 +1914,10 @@ def cli(argv):
         if not 5 <= a.timeout <= 3600:
             raise ValueError("--timeout must be 5 to 3600 seconds")
         say = (lambda text: print(text, file=sys.stderr)) if a.json else print
-        rows = check_servers(a.names, a.backend, a.vpn, a.timeout, out=say)
+        # (a server that is not added: what adds it offered on a terminal, then the check - dead-end round R20)
+        rows = (check_servers(a.names, a.backend, a.vpn, a.timeout, out=say) if a.json else
+                lacking_offered(lambda: check_servers(a.names, a.backend, a.vpn, a.timeout, out=say),
+                                "mcp check", "check again"))
         rows = rows if a.json else rows_fixed(rows, lambda names: check_servers(names, a.backend, a.vpn, a.timeout,
                                                                              out=say))
         if a.json:
@@ -1804,24 +1931,38 @@ def cli(argv):
                                                   ["sandbox-ai", "mcp", "set", row["server"], "--recommended"])
         return 1 if any(row["result"] == "failed" for row in rows) else 0
     if a.command == "start" and a.for_start is None:
-        if a.restart or a.json:
-            raise ValueError("--restart and --json go with --for START")
+        if a.restart:
+            raise ValueError("--restart goes with --for START")
         given = launcher().parse_args(["codex", "--backend", a.backend])
         given.mcp_workspace = None  # (no start's: a server bound to the start's workspace is refused, start_folders)
-        if a.name in start_servers(given):
+
+        def started():
+            servers = start_servers(given)
+            if a.name not in servers:  # (what adds it - its catalog's, a remote preset - offered: dead-end round R20)
+                raise unknown_server(given, a.name, servers)
             # What an agent start with --mcp NAME checks first (its image there, its folders, policy, secrets):
             # "started" was said for a server whose every connection would then fail (its image never pulled).
-            def problems_now():
-                fixes = []
-                problems = [problem for problem in start_problems(given, [a.name], fixes=fixes)[0]
-                            if not (a.vpn and problem.startswith(f"MCP server {a.name}: its VPN: "))]  # (in front)
-                if problems:
-                    raise refused_with(problems, fixes, f"the MCP server {a.name}")
-            # (what it lacks - its image not built - asked about on a terminal and made, with --fix without asking,
-            # then the start: dead-end audit r4, Q4)
-            lacking_offered(problems_now, f"mcp start {a.name}", "start it again")
-        ensure_running(a.name, given, a.vpn)
+            fixes = []
+            problems = [problem for problem in start_problems(given, [a.name], fixes=fixes)[0]
+                        if not (a.vpn and problem.startswith(f"MCP server {a.name}: its VPN: "))]  # (in front)
+            if problems:
+                raise refused_with(problems, fixes, f"the MCP server {a.name}")
+            return ensure_running(a.name, given, a.vpn)
+        try:
+            # What it lacks (its image not built: dead-end audit r4, Q4) and what is in its way (an instance of
+            # another definition, behind another VPN: its stop - dead-end round R01, a line to type before) asked
+            # about on a terminal and done, with --fix without asking, then the start; --json (the app, the web
+            # page): the refusal with its fixes, which they offer.
+            state = started() if a.json else lacking_offered(started, f"mcp start {a.name}", "start it again")
+        except ValueError as exc:
+            if not a.json:
+                raise
+            print(f"sandbox-ai mcp: {exc}", file=sys.stderr)
+            return launcher().live_refused(exc)
         claim_server(instance_of(given, a.name))  # (it runs already for a start: the person's word makes it theirs)
+        if a.json:
+            print(json.dumps({"server": a.name, "state": state, "instance": instance_of(given, a.name),
+                              "message": f"MCP server {a.name} {'runs' if state == 'running' else 'started'}"}))
         return 0
     if a.command in ("attach", "detach"):
         if (a.start is None) != bool(a.helper):
@@ -1884,7 +2025,7 @@ def cli(argv):
                                                    take_kept=sessions.kept_choice(a)),
                                     f"mcp {a.command} {a.name}", as_json=a.json)
         except ValueError as exc:
-            if not a.json or a.command != "attach":
+            if not a.json:  # (mcp start --for --json too: its refusal with its fixes - dead-end round R01)
                 raise
             print(f"sandbox-ai mcp: {exc}", file=sys.stderr)
             return launcher().live_refused(exc)

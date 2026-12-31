@@ -91,8 +91,9 @@ def test_who_asked_where_the_supervisor_told_it_by_the_sockets_owner_is_said_in_
     process is not seen here says so (never "ended"), and a slow scan says that - all in the app's language."""
     import importlib.util
     from pathlib import Path
+    # (the texts moved from runtime_11_proxy_server.py into runtime_22_attribution.py: proxy perf round of 0.2.91)
     spec = importlib.util.spec_from_file_location(
-        "runtime_attribution_texts", Path(__file__).resolve().parents[3] / "sandbox" / "runtime_11_proxy_server.py")
+        "runtime_attribution_texts", Path(__file__).resolve().parents[3] / "sandbox" / "runtime_22_attribution.py")
     source = spec.loader.get_source(spec.name)
     import ast
     texts = {}

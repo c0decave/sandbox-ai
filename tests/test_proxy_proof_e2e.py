@@ -229,7 +229,7 @@ def test_http2_spoken_without_alpn_is_refused_with_its_reason(world):
         with contextlib.suppress(OSError):
             assert tls.recv(100) == b""
     denied = events(world, "denied")
-    assert denied and denied[0]["reason"] == "HTTP/2 was not negotiated"
+    assert denied and denied[0]["reason"].startswith("HTTP/2 was not negotiated; the human passes")
 
 
 # --- large and streamed bodies ----------------------------------------------------------------------------------

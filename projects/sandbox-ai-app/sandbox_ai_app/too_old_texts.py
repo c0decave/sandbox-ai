@@ -287,11 +287,9 @@ OTHER = {
         'an older version of the project file, not of sandbox-ai',
     "Its run recorded no start options (an older sandbox-ai): its session's saved options stand for them.":
         'about a run an older sandbox-ai started: an update changes nothing for it',
-    'The Team part is for the next start: {start} cannot lead a team while it runs (paused, a member already, or started by an older sandbox-ai).':
-        'about a run an older sandbox-ai started: an update changes nothing for it',
+    'a member of a team already, or started by an older sandbox-ai.':
+        'about a run an older sandbox-ai started: an update changes nothing for it (its restart is offered: R26)',
     '{agent} is a member for the next start. The team {team} was started by an older sandbox-ai: its members are fixed.':
-        'about a run an older sandbox-ai started: an update changes nothing for it',
-    '{start} cannot lead a team while it runs (paused, a member already, or started by an older sandbox-ai).':
         'about a run an older sandbox-ai started: an update changes nothing for it',
     'its sandbox-ai is older than 0.2.76 and has no SSH keys':
         'its row has the update button of its own (board_view_04_options)',

@@ -470,6 +470,13 @@ class SessionComponents:
         why = None if getattr(instance, "state", "") == "running" else tr("Only while the session runs.")
         return (tr("ARTEX console…"), why is None, why, lambda: self.open_artex_console(instance))
 
+    def login_entry(self, instance):
+        """"Login…" of a Claude start - on the right click of its row and of its terminal tab (user 2026-12-29): the
+        login it gets chosen (the central login, the setup token, another session's), shown, asked, given; greyed
+        with why while it can take none. None for another agent's start (session_login_switch)."""
+        from . import session_login_switch
+        return session_login_switch.entry(self, instance)
+
     # -- a part's row: its right-click --
 
     def component_at(self, item):
@@ -516,15 +523,23 @@ class SessionComponents:
         instance = getattr(self, "rows", {}).get(parts[1])
         return (instance, parts[3]) if instance is not None else None
 
-    @staticmethod
-    def companion_terminal_why(instance, agent):
-        """Why the agent AGENT beside INSTANCE's own has no terminal to open now, in the app's words; None: it has."""
+    def companion_terminal_why(self, instance, agent):
+        """Why the agent AGENT beside INSTANCE's own has no terminal to open now, in the app's words; None: it has.
+        Each with its fix from here: a paused start resumed, a stopped kept one resumed by this page's Resume, an
+        orphaned one (its supervisor gone) restarted - dead-end round R26: orphaned and stopped were greyed with
+        "Only while the session runs." and nothing to press."""
         record = instance.record if isinstance(getattr(instance, "record", None), dict) else {}
         from . import live_fixes
         host = getattr(instance, "host", LOCAL) or LOCAL
-        if getattr(instance, "state", "") == "paused":  # (its resume is the fix: asked once, then its terminal)
+        state = getattr(instance, "state", "")
+        if state == "paused":  # (its resume is the fix: asked once, then its terminal)
             return live_fixes.reason(tr("Only while the session runs."), host, getattr(instance, "name", None))
-        if getattr(instance, "state", "") != "running":
+        if state == "orphaned" and getattr(instance, "kind", "") == "session":  # (only its restart gives one back)
+            from .ui_sessions_data import ORPHANED_WHY
+            return live_fixes.reason(tr(ORPHANED_WHY), host, getattr(instance, "name", None), restart=True)
+        if state == "stopped" and callable(getattr(self, "stopped_why", None)):
+            return self.stopped_why(instance, tr("Only while the session runs."))
+        if state != "running":
             return tr("Only while the session runs.")
         if agent not in (record.get("agent_tabs") or []):
             # (a restart as it is gives it its terminal: the one restart question)

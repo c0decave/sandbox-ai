@@ -436,8 +436,10 @@ def test_no_command_reaches_a_host_without_the_connections_fix():
     helpers = (ROOT / "sandbox" / "hosts_02_install_cli.py").read_text()
     updated = helpers.split("\ndef run_updated(", 1)[1].split("\ndef ", 1)[0]
     assert updated.count("run_reached(name, args, **kwargs)") == 2 and " run(name" not in updated
+    # (`login --status --host` moved to login_overview.py with the table of every login, 0.2.91: one_host and the
+    # --all-hosts fixes run through run_reached)
     for name in ("sessions_03_stop_delete_list_transfer_cli.py", "session_state.py", "presets.py", "mcp_copy.py",
-                 "login.py", "secret_store.py"):
+                 "login_overview.py", "secret_store.py"):
         text = (ROOT / "sandbox" / name).read_text()
         assert "run_reached" in text or "run_updated(" in text, name
 

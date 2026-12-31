@@ -305,7 +305,8 @@ def question_category(question):
 
 def decide_key_valid(key):
     """KEY is a decision the runtime takes: a kind, or pushes@HOST (runtime.decide_known)."""
-    return runtime().decide_known(key) if isinstance(key, str) and (key in DECIDE_CATEGORIES or "@" in key) else False
+    return runtime().decide_known(key) if isinstance(key, str) and (
+        key in DECIDE_CATEGORIES or "@" in key or key in getattr(runtime(), "DECIDE_LIMITS", {})) else False
 
 
 def question_host(question):

@@ -71,7 +71,8 @@ def test_move_over_ssh_in_one_command(two):
     text = moved.stdout + moved.stderr
     # The fakes' tmux never runs a terminal: its start there fails at the end, after the import there.
     assert "the state of s1" in text and "was imported on ct1 as s1" in text, text
-    assert "start it there: sandbox-ai hosts run ct1 -- resume s1; s1 stays here as it was" in text, text
+    assert "start it there and finish the move: sandbox-ai session move s1 ct1 --finish (s1 stays here as it was " \
+        "until then)" in text, text
     assert sessions(there)["s1"]["workspace"] == str(there.workspace)
     assert (there.home / ".local/state/sandbox-ai/sessions/s1/home/.claude/projects/-work/abc.jsonl").exists()
     assert sessions(here)["s1"]["state"] == "stopped"

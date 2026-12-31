@@ -164,9 +164,9 @@ def test_workspace_add_and_remove_on_a_stopped_kept_start_change_its_next_start(
     assert w.main(["add", "claude-axross-de39", str(folder), "--name", "axcfg"], out=lines.append) == 0
     options = sessions.load("claude-axross-de39")["options"]
     assert options[-4:] == ["--workspace", str(folder), "--workspace-name", f"axcfg={folder}"]
+    # (quiet on success: the result line; its resume is asked on a terminal, the hint only with --debug)
     assert lines[-1] == (f"claude-axross-de39 is stopped: {folder} is kept for its next start, at /workspaces/axcfg "
-                         "(rw); it is mounted, with the checks of a start, when it starts again: sandbox-ai resume "
-                         "claude-axross-de39")
+                         "(rw)")
     # Twice, or another one under that name: refused.
     assert w.main(["add", "claude-axross-de39", str(folder)]) == 1
     assert "one of claude-axross-de39's workspaces already" in capsys.readouterr().err
@@ -207,3 +207,16 @@ def test_a_start_that_keeps_no_home_or_an_unknown_name_is_not_changed(host, tmp_
         capsys.readouterr().err
     entry = {"state": "stopped", "directory": "/d", "kind": "session", "keep": False}
     assert not w.stopped_start(entry) and not w.stopped_start(None) and w.stopped_start({**entry, "keep": True})
+
+
+def test_a_folder_kept_for_a_stopped_start_offers_its_resume_on_a_terminal(host, tmp_path, monkeypatch):
+    """Dead-end pass 2: "it is mounted when it starts again: sandbox-ai resume NAME" was a line to type; a terminal
+    is asked the resume now, and it runs right there."""
+    folder = tmp_path / "more"
+    folder.mkdir()
+    fixes, ran = w.module("fixes"), []
+    monkeypatch.setattr(fixes, "on_terminal", lambda: True)
+    monkeypatch.setattr(fixes, "answer", lambda question, read=None: ran.append(question) or "y")
+    monkeypatch.setattr(fixes, "run_one", lambda command, terminal=False, popen=None: ran.append(command) or (0, ""))
+    assert w.main(["add", "claude-axross-de39", str(folder)], out=lambda line: None) == 0
+    assert ran[0].startswith("resume claude-axross-de39 now") and ran[1] == ["sandbox-ai", "resume", "claude-axross-de39"]

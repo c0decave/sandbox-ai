@@ -114,6 +114,15 @@ class SandboxAIFeatures:
         --status` there (its lines read; where "store" or "host", problem None, "missing" or "expired")."""
         if name == "local":
             return self.login_status()
+        # (its JSON first: since 0.2.91 its lines are a table - login_overview.py; an older one's lines below)
+        status, out, err = self.host_run(name, "login", "--status", "--json", timeout=90)
+        with contextlib.suppress(ValueError, RecursionError, AttributeError):
+            agents = json.loads(out).get("agents") if status == 0 else None
+            if isinstance(agents, dict):
+                return [(agent, "store" if entry.get("where") == "store" else "host",
+                         entry.get("problem") if entry.get("problem") in ("missing", "expired") else None,
+                         printable(str(entry.get("source") or ""))[:300])
+                        for agent, entry in agents.items() if agent in AGENTS and isinstance(entry, dict)]
         status, out, err = self.host_run(name, "login", "--status", timeout=90)
         if status != 0:
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
@@ -202,40 +211,6 @@ class SandboxAIFeatures:
                            "attachable": state == "running" and not fore and terminal[0] not in ("missing", "ended"),
                            "attach_why": None, "login": login, "seen": words})
 
-    def host_logged_in(self, host, agents, session=None):
-        """The agents of AGENTS whose sandboxes on HOST have a login now (host_logins: none missing or expired) - and
-        the agent of the session SESSION there when its HOME holds its own (session_seen): a start of it needs no
-        other. ValueError: not answered."""
-        if host == "local":
-            return self.logged_in_here(agents, session)
-        logins = self.host_logins(host)
-        found = {agent for agent in agents if agent in logins and logins[agent]["problem"] is None}
-        if session and valid_run(session) and set(agents) - found:
-            with contextlib.suppress(Exception):  # (not answered: the launcher has the last word)
-                seen = self.session_seen(host, session)
-                if seen and seen.get("login") and seen.get("agent") in agents:
-                    found.add(seen["agent"])
-        return found
-
-    def logged_in_here(self, agents, session=None):
-        """host_logged_in for this machine without a process: the launcher's own look at each agent's login file
-        (login_state: the login store's, else this computer's; none missing or expired) and at the session SESSION's
-        own HOME (local_session_seen). For a start in the window's thread: a few small files. An agent whose login
-        cannot be told counts as there (the launcher says what is wrong at the start)."""
-        launcher, found = self.launcher, set()
-        for agent in agents:
-            try:
-                if launcher.login_state(agent)[1] is None:
-                    found.add(agent)
-            except Exception as _exc:  # noqa: BLE001 - not told: the launcher has the last word
-                applog.swallowed("backend", "SandboxAI.logged_in_here: an agent's login could not be told", _exc)
-                found.add(agent)
-        if session and valid_run(session) and set(agents) - found:
-            seen = self.local_session_seen(session)
-            if seen and seen.get("login") and seen.get("agent") in agents:
-                found.add(seen["agent"])
-        return found
-
     def session_stop(self, host, name):
         """`sandbox-ai stop NAME` on HOST (asked first: start-stop); ValueError with its last words when it failed."""
         if not valid_run(name):
@@ -258,6 +233,26 @@ class SandboxAIFeatures:
         if not valid_run(name):
             raise ValueError("invalid start")
         return self.command("resume", name) if host == "local" else self.host_terminal(host, "resume", name)
+
+    def unshadow_session_login(self, host, name, agent=None):
+        """What wins over the login file of session NAME on HOST taken out of its HOME, its agent restarted (`login
+        give NAME [AGENT] --unshadow --yes --restart --json`): {"removed", "restarted", "notes"}; ValueError."""
+        if agent is not None and agent not in LOGIN_AGENTS_ANYWHERE:
+            raise ValueError("unknown agent")
+        if not valid_run(name):
+            raise ValueError("invalid start")
+        return self.checkpoint_json(host, "login", "give", name, *([agent] if agent else []), "--unshadow", "--yes",
+                                    "--restart", "--json", timeout=240)
+
+    def every_login(self, host="local", all_hosts=False):
+        """Every login of every agent on HOST (`login --status --json` there; ALL_HOSTS: `--all-hosts` here): {"logins":
+        [rows of login_overview.py], "hosts": [{host, older, error, code}], "older"} - never a token. ValueError."""
+        data = self.checkpoint_json("local" if all_hosts else host, "login", "--status", "--json",
+                                    *(["--all-hosts"] if all_hosts else []), timeout=300 if all_hosts else 120)
+        if not isinstance(data.get("logins"), list):
+            return {**data, "logins": [], "older": True}
+        data["logins"] = [row for row in data["logins"] if isinstance(row, dict)]
+        return data
 
     def session_logins(self, host="local"):
         """Which login each running or kept session of HOST uses (`sandbox-ai login --status --sessions --json`):
@@ -286,11 +281,15 @@ class SandboxAIFeatures:
         return self.checkpoint_json(host, "login", agent, "--from-session", name, "--yes", f"--expect={fingerprint}",
                                     *(["--replace"] if replace else []), "--json", timeout=180)
 
-    def login_argv(self, host, agent, logout=False):
-        """`sandbox-ai login AGENT [--logout]` on HOST, for a terminal (the agent's own login asks there)."""
+    def login_argv(self, host, agent, logout=False, name=None):
+        """`sandbox-ai login AGENT [--logout] [--name NAME]` on HOST, for a terminal (the agent's own login asks
+        there); NAME: a named login (a start's --login NAME)."""
         if agent not in AGENTS or agent not in LOGIN_AGENTS_ANYWHERE:
             raise ValueError("unknown agent")
-        return self.host_terminal(host, "login", agent, *(["--logout"] if logout else []))
+        if name is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,31}", str(name)) or ".." in str(name or ""):
+            raise ValueError("invalid login name")
+        return self.host_terminal(host, "login", agent, *(["--logout"] if logout else []),
+                                  *(["--name", name] if name and name != "default" else []))
 
     # kits and plugins
     def host_kits_inventory(self, name):
@@ -814,7 +813,7 @@ class SandboxAIFeatures:
                 found[option] = sorted({printable(str(name))[:64] for name in read() if str(name).strip()})
             except Exception as exc:  # noqa: BLE001 - one list not answered: the others are still offered
                 problems[option] = printable_text(str(exc))[-300:]
-        return found, problems
+        return importlib.import_module(".ready_services", __package__).add_choices(found, self, host), problems
 
     def host_preset_dirs(self, host):
         if host == "local":
@@ -824,13 +823,14 @@ class SandboxAIFeatures:
             raise ValueError("sandbox-ai presets dirs list --json: not a list of directories")
         return document
 
-    def host_preset_dir_command(self, host, action, path):
+    def host_preset_dir_command(self, host, action, path, writable=False):
         """preset_dir_command on HOST (PATH: a directory on that host)."""
         if host == "local":
-            return self.preset_dir_command(action, path)
+            return self.preset_dir_command(action, path, writable)
         if action not in ("add", "remove") or not isinstance(path, str) or not path.startswith("/") or "\0" in path:
             return 2, "", "invalid action or path"
-        return self.host_run(host, "presets", "dirs", action, "--", path, timeout=60)
+        return self.host_run(host, "presets", "dirs", action, *(["--writable"] if writable and action == "add"
+                                                                else []), "--", path, timeout=60)
 
     # phone notifications (sandbox-ai notify on this machine or a host): channels with secret names, never a token
     def has_notify(self):
@@ -962,8 +962,9 @@ class SandboxAIFeatures:
         args = self.module("schedule").add_arguments(fields)
         return self.host_run(host, *args, timeout=120)
 
-    def schedule_action(self, host, name, action, keep_history=False):
-        """run-now, pause, resume or remove of NAME on HOST: (status, out, err)."""
+    def schedule_action(self, host, name, action, keep_history=False, stop=False):
+        """run-now, pause, resume or remove of NAME on HOST: (status, out, err). STOP (remove): a run that runs now
+        has its start stopped first (--stop; its end waited for)."""
         if action not in ("run-now", "pause", "resume", "remove"):
             return 2, "", "invalid action"
         try:
@@ -971,7 +972,8 @@ class SandboxAIFeatures:
         except ValueError as exc:
             return 2, "", str(exc)
         return self.host_run(host, "schedule", action, name,
-                             *(["--keep-history"] if action == "remove" and keep_history else []), timeout=120)
+                             *(["--keep-history"] if action == "remove" and keep_history else []),
+                             *(["--stop"] if action == "remove" and stop else []), timeout=900 if stop else 120)
 
     def schedule_timer(self, host, on):
         """`sandbox-ai schedule enable` (ON) or `disable` on HOST: the user-level timer there."""
@@ -1360,8 +1362,16 @@ class SandboxAIFeatures:
             data["said"] = [printable(line.strip())[:500] for line in (err or "").splitlines() if line.strip()][:10]
             return data
         if isinstance(data, dict) and data.get("ok") is False:
-            raise AgentsRefused(printable_text(str(data.get("error") or ""))[:1500] or f"exit status {status}",
-                                data.get("code"), data)
+            error = AgentsRefused(printable_text(str(data.get("error") or ""))[:1500] or f"exit status {status}",
+                                  data.get("code"), data)
+            # (what live_fixes offers: its fixes, checked as a live action's, a paused start's resume - R07)
+            try:
+                error.fixes = tuple(checked_fix_plan(json.dumps({"fixes": data.get("fixes") or []}))["fixes"])
+            except ValueError:
+                error.fixes = ()
+            error.resume = data.get("resume") if isinstance(data.get("resume"), str) and \
+                valid_run(data.get("resume")) else None
+            raise error
         text = (err or out).strip()
         if host != "local" and self.TOO_OLD.search(text):
             raise HostTooOld(host, tuple(args[:2]), [args[1]], needs=self.version() if hasattr(self, "version")
@@ -1934,6 +1944,7 @@ class SandboxAIFeatures:
                          printable(", ".join(str(s) for s in serves))[:300],
                          printable(burp_text(definition) if is_burp(definition) else
                                    endpoint_text(definition) if is_endpoint_server(definition) else
+                                   remote_text(definition) if is_remote_server(definition) else
                                    str(entry.get("image") or entry.get("command") or ""))[:300],
                          origin_text(entry) if "catalog" in entry else ""))
         return rows
@@ -2068,33 +2079,6 @@ class SandboxAIFeatures:
             raise ValueError(old or printable_text(said[-1500:] or f"exit status {status}"))
         return printable_text(out[-400000:])
 
-    # what runs and has an update (sandbox-ai outdated): Settings › Updates, the status line, the Hosts page
-    def has_outdated(self):
-        return (self.directory / "outdated.py").is_file()
-
-    def outdated(self, host="local", refresh=False, check=False, only=None):
-        """`sandbox-ai outdated --json` on HOST ([--refresh]: the catalogs read now; [--check]: the background run -
-        read at most every 6 hours, each mode's notice, an update of mode auto in its window; ONLY: [--only=KINDS]):
-        outdated_data of what it printed. ValueError: not answered; HostTooOld: HOST has no --only yet."""
-        self.require_options(host, ("outdated",), ["--only"] if only else [])
-        args = ["outdated", "--json", *(["--refresh"] if refresh else ["--check"] if check else []), *only_words(only)]
-        return outdated_data(self.host_json(host, *args, timeout=900 if refresh or check else 180))
-
-    def outdated_update(self, host="local", restart=False, only=None):
-        """`sandbox-ai outdated --update --yes --json [--restart] [--only=KINDS]` on HOST, asked first:
-        what runs and has an update taken now, each image listed built again (minutes each: what the builds say comes
-        on standard error - shown inside watching()). (outdated_data of the list read again, with "done"; [error]);
-        ValueError when it printed nothing."""
-        self.require_options(host, ("outdated",), ["--only"] if only else [])
-        status, out, err = self.host_run(host, "outdated", "--update", "--yes", "--json", *only_words(only),
-                                         *(["--restart"] if restart else []), timeout=OUTDATED_UPDATE_SECONDS)
-        try:
-            data = json.loads(out)
-        except (ValueError, RecursionError):
-            raise ValueError(printable_text((err or out).strip()[-1500:] or f"exit status {status}")) from None
-        done = data.get("done") if isinstance(data, dict) and isinstance(data.get("done"), dict) else {}
-        return outdated_data(data), [printable_text(str(e))[:600] for e in done.get("errors") or []]
-
     # everything in one go (sandbox-ai update --all): Settings › Updates, Update everything…
     def has_update_all(self):
         return (self.directory / "update_all.py").is_file()
@@ -2152,7 +2136,8 @@ class SandboxAIFeatures:
     def host_mcp_check(self, host, names=()):
         """`sandbox-ai mcp check NAMES --json` on HOST (no names: --all): each server started as a start starts it,
         MCP initialize and tools/list, stopped again. [{"server", "result": "ok" | "failed" | "skipped", "tools",
-        "seconds", "reason", "fix", "note", "log"}] (texts printable, bounded); ValueError when it gave no rows."""
+        "seconds", "reason", "fix", "note", "log", "fixes"}] (texts printable, bounded; "fixes": the plan's items
+        of what a failed one lacks); ValueError when it gave no rows."""
         names = [str(name) for name in names]
         if not all(re.fullmatch(MCP_NAME, name) for name in names):
             raise ValueError("not an MCP server's name")
@@ -2169,7 +2154,11 @@ class SandboxAIFeatures:
             if not isinstance(row, dict) or not re.fullmatch(MCP_NAME, str(row.get("server") or "")):
                 continue
             result = row.get("result") if row.get("result") in ("ok", "failed", "skipped") else "failed"
-            found.append({"server": row["server"], "result": result,
+            try:  # (what fixes a failed one, as the plan's items: Check offers them - dead-end round R20)
+                fixes = checked_fix_plan(json.dumps({"fixes": row.get("fixes") or []}))["fixes"]
+            except ValueError:
+                fixes = []
+            found.append({"server": row["server"], "result": result, "fixes": fixes,
                           "tools": row.get("tools") if isinstance(row.get("tools"), int) else None,
                           "seconds": row.get("seconds") if isinstance(row.get("seconds"), (int, float)) else None,
                           **{key: printable_text(str(row.get(key) or ""))[:1500] or None
@@ -2978,22 +2967,3 @@ def live_done(status, out, err):
     done = LiveDone((0, err or "", ""))
     done.fixes = fixes
     return done
-
-
-# The first words of a fix that is root's (fixes.tool_fix, the udev rule): run only in a terminal on its host, where
-# sudo asks for the password - never in the background, never anything else a host's answer names.
-ROOT_FIX_WORDS = ("sudo", "brew")
-
-
-def root_fix_commands(item):
-    """The commands of the fix ITEM (checked_fix_plan's, "manual") when each is one of root's a terminal may run (its
-    first word in ROOT_FIX_WORDS, every word printable, no line break), else None."""
-    commands = [list(command) for command in item.get("commands") or []]
-    if not commands or len(commands) > 8:
-        return None
-    for command in commands:
-        if not command or command[0] not in ROOT_FIX_WORDS or len(command) < 2 or any(
-                not isinstance(word, str) or "\n" in word or "\0" in word or word != printable(word)
-                or len(word) > 2000 for word in command):
-            return None
-    return commands

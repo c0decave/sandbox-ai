@@ -290,7 +290,7 @@ const byId = (id) => body.all().find(n => n.id === id);
 def test_the_web_page_sends_each_members_role_and_own_options(tmp_path):
     from test_web import run_driver
     result = run_driver(tmp_path, web_driver(), "board_teams")
-    assert result["modes"] == ["", "lax", "low", "medium", "high", "paranoid"]
+    assert result["modes"] == ["", "open", "lax", "low", "medium", "high", "paranoid"]
     started = result["started"][0]
     assert json.loads(started["roles"]) == {"codex": "reviews every change"}, "members of the team only, trimmed"
     assert json.loads(started["member_options"]) == {"claude": {"llm": "lab:qwen3"},

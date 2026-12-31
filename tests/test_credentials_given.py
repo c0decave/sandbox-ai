@@ -62,6 +62,7 @@ def given_logins(path):
 
 
 def test_git_logins_give_list_and_revoke(sandbox, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode only)
     tokens, inside = git_proxy_ready(sandbox, tmp_path, monkeypatch)
     named(sandbox)
     monkeypatch.setenv("GITEA_TOKEN", TOKEN)

@@ -68,8 +68,8 @@ def why_not(listed, start, agent, kind, host=None):
         return tr("{start} does not run.", start=printable(start))
     can = listed.get("can") or {}
     if kind == "helper":
-        if agent in (can.get("helper") or []):
-            return None
+        if agent in (can.get("helper") or []) or agent in (can.get("helper_restart") or []):
+            return None  # (one that comes with a restart: its add asks the restart - dead-end round R07)
         why = (can.get("why_helper") or {}).get(agent) if isinstance(can.get("why_helper"), dict) else None
         return printable_text(str(why))[:600] if why else tr("{agent} is its helper already.", agent=title(agent))
     if agent in (can.get("companion_live") or []) or agent in (can.get("companion_restart") or []):
@@ -265,13 +265,28 @@ class BoardAgentsLive:
         return self.agents.leave(host, start, agent, kind == "helper", done=self.live_done,
                                  intro=on_host(host, intro))
 
-    def offer_team(self, state):
-        """A Team part put on the board of a plain running session: Make it a team now (team from-session)."""
+    def offer_team(self, state, resumed=False):
+        """A Team part put on the board of a plain running session: Make it a team now (team from-session). One that
+        cannot lead a team now says why in the listing's words, with what gives it from here (dead-end round R26: the
+        notice "paused, a member already, or started by an older sandbox-ai" had nothing to press) - a paused start
+        resumed after one question and offered again, a run of an older sandbox-ai the one restart question."""
         host, start, listed = state["host"], state["start"], state["listed"]
         if not (listed.get("can") or {}).get("team"):
-            self.show_notice(tr("The Team part is for the next start: {start} cannot lead a team while it runs "
-                                "(paused, a member already, or started by an older sandbox-ai).",
-                                start=printable(start)), "notice-warn")
+            why = team_why(listed, start, host)
+            if not resumed:
+                from . import live_fixes
+
+                def go_on():  # (it runs now: read again, then offered as a team)
+                    self.look_up_live_agents(lambda fresh: self.offer_team(fresh, resumed=True)
+                                             if fresh and "listed" in fresh else None)
+                fix = live_fixes.fix_for(self, why, go_on)
+                if fix is not None:
+                    fix()
+                    return None
+            if self.offer_team_restart(state, why):
+                return None
+            self.show_notice(tr("The Team part is for the next start: {start} cannot lead a team now: {why}",
+                                start=printable(start), why=why), "notice-warn")
             return None
         answer = choose(self, tr("Make it a team"), on_host(host, tr(
             "{start} runs this project as a single session now. Make it a team without a restart?",
@@ -279,6 +294,17 @@ class BoardAgentsLive:
         if answer is None:
             return None
         return self.make_live_team(state)
+
+    def offer_team_restart(self, state, why):
+        """A run of an older sandbox-ai leads a team only after a restart (agents list's can.team_restart): the one
+        restart question (restart_question); its Team part then offers Make it a team now. True when asked."""
+        from . import restart_question
+        words = (state["listed"].get("can") or {}).get("team_restart")
+        if not words or restart_question.checked_words(state["start"], words) is None:
+            return False
+        restart_question.offer_restart(self, self.sai, state["host"], state["start"], words, why=str(why),
+                                       title=tr("Make it a team"))
+        return True
 
     def make_live_team(self, state):
         node = B.team_node(self.board)
@@ -456,9 +482,17 @@ class BoardAgentsLive:
                                                                "(asked first)"),
                                  lambda: self.make_live_team(state))
             else:
-                self.inspector.addRow(plain_label(tr("{start} cannot lead a team while it runs (paused, a member "
-                                                     "already, or started by an older sandbox-ai).",
-                                                     start=printable(start)), role="notice-warn"))
+                why = team_why(state["listed"], start, state["host"])
+                self.inspector.addRow(plain_label(tr("{start} cannot lead a team now: {why}", start=printable(start),
+                                                     why=why), role="notice-warn", selectable=True))
+                can = state["listed"].get("can") or {}
+                if getattr(why, "maker", None) is not None:  # (paused: resumed after one question, then offered)
+                    self.live_button(tr("Resume {start} and make it a team…", start=printable(start)),
+                                     tr("It is resumed on its host (asked first), then made the lead of a team"),
+                                     lambda: self.offer_team(state))
+                elif can.get("team_restart"):
+                    self.live_button(tr("Restart with it…"), tr("Only a restart lets it lead a team (asked first)"),
+                                     lambda: self.offer_team_restart(state, why))
             return
         self.inspector.addRow(plain_label(tr("● Team {team} runs now: {members}.", team=printable(team.get("name") or ""),
                                              members=", ".join(live["members"]))))
@@ -481,6 +515,19 @@ class BoardAgentsLive:
         button.clicked.connect(lambda _=False: slot())
         self.inspector.addRow("", flow(button))
         return button
+
+
+def team_why(listed, start, host=None):
+    """Why START cannot lead a team now, in the listing's words (can.why_team), a paused one with its resume as the
+    fix (live_fixes.reason); the general words where the listing says none (a member already, an older listing)."""
+    if listed.get("state") == "paused":
+        from . import live_fixes
+        return live_fixes.reason(tr("{start} is paused: resume it first.", start=printable(start)), host,
+                                 start if host else None)
+    why = (listed.get("can") or {}).get("why_team")
+    if why:
+        return printable_text(str(why))[:600]
+    return tr("a member of a team already, or started by an older sandbox-ai.")
 
 
 def on_host(host, text):

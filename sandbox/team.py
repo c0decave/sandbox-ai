@@ -617,6 +617,14 @@ def start(name, agents, workspace, options, out=print, run=subprocess.run, taken
         if dry_run or not leftover_removed(name, exc, out, fix, run):
             raise
         found = existing(name, agents, options, given)
+    if found is not None and found["verdict"] == "exists" and not dry_run:
+        # (a team of that name with other members: started under a free name, or that team deleted first - asked
+        # on a terminal; dead-end round R19: "start under another team name, or delete it first" to retype. One
+        # that runs without a terminal of its lead here: stopped and started again, or a free name - R29)
+        other = other_team_way(found, out, run)
+        if other is not None:
+            name = other
+            found = existing(name, agents, options, given)
     if found is not None:
         return start_existing(found, out, run, dry_run, ask, log_in, tty, login_question)
     try:
@@ -891,21 +899,65 @@ def login_wanted(data, agent):
     return True
 
 
+def member_login(data, agent):
+    """The named login the start of member AGENT of team DATA takes (as its launcher chooses it, apply_login): its
+    --login NAME, else your defaults' "login" for AGENT; None for the unnamed one."""
+    launcher = cached_module("agent_sandbox_for_team", "agent_sandbox.py")
+    name = None
+    options = launcher.canonical_options(member_launcher_options(data, agent))
+    for index, token in enumerate(options):
+        option, equals, value = str(token).partition("=")
+        if option == "--":
+            break
+        if option == "--login":
+            name = value if equals else (str(options[index + 1]) if index + 1 < len(options) else None)
+    if name is None:
+        with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
+            name = launcher.default_login(json.loads(launcher.read_config_bytes(launcher.defaults_file(),
+                                                                                1 << 16).decode()), agent)
+    try:
+        name = launcher.login_name(name) if name else None
+    except Exception:  # noqa: BLE001 - no login name (the member's start refuses it itself): the unnamed one
+        return None
+    return None if name in (None, launcher.DEFAULT_LOGIN) else name
+
+
+@contextlib.contextmanager
+def member_login_used(data, agent, *others):
+    """The named login of member AGENT (member_login) chosen in this process while the block runs (its state read,
+    its login made - `sandbox-ai login AGENT --name NAME`), the unnamed one again afterwards; OTHERS: further
+    launcher modules that choose it too (login.py's own)."""
+    launchers = [cached_module("agent_sandbox_for_team", "agent_sandbox.py"), *others]
+    named = member_login(data, agent)
+    for launcher in launchers:
+        launcher.use_login(named, [agent])
+    try:
+        yield
+    finally:
+        for launcher in launchers:
+            launcher.use_login(None, [agent])
+
+
 def login_missing(data, agents=None):
     """[(agent, problem, where)] of the members AGENTS (default: all) of team DATA whose login sandbox-ai's login
-    store or this machine lacks ("missing") or has run out ("expired"), where: "store" or "host"."""
+    store or this machine lacks ("missing") or has run out ("expired"), where: "store" or "host" - each member's
+    named login where its start takes one (member_login; auth review R3: always the unnamed one)."""
     launcher = cached_module("agent_sandbox_for_team", "agent_sandbox.py")
     found = []
     for agent in data["members"] if agents is None else agents:
         if not login_wanted(data, agent):
             continue
-        where, problem = launcher.login_state(agent)
+        with member_login_used(data, agent):
+            where, problem = launcher.login_state(agent)
         if problem is not None:
             found.append((agent, problem, where))
     return found
 
 
-def login_words(agent, problem, where):
+def login_words(agent, problem, where, named=None):
+    if named:
+        return f"no {agent} login named {named} is kept" if problem == "missing" else \
+            f"the {agent} login named {named} expired"
     place = "sandbox-ai's login store" if where == "store" else "this machine"
     return f"{place} has {'no' if problem == 'missing' else 'an expired'} {agent} login"
 
@@ -921,21 +973,26 @@ def logins_first(data, agents, out=print, ask=None, log_in=None, tty=None):
     asking = tty() if tty is not None else sys.stdin.isatty() and sys.stdout.isatty()
     for agent, problem, where in missing:
         member = member_name(data["name"], agent)
-        what = login_words(agent, problem, where)
+        named = member_login(data, agent)
+        what = login_words(agent, problem, where, named)
+        kept = f"keep it as the login {named}" if named else f"keep that login for every {agent} sandbox"
         if not asking:
             out(f"sandbox-ai team: note: {what}: {member} asks for it in its own terminal (sandbox-ai attach "
-                f"{member}); keep one for every {agent} sandbox with: sandbox-ai login {agent}")
+                f"{member}); " + (f"keep it with: sandbox-ai login {agent} --name {named}" if named else
+                                  f"keep one for every {agent} sandbox with: sandbox-ai login {agent}"))
             continue
         try:
             answer = (ask or input)(f"sandbox-ai team: {what}: {member} would start without one and ask for it in "
-                                    f"its own terminal. Log in now and keep that login for every {agent} sandbox? "
-                                    "[Y/n] ")
+                                    f"its own terminal. Log in now and {kept}? [Y/n] ")
         except EOFError:
             answer = "n"
         if str(answer or "").strip().lower() not in ("", "y", "yes", "j", "ja"):
             out(f"sandbox-ai team: {member} starts without a login of sandbox-ai's (it asks in its own terminal)")
             continue
-        status = (log_in or cached_module("login_for_team", "login.py").login)(agent)
+        made = cached_module("login_for_team", "login.py") if log_in is None else None
+        # (the login made is the member's named one, as `sandbox-ai login AGENT --name NAME` makes it)
+        with member_login_used(data, agent, *([made.launcher()] if made is not None else [])):
+            status = (log_in or made.login)(agent)
         if status != 0:
             out(f"sandbox-ai team: no {agent} login was made (exit status {status}): {member} starts without one")
 
@@ -1118,6 +1175,44 @@ def lacking_made(data, refusal, fix=False, run=subprocess.run, terminal=None, re
     return True
 
 
+def free_name(name):
+    """NAME-2, NAME-3 ...: the first team name that no team has (within a team name's 20 characters), or None."""
+    for number in range(2, 100):
+        tail = f"-{number}"
+        candidate = name[:20 - len(tail)].rstrip("-_") + tail
+        if not (teams_dir() / candidate).exists() and not record_path(candidate).exists():
+            return candidate
+    return None
+
+
+def other_team_way(found, out=print, run=subprocess.run, terminal=None, read=None):
+    """A start of team NAME (FOUND: existing()'s, of a team of that name with other members, or one whose member is
+    gone and cannot start again): on a terminal one question - start it under a free name (NAME-2: free_name), or
+    delete that team first (its members' HOMEs with their conversations: never without that answer), or cancel (the
+    default). The name the start goes on with, or None (no terminal, cancelled, the delete failed): the refusal
+    stands."""
+    fixes = load_module("sandbox_ai_fixes_for_team", "fixes.py")
+    name, other = found["name"], free_name(found["name"])
+    if not (fixes.on_terminal() if terminal is None else terminal):
+        return None
+    # (the same members that run, its lead without a terminal to attach to here: stopped - their sessions kept - and
+    # continued from this terminal; else a team that cannot be continued: deleted first)
+    running = found["same"] and not any(state in ("gone", "damaged") for state in found["states"].values())
+    again = ("s", f"[s] stop team {name} (its members' sessions are kept) and start it again") if running else \
+        ("d", f"[d] delete team {name} (its members with their HOMEs and conversations) and start it")
+    ways = ([f"[n] start it as team {other}"] if other else []) + [again[1], "[C] cancel"]
+    said = fixes.answer(f"{printable(found['error']).split(' - ')[0]}.\n  "
+                        + "\n  ".join(ways) + f"\nwhich? [{'n/' if other else ''}{again[0]}/C]", read) or ""
+    if said in ("n", "new", "name") and other:
+        out(f"sandbox-ai team: starting it as team {other}")
+        return other
+    if running and said in ("s", "stop") and stop(name, out, run) == 0:
+        return name
+    if not running and said in ("d", "delete") and delete(name, True, out, run) == 0:
+        return name
+    return None
+
+
 def leftover_removed(name, exc, out, yes=False, run=subprocess.run, terminal=None, read=None):
     """A start of team NAME met what an earlier, failed start left (EXC: Exists "without its record", or a record
     that cannot be read): on a terminal asked once (No first: its members of that name and their HOMEs go), with
@@ -1235,19 +1330,22 @@ def show(name, out=print, as_json=False):
     if as_json:
         out(json.dumps({**data, "states": states, "board": board}, indent=2))
         return 0
-    out(f"team {name}: {data['workspace']}")
+    t = cached_module("textout_for_team", "textout.py")
+    # (a heading, the members and the board as tables, each state in its colour - before: f-string padding)
+    t.section(f"team {name}", out=out, note=t.home_short(printable(data["workspace"])))
     vpns = member_vpns(data)
-    for agent in data["members"]:
-        role = "lead" if agent == data["lead"] else "member"
-        out(f"  {session_of(data, agent):<30} {role:<7} {states[agent]}" +
-            (f"  vpn {printable(vpns[agent])}" if vpns[agent] else ""))
+    t.table(["MEMBER", "ROLE", "STATE", "VPN"],
+            [[session_of(data, agent), "lead" if agent == data["lead"] else "member", t.state(states[agent]),
+              printable(vpns[agent]) if vpns[agent] else "-"] for agent in data["members"]], out)
     if board.get("error"):
-        out(f"  board: {printable(board['error'])}")
-    for task in board["tasks"][-20:]:
+        t.paragraph(f"board: {printable(board['error'])}", "warn", out, indent=2)
+    if board["tasks"]:
+        out(t.style("board", "accent"))
         # The board's text comes from the members: never a control sequence on your terminal.
-        first = printable(" ".join(task["task"].split())[:70])
-        sender = printable(str(task.get("from") or "?")[:64])
-        out(f"  #{task['id']:<4} {sender} -> {printable(task['to']):<9} {task['state']:<8} {first}")
+        t.table(["TASK", "FROM -> TO", "STATE", "WHAT"],
+                [[f"#{task['id']}", f"{printable(str(task.get('from') or '?')[:64])} -> {printable(task['to'])}",
+                  t.state(str(task["state"])), printable(" ".join(task["task"].split())[:300])]
+                 for task in board["tasks"][-20:]], out)
     return 0
 
 
@@ -1290,6 +1388,12 @@ def host_board(data):
     if data.get("live_members"):
         return board_module().Board(None, folder, members_file=MEMBERS_FILE)
     return board_module().Board(data["members"], folder)
+
+
+def damaged_word():
+    """"(damaged)" of `team list` padded to its column, red on a terminal (the app and the web read the line)."""
+    t = cached_module("textout_for_team", "textout.py")
+    return t.style("(damaged)", t.STATE_KIND["damaged"]) + " " * 15
 
 
 def damaged_record(name):
@@ -1337,12 +1441,16 @@ def delete(name, yes=False, out=print, run=subprocess.run, states=None):
     except ValueError:
         if not record_path(name).exists() and not (teams_dir() / check_name(name) / "board").is_dir():
             raise
-        if not yes:
-            raise ValueError(f"the record of team {name} is damaged; this deletes it, every member of its name "
-                             f"({', '.join(member_name(name, a) for a in AGENTS)}) and their HOMEs; add --yes") from None
+        said = (f"the record of team {name} is damaged; this deletes it, every member of its name "
+                f"({', '.join(member_name(name, a) for a in AGENTS)}) and their HOMEs")
+        # (on a terminal asked once, No first, instead of only "add --yes" - dead-end round R03)
+        if not yes and not cached_module("fixes_for_team", "fixes.py").choice_asked(f"{said}. Delete it now"):
+            raise ValueError(f"{said}; add --yes") from None
+        yes = True  # (the question named the delete)
         out(f"sandbox-ai team: the record of {name} is damaged: its members are looked up by name")
         data = damaged_record(name)
-    if not yes:
+    if not yes and not cached_module("fixes_for_team", "fixes.py").choice_asked(
+            f"this deletes team {name}, its members' HOMEs and its board. Delete it now"):
         raise ValueError(f"this deletes team {name}, its members' HOMEs and its board; add --yes")
     states = member_states(data) if states is None else states
     if stop(name, out, run, states, data) != 0:
@@ -1454,8 +1562,10 @@ def team_words(exc, start):
         # (a canary's pause is the human's alone to lift: weekly review 2026-12-27, B22)
         return fixes.canary_refusal(entry["directory"], shown, "resume it and make the team")
     if reason == "paused":
-        return ValueError(f"{shown} is paused: a team is made of a running start - resume it (sandbox-ai resume "
-                          f"{shown}), then: {again}")
+        paused = ValueError(f"{shown} is paused: a team is made of a running start - resume it (sandbox-ai resume "
+                            f"{shown}), then: {again}")
+        paused.code, paused.resume = "paused", entry["name"]  # (--json: the app and the web resume it, then again)
+        return paused
     if reason == "not-running":
         return ValueError(f"{shown} is {state}: a team is made of a running start - start it again (sandbox-ai resume "
                           f"{shown}), then: {again}" if state in ("stopped", "ended") else
@@ -2138,12 +2248,17 @@ def main(argv, out=print):
             return started() if a.dry_run else offered(started)  # (a dry run changes nothing: nothing offered)
         if a.command == "list":
             if not names():  # (on standard error: the app and the web read standard output as the list)
-                print("no teams; start one with: sandbox-ai team start NAME --agents claude,codex", file=sys.stderr)
+                paint = cached_module("textout_for_team", "textout.py")
+                print(paint.style("no teams; start one with: sandbox-ai team start NAME --agents claude,codex", "muted",
+                                  paint.colour_enabled(sys.stderr)), file=sys.stderr)
+            else:  # (its lines as they were - the app and the web read them, a header they leave out above them)
+                out(cached_module("textout_for_team", "textout.py").style(
+                    f"{'NAME':<20} {'MEMBERS':<24} WORKSPACE", "bold"))
             for name in names():
                 try:
                     data = load(name)
                 except ValueError:  # one damaged record never hides the other teams
-                    out(f"{name:<20} {'(damaged)':<24} remove it with: sandbox-ai team delete {name} --yes")
+                    out(f"{name:<20} {damaged_word()} remove it with: sandbox-ai team delete {name} --yes")
                     continue
                 out(f"{name:<20} {', '.join(data['members']):<24} {printable(data['workspace'])}")
             return 0
@@ -2182,8 +2297,14 @@ def live_command(a, out=print):
         if not a.json:
             raise
         code = "too-old" if isinstance(exc, TooOld) else "exists" if isinstance(exc, Exists) else \
-            "taken" if isinstance(exc, Taken) else "refused"
-        out(json.dumps({"ok": False, "error": printable(exc), "code": code,
+            "taken" if isinstance(exc, Taken) else getattr(exc, "code", None) \
+            if getattr(exc, "code", None) in ("paused", "canary-paused") else "refused"
+        # What gives it, for the app and the web to offer in place (dead-end round R26): the restart's words (a run
+        # of an older sandbox-ai), the paused start to resume (then from-session again), a canary's pause.
+        way = {key: value for key, value in (("restart", getattr(exc, "restart", None)),
+                                             ("resume", getattr(exc, "resume", None)),
+                                             ("canary", getattr(exc, "canary", None))) if value}
+        out(json.dumps({"ok": False, "error": printable(exc), "code": code, **way,
                         "notes": [printable(n) for n in notes]}, indent=2))
         return 1
     if a.json:

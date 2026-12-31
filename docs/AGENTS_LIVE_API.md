@@ -63,7 +63,7 @@ state and says what works.
  "team": {"name": "web", "role": "lead", "members": ["claude", "codex"],
           "sessions": {"claude": "web", "codex": "web-codex"}},
  "can": {"companion_live": ["codex", "opencode"], "companion_restart": ["hermes", "qwen", "..."],
-         "helper": ["claude", "codex", "..."], "team": false, "why": {"hermes": "..."},
+         "helper": ["claude", "codex", "..."], "helper_restart": [], "team": false, "why": {"hermes": "..."},
          "why_helper": {"goose": "..."}, "why_team": "..."}}
 ```
 
@@ -82,8 +82,11 @@ state and says what works.
   `team from-session` takes this start. Each is checked as its add checks it (the mode, the policy, a kept start,
   the backend, `--offline`, `--llm`, the helper's own start checks), so nothing is offered that the add refuses.
   `why`: {agent: the reason a live companion is not possible}; `why_helper`: {agent: why it cannot help now};
-  `why_team` (only where `team` is false for a running start): why `team from-session` refuses it. The checks' notes
-  are not printed by a listing.
+  `helper_restart`: the agents that help only with a restart (macOS, a start of an older version: its add refuses
+  with code `restart` and the restart's words - the app and the web offer that restart, a terminal asks it);
+  `why_team` (only where `team` is false for a running start): why `team from-session` refuses it;
+  `team_restart` (a run of an older sandbox-ai): the restart's words after which it can lead a team. The checks'
+  notes are not printed by a listing.
 - `where` of each agent (null where its run does not say): where its model runs - `"local: NAME:MODEL"` (a model
   server of `sandbox-ai llm`) or `"its provider: HOSTS"`; a companion added while it runs is on the run's server
   with the lead's model, else on its provider.
@@ -174,7 +177,9 @@ its board's server `team-NAME` is attached live to the lead (`mcp attach --live`
 `mcp-calls.jsonl`). Then members are added with `team add-member`. `TEAM` default: the start's name made a team name
 (a-z, 0-9, `_`, `-`, at most 20). `prompt` is what to tell the lead (the app shows it; nothing is typed into its
 terminal). The board's server says the same in its MCP instructions. Refused: a start that is a member or lead of a
-team already, a name in use, a start that does not run, or one that cannot take a server live (`code` `too-old`).
+team already, a name in use, a start that does not run, or one that cannot take a server live (`code` `too-old`,
+with `restart`: the words of the restart that gives it). A paused start: `code` `paused` with `resume` (its name:
+resumed, then `team from-session` again); one a canary paused: `code` `canary-paused` with `resume` and `canary`.
 
 ### `team add-member TEAM AGENT [...] --json`
 

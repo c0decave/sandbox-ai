@@ -32,7 +32,7 @@ def home(tmp_path, monkeypatch):
     ([""], {"claude", "codex", "opencode", "net", "approvals", "build", "completion"}, {"__complete"}),
     (["cl"], {"claude"}, {"codex"}),
     (["claude", "--mo"], {"--mode", "--mount"}, {"--memory"}),
-    (["claude", "--mode", ""], {"lax", "low", "medium", "high", "paranoid"}, set()),
+    (["claude", "--mode", ""], {"open", "lax", "low", "medium", "high", "paranoid"}, set()),
     (["claude", "--mode", "h"], {"high"}, {"lax"}),
     (["claude", "--mode=p"], {"--mode=paranoid"}, set()),
     (["claude", "--backend", ""], {"podman", "bwrap"}, set()),

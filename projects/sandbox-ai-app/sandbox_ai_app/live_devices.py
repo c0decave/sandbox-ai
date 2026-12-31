@@ -250,17 +250,30 @@ class LiveDevices(QWidget):
                                  tr("Add")):
             return
         run, host = self.run, self.host
-        widgets.background(lambda: self.sai.add_device(run, value) if host == LOCAL else
-                           self.sai.add_device(run, value, host=host), owner=self,
-                           source=[self.add_button, self.picker], timeout=300, work=True,
-                           done=lambda result, error: self.add_done(title, value, result, error))
 
-    def add_done(self, title, value, result, error):
+        def now():  # `devices add` of VALUE on the run's host in the background; done again after a fix (AGAIN)
+            widgets.background(lambda: self.sai.add_device(run, value) if host == LOCAL else
+                               self.sai.add_device(run, value, host=host), owner=self,
+                               source=[self.add_button, self.picker], timeout=300, work=True,
+                               done=lambda result, error: self.add_done(title, value, result, error, again=now))
+        now()
+
+    def add_done(self, title, value, result, error, again):
+        """What the add did. Refused with what fixes it (its --json: a paused run's resume, a restart, a host's
+        package) that is offered once on the run's host and the add done AGAIN (asked already); a refusal without one
+        (dead-end round R08: it was the JSON text, with nothing to press - the Sessions page's device_done offered
+        it); done with a fix of its own (a node's udev rule) that is offered after the notice."""
         if not widgets_alive(self):
             return
-        failed = error is not None or not isinstance(result, tuple) or result[0] != 0
-        text = printable_text(error) if error is not None else printable_text(
-            "\n".join(filter(None, [result[1].strip(), result[2].strip()])) if isinstance(result, tuple) else result)
+        from . import live_fixes
+        refused = live_fixes.refusal(result, error)
+        if live_fixes.handled(self, self.sai, self.host, refused, again, title,
+                              start=self.run):
+            return
+        failed = refused is not None or error is not None or not isinstance(result, tuple) or result[0] != 0
+        text = printable_text(str(refused)) if refused is not None else printable_text(error) if error is not None \
+            else printable_text("\n".join(filter(None, [result[1].strip(), result[2].strip()]))
+                                if isinstance(result, tuple) else result)
         if failed:
             widgets.warn(self, title, text or tr("Not added"))
         else:
@@ -269,6 +282,9 @@ class LiveDevices(QWidget):
         self.reload(refresh=True)
         if not failed:
             self.added.emit(value)
+            fixes = list(getattr(result, "fixes", ()) or ())
+            if fixes:
+                live_fixes.offer(self, self.sai, self.host, text, fixes, lambda: self.reload(refresh=True), title)
 
     def remove(self, entry, button=None):
         what = entry.get("value") or entry.get("id") or "?"

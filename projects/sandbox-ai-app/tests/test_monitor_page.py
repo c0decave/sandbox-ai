@@ -412,3 +412,23 @@ def test_the_tests_live_file_is_never_seen_half_written(tmp_path, monkeypatch):
     assert seen == [(str(path.with_name(".claude-x1.json.tmp")), str(path))]
     assert json.loads(path.read_text())["run"] == "claude-x1" and sorted(p.name for p in path.parent.iterdir()) == [
         "claude-x1.json"]
+
+
+def test_limits_of_the_run_chosen_open_the_sessions_dialog(page, wait):
+    """Limits… (0.2.90: memory, swap, CPUs, processes for the rest of the run) of the run chosen - a warning's or the
+    tree's - opens the Sessions page's dialog for it on the host shown; greyed out with nothing chosen, and where the
+    window gave the page no way there."""
+    page.show()
+    assert wait(lambda: page.warnings.rowCount() == 1, timeout=60)
+    assert not page.limits_button.isEnabled()
+    opened = []
+    page.go_limits = lambda host, run: opened.append((host, run))
+    page.warnings.selectRow(0)
+    assert page.limits_button.isEnabled()
+    entries = [text for text, _ in widgets.menu_entries(widgets.menu_of(page.warnings))]
+    assert "Limits…" in entries
+    page.limits_button.click()
+    assert opened == [("local", "claude-web1")]
+    page.go_limits = None
+    page.update_buttons()
+    assert not page.limits_button.isEnabled()

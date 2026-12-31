@@ -249,7 +249,7 @@ def test_an_image_build_that_fails_is_logged(tmp_path, monkeypatch):
     missing = types.SimpleNamespace(returncode=125, stdout="", stderr="Error: no such image")
     assert images.inspect("localhost/claude-sandbox:base", run=lambda argv, **kw: missing) is None
     monkeypatch.setattr(images, "inspect", lambda *a, **k: None)
-    with pytest.raises(ValueError, match="no base image"):
+    with pytest.raises(ValueError, match="the base image .* is not built yet"):
         images.build_layers("claude", run=lambda argv, **kw: missing)
     written = text(tmp_path)
     assert "inspect the image localhost/claude-sandbox:base: podman " in written

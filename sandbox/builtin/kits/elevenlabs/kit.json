@@ -1,0 +1,377 @@
+{
+  "$comment": "Provenance of the files vendored into this built-in kit (sandbox-ai). Each file is the upstream file at the pinned commit, unchanged: its git blob id matches `git ls-tree -r COMMIT` upstream. The review: docs/skills-review.md.",
+  "name": "elevenlabs",
+  "agents": [
+    "claude",
+    "codex",
+    "opencode",
+    "opencode2",
+    "hermes",
+    "dsh",
+    "qwen",
+    "goose",
+    "openhands",
+    "nanobot",
+    "letta",
+    "pi",
+    "omp",
+    "vibe",
+    "zcode"
+  ],
+  "default": "off",
+  "upstream": {
+    "repository": "https://github.com/elevenlabs/skills",
+    "commit": "19f67eb4da5a6f66466f2f57baf01909d137241f",
+    "committed": "2026-12-08T08:00:52-06:00",
+    "license": "MIT"
+  },
+  "needs": {
+    "api_keys": [
+      "api.elevenlabs.io=ELEVENLABS_API_KEY"
+    ]
+  },
+  "skills": {
+    "agents": "skills/agents",
+    "dubbing": "skills/dubbing",
+    "migration": "skills/migration",
+    "music": "skills/music",
+    "onboarding": "skills/onboarding",
+    "realtime": "skills/realtime",
+    "setup-api-key": "skills/setup-api-key",
+    "sound-effects": "skills/sound-effects",
+    "speech-engine": "skills/speech-engine",
+    "speech-to-text": "skills/speech-to-text",
+    "text-to-speech": "skills/text-to-speech",
+    "voice-changer": "skills/voice-changer",
+    "voice-isolator": "skills/voice-isolator"
+  },
+  "left_out": [
+    ".agents/",
+    ".env.example",
+    ".gitignore",
+    "README.md",
+    "evals/",
+    "logo.png",
+    "mcp.json"
+  ],
+  "left_out_reasons": {
+    ".agents/": "update-skills-from-changelog, the maintainers' own skill that rewrites this repository's skills from ElevenLabs' changelog",
+    "evals/": "the maintainers' trigger and functional evaluations (they drive cursor-agent; two stub executables for npx and the CLI)",
+    "mcp.json": "ElevenLabs' hosted MCP server (OAuth client of the US endpoint): a kit adds no MCP server; sandbox-ai's MCP commands are the way (docs/guide/mcp.md)",
+    ".env.example .gitignore README.md logo.png": "repository files: an example env file, ignore rules, the overview with `npx skills add`, a picture"
+  },
+  "files": {
+    "LICENSE": {
+      "upstream": "LICENSE",
+      "sha256": "4ab5e9af2296f748eefa6c0696667f83aa9c0edda7b6972785966b60644b3da6",
+      "blob": "61c1c47ce5964af14a44759b75bd61e5925a898c",
+      "mode": "100644"
+    },
+    "skills/agents/SKILL.md": {
+      "upstream": "agents/SKILL.md",
+      "sha256": "a0563d6e7b2128442e0df9feff0107ea02a60401594cb34c42391ec5d0b7d95e",
+      "blob": "4b8d73ca5f93bc4f3587b4d5c5c686be0b0d64f8",
+      "mode": "100644"
+    },
+    "skills/agents/references/agent-configuration.md": {
+      "upstream": "agents/references/agent-configuration.md",
+      "sha256": "e2a4b4c30c05057db023e0e7fdce8ef678c3f86e8bd28f81d9ebc3b27538fa2b",
+      "blob": "9e0bd6576b6a90331651b2c392e33f106ac162e7",
+      "mode": "100644"
+    },
+    "skills/agents/references/client-tools.md": {
+      "upstream": "agents/references/client-tools.md",
+      "sha256": "5966ba75cb0b552022346c34399299fac1be325a633e43e739157f790a301516",
+      "blob": "279981546c07b31106e85954ca99ce8fb141f02e",
+      "mode": "100644"
+    },
+    "skills/agents/references/installation.md": {
+      "upstream": "agents/references/installation.md",
+      "sha256": "d5e00d4d36b0f756503a3bd826b4c8e880d3405f22d87d33976b8b553adcd7f8",
+      "blob": "4a11dfcf5c6fee716981416dfc5335a21497c760",
+      "mode": "100644"
+    },
+    "skills/agents/references/outbound-calls.md": {
+      "upstream": "agents/references/outbound-calls.md",
+      "sha256": "9cbf591fd0fe021b323e8c9e6f8598b65060f721fcc876a0563249940797ae7e",
+      "blob": "3ac188ddf8e1140508027df9e2a64665ed330d85",
+      "mode": "100644"
+    },
+    "skills/agents/references/using-procedure-api.md": {
+      "upstream": "agents/references/using-procedure-api.md",
+      "sha256": "ffc5dad9b6572e02f072a2844c4b7eaaa0f7f582853523cd1a9a742cd062f20f",
+      "blob": "d10e6f042491f2c231815df96cd4c4169a385ded",
+      "mode": "100644"
+    },
+    "skills/agents/references/widget-embedding.md": {
+      "upstream": "agents/references/widget-embedding.md",
+      "sha256": "64a71314a2342bf38a7bfeb54e536767db90eaf6a3cd6722877d3576a62ba3dc",
+      "blob": "0fd136b2e78aee87e92a891256d01238fb7f0414",
+      "mode": "100644"
+    },
+    "skills/agents/references/writing-procedures.md": {
+      "upstream": "agents/references/writing-procedures.md",
+      "sha256": "10ba63f6bf43c2e9e55fe92483739447d6a8c102f44796513a5164a00f47ac5e",
+      "blob": "faadbcebb3a6bae70bb52390bee46999ff5055c0",
+      "mode": "100644"
+    },
+    "skills/dubbing/SKILL.md": {
+      "upstream": "dubbing/SKILL.md",
+      "sha256": "7903128517798ea87b6405d6485a0fbf87aea7134f630592bbaa8ef037828802",
+      "blob": "a402f53b0babe823e42ba9574099e8a0eed6dd13",
+      "mode": "100644"
+    },
+    "skills/dubbing/references/api-reference.md": {
+      "upstream": "dubbing/references/api-reference.md",
+      "sha256": "8bf65a492565a2291a6789e82ef7ac78443582ee01cc650eb4c5ef263a9e8f4e",
+      "blob": "c2aa5153f6fe40f64501e606bc34f7fe20c28ebe",
+      "mode": "100644"
+    },
+    "skills/dubbing/references/installation.md": {
+      "upstream": "dubbing/references/installation.md",
+      "sha256": "0e3e755e1dcae08386d8f5129d224b74323ea4dcd895fc3e5d84167fa2a185a1",
+      "blob": "66a069e9b82634c0c56f46d41195a0b5351848d4",
+      "mode": "100644"
+    },
+    "skills/migration/SKILL.md": {
+      "upstream": "migration/SKILL.md",
+      "sha256": "5618318d9a90f179e83dfcc24ed3ed2bce3f9260e7a44df715371b1d5cf458c2",
+      "blob": "59340c77c5037d0cd86bb1915898979bd601b590",
+      "mode": "100644"
+    },
+    "skills/migration/openai/guide.md": {
+      "upstream": "migration/openai/guide.md",
+      "sha256": "ca6fcb387589c6e3716dcdf7e9662ebeafb77bbd9054c490de229228b681f62c",
+      "blob": "5e0f813304c47c887b88959de4d379f3407318c5",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/dotnet.md": {
+      "upstream": "migration/openai/references/dotnet.md",
+      "sha256": "5163311e5e52451163c3a9d22493d0600834ac02425796685a71c7d6653d02d3",
+      "blob": "0813991241c80ac46614a228634a94763f2abe86",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/go.md": {
+      "upstream": "migration/openai/references/go.md",
+      "sha256": "93224e170a7b8d75028fae3bf749c55210482a88e2e37f0c308a251805d8f06c",
+      "blob": "61eb20ad5f5a04427a1325969acb64f3c09f0004",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/http.md": {
+      "upstream": "migration/openai/references/http.md",
+      "sha256": "ce24cda9576f345ccece5919109f663018cdf138aa0e69b8ceb94cbc63c20bde",
+      "blob": "a112cf818c62c644172e44f575e92bd8bf5f9a10",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/java.md": {
+      "upstream": "migration/openai/references/java.md",
+      "sha256": "456ff55a8d1067cb76d6d0606c7f77b3ee453e9fbbbc411f45e01dc180c6bff0",
+      "blob": "aed32bd036e44a2dba92968741353d0df026dfed",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/php.md": {
+      "upstream": "migration/openai/references/php.md",
+      "sha256": "aebec274a3b1c6e631d9f29b78fce186aee554994f79fb8790b9d1fa7eaefb9e",
+      "blob": "7d1a1f5b94ccff2063d7e0b3c6a45ab7c009b134",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/ruby.md": {
+      "upstream": "migration/openai/references/ruby.md",
+      "sha256": "009677c8026bbb14cc7afabb46ae020cbb15d3bd956772a0a60da50664e08cfd",
+      "blob": "07440e074f65814151004a3b61671ffcc551d947",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/rust.md": {
+      "upstream": "migration/openai/references/rust.md",
+      "sha256": "7763616957f41d9f81d987635addd0efdd1b764f44935cc4ab69c9da8c35129b",
+      "blob": "cef61212255b7417d47a7d8d90ddf45d16feb60a",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/text-to-speech.md": {
+      "upstream": "migration/openai/references/text-to-speech.md",
+      "sha256": "7159548576a27985b78bec69a59d328c02c12b8a82ff50369b23b4ff8513fdf3",
+      "blob": "3b9c9defd3f66f36ad64d5f993724857622567a2",
+      "mode": "100644"
+    },
+    "skills/migration/openai/references/transcription.md": {
+      "upstream": "migration/openai/references/transcription.md",
+      "sha256": "048b029d0e0497dfd85255ccd7bf309de26e448c18ae9ef2b271a43b1451f7f5",
+      "blob": "f0315453d66dcc7d2468838d4da60fe3deaf65f4",
+      "mode": "100644"
+    },
+    "skills/music/SKILL.md": {
+      "upstream": "music/SKILL.md",
+      "sha256": "7d868f6f5a09131c11bbeccf9142cbb3cbdc27b5c47cd788c57cb5f35392763d",
+      "blob": "4126f7fb1b99d3bd42d12a9a888f5766ba59be4b",
+      "mode": "100644"
+    },
+    "skills/music/references/api_reference.md": {
+      "upstream": "music/references/api_reference.md",
+      "sha256": "98ea9a58aa989a1812747283ef16b629d5af434e301f0c8040b4b9b010075861",
+      "blob": "e9cf120056879d859a381ed9e55c718be363a19d",
+      "mode": "100644"
+    },
+    "skills/music/references/installation.md": {
+      "upstream": "music/references/installation.md",
+      "sha256": "bc434123987153fc0eb96409f503cee37c84b53a6ae95873ae85b368b2986bb9",
+      "blob": "e3ccd5eee7ec28ee7f7810fc0460ff1eff0412e3",
+      "mode": "100644"
+    },
+    "skills/onboarding/SKILL.md": {
+      "upstream": "onboarding/SKILL.md",
+      "sha256": "6b2cd83b57745074ff771e3e652c82951849f9ce1c114fd2391be3e5d948204c",
+      "blob": "d1d5c426c18ee90dad2860db92ff1e2d37c5195b",
+      "mode": "100644"
+    },
+    "skills/realtime/SKILL.md": {
+      "upstream": "realtime/SKILL.md",
+      "sha256": "2d7dbb148fea0878413c23d03c11d720f0850fb2bed1e15428800a0ce0e9692b",
+      "blob": "fde0e589683be92adc74d9ebe8c660d57cdf244b",
+      "mode": "100644"
+    },
+    "skills/realtime/references/browser-audio.md": {
+      "upstream": "realtime/references/browser-audio.md",
+      "sha256": "c6759b9f73f600943da1edd08173de5a0df522f4900d10e9016e6fc4900450d1",
+      "blob": "e8bc01451beed8b71c14b8c0abff0da7b1d82e56",
+      "mode": "100644"
+    },
+    "skills/realtime/references/session-config.md": {
+      "upstream": "realtime/references/session-config.md",
+      "sha256": "0a2f661d28d020385c8e95b82417d8c6d39baaf1c3ec3372724ff480df984cc7",
+      "blob": "5821655259c9c4164d2ba60ba57968114d11c049",
+      "mode": "100644"
+    },
+    "skills/setup-api-key/SKILL.md": {
+      "upstream": "setup-api-key/SKILL.md",
+      "sha256": "a02630dd7d05acd2b8a8ca873dbc09b6127f333e2c1afe98c7f9dbbc416612c9",
+      "blob": "cc1343e5b16a3ad1b757942e7b57835bb8bb61ee",
+      "mode": "100644"
+    },
+    "skills/sound-effects/SKILL.md": {
+      "upstream": "sound-effects/SKILL.md",
+      "sha256": "c26a5828ad2176d5e9cb9f8e428d45654834510b6150c78bf2b12b2909292ccd",
+      "blob": "587189da90f8694f0b594e9a43497d50af7db28f",
+      "mode": "100644"
+    },
+    "skills/sound-effects/references/installation.md": {
+      "upstream": "sound-effects/references/installation.md",
+      "sha256": "40e28b7366308d7e22130b4688d1b9194b31567563e6cf0ecf6cd8cc5d957f0e",
+      "blob": "fa9bc9b62bddc98d2158a676b2252089bbcf185a",
+      "mode": "100644"
+    },
+    "skills/speech-engine/SKILL.md": {
+      "upstream": "speech-engine/SKILL.md",
+      "sha256": "b113dc554268a6493dfd85f06e16f11f73036bceae614b6fe22ef00d39bfadff",
+      "blob": "f03da8ce9db6ef0f888e3a0ec8cccd5807aee5b1",
+      "mode": "100644"
+    },
+    "skills/speech-engine/references/installation.md": {
+      "upstream": "speech-engine/references/installation.md",
+      "sha256": "05e367630f41068be1e66d2775f166fd012edd1d68d27ce861936eacc08ccb97",
+      "blob": "68d59c2f31593a2821d909fa90fd5519b4b51cb0",
+      "mode": "100644"
+    },
+    "skills/speech-engine/references/javascript-sdk-reference.md": {
+      "upstream": "speech-engine/references/javascript-sdk-reference.md",
+      "sha256": "02e0a3be42e6cf8d7fe1de891939cb5b0987d56dcb8f12691a998592c32ad75f",
+      "blob": "02de62b3dcc5deb2afd74db02ba1e9ff30f2d82b",
+      "mode": "100644"
+    },
+    "skills/speech-engine/references/python-sdk-reference.md": {
+      "upstream": "speech-engine/references/python-sdk-reference.md",
+      "sha256": "2f0f18df7b6ea2822bd72e76c8f7f2bba5bf1cae3e3461cb2fd2b53aefaff7ca",
+      "blob": "a7a936b65f2d139cb6bd17709c606d9d0e2f100a",
+      "mode": "100644"
+    },
+    "skills/speech-to-text/SKILL.md": {
+      "upstream": "speech-to-text/SKILL.md",
+      "sha256": "e35f7188c0a2ecd34327b68cff46ef6c58f45712f728ac3b3fadb93aa750e476",
+      "blob": "a7c307138e699b6fc599f3c9e92949aa60b011ee",
+      "mode": "100644"
+    },
+    "skills/speech-to-text/references/installation.md": {
+      "upstream": "speech-to-text/references/installation.md",
+      "sha256": "4009e3126c941507e848faa8ab760afeacf47582be19af2a10c2a487771e8fa3",
+      "blob": "6be9f8d1a0d2a646fad11e695f7598c31cb35586",
+      "mode": "100644"
+    },
+    "skills/speech-to-text/references/realtime-client-side.md": {
+      "upstream": "speech-to-text/references/realtime-client-side.md",
+      "sha256": "5813725326ae1a80dbd65a2cfe6c32085512bba0b4adc56efe6ede8b918e15f5",
+      "blob": "31e9b69748cc0e1e22fac507282bcb24dcf004b7",
+      "mode": "100644"
+    },
+    "skills/speech-to-text/references/realtime-commit-strategies.md": {
+      "upstream": "speech-to-text/references/realtime-commit-strategies.md",
+      "sha256": "8d5040558208446abc970d4b501f8a5f1eebc55883afc473d417321a18bd93e2",
+      "blob": "7082ef8c49d3edf9249f0ad86c32836fce58c462",
+      "mode": "100644"
+    },
+    "skills/speech-to-text/references/realtime-events.md": {
+      "upstream": "speech-to-text/references/realtime-events.md",
+      "sha256": "8de4d87b280fe684ce6caf451015624e67fb2e209751b1b51b10c0f17a3687dc",
+      "blob": "d01b11c7daf179919937d0a9fa96897e966dfa1f",
+      "mode": "100644"
+    },
+    "skills/speech-to-text/references/realtime-server-side.md": {
+      "upstream": "speech-to-text/references/realtime-server-side.md",
+      "sha256": "f28620fd63d8b448fac9e0e3baa6537f74e53d729b952059f282d0d5d928b68d",
+      "blob": "b461284b0fc151447c3f24aea053975183093a95",
+      "mode": "100644"
+    },
+    "skills/speech-to-text/references/transcription-options.md": {
+      "upstream": "speech-to-text/references/transcription-options.md",
+      "sha256": "4dbf444473fd3e2b76ad92b1fed271d3a73fd1cd67277176f1d8755a853e4d5e",
+      "blob": "4f2899555c479c76ca66cd72d79a04ab6a379d0a",
+      "mode": "100644"
+    },
+    "skills/text-to-speech/SKILL.md": {
+      "upstream": "text-to-speech/SKILL.md",
+      "sha256": "416fac1344b8d6c833cf339c5353fd421a34cf1d01bb3c0ff1a8bc7fc53cb03c",
+      "blob": "b3df511fda95efdda3241c517cde682db509cde2",
+      "mode": "100644"
+    },
+    "skills/text-to-speech/references/installation.md": {
+      "upstream": "text-to-speech/references/installation.md",
+      "sha256": "d7c820c9f1173b48d743a8f3393f210b168b5e40c8d4b9dff8193c1f01c5b187",
+      "blob": "cd5cce97f3b91f31ccbf71163d391027a9272851",
+      "mode": "100644"
+    },
+    "skills/text-to-speech/references/streaming.md": {
+      "upstream": "text-to-speech/references/streaming.md",
+      "sha256": "226a078a275b5cc4fcab508d9c4c20c052c53122e98afe42bf38ff7184ad9f56",
+      "blob": "79150e0cf4d0d37d561708493bfa4d6410125e80",
+      "mode": "100644"
+    },
+    "skills/text-to-speech/references/voice-settings.md": {
+      "upstream": "text-to-speech/references/voice-settings.md",
+      "sha256": "35ec0e270a3d28bfe328de370216acd2fb1db32883faeda043d8ea3f23555457",
+      "blob": "82db41e8bcb8160834cf6adf7fa196bb3fd8c4f2",
+      "mode": "100644"
+    },
+    "skills/voice-changer/SKILL.md": {
+      "upstream": "voice-changer/SKILL.md",
+      "sha256": "8dafae08f904cbde5cc0a7ee637245d9b9c71be4a1246b86a4fbfeb83841a8d1",
+      "blob": "fee508367413c19298a9b89ee9abb9e1615bdbc5",
+      "mode": "100644"
+    },
+    "skills/voice-changer/references/installation.md": {
+      "upstream": "voice-changer/references/installation.md",
+      "sha256": "8e9af1fbba41c95a3a791004291dd462be951bf3974be73ff032949e0629c881",
+      "blob": "0aed4089ffabf87fdf062e53cdb8bb9b0808c0f5",
+      "mode": "100644"
+    },
+    "skills/voice-isolator/SKILL.md": {
+      "upstream": "voice-isolator/SKILL.md",
+      "sha256": "2f2d5a9f330e4cf6da4e1123e5076cacfc29259fe75eb891059bae67934d55e9",
+      "blob": "6b014d36d4c3e73ee3d15ffab7b81052e0df6cb2",
+      "mode": "100644"
+    },
+    "skills/voice-isolator/references/installation.md": {
+      "upstream": "voice-isolator/references/installation.md",
+      "sha256": "ea4852002fbc9d08869510e6046684b053c9318de4d05041fb7f88f0fb61fb59",
+      "blob": "fb266b4457ce549ff6eff87a4f3fd274de9d9e58",
+      "mode": "100644"
+    }
+  }
+}

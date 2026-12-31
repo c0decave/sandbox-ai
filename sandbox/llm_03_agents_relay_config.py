@@ -614,10 +614,12 @@ def recommend(args, argv, out=print, get=None):
                 out(printable(line))
             out("Why, the evidence and the settings: sandbox-ai llm recommend --use-case NAME")
     if not servers and not args.json:
-        out("no LLM servers: the table's choices only (add one with: sandbox-ai llm add NAME --kind KIND --url URL)")
+        textout().prose("no LLM servers: the table's choices only (add one with: sandbox-ai llm add NAME --kind KIND "
+                        "--url URL)", out=out)
     for server in [] if args.json or args.use_case else servers:
         if not server["answered"]:
-            out(printable(f"{server['name']} did not answer ({server['error']}): its remembered models were used"))
+            textout().prose(printable(f"{server['name']} did not answer ({server['error']}): its remembered models "
+                                      "were used"), out=out)
     return 0
 
 

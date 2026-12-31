@@ -106,6 +106,54 @@ def app_bundle(tree):
     return bundle if bundle.suffix == ".app" and not bundle.is_symlink() else None
 
 
+# sandbox-ai.app started from its disk image, or from the folder macOS moved it to at its first start (App
+# Translocation): read-only, gone once ejected - updated where it belongs instead (applications_place).
+DISK_IMAGE_SAID = "runs from the disk image or from where macOS moved it at its first start"
+APPLICATIONS = Path("/Applications")
+
+
+def on_disk_image(bundle):
+    return str(bundle).startswith("/Volumes/") or "/AppTranslocation/" in str(bundle)
+
+
+def applications_place(bundle, environ=None, access=os.access):
+    """Where sandbox-ai.app BUNDLE (on_disk_image) belongs: APPLICATIONS/sandbox-ai.app where you may write
+    /Applications, else ~/Applications/sandbox-ai.app (made then) - a sandbox-ai.app there already is the one taken (it
+    is updated), anything else of that name is never touched. None: neither place will do."""
+    environ = os.environ if environ is None else environ
+    home = environ.get("HOME") or ""
+    folders = [APPLICATIONS] + ([Path(home) / "Applications"] if home.startswith("/") else [])
+    for folder in folders:
+        place = folder / bundle.name
+        if place.is_symlink() or folder.is_symlink():
+            continue
+        if place.exists():  # (a sandbox-ai.app of its own there: that one is updated; anything else stays)
+            if (place / "Contents" / "MacOS" / "sandbox-ai").is_file() and \
+                    (place / "Contents" / "Resources" / "sandbox-ai" / "sandbox").is_dir() and writable(folder, access):
+                return place
+            continue
+        if (folder.is_dir() and writable(folder, access)) or \
+                (not folder.exists() and folder.parent.is_dir() and writable(folder.parent, access)):
+            return place
+    return None
+
+
+def copy_app(bundle, place, runner=subprocess.run, which=shutil.which):
+    """sandbox-ai.app BUNDLE copied to PLACE (ditto keeps its signature; cp -R where there is none): PLACE, or
+    UpdateError. A sandbox-ai.app at PLACE already stays as it is (its own update replaces it)."""
+    if place.exists():
+        return place
+    place.parent.mkdir(mode=0o755, exist_ok=True)
+    ditto = which("ditto")
+    done = runner([ditto, str(bundle), str(place)] if ditto else ["cp", "-R", str(bundle), str(place)],
+                  capture_output=True, text=True, timeout=1800, stdin=subprocess.DEVNULL)
+    if done.returncode != 0 or not (place / "Contents" / "MacOS" / "sandbox-ai").is_file():
+        said = printable(((done.stderr or done.stdout) or "").strip()[-300:])
+        remove(place)
+        raise UpdateError(f"copying {APP_NAME} into {printable(place.parent)} failed ({said}); nothing changed")
+    return place
+
+
 def own_command(info, environ=None):
     """The words that run this copy's command line (before "update")."""
     environ = os.environ if environ is None else environ
@@ -125,11 +173,13 @@ def own_command(info, environ=None):
     return [sys.executable, "-I", str(HERE / "main.py")]
 
 
+OWNER_SAID = "is not writable for you; run the update as someone who may write it"  # (as_owner: updates offers it)
+
+
 def as_owner(info, folder, environ=None):
     """What to run when FOLDER is not writable for whoever runs the update (sudo -H: root's own HOME, so that the
     package's start and the update keep their files in root's cache, never in a folder of yours)."""
-    return (f"{printable(folder)} is not writable for you; run the update as someone who may write it: sudo -H "
-            f"{shlex.join([*own_command(info, environ), 'update'])}")
+    return (f"{printable(folder)} {OWNER_SAID}: sudo -H {shlex.join([*own_command(info, environ), 'update'])}")
 
 
 def writable(path, access=os.access):
@@ -170,9 +220,9 @@ def target(info, environ=None, access=os.access, machine=None):
         if bundle is None:
             return None, (f"{printable(info['tree'])} is not inside a sandbox-ai.app: download the new disk image "
                           "from the release page and check it with SHA256SUMS")
-        if str(bundle).startswith("/Volumes/") or "/AppTranslocation/" in str(bundle):
-            return None, (f"{APP_NAME} runs from the disk image or from where macOS moved it at its first start "
-                          f"({printable(bundle)}): drag it into Applications, start it from there and update then")
+        if on_disk_image(bundle):
+            return None, (f"{APP_NAME} {DISK_IMAGE_SAID} ({printable(bundle)}): drag it into Applications, start it "
+                          "from there and update then")
         if not writable(bundle.parent, access):
             return None, as_owner(info, bundle.parent, environ)
         return bundle, None
@@ -587,6 +637,49 @@ def fetch_release(info, source, version=None, allow_downgrade=False, force=False
     if signature is not None:
         (folder / assets.SIGNATURE).write_bytes(signature)
     return {"version": release_version, "file": str(path), "signature": status, "name": name}
+
+
+def verified_tree(source, version, folder, environ=None):
+    """The release VERSION of SOURCE (None: the newest) as the tree install.sh installs, for a copy that has no such
+    tree of its own (a pip installation: `hosts install` sends a host this): its bundle downloaded into FOLDER and
+    checked in full - SHA256SUMS signed by a trusted key, the bundle as listed there - then unpacked there (regular
+    files and folders only, never outside it). {"version", "tree", "signature"}."""
+    import tarfile
+    assets = load("release_assets")
+    found = release(source, version, environ)
+    what = f"the release {found['version']}"
+    sums = fetch(*found["assets"][assets.SUMS], accept="application/octet-stream", limit=SUMS_LIMIT, environ=environ)
+    signature_asset = found["assets"].get(assets.SIGNATURE)
+    signature = fetch(*signature_asset, accept="application/octet-stream", limit=SIGNATURE_LIMIT, environ=environ) \
+        if signature_asset else None
+    status = judge(sums, signature, what)
+    listed, release_version = signed_version(sums, found["version"], what)
+    name = assets.bundle(release_version)
+    if name not in found["assets"] or name not in listed:
+        raise UpdateError(f"{what} has no {name}")
+    folder = Path(folder)
+    path = folder / name
+    if download(*found["assets"][name], path, environ=environ) != listed[name]:
+        raise UpdateError(f"checksum mismatch for {name}")
+    tree = folder / "tree"
+    tree.mkdir(mode=0o700)
+    with tarfile.open(path, "r:gz") as archive:
+        for member in archive.getmembers():
+            parts = Path(member.name).parts
+            if not parts or member.name.startswith("/") or ".." in parts or not (member.isfile() or member.isdir()):
+                continue
+            target = tree.joinpath(*parts[1:]) if len(parts) > 1 else None  # (without its one top folder)
+            if target is None:
+                continue
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as stream, open(target, "wb") as copy:
+                shutil.copyfileobj(stream, copy)
+            target.chmod(0o755 if member.mode & 0o111 else 0o644)
+    path.unlink()
+    return {"version": release_version, "tree": str(tree), "signature": status}
 
 
 class UpToDate(UpdateError):

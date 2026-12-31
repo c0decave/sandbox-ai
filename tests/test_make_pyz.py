@@ -485,7 +485,8 @@ def test_a_workspace_holding_the_pyz_is_refused(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     pyz = make_pyz.build_pyz(make_dist.bundle(tmp_path, VERSION), project / "sandbox-ai.pyz", epoch=0)
-    result = run(pyz, tmp_path, "claude", "--dry-run", "--no-config", "-w", str(project))
+    # (a risk you chose: a note of what worked - launcher.log, said in debug mode; quiet on success)
+    result = run(pyz, tmp_path, "claude", "--dry-run", "--no-config", "-w", str(project), SANDBOX_AI_DEBUG="1")
     assert result.returncode == 0 and "warning:" in result.stderr and "contains" in result.stderr and \
         "sandbox-ai.pyz" in result.stderr and "code that runs on your host" in result.stderr, \
         result.stdout[-500:] + result.stderr[-500:]
@@ -494,7 +495,7 @@ def test_a_workspace_holding_the_pyz_is_refused(tmp_path):
     moved = pyz.rename(elsewhere / "sandbox-ai.pyz")
     result = run(moved, tmp_path, "claude", "--dry-run", "--no-config", "-w", str(project))
     assert result.returncode == 0, result.stderr[-1000:]
-    said = run(moved, tmp_path, "claude", "--dry-run", "--no-config", "-w", str(elsewhere))
+    said = run(moved, tmp_path, "claude", "--dry-run", "--no-config", "-w", str(elsewhere), SANDBOX_AI_DEBUG="1")
     assert said.returncode == 0 and "sandbox-ai.pyz" in said.stderr and "warning:" in said.stderr, said.stderr[-1000:]
 
 

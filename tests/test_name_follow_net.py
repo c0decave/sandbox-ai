@@ -29,7 +29,8 @@ def follow(sandbox):
     return rt.NameFollow(sandbox["network"], hosts_file=sandbox["hosts"])
 
 
-def test_net_allow_a_name_with_a_port_opens_all_its_addresses_and_it_follows(sandbox, follow):
+def test_net_allow_a_name_with_a_port_opens_all_its_addresses_and_it_follows(sandbox, follow, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode only)
     status, lines, errors = run(["allow", "--allow-tcp", "db.lab.example:5432"])
     assert status == 0, errors
     allowed = json.loads(sandbox["allow"].read_text())

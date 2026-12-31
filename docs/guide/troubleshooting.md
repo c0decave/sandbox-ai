@@ -130,9 +130,18 @@ All my sandboxes ended at once: run `sandbox-ai why` (or `sandbox-ai why
 - a suspend during the run, and Podman's program changed (an update);
 - the provider: its run's last answers from its model API (401: log in
   again; 429: a rate or usage limit; refused or timed out connections);
-- a supervisor killed without a word (SIGKILL, the kernel's OOM killer): the
-  machine booted after the run started, else its cgroup's OOM kills and the
-  kernel's journal where it is readable without root.
+- a supervisor that ended without a word: the machine booted after the run
+  started, else what proves it - its `crash.log` (a fatal signal or an error of
+  its own, with file and line), the kernel's OOM killer, systemd-oomd, earlyoom
+  or nohang, the systemd unit it ran in being stopped (and which unit that
+  was: its own, a terminal's or the app's, a login session), a logout, a
+  coredump, a kill sandbox-ai itself sent (`kills.jsonl` in
+  `~/.local/state/sandbox-ai`: `stop`, the app's and the web's terminals); on
+  a Mac its crash report and macOS's memory kills. What found nothing is named
+  as ruled out, and when it was last seen alive (its heartbeat every 15 s:
+  its memory, the host's memory and pressure). A system journal you cannot
+  read is said, and adding you to the group `systemd-journal` is offered
+  (asked once; the app and the web open a terminal where sudo asks).
 
 Starts on different hosts that ended within a minute of each other point at
 something between them - the network or the provider. The app sends one
@@ -153,9 +162,12 @@ the kernel did not refuse; the same variable starts without it.
 What a start was asked, what it decided and why it was refused or ended is in
 `~/.local/state/sandbox-ai/launcher.log` (each session's own output also in its
 `supervisor.log`), as is every other command that changes something (`stop`,
-`net cut`, `mcp attach`, ...) with how it ended; start with `SANDBOX_AI_DEBUG=1`
-to add every Podman, SSH and build command with its time and exit status (said
-on standard error too). The log is rotated at 2 MiB (three older files kept), a
+`net cut`, `mcp attach`, ...) with how it ended, and the notes of an action that
+worked (a risk you chose and what it means, where to look, what was kept), which a
+command says only in debug mode; start with `SANDBOX_AI_DEBUG=1` (or put
+`--debug` before or after the command) to see those notes and to add every
+Podman, SSH and build command with its time and exit status (said on standard
+error too). The log is rotated at 2 MiB (three older files kept), a
 state that does not change is said once, and nothing secret is written: tokens,
 keys, passwords in URLs and every value from `sandbox-ai secrets` are taken out.
 
@@ -206,8 +218,8 @@ written as `~` - paste that into a report. `sandbox-ai-app --debug` (or
 
 1. **P1 — State separation:** `/`, HOME, the temporary directory,
    `XDG_RUNTIME_DIR` and the launcher's own directory are given as workspaces
-   only with a warning that names the risk (you decide), and one `--state-dir`
-   used by two runs at once is not locked.
+   only with a warning that names the risk (you decide); a `--state-dir` is
+   locked by the run that uses it, a second run on it is refused.
 2. **P1 — macOS:** the sandboxes run in a rootless `podman machine`. The host
    side is ported in code; against a real `podman machine` it is checked by the
    live check's macOS steps (`macos-doctor`, `macos-devices`, `macos-app`,

@@ -114,11 +114,12 @@ How it runs (`--cairn`, sandbox/cairn.py):
   the project the start names (`--cairn-origin`, `--cairn-goal`, `--cairn-hint`; not again when a kept board has it),
   waits for the relay, writes the dispatcher's configuration (local execution only, the session's workers, one project
   at a time) and starts `cairn dispatch` with the workers' shims first on its PATH.
-- **The board opens in the session's browser**: `--cairn` brings `--browser` (Chromium, for you) where its live view
-  works, and the browser starts on `http://127.0.0.1:8000/` (browser.config `start_url`, waited for up to 60 s); with
+- **The board opens in the session's browser**: `--cairn` brings `--browser` (Chromium, for you), and the browser
+  starts on `http://127.0.0.1:8000/` (browser.config `start_url`, waited for up to 60 s); with
   your own `--browser` it starts there too. There was no web-UI hand-over to the browser on this branch (the hotfix
-  branch's DeepSeek Harness hand-over came later); the start URL is the simpler means. On macOS the browser's live view
-  is Linux-only for now: no browser is brought, the start says so, and the agent reaches the board at its address.
+  branch's DeepSeek Harness hand-over came later); the start URL is the simpler means. On macOS too since 0.2.91 (dead-end
+  round R21): the view you see is served there since the live audit r3, R2 (browser.serve_view); before, a Mac got no
+  browser and the board was the agent's alone.
 
 ## The relay
 

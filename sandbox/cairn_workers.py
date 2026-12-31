@@ -215,17 +215,21 @@ def main(argv, out=print):
     if args.json:
         out(json.dumps(found, indent=2, ensure_ascii=False))
         return 0
-    profiles = lights()
-    legend = ", ".join(f"{profiles.SYMBOLS[c]} {profiles.LIGHT_WORDS[c]}" for c in profiles.LIGHT_ORDER)
-    text = [f"Cairn's workers: how each harness fares ({legend})", ""]
+    profiles, t = lights(), _module("textout")
     if args.agents:  # (the harnesses named: what each runs, the evidence, what is tested, its limits)
+        legend = ", ".join(f"{profiles.SYMBOLS[c]} {profiles.LIGHT_WORDS[c]}" for c in profiles.LIGHT_ORDER)
+        text = [*t.wrap(f"Cairn's workers: how each harness fares ({legend})", t.width()), ""]
         for entry in found:
-            text += [*lines(entry), ""]
-    else:  # (all of them: one line each - journeys round 1, ~120 lines were no overview)
-        text += [f"{entry['symbol']} {entry['agent']} ({entry['name']}): {entry['words']}"
-                 + (f" - {entry['reason']}" if entry["reason"] else "") for entry in found]
-        text += ["", "What one runs, its evidence and its limits: sandbox-ai cairn workers AGENT"]
-    text.append(f"Check them on your machine: {LIVE_CHECK}")
+            text += [*lines(entry, width=t.width()), ""]
+    else:  # (all of them: one row each - journeys round 1, ~120 lines were no overview)
+        text = []
+        why = any(entry["reason"] for entry in found)  # (a column only when one says why)
+        t.grid(["AGENT", "HARNESS", "STATE", *(["WHY"] if why else [])],
+                [[entry["agent"], entry["name"], f"{entry['symbol']} {t.state(entry['words'])}",
+                  *([entry["reason"] or ""] if why else [])] for entry in found], out=text.append, indent=0)
+        text.append("")
+        t.prose("What one runs, its evidence and its limits: sandbox-ai cairn workers AGENT", text.append, "muted")
+    t.prose(f"Check them on your machine: {LIVE_CHECK}", text.append, "muted")
     out("\n".join(text))
     return 0
 

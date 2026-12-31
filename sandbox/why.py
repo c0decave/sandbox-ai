@@ -68,14 +68,21 @@ def answer(entry, tail_lines=8):
         result["ended"] = None  # (exit.json is the run before's: when this one ended was not recorded)
     failed = sessions.start_error(directory) if directory else None  # (what ended its last start: its cause)
 
-    def explained(look=look):
+    def explained(look=lambda seen: look(seen, directory)):
         return cause.explain(record, start_error=failed,
                              stop=sessions.stop_reason(entry["id"], data) if directory else None,
                              tmux=sessions.tmux_ended(entry["id"]) if directory else None, facts=facts,
                              words=cause.read_record(directory, cause.LAST_WORDS, run=run) if directory and run
-                             else None, boot=cause.boot_time(), look=look)
+                             else None,
+                             supervisor_end=s.module("liveness").supervisor_end(directory, run=run)
+                             if directory and run else None,
+                             boot=cause.boot_time(), look=look)
     tail = sessions.log_tail(directory, tail_lines) if directory else ""
     shown, warnings = last_lines(tail.splitlines())
+
+    def extras(found):  # (what the life signs proved: lifesigns.diagnose through endcause.silent_end - 0.2.91)
+        return {key: found[key] for key in ("cause_text", "alive_text", "findings", "journal_unreadable", "user")
+                if found.get(key) not in (None, [])}
     if entry.get("state") == "orphaned":  # its supervisor ended, its sandbox runs on: why the supervisor ended
         # (what was seen the moment it was first found so, kept: sessions.orphan_cause; one that is no record's
         # word yet is looked at again here with the kernel's journal, which no listing reads)
@@ -85,10 +92,13 @@ def answer(entry, tail_lines=8):
                     "evidence": f"its sandbox runs on without its supervisor, which ended {cause.orphan_when(orphan)}: "
                                 f"{orphan['words']} - {orphan['evidence']}",
                     "help": cause.orphan_help(orphan, name), "supervisor_tail": orphan.get("log") or shown,
-                    "warnings": warnings}
+                    "warnings": warnings, **{key: orphan[key] for key in ("alive_text", "findings",
+                                                                          "journal_unreadable", "user") if orphan.get(key)}}
+        found = explained()
         return {**result, "ended_by": None, "evidence": "its sandbox runs on without its supervisor: "
-                + explained()["evidence"] + f"; save your work in it, then: sandbox-ai stop {name}",
-                "supervisor_tail": shown, "warnings": warnings}
+                + found["evidence"] + f"; save your work in it, then: sandbox-ai stop {name}",
+                "supervisor_tail": shown, "warnings": warnings, **extras(found),
+                **({"cause": found["ended_by"]} if found["ended_by"] != "unknown" else {})}
     found = explained()
     provider = cause.provider_of(facts, run) if facts else None  # its model API's last answers (its connection log)
     commands = last_commands(found, record, facts, run, entry, data) if directory else []
@@ -100,7 +110,7 @@ def answer(entry, tail_lines=8):
     return {**result, "ended_by": found["ended_by"], "provider": provider, "last_commands": commands,
             "evidence": found["evidence"] + (f"; {provider}" if provider else ""),
             "words": cause.WORDS[found["ended_by"]],
-            "help": help_text, "supervisor_tail": shown, "warnings": warnings,
+            "help": help_text, "supervisor_tail": shown, "warnings": warnings, **extras(found),
             **({"start_error": failed} if failed and found["ended_by"] == "start-failed" else {})}
 
 
@@ -144,9 +154,46 @@ def last_commands(found, record, facts, run, entry, data):
     return [{"at": item["at"], "command": hide(item["command"])[:300]} for item in found_commands]
 
 
-def look(facts):
-    """What this host still shows of a supervisor that ended without a word (endcause.look_host)."""
-    return module("endcause").look_host(facts)
+def look(facts, directory=None, host_checks=True):
+    """What proves how a supervisor that ended without a word ended (endcause.explain's LOOK: lifesigns.diagnose):
+    its start's DIRECTORY (crash.log, its heartbeat) and sandbox-ai's own kills, and - HOST_CHECKS - what this host
+    shows: the kernel's and the OOM daemons' journal, its unit, a logout, a coredump (Linux), a crash report and
+    macOS's memory kills (a Mac). Only the files with SANDBOX_AI_WHY_NO_HOST_CHECKS=1 (the tests)."""
+    checks = host_checks and os.environ.get("SANDBOX_AI_WHY_NO_HOST_CHECKS") != "1"
+    try:
+        return module("lifesigns").diagnose(facts, directory, platform=None if checks else "files")
+    except Exception as exc:  # noqa: BLE001 - why answers without them, and says so
+        return {"findings": [{"check": "diagnose", "state": "unreadable",
+                              "text": f"the checks ({type(exc).__name__}: {str(exc)[:200]})"}]}
+
+
+def journal_fix_offered(entry, result):
+    """The system journal could not be read (RESULT "journal_unreadable"): on a terminal its fix asked once - sudo
+    usermod -aG systemd-journal USER, sudo asks for the password itself - then RESULT again (read now through the
+    group); elsewhere (the app, the web: they run what this says in a terminal) the fix block. RESULT, as it is now."""
+    if not result.get("journal_unreadable"):
+        return result
+    fixes, life = module("fixes"), module("lifesigns")
+    user = result.get("user") or life.user_name()
+    fix = life.journal_fix(user)
+    if fixes.on_terminal():
+        if fixes.choice_asked(f"let {user} read the system journal, so that this can see what ended it "
+                              f"({' '.join(fix['commands'][0])})"):
+            if fixes.run_one(fix["commands"][0], True)[0] == 0:
+                return {**answer(entry), "journal_asked": True}
+        return {**result, "journal_asked": True}
+    return result
+
+
+def journal_fix_block(result):
+    """The fix block (fixes.refusal) of a system journal that could not be read, where it was not asked: what the app
+    and the web run in a terminal of that host, where sudo asks. None when there is nothing to say."""
+    if not result.get("journal_unreadable") or result.get("journal_asked"):
+        return None
+    life = module("lifesigns")
+    fix = life.journal_fix(result.get("user") or life.user_name())
+    return module("fixes").refusal("The system journal is not readable for you: what ended it may be written there.",
+                                   [fix], flag=None, again="ask again")
 
 
 def recent(found, now=None, window=WINDOW):
@@ -239,24 +286,54 @@ def main(argv, out=print):
             return 1
         result = answer(entry)
         if args.json:
+            if result.get("journal_unreadable"):  # (the app and the web offer it: a terminal where sudo asks)
+                life = module("lifesigns")
+                result["fixes"] = [life.journal_fix(result.get("user") or life.user_name())]
             out(json.dumps(result, indent=2))
             return 0
-        if result["ended_by"] is None:
+        paint = module("textout")  # (a leaf module: loaded here, not through starts - a stand-in of it has none)
+        colour = paint.colour_enabled(sys.stdout)  # (the real errors red; warnings yellow: the user's rule)
+        result = journal_fix_offered(entry, result)
+        if result["ended_by"] is None and (result.get("orphaned_cause") or result.get("cause_text")):
+            # (errors first, short: why it ended, then when it was last seen alive, then the way on - 0.2.91)
+            head = (result["evidence"].replace("; " + result["alive_text"], "") if result.get("alive_text")
+                    else result["evidence"]) if result.get("orphaned_cause") else \
+                f"its sandbox runs on without its supervisor: {result['cause_text']}"
+            out(paint.style(f"{printable(result['name'])}: {printable(head)}", "failure", colour))
+            if result.get("alive_text"):
+                out(printable(result["alive_text"][:1].upper() + result["alive_text"][1:]))
+            if journal_fix_block(result):
+                out(paint.style(journal_fix_block(result), "warning", colour))
+            for line in result.get("supervisor_tail") or [] if result.get("orphaned_cause") else []:
+                out(f"  {printable(str(line))}")
+            out(f"What to do: {printable(result['help'])}" if result.get("help") else
+                f"Save your work in it, then: sandbox-ai stop {printable(result['name'])}")
+        elif result["ended_by"] is None:
             out(f"{printable(result['name'])}: {printable(result['evidence'])}")
-            if result.get("orphaned_cause"):
-                for line in result.get("supervisor_tail") or []:
-                    out(f"  {printable(str(line))}")
-                out(f"What to do: {printable(result['help'])}")
+        if result["ended_by"] is None:
             if entry.get("state") == "orphaned" and module("fixes").choice_asked(
                     f"stop {printable(result['name'])} now (save your work in it first)"):
                 # (the stop it names, asked with No first and done here - dead-end r9)
                 return module("fixes").run_one(["sandbox-ai", "stop", str(entry["name"])], True)[0]
+            if entry.get("state") == "damaged" and entry.get("directory"):
+                # (nothing can start or reach it, only its removal is left: asked as every command of it asks - R22;
+                # before, "it has not ended: it is damaged" and nothing more)
+                if s.damaged_end_asked(printable(str(entry["id"])), entry["directory"], "why"):
+                    return s.module("sessions").delete_damaged(entry["id"], True)
+                out(f"What to do: its {printable(entry['directory'])}/session.json cannot be read - repair it, or "
+                    f"remove the start: sandbox-ai delete {printable(str(entry['id']))} --damaged --yes")
             return 0
-        paint = starts().module("textout")
-        colour = paint.colour_enabled(sys.stdout)  # (the real errors red; warnings yellow: the user's rule)
+        evidence = result["evidence"]
+        if result.get("alive_text"):  # (said on a line of its own, below the cause)
+            evidence = evidence.replace("; " + result["alive_text"], "")
         out(paint.style(f"{printable(result['name'])} ended {printable(result.get('ended') or '(when: not recorded)')}: "
-                        f"{result['words']} - {printable(result['evidence'])}",
-                        "failure" if result["ended_by"] == "start-failed" else None, colour))
+                        f"{result['words']} - {printable(evidence)}",
+                        "failure" if result["ended_by"] in ("start-failed", "crash") or result.get("cause_text")
+                        else None, colour))
+        if result.get("alive_text"):
+            out(printable(result["alive_text"][:1].upper() + result["alive_text"][1:]))
+        if journal_fix_block(result):
+            out(paint.style(journal_fix_block(result), "warning", colour))
         if result.get("last_commands"):
             out("The agent's last commands (its transcript):")
             for item in result["last_commands"]:
@@ -288,7 +365,8 @@ def main(argv, out=print):
                            if args.hosts else {})}, indent=2))
         return 0
     if not results and not any(seen.get("ended") for seen in remote.values()):
-        out("No start ended in the last hour (sandbox-ai why NAME for an older one).")
+        out(module("textout").style("No start ended in the last hour (sandbox-ai why NAME for an older one).",
+                                    "muted"))  # (muted, as every empty list: review R4)
         for host, seen in remote.items():
             if seen.get("error"):
                 out(f"{printable(host)}: no answer: {printable(seen['error'])}")
@@ -297,18 +375,29 @@ def main(argv, out=print):
         out(printable(cause.across_text(group)))
     for group, entry in zip(groups, shared):
         out(together_text(group, entry["host"]))
-    for result in results:
-        out(f"{printable(result['name'])} ended {printable(result.get('ended') or '(when: not recorded)')}: "
-            f"{result['words']} - "
-            f"{printable(result['evidence'])}")
+    # (one table: the starts that ended, each with when, by what and the evidence - wrapped at the terminal's width;
+    # before: one long line each; the hosts' (--hosts) with their host)
+    paint = module("textout")
+    rows = [[*([] if not remote else ["this host"]), printable(result["name"]), ended_text(result.get("ended")),
+             printable(str(result["words"])), printable(str(result["evidence"]))] for result in results]
+    for host, seen in remote.items():
+        rows += [[printable(host), printable(str(result.get("name"))), ended_text(result.get("ended")),
+                  printable(str(result.get("words"))), printable(str(result.get("evidence")))]
+                 for result in seen.get("ended") or []]
+    # (BY and EVIDENCE both wrapped within their columns: a long BY left EVIDENCE a column of 10 at the right edge
+    # before - review R4)
+    paint.wrapped_grid([*(["HOST"] if remote else []), "NAME", "ENDED", "BY", "EVIDENCE"], rows,
+                       wrapped={3 if remote else 2}, out=out, indent=0)
     for host, seen in remote.items():
         if seen.get("error"):
-            out(f"{printable(host)}: no answer: {printable(seen['error'])}")
-        for result in seen.get("ended") or []:
-            out(f"{printable(host)}: {printable(str(result.get('name')))} ended "
-                f"{printable(str(result.get('ended') or '(when: not recorded)'))}: {printable(str(result.get('words')))}"
-                f" - {printable(str(result.get('evidence')))}")
+            out(paint.style(f"{printable(host)}: no answer: {printable(seen['error'])}", "warn"))
     return 0
+
+
+def ended_text(value):
+    """When a start ended, for a table: "2026-12-30 14:05" in local time, "-" when it was not recorded."""
+    seconds = module("endcause").seconds_of(value) if value else None
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds)) if seconds is not None else "-"
 
 
 if __name__ == "__main__":

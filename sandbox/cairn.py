@@ -290,8 +290,10 @@ def check(a, l=None):
             raise ValueError(f"--service {NAME}: that name is Cairn's board's (--cairn); name it otherwise")
         if PORT in service.get("ports", []):
             raise ValueError(f"--service {service['name']}: port {PORT} is Cairn's board's (--cairn)")
-    if not getattr(a, "browser", None) and not l.on_machine(a):
-        a.browser, a.cairn_browser = "chromium", True  # its board opens there (browser.check comes next)
+    if not getattr(a, "browser", None):
+        # Its board opens there (browser.check comes next) - on a Mac too, where the view you see is served since the
+        # live audit r3, R2 (browser.serve_view); until dead-end round R21 a Mac got no browser and no way to the board.
+        a.browser, a.cairn_browser = "chromium", True
     a.cairn_workers = chosen
     a.cairn_project = {"title": f"sandbox-ai: {origin.splitlines()[0][:80]}", "origin": origin, "goal": goal,
                        "hints": [{"content": hint, "creator": "human"}] if hint else []} if goal else None
@@ -334,8 +336,7 @@ def notes(a):
     elif getattr(a, "browser_container", None):
         found.append("cairn: the sandbox's browser starts on Cairn's board (the app's Browser button)")
     else:
-        found.append(f"cairn: no browser shows the board here (the live view of the sandbox's browser is Linux-only "
-                     f"for now); the agent reaches it at {SERVER}")
+        found.append(f"cairn: no browser shows the board here; the agent reaches it at {SERVER}")
     return found
 
 

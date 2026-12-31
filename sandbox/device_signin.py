@@ -22,6 +22,8 @@ from urllib.parse import parse_qs, urlsplit
 # or a code is looked for.
 ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[PX^_][^\x1b]*\x1b\\|"
                      r"\x1b[ -/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f]")
+# A move of the cursor to the right (CSI n C): how a terminal UI (Ink: Claude Code) draws blanks - a blank in the text.
+FORWARD = re.compile(r"\x1b\[[0-9]*C")
 OSC8 = re.compile(r"\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\)")
 PLAIN_URL = re.compile(r"https://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 # A one-time code as device pages take them: two groups of letters and digits (Codex: ABCD-12345, GitHub: AB12-CD34).
@@ -107,7 +109,7 @@ class Watch:
             cut = len(self.pending) - 1
         chunk, self.pending = self.pending[:cut + 1], self.pending[cut + 1:]
         found = [trimmed(target.strip()) for target in OSC8.findall(chunk)]
-        plain = ESCAPES.sub("", chunk.replace("\r\n", "\n").replace("\r", "\n"))
+        plain = ESCAPES.sub("", FORWARD.sub(" ", chunk.replace("\r\n", "\n").replace("\r", "\n")))
         found += [trimmed(match.group()) for match in PLAIN_URL.finditer(plain)]
         self.text = (self.text + plain)[-WATCH_LIMIT:]
         for url in found:
@@ -176,11 +178,12 @@ def choice(environ=None):
     return {"1": "open", "yes": "open", "open": "open", "0": "no", "no": "no", "never": "no"}.get(wanted, "ask")
 
 
-def run(argv, hosts, environ=None, say=None, popen=subprocess.Popen):
+def run(argv, hosts, environ=None, say=None, popen=subprocess.Popen, columns=None):
     """ARGV on a pseudo-terminal of its own, this terminal relayed to it (raw: every key goes to it, Ctrl-C too), its
     output watched for the device sign-in of HOSTS. Once seen, the page and the code are said (lines) and - with a
     browser here (opener) - the page is opened after one key (Enter or y: yes; anything else: no; choice()). Returns
-    (exit status, Watch). Needs a terminal on standard input and output."""
+    (exit status, Watch). Needs a terminal on standard input and output. COLUMNS: the pseudo-terminal at least that
+    wide (what it prints is not wrapped by it: login's setup token)."""
     import pty
     import select
     import signal
@@ -203,7 +206,9 @@ def run(argv, hosts, environ=None, say=None, popen=subprocess.Popen):
     def size(*_):
         try:
             import fcntl
-            fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
+            import struct
+            rows, cols, width, height = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, max(cols, columns or 0), width, height))
         except OSError:
             pass
     size()

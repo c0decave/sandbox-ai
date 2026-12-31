@@ -9,6 +9,7 @@ on - judging there too would ask twice, and without an approvals folder it refus
 import importlib.util
 import io
 import json
+import re
 import os
 from pathlib import Path
 import threading
@@ -246,7 +247,7 @@ def test_remembered_lists_it_and_forget_takes_it_back(run, tmp_path):
     assert ap.remembered()[project]["mcp_requests"] == [URL_ENTRY]
     lines = []
     assert ap.main(["remembered"], out=lines.append) == 0
-    assert any(line.startswith(f"  allow {URL_ENTRY}  MCP server request; added") for line in lines), lines
+    assert any(re.match(rf"  allow +{re.escape(URL_ENTRY)} +MCP server request; added", line) for line in lines), lines
     assert ap.main(["forget", project, URL_ENTRY], out=lines.append) == 0
     assert ap.requests_for(tmp_path / "app") == [] and ap.approved_for(tmp_path / "app")["hosts"] == ["pypi.org"]
     with pytest.raises(ValueError):

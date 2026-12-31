@@ -19,7 +19,7 @@ ask(parent, place, rows, questions, text)   the one question (Prerequisites.ask_
 """
 from __future__ import annotations
 
-from . import applog
+from . import applog, said_fix
 from .files import printable, printable_text
 from .i18n import tr
 
@@ -176,7 +176,12 @@ def run_fixes(sai, chosen):
                        f"sandbox-ai {applog.argv_text(command[1:])} on {printable(where)}: exit {status}\n"
                        + applog.redact(((out or "") + (err or ""))[-4000:]))
             if status != 0:
-                failed.append((host, item, ((err or "") + (out or "")).strip()[-600:] or f"exit status {status}"))
+                # (its own error - standard error, else the end of its output - with its fix block whole after it:
+                # never the last 600 characters of both run together, which lost the error and the block behind a
+                # long build log; dead-end round R11)
+                text = (err or "").strip() or (out or "").strip()
+                said = said_fix.inside(text, -600) + said_fix.block_after(text) if text else ""
+                failed.append((host, item, said or f"exit status {status}"))
                 broken.add(host)
                 break
     return failed

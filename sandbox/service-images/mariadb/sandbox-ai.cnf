@@ -1,0 +1,4 @@
+# sandbox-ai: MariaDB as one agent's database, its data in memory (a tmpfs of the service's memory): its redo log
+# (ib_logfile0) is made at the start in full, 96 MiB by default. Idle 266 -> 182 MiB.
+[mariadb]
+innodb-log-file-size=16M

@@ -418,21 +418,52 @@ def state_text(row):
 
 
 def show_listing(found, out=print):
+    """install --list: each kind a section, its items a table (the state in its colour, the size right-aligned)."""
+    t = launcher_textout()
     for kind in KINDS:
         rows = [r for r in found["items"] if r["kind"] == kind]
         if not rows:
             continue
-        out(f"{kind}:")
-        width = max(len(r["id"]) for r in rows) + 2
-        for r in rows:
-            note = r["note"] if r["kind"] != "presets" else "needs " + ", ".join(r.get("needs") or [])
+        said = [r["note"] if r["kind"] != "presets" else "needs " + ", ".join(r.get("needs") or []) for r in rows]
+        common, notes = common_notes(said) if kind != "presets" else ([], said)  # (a preset's needs are its own)
+        t.section(kind, out)
+        for part in common:  # (said once, not on every row; cli review R5)
+            for line in t.fit("  " + printable(part)):
+                out(t.style(line, "muted"))
+        table = []
+        for r, note in zip(rows, notes):
             size = size_text(r["size"]) if r["size"] is not None or not r.get("disk") or r["installed"] else \
                 "~" + size_text(r["disk"])
-            out(f"  {printable(r['id']).ljust(width)}{state_text(r).ljust(11)}{size.rjust(9)}  "
-                f"{printable(r['title'])}" + (f" - {printable(note)}" if note else ""))
+            table.append([printable(r["id"]), t.state(state_text(r)), size,
+                          printable(r["title"]) + (f" - {printable(note)}" if note else "")])
+        t.grid(["ID", "STATE", "SIZE", "WHAT"], table, right=(2,), out=out)
+        if any(SECRET_FIRST in str(note) for note in said):
+            out("  " + t.style("set a secret first: sandbox-ai secrets set NAME", "muted"))
         out("")
     for problem in found["problems"]:
-        out(f"note: {printable(problem)}")
+        out(t.style(f"note: {printable(problem)}", "muted"))
+
+
+SECRET_FIRST = ": set it first (sandbox-ai secrets set NAME)"
+
+
+def common_notes(notes):
+    """(the parts of NOTES - "a; b" - that most of them share, NOTES without those parts): install --list says a
+    part every row has ("Podman ... not known whether it is built", "an image pulled by its digest", "a download")
+    once under its heading, and the secrets' hint once below the table (cli review R5: on 70 rows each)."""
+    split = [[part for part in str(note or "").split("; ") if part] for note in notes]
+    counts = {}
+    for parts in split:
+        for part in dict.fromkeys(parts):
+            counts[part] = counts.get(part, 0) + 1
+    common = [part for part, count in counts.items() if count >= 3 and count * 2 > len(notes)]
+    return common, ["; ".join(part.replace(SECRET_FIRST, "") for part in parts if part not in common)
+                    for parts in split]
+
+
+def launcher_textout():
+    """textout.py (the tables), loaded once."""
+    return plan_module().textout()
 
 
 def bare_name(row):

@@ -355,7 +355,8 @@ def test_names_chosen_by_an_agent_are_shown_as_text(qapp):
 def test_no_tooltip_or_dialog_label_takes_unescaped_text():
     """A static guard over the app's code: every tooltip is a literal, a translation without placeholders or
     safe_tooltip(...); every QInputDialog label and static QMessageBox text that is built from values goes through
-    shown_as_text(...). (The one exception restores a tooltip that was escaped when it was set.)"""
+    shown_as_text(...). (The exceptions restore a tooltip that was escaped when it was set: the Credentials menu's setup token entry
+    takes its button's safe_tooltip one.)"""
     import ast
     from pathlib import Path
     root = Path(backend.__file__).parent
@@ -390,7 +391,8 @@ def test_no_tooltip_or_dialog_label_takes_unescaped_text():
             attr, owner = node.func.attr, ast.unparse(node.func.value)
             if attr == "setToolTip" and node.args:
                 text = ast.unparse(node.args[-1])
-                if not safe(node.args[-1]) and text not in ("tip", "widget._tooltip", "button.toolTip()") and not text.startswith(OWN_WORDS):
+                if not safe(node.args[-1]) and text not in ("tip", "widget._tooltip", "button.toolTip()",
+                                                          "self.setup_token_button.toolTip()") and not text.startswith(OWN_WORDS):
                     found.append(f"{path.name}:{node.lineno} setToolTip({ast.unparse(node.args[-1])[:60]})")
             elif owner == "QInputDialog" and attr in ("getText", "getItem") and len(node.args) >= 3:
                 if not safe(node.args[2]) and (path.name, f"QInputDialog.{attr} label") not in LATER:
@@ -478,14 +480,18 @@ def test_clean_up_acts_on_the_chosen_host_and_names_it(window, monkeypatch):
 @needs_sai
 def test_a_start_never_takes_the_apps_own_folder_as_its_workspace(window, isolated, monkeypatch):
     """The Start page (a Start from its Expert view is the board's start): without a workspace nothing starts - the
-    launcher would take the folder the app runs in as /work; with the project's folder it starts there."""
+    launcher would take the folder the app runs in as /work -, the folder is asked for right there (the chooser of
+    the board's host; dead-end round R02: it was a box "Add a workspace first"); with the project's folder it starts
+    there."""
+    from sandbox_ai_app import remote_chooser as RC
     launch, board = window.launch, window.board
-    started = []
+    started, asked = [], []
     monkeypatch.setattr(board, "terminal", lambda argv, title, embedded=None, cwd=None: started.append((argv, cwd)))
+    monkeypatch.setattr(RC, "choose_folder", lambda parent, host, title, *rest, **more: asked.append(title) or "")
     assert not board.board.of_kind("workspace")
-    assert launch.start() is False and not started
-    assert "Add a workspace first" in widgets.SHOWN[-1][1] and "HOME" in widgets.SHOWN[-1][1]
-    assert board.start() is False and not started
+    assert launch.start() is False and not started  # (cancelled: nothing started, nothing added)
+    assert asked and "/work" in asked[-1] and not board.board.of_kind("workspace")
+    assert board.start() is False and not started and len(asked) == 2
     project = isolated / "proj"
     project.mkdir()
     window.set_project(str(project))
@@ -496,10 +502,55 @@ def test_a_start_never_takes_the_apps_own_folder_as_its_workspace(window, isolat
 
 
 @needs_sai
+def test_a_workspace_chosen_at_the_start_is_the_boards_and_the_start_goes_on(window, isolated, monkeypatch):
+    """Dead-end round R02: Start without a workspace asks for the folder right there; the one chosen becomes the
+    board's workspace (one step of Undo) and the start begins again with it - not a box "Add a workspace first"."""
+    from sandbox_ai_app import remote_chooser as RC
+    board = window.board
+    project = isolated / "chosen"
+    project.mkdir()
+    asked, starts = [], []
+    monkeypatch.setattr(RC, "choose_folder", lambda parent, host, title, *rest, **more: asked.append(host) or
+                        str(project))
+    real = type(board).start
+    monkeypatch.setattr(board, "start", lambda *args, **kwargs: starts.append(args) or (
+        real(board, *args, **kwargs) if len(starts) == 1 else "again"))
+    steps = board.undo.count()
+    assert board.start(True, None) == "again" and asked == ["local"]
+    paths = [str(n.props.get("path")) for n in board.board.of_kind("workspace") if n in board.board.included()]
+    assert paths == [str(project)] and board.undo.count() == steps + 1
+
+
+def test_a_folder_only_root_can_make_is_made_with_sudo_in_a_terminal(monkeypatch):
+    """Dead-end round R02: the launcher's refusal of a folder below one of root's carries `sudo install -d`: the app
+    runs it in a terminal tab after one question, then goes on - "Not created" was all it said."""
+    from sandbox_ai_app import root_fix
+    ran = []
+    monkeypatch.setattr(root_fix, "run", lambda parent, sai, host, commands, title, ended=None, ask=True, what="":
+                        ran.append((host, commands, what)) or ended(0) or True)
+
+    class Refused(ValueError):
+        fixes = [{"id": "folder:/srv/p", "verdict": "manual", "commands": [["sudo", "install", "-d", "-o", "u", "-g",
+                                                                            "u", "/srv/p"]]}]
+    went_on = []
+    assert root_fix.offered_for(None, None, "local", Refused("Workspace /srv/p ... not writable for you"), "Create",
+                                lambda: went_on.append(True)) is True
+    assert ran[0][1] == [["sudo", "install", "-d", "-o", "u", "-g", "u", "/srv/p"]] and went_on == [True]
+    assert "not writable" in ran[0][2]
+    assert root_fix.offered_for(None, None, "local", ValueError("no fixes"), "Create") is False
+    plain = Refused("x")
+    plain.fixes = [{"verdict": "offered", "commands": [["sandbox-ai", "build", "claude"]]}]
+    assert root_fix.offered_for(None, None, "local", plain, "Create") is False and len(ran) == 1
+
+
+@needs_sai
 def test_the_start_form_on_its_own_never_takes_the_apps_own_folder_as_its_workspace(qapp, isolated, monkeypatch):
     """The Start form without a Board beside it: an empty workspace is never the app's folder - the project chosen
-    fills it in, else nothing starts."""
+    fills it in, else it is chosen right there (cancelled: nothing starts)."""
+    from sandbox_ai_app import remote_chooser as RC
     from sandbox_ai_app.ui import LaunchPage
+    asked = []
+    monkeypatch.setattr(RC, "choose_folder", lambda parent, host, title, *rest, **more: asked.append(title) or "")
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     monkeypatch.setattr(widgets, "SHOWN", [])
     started = []
@@ -507,8 +558,7 @@ def test_the_start_form_on_its_own_never_takes_the_apps_own_folder_as_its_worksp
     try:
         launch.form.widgets["--workspace"].set_value([])
         launch.project = None
-        assert launch.start() is False and not started
-        assert "Choose the workspace first" in widgets.SHOWN[-1][1]
+        assert launch.start() is False and not started and asked and "/work" in asked[-1]
         project = isolated / "proj"
         project.mkdir()
         launch.project = str(project)

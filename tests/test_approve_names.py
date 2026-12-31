@@ -8,6 +8,7 @@ allow_within). The supervisor and the proxy are the real code on real sockets wi
 stand-in that opens what the broker allows."""
 import importlib.util
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -285,9 +286,9 @@ def test_a_proved_name_is_remembered_with_where_it_came_from(run, tmp_path):
     assert details["destination"] == f"{GITHUB}:443" and details["added"].startswith("20")
     lines = []
     ap.main(["remembered"], out=lines.append)
-    assert lines[1].startswith("  allow api.github.com  name, verified by its certificate; added 20")
-    assert lines[1].endswith(f"from question 1-2-3 (connect to {GITHUB}:443 (tls), named api.github.com by the agent "
-                             "(not verified))")
+    assert re.match(r"  allow +api\.github\.com +name, verified by its certificate; added 20", lines[2]), lines
+    assert " ".join("\n".join(lines[2:]).split()).endswith(
+        f"from question 1-2-3 (connect to {GITHUB}:443 (tls), named api.github.com by the agent (not verified))")
     assert ap.forget(str(tmp_path / "app"), "api.github.com")
     assert json.loads(ap.approved_file().read_text()) == {}  # its details go with it
 

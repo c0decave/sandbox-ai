@@ -293,7 +293,7 @@ next `sandbox-ai llm` or `sandbox-ai hosts` command (at most every 5 minutes;
 `llm sync` at once), which says so. Each copy, removal and key sent or deleted
 is a line of `launcher.log` (names only). Not shared: a server on this
 machine's loopback (on another host `127.0.0.1` is that host itself: register
-it with its LAN address); a server added with `--vpn` needs that VPN profile
+it with its LAN address - in a terminal `llm share` offers that, when the server answers there, and `--fix` does it); a server added with `--vpn` needs that VPN profile
 on the host as well (its check there says so). The app's LLM servers page has
 a "For all hosts" column and dialog (per-host key ticks, each host's state),
 the web interface's LLM page the same.
@@ -352,7 +352,7 @@ sandbox-ai llm limits [NAME] [--json] [--poll]   # how much of its limit the acc
 sandbox-ai llm loaded NAME [--json]                # loaded models: instance, context, memory, JIT or explicit, users
 sandbox-ai llm load NAME MODEL [--context TOKENS] [--ttl SECONDS] [--force]
 sandbox-ai llm unload NAME MODEL|INSTANCE [--force]
-sandbox-ai llm detect [--address IP]... [--json]   # servers on this host's loopback (and at the addresses named)
+sandbox-ai llm detect [--address IP]... [--json]   # servers on this host's loopback (and at the addresses named); asks to add each new one
 sandbox-ai llm set NAME [--model MODEL] [--param KEY=VALUE]... [--force-param KEY=VALUE]... [--unset KEY]... \
     [--reset] [--loop-guard on|off|LAYER=VALUE]... [--evict never|allow] [--memory GB]
 sandbox-ai llm params [NAME] [--kind KIND] [--json] # the sampling parameters, their ranges, which server takes them

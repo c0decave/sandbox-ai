@@ -225,7 +225,9 @@ def test_a_connection_that_ends_while_the_state_is_on_its_way_does_not_say_nothi
     host, lines = Dropped(), []
     assert st.transfer(m, "work", "ct1", run=host.run, run_stream=host.run_stream, out=lines.append) == 1
     said = " ".join(lines)
-    assert "may have kept it as work" in said and "nothing was copied" not in said and "list --all" in said, lines
+    # (the host asked whether it kept it - it does not say: said so, never "nothing was copied"; R2 C7)
+    assert "whether it kept work cannot be told yet" in said and "nothing was copied" not in said, lines
+    assert "sandbox-ai hosts run ct1 -- session status work" in said, lines
     assert states[-1] == "running"
 
 

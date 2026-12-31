@@ -7,6 +7,7 @@ The user's own case: a system installation (install.sh --system) newer than the 
 silent, never call it an attack, never fail.
 """
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -98,7 +99,7 @@ def test_a_system_installation_newer_than_the_newest_release_says_so_at_every_en
     code, out, err = run(command, env, "update", "--install")
     assert code == 0 and NOTHING in out + err, out + err
     code, out, err = run(command, env, "update", "mode")
-    assert f"last check: " in out and f"{INSTALLED} is newer than the newest release {RELEASE}: nothing to update" \
+    assert re.search(r"^last check +", out, re.M) and f"{INSTALLED} is newer than the newest release {RELEASE}: nothing to update" \
         in out, out
     status = json.loads(run(command, env, "update", "mode", "--json")[1])
     assert status["result"]["newer"] is False and status["installed"] == INSTALLED

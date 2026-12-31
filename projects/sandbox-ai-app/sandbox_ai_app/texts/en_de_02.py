@@ -2430,4 +2430,13 @@ TEXTS = {
     'Start a team of Claude Code and Codex on the current project, then talk to the lead.': {
         'en': 'Start a team of Claude Code and Codex on the current project, then talk to the lead.',
         'de': 'Starten Sie ein Team aus Claude Code und Codex auf dem aktuellen Projekt und sprechen Sie dann mit der Leitung.'},
+    '{path} lies in a folder sandboxes can write: an agent there could change what a preset of it starts with. Read presets from it all the same?': {
+        'en': '{path} lies in a folder sandboxes can write: an agent there could change what a preset of it starts with. Read presets from it all the same?',
+        'de': '{path} liegt in einem Ordner, den Sandboxen schreiben können: Ein Agent dort könnte ändern, womit eine Vorlage daraus startet. Trotzdem Vorlagen daraus lesen?'},
+    'Read from it': {
+        'en': 'Read from it',
+        'de': 'Daraus lesen'},
+    '{path}  ({count} presets; sandboxes can write it: read as you chose)': {
+        'en': '{path}  ({count} presets; sandboxes can write it: read as you chose)',
+        'de': '{path}  ({count} Vorlagen; Sandboxen können ihn schreiben: gelesen, wie Sie es gewählt haben)'},
 }

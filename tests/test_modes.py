@@ -34,13 +34,13 @@ def defaults_json(document):
 # --- the plan of each mode ---------------------------------------------------------------------------------------
 
 def test_mode_names_and_table():
-    assert MODES.NAMES == ("lax", "low", "medium", "high", "paranoid") and MODES.DEFAULT == "medium"
+    assert MODES.NAMES == ("open", "lax", "low", "medium", "high", "paranoid") and MODES.DEFAULT == "medium"
     assert [line.split(":")[0] for line in MODES.summaries()] == list(MODES.NAMES)
     assert MODES.MODES["medium"].keys() == {"summary"}  # medium sets nothing: the launcher's own defaults
     assert MODES.taint_settings("medium") == {} and MODES.taint_settings("lax") == {}  # no escalation
     assert [rule["id"] for rule in MODES.taint_settings("high")["mcp"]] == ["mode-tainted-mcp"]
     assert MODES.taint_settings("paranoid")["tool"][0]["when"] == {"tainted": True}
-    with pytest.raises(ValueError, match="one of lax, low, medium, high, paranoid"):
+    with pytest.raises(ValueError, match="one of open, lax, low, medium, high, paranoid"):
         MODES.check_name("strict", "x")
 
 
@@ -342,6 +342,19 @@ def test_policy_min_mode(m):
     assert m.plan("--no-config", "--mode", "low")["mode"]["name"] == "low"
 
 
+def test_a_widening_offers_the_laxer_mode_unless_the_policy_holds_it(m):
+    """Dead-end round R02: an option that widens the mode is refused with its ways on as fixes (the laxer mode, the
+    start without it); where the administrator's min_mode leaves no laxer mode, none is offered - nothing to choose."""
+    m.capsys.readouterr()
+    assert fm.s.launch(m.argv("--mode", "paranoid", "--gui", "--fix-plan")) == 0
+    ids = [item["id"] for item in json.loads(m.capsys.readouterr().out)["fixes"]]
+    assert ids[:2] == ["option:mode-high", "option:without---gui"], ids
+    m.policy(min_mode="paranoid")
+    m.refused("--gui", match="requires at least the mode paranoid, so it cannot be used")
+    with pytest.raises(ValueError):
+        fm.s.launch(m.argv("--gui", "--fix-plan"))
+
+
 def test_policy_binds_what_the_mode_sets(m):
     m.policy(forbid=["--egress-all-allow"])
     m.refused("--mode", "lax", match=r"--egress-all-allow is not allowed .*the security mode lax \(--mode\) sets it")
@@ -399,13 +412,13 @@ def test_doctor_names_the_mode(tmp_path, monkeypatch, capsys):
     work = tmp_path / "work"
     work.mkdir()
     status, title, detail, _ = doctor.check_mode(work)
-    assert (status, title) == ("ok", "Security mode") and detail.startswith("medium (default); modes: lax, low")
+    assert (status, title) == ("ok", "Security mode") and detail.startswith("medium (default); modes: open, lax, low")
     (tmp_path / "config/sandbox-ai").mkdir(parents=True)
     (tmp_path / "config/sandbox-ai/defaults.json").write_text('{"version": 1, "mode": "paranoid"}')
     assert doctor.check_mode(work)[2].startswith("paranoid (your defaults")
     monkeypatch.setattr(doctor, "checks", lambda *a: [("ok", "x", "y", "")])
     assert doctor.cli([]) == 0
-    assert "high: the provider only" in capsys.readouterr().out
+    assert re.search(r"\n  high +the provider only", capsys.readouterr().out)  # (a name column: cli review R1)
 
 
 def test_policy_names_the_mode_behind_an_implied_option(m):

@@ -124,7 +124,13 @@ def registry_of(catalogs):
         text = containerfile.read_text()
         args = dict(re.findall(r"^ARG\s+(\w+)=(\S+)", text, re.MULTILINE))  # (their defaults: the build's own)
         for ref in re.findall(r"^FROM\s+(\S+)", text, re.MULTILINE):
-            refs.append(re.sub(r"\$\{(\w+)\}", lambda m: args.get(m[1], m[0]), ref))
+            ref = re.sub(r"\$\{(\w+)\}", lambda m: args.get(m[1], m[0]), ref)
+            refs.append(ref)
+            # (a FROM pinned as NAME:TAG@DIGEST - the database services of 0.2.91 - is pulled as NAME@DIGEST, as
+            # services.build_user_image does)
+            pinned = re.fullmatch(r"(.+?/[^/:@]+)(?::[^@/]+)?@(sha256:[0-9a-f]{64})", ref)
+            if pinned:
+                refs.append(f"{pinned[1]}@{pinned[2]}")
     return refs
 
 
@@ -264,7 +270,10 @@ def test_a_fresh_user_starts_every_preset(journeys, name, where):
         assert item["missing"] and (item["text"] or item["title"]), item
         if item["verdict"] == "offered":
             assert item["commands"] or item["options"], item
-            assert all(command[0] == "sandbox-ai" and command[1] in OWN_COMMANDS for command in item["commands"]), item
+            # (a fix of this host's own setup - R29's loginctl enable-linger where the limits would not hold - is
+            # no lack of the preset: shown with its command in the app, run by the CLI's --fix)
+            assert item["kind"] == "host" or all(command[0] == "sandbox-ai" and command[1] in OWN_COMMANDS
+                                                 for command in item["commands"]), item
         elif item["verdict"] == "manual":
             assert item["why"] and (item["commands"] or item["title"]), item
         else:

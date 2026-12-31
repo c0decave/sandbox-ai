@@ -214,9 +214,12 @@ TEXTS = {
     'Not available here': {
         'en': 'Not available here',
         'de': 'Hier nicht verfügbar'},
-    'Its command still runs: stop it first': {
-        'en': 'Its command still runs: stop it first',
-        'de': 'Sein Befehl läuft noch: Beenden Sie ihn zuerst'},
+    'Its command still runs: end it and run it again?': {
+        'en': 'Its command still runs: end it and run it again?',
+        'de': 'Sein Befehl läuft noch: beenden und neu ausführen?'},
+    'End it and run it again': {
+        'en': 'End it and run it again',
+        'de': 'Beenden und neu ausführen'},
     '{name} keeps running when only its tab is closed (attach it again from the Sessions page). Stop the session too?': {
         'en': '{name} keeps running when only its tab is closed (attach it again from the Sessions page). Stop the session too?',
         'de': '{name} läuft weiter, wenn nur ihr Tab geschlossen wird (wieder verbinden über die Seite Sitzungen). Die Sitzung auch stoppen?'},
@@ -762,9 +765,9 @@ TEXTS = {
     'Add a service of one of your images on this computer': {
         'en': 'Add a service of one of your images on this computer',
         'de': 'Einen Service aus einem Ihrer Images auf diesem Rechner hinzufügen'},
-    'NAME:image=IMAGE,port=PORT per line - "+" adds one of your images': {
-        'en': 'NAME:image=IMAGE,port=PORT per line - "+" adds one of your images',
-        'de': 'NAME:image=IMAGE,port=PORT pro Zeile - "+" fügt eines Ihrer Images hinzu'},
+    'NAME:image=IMAGE,port=PORT per line - "+" adds a ready service (postgres, redis …) or one of your images': {
+        'en': 'NAME:image=IMAGE,port=PORT per line - "+" adds a ready service (postgres, redis …) or one of your images',
+        'de': 'NAME:image=IMAGE,port=PORT pro Zeile - „+“ fügt einen fertigen Dienst (postgres, redis …) oder eines Ihrer Images hinzu'},
     "Your images on {host} could not be read (sandbox-ai images list), so the services' images are not checked: {error}": {
         'en': "Your images on {host} could not be read (sandbox-ai images list), so the services' images are not checked: {error}",
         'de': 'Ihre Images auf {host} ließen sich nicht lesen (sandbox-ai images list), daher sind die Images der Services nicht geprüft: {error}'},

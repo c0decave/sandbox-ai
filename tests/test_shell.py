@@ -103,7 +103,7 @@ def test_the_relay_starts_inside_the_sandbox_with_the_attach_relay():
     detached = rt.tmux_command(["claude"], detached=True)
     script = detached[2]
     assert "--internal-attach-relay /sandbox/tmux/attach.sock" in script
-    assert "\n/usr/bin/python3 -I -S /sandbox/runtime.py --internal-shell-relay /sandbox/tmux/shell.sock &\n" in script
+    assert "\n/usr/bin/python3 -I -S /sandbox/runtime_00_terminal_relay.py --internal-shell-relay /sandbox/tmux/shell.sock &\n" in script
     # It ends with the tmux session, as the attach relay does (the guard's account of the end, 0.1.97).
     assert 'kill "$shells" 2>/dev/null' in script.splitlines()
     # Only after tmux is up, and before the loop that keeps the guard alive.

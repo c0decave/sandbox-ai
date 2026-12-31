@@ -51,18 +51,25 @@ FOLLOW_NEVER = (("6to4 (it carries an IPv4 address)", ("2002::/16",)),
 FOLLOW_NEVER = tuple((what, tuple(ipaddress.ip_network(net) for net in nets)) for what, nets in FOLLOW_NEVER)
 
 
-def follow_refusal(ip, explicit, own=()):
+def follow_refusal(ip, explicit, own=(), open_=False):
     """Why a followed name may not open the address IP (an ipaddress object), or None. EXPLICIT: the human gave the
     name by name (it may point into a private network: FOLLOW_PRIVATE); OWN: the sandbox's own networks and
-    addresses. Public: is_global and none of FOLLOW_NEVER."""
+    addresses. Public: is_global and none of FOLLOW_NEVER. OPEN_ (the security mode open, the human's "everything
+    allowed"): any name may point into private and link-local networks and to the clouds' metadata services (the start
+    said what those hand out); loopback, multicast, reserved, the tunnels that carry another address and the sandbox's
+    own networks stay out - they are no destination of a name."""
     if ip.version == 6 and ip.ipv4_mapped is not None:
         return "an IPv4-mapped address: never by name"
-    if ip in FOLLOW_METADATA:
-        return "a cloud's metadata service: never by name"
+    if ip in FOLLOW_METADATA and not open_:
+        return "a cloud's metadata service: never by name (the security mode open allows it)"
     if ip.version == 6 and any(ip in net for net in NAT64):
         return "a NAT64 translation (of any IPv4 address): never by name"
+    if ip.is_link_local and open_ and not ip.is_multicast:
+        return None if not any(ip.version == net.version and ip in net for net in own) else \
+            "the sandbox's own network, address or gateway: never by name"
     if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
-        return "a loopback, link-local, multicast or reserved address: never by name"
+        return "a loopback, link-local, multicast or reserved address: never by name" + \
+            (" (the security mode open allows link-local)" if ip.is_link_local else "")
     for what, nets in FOLLOW_NEVER:
         if any(ip.version == net.version and ip in net for net in nets):
             return f"{what}: never by name"
@@ -71,10 +78,12 @@ def follow_refusal(ip, explicit, own=()):
             if ip.version == net.version and ip in net:
                 return "the sandbox's own network, address or gateway: never by name"
     private = any(ip.version == net.version and ip in net for net in FOLLOW_PRIVATE)
+    if private and open_:
+        return None
     if private or not public_address(ip):
         if not explicit:
             return ("not a public address: only a name you gave yourself follows into a private network (DNS "
-                    "rebinding)")
+                    "rebinding; the security mode open lets any name)")
         if not private:
             return "neither public nor private: never by name"
     return None
@@ -126,8 +135,9 @@ class NameFollow:
 
     def __init__(self, network, explicit=(), tcp=None, udp=None, own=(), lookup=None, mode=None, setting="follow",
                  hosts_file=Path("/etc/hosts"), clock=time.monotonic, refresh=FOLLOW_REFRESH, broker=None,
-                 hosts=None):
+                 hosts=None, open_=False):
         self.network, self.lookup, self.mode, self.setting, self.broker = network, lookup, mode, setting, broker
+        self.open = bool(open_)  # (the security mode open: follow_refusal's OPEN_)
         self.explicit = {str(name).lower().rstrip(".") for name in explicit}
         # The names you gave as --allow-host NAME (HOSTS; else every explicit name without a port), and those whose
         # HTTPS you revoked during the run: they follow on 443 no more, whatever /etc/hosts and the start's sets say
@@ -160,7 +170,7 @@ class NameFollow:
         hosts = given.get("hosts") if isinstance(given.get("hosts"), list) else None
         return cls(network, explicit=given.get("explicit") or (), tcp=follow_ports(given.get("tcp")), hosts=hosts,
                    udp=follow_ports(given.get("udp")), own=own, lookup=lookup, mode=mode,
-                   setting=cfg.get("address_by_name", "follow"), broker=broker)
+                   setting=cfg.get("address_by_name", "follow"), broker=broker, open_=given.get("open") is True)
 
     def active(self):
         """Whether names follow now: the setting follow, a mode other than paranoid, a mode that never narrowed the
@@ -207,7 +217,7 @@ class NameFollow:
             ip = ipaddress.ip_address(str(address))
         except ValueError:
             return "no address"
-        return follow_refusal(ip, name in self.explicit, self.own)
+        return follow_refusal(ip, name in self.explicit, self.own, self.open)
 
     def denies(self, address, port):
         """Whether the human denied ADDRESS:PORT for the run: the SYN gate's refusals (RuntimeNetwork.refused, which
@@ -672,3 +682,137 @@ class ClaudeConnectors:
 
     def refusal(self, host):
         return connectors_refusal(host, self.enabled()) if question_name(host) in CLAUDE_CONNECTOR_HOSTS else None
+
+
+# --- the DNS stub over TCP (127.0.0.1:53/tcp beside dns_logger's UDP; Pentest Mode review P2-A, the user 2026-12-30) ---
+#
+# A truncated answer's retry, `dig +tcp`, a zone transfer (AXFR, IXFR): over TCP to the resolver resolv.conf names - the
+# stub's address. Each message (two bytes of length, RFC 1035 4.2.2) is judged as the UDP stub judges it: outside the
+# mode open it is asked of the UDP stub itself (its pins, wildcards, questions, canaries, blocklists, logs) and its
+# answer goes back over TCP. In the mode open (Pentest Mode: OPENED) every query goes on over TCP to the nameservers
+# DNS was allowed to (FORWARD), each answer back as it came - several for a transfer -, every name it holds looked at for
+# a canary token and on the DNS blocklists (telemetry stays off: refused, said), each forwarded one logged (dns.jsonl).
+DNS_TCP_CONNECTIONS = 32   # clients served at once
+DNS_TCP_IDLE = 30.0        # seconds a client's or a nameserver's connection may be silent
+
+
+def dns_tcp_read(sock):
+    """One DNS message of the TCP stream SOCK (without its length), or None at its end."""
+    head = b""
+    while len(head) < 2:
+        chunk = sock.recv(2 - len(head))
+        if not chunk:
+            return None
+        head += chunk
+    size, body = struct.unpack("!H", head)[0], b""
+    while len(body) < size:
+        chunk = sock.recv(size - len(body))
+        if not chunk:
+            return None
+        body += chunk
+    return body
+
+
+def dns_tcp_send(sock, message, lock=None):
+    with lock or contextlib.nullcontext():
+        sock.sendall(struct.pack("!H", len(message)) + message)
+
+
+def dns_tcp_front(port=53, stop=None, forward=None, opened=None, canaries=None, blocklists=None, who=None,
+                  upstream_port=53, ask_port=None):
+    """The DNS stub's TCP side on 127.0.0.1:PORT (see above). ASK_PORT: the UDP stub's port (PORT by default)."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", port))
+    listener.listen(16)
+    listener.settimeout(0.2)
+    slots = threading.BoundedSemaphore(DNS_TCP_CONNECTIONS)
+
+    def refused_names(query, found):
+        """Why QUERY is not forwarded in the mode open (a canary token the run keeps, a name on a blocklist), else None."""
+        for name in dns_query_names(query):
+            if canaries is not None and canaries.lookup(name, found):
+                return "a canary token"
+            listed = blocklists.find(name) if blocklists else None
+            if listed:
+                return blocklists.reason(listed)
+        return None
+
+    def via_udp(query):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(DNS_TCP_IDLE)
+            client.sendto(query, ("127.0.0.1", ask_port or port))
+            while True:
+                answer = client.recv(65535)
+                if answer[:2] == query[:2]:
+                    return answer
+
+    def serve(client, peer):
+        upstream, lock, server = None, threading.Lock(), None
+        try:
+            client.settimeout(DNS_TCP_IDLE)
+            found = who.lookup("tcp", peer[0], peer[1]) if who is not None else {}
+            while stop is None or not stop.is_set():
+                query = dns_tcp_read(client)
+                if query is None or len(query) < 12:
+                    return
+                servers = forward() if forward is not None and opened is not None and opened() else []
+                if not servers:
+                    dns_tcp_send(client, via_udp(query), lock)
+                    continue
+                why = refused_names(query, found)
+                names = dns_query_names(query)
+                if why:
+                    log_event("egress-denied.jsonl", {**({"host": names[0]} if names else {}), "reason": why,
+                                                      "tcp": True, **found})
+                    dns_tcp_send(client, dns_refusal(query, 5), lock)
+                    continue
+                if upstream is None:
+                    for each in servers:
+                        with contextlib.suppress(OSError):
+                            upstream = socket.create_connection((each, upstream_port), timeout=5)
+                            server = each
+                            break
+                    if upstream is None:
+                        dns_tcp_send(client, dns_refusal(query, 2), lock)
+                        continue
+                    upstream.settimeout(DNS_TCP_IDLE)
+                    threading.Thread(target=answers, args=(upstream, client, lock), daemon=True,
+                                     name="dns-tcp-answers").start()
+                log_event("dns.jsonl", {"host": names[0] if names else None, "forwarded": server, "tcp": True, **found})
+                dns_tcp_send(upstream, query)
+        except (OSError, ValueError, struct.error, RuntimeError):
+            pass
+        finally:
+            for sock in (client, upstream):
+                if sock is not None:
+                    with contextlib.suppress(OSError):
+                        sock.close()
+            slots.release()
+
+    def answers(upstream, client, lock):
+        """The nameserver's answers to the client, each message as it came (a transfer: many)."""
+        with contextlib.suppress(OSError, ValueError, struct.error):
+            while True:
+                message = dns_tcp_read(upstream)
+                if message is None:
+                    break
+                dns_tcp_send(client, message, lock)
+        with contextlib.suppress(OSError):
+            client.shutdown(socket.SHUT_WR)
+    try:
+        while stop is None or not stop.is_set():
+            try:
+                client, peer = listener.accept()
+            except socket.timeout:
+                continue
+            if not slots.acquire(blocking=False):
+                client.close()
+                continue
+            try:
+                threading.Thread(target=serve, args=(client, peer), daemon=True, name="dns-tcp").start()
+            except RuntimeError:
+                slots.release()
+                client.close()
+    finally:
+        listener.close()

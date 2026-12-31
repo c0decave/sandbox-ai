@@ -210,6 +210,7 @@ def locate(name, found=None):
         home = entry["own_home"]  # (a folder of yours: the start was made with --state-dir)
     if home is None and directory is not None and entry.get("keep"):
         home = str(directory / "home")
+    packed = False
     if home is None:
         why = (f"{shown} ended without keeping its HOME" if entry.get("state") == "stopped" else
                f"{shown} keeps no HOME this machine can read")
@@ -223,6 +224,7 @@ def locate(name, found=None):
                f"the HOME of {shown} is not on this machine" if entry.get("backend") not in (None, "", "podman") else
                f"the HOME of {shown} is gone")
         home = None
+        packed = packed and entry.get("state") == "stopped"  # (what unpacks it: no_home's fix)
     options = data.get("options") if isinstance(data.get("options"), list) else []
     workspace = entry.get("workspace") if isinstance(entry.get("workspace"), str) else data.get("workspace")
     memory = "--no-memory" not in options and isinstance(workspace, str) and os.path.isabs(workspace)
@@ -230,6 +232,7 @@ def locate(name, found=None):
     store = str(module("kits").memory_store(workspace, entry["agent"], scope)) if memory else None
     return {"name": entry.get("name") or name, "id": entry.get("id"), "agent": entry["agent"],
             "state": entry.get("state"), "kind": entry.get("kind"), "home": home, "home_why": why,
+            **({"packed": True} if home is None and packed else {}),
             "directory": str(directory) if directory is not None else None, "workspace": workspace,
             "memory": memory, "store": store}
 
@@ -250,7 +253,7 @@ def memory_source(found, choice="auto"):
         if found["home"] is None:
             if choice == "auto" and store:
                 return "store", store
-            raise ValueError(found["home_why"] or f"{shown} has no HOME here")
+            raise no_home(found)
         return "home", found["home"]
     if choice in ("store", "auto"):
         if not found["memory"]:
@@ -429,10 +432,25 @@ def hiding(choice):
     return bool(choice) or (choice is None and hide_secrets_default())
 
 
+SECRET_HELD = " holds a login or key ("  # (refuse_secret's words: secret_asked knows them, here or from a host)
+
+
 def refuse_secret(item, command):
     """ValueError for showing the text of ITEM (a listed file marked as a login or key) without --show-secret."""
-    raise ValueError(f"{one_line(item['name'])[:200]} holds a login or key ({one_line(item['secret'])}): its text is "
+    raise ValueError(f"{one_line(item['name'])[:200]}{SECRET_HELD}{one_line(item['secret'])}): its text is "
                      f"shown only when asked - add --show-secret (sandbox-ai session {command} ... --show-secret)")
+
+
+def secret_asked(exc, a):
+    """The refusal EXC of a file's text marked as a login or key (refuse_secret's, also a host's): on a terminal asked
+    once - No first, whoever sees the screen reads it - instead of "add --show-secret" to type again (dead-end round
+    R22). True: show it (the caller reads it again with --show-secret); False for anything else, with --json, without a
+    terminal or declined."""
+    text = str(exc)
+    if SECRET_HELD not in text or getattr(a, "json", False) or getattr(a, "show_secret", False):
+        return False
+    said = text.split(": its text is shown only when asked")[0].splitlines()[-1]
+    return module("fixes").choice_asked(f"{said}: show its text here (whoever sees this screen can read it)")
 
 
 # Logins of tools that home_review.SECRET does not name by their path: GitHub's CLI, Docker's and Kubernetes' clients.
@@ -769,8 +787,21 @@ def unpacked_asked(entry):
 def session_home(name):
     found = locate(name)
     if found["home"] is None:
-        raise ValueError(found["home_why"])
+        raise no_home(found)
     return found
+
+
+def no_home(found):
+    """The ValueError for the start FOUND (locate) without a HOME to read: why - and for one `gc --pack` packed, its
+    unpack as the fix of the refusal (fixes.refusal's lines, which the app and the web run on its host, then read it
+    again: dead-end round R22 - "its next resume unpacks it" was all, a whole start for a look at its files)."""
+    why = found["home_why"] or f"{one_line(found['name'])} has no HOME here"
+    if not found.get("packed"):
+        return ValueError(why)
+    fixes = module("fixes")
+    item = fixes.fix("home", found["name"], why, "unpack it (it takes its full size on the disk again)",
+                     [["sandbox-ai", "gc", "--unpack", str(found["name"])]])
+    return ValueError(fixes.refusal(why, [item], flag=None, again="read it again"))
 
 
 def pick(listing, file, shown):
@@ -1483,8 +1514,11 @@ def write_archive(found, raw, include_secrets=False, extra=None, include_caches=
         exporter.add_bytes(f"{prefix}/export.json", json.dumps(report, indent=2).encode())
         # (an archive with a canary's mark has a version of its own: an import that does not know the mark refuses
         # it - "made by a newer sandbox-ai" - instead of keeping an unmarked copy; transfer_canary.py)
-        manifest = {"schema": ARCHIVE_SCHEMA, "version": 3 if isinstance(parts, dict) and parts.get("canary")
-                    else ARCHIVE_VERSION, "sandbox_ai": launcher_version(),
+        # (one whose start plan carries its project's MCP servers or ruleset - "along", transfer_mcp.py -: version 4,
+        # an import that would leave them out refuses it the same way)
+        along = isinstance(parts, dict) and isinstance(parts.get("start"), dict) and parts["start"].get("along")
+        manifest = {"schema": ARCHIVE_SCHEMA, "version": 4 if along else 3 if isinstance(parts, dict) and
+                    parts.get("canary") else ARCHIVE_VERSION, "sandbox_ai": launcher_version(),
                     "created": iso(time.time()), "machine": processor(), "prefix": prefix, **header(found),
                     "workspace": found.get("workspace"), "include_secrets": bool(include_secrets),
                     "parts": parts, "members": exporter.members}
@@ -1665,12 +1699,18 @@ def cli_memory(a, out=print):
     if a.raw and a.file is None and not a.all:
         raise ValueError("--raw shows a file: add --file NAME (or --all)")
     show, hide = getattr(a, "show_secret", False), getattr(a, "hide_secrets", False) or None
-    if local_host(a.host):
-        result = memory(a.name, a.file, a.all, a.source, show_secret=show, hide_secrets=hide)
-    else:
-        result = remote_view(a.host, ["memory", a.name, f"--from={a.source}", *([f"--file={a.file}"] if a.file else []),
-                                      *(["--all"] if a.all else []), *(["--show-secret"] if show else [])],
-                             hiding(hide))
+    try:
+        if local_host(a.host):
+            result = memory(a.name, a.file, a.all, a.source, show_secret=show, hide_secrets=hide)
+        else:
+            result = remote_view(a.host, ["memory", a.name, f"--from={a.source}",
+                                          *([f"--file={a.file}"] if a.file else []), *(["--all"] if a.all else []),
+                                          *(["--show-secret"] if show else [])], hiding(hide))
+    except ValueError as exc:
+        if not secret_asked(exc, a):
+            raise
+        a.show_secret = True
+        return cli_memory(a, out)
     if a.json:
         out(json.dumps(result, indent=2))
     else:
@@ -1715,25 +1755,38 @@ def cli_files(a, out=print):
             for line in answer_lines(a.host, "files", search_lines, result):
                 out(line)
         return 0
-    if not local_host(a.host):
-        if a.raw:
-            # (the file's bytes as that host's sandbox-ai writes them, passed through over SSH - dead-end round 9,
-            # slice 2: it was "or use sandbox-ai hosts run HOST session files ... --raw")
-            return raw_there(a.host, ["session", "files", a.name, *([f"--file={a.file}"] if a.file else []), "--raw",
-                                      *(["--show-secret"] if show else []), *(["--hide-secrets"] if hide else [])])
-        result = remote_view(a.host, ["files", a.name, *([f"--file={a.file}"] if a.file else []),
-                                      *(["--full"] if a.full else []), *(["--show-secret"] if show else [])],
-                             hiding(hide))
-    elif a.raw:
-        return raw_file(a.name, a.file, show_secret=show, hide_secrets=hide)
-    else:
-        result = session_files(a.name, a.file, a.full, show_secret=show, hide_secrets=hide)
+    try:
+        result = files_read(a, show, hide)
+    except ValueError as exc:
+        if not secret_asked(exc, a):
+            raise
+        a.show_secret = True
+        return cli_files(a, out)
+    if isinstance(result, int):
+        return result
     if a.json:
         out(json.dumps(result, indent=2))
     else:
         for line in answer_lines(a.host, "files", files_lines, result):
             out(line)
     return 0
+
+
+def files_read(a, show, hide):
+    """What `session files` of A shows (not a search): the listing or a file's answer, or the exit status of a --raw
+    read that wrote it out itself."""
+    if not local_host(a.host):
+        if a.raw:
+            # (the file's bytes as that host's sandbox-ai writes them, passed through over SSH - dead-end round 9,
+            # slice 2: it was "or use sandbox-ai hosts run HOST session files ... --raw")
+            return raw_there(a.host, ["session", "files", a.name, *([f"--file={a.file}"] if a.file else []), "--raw",
+                                      *(["--show-secret"] if show else []), *(["--hide-secrets"] if hide else [])])
+        return remote_view(a.host, ["files", a.name, *([f"--file={a.file}"] if a.file else []),
+                                    *(["--full"] if a.full else []), *(["--show-secret"] if show else [])],
+                           hiding(hide))
+    if a.raw:
+        return raw_file(a.name, a.file, show_secret=show, hide_secrets=hide)
+    return session_files(a.name, a.file, a.full, show_secret=show, hide_secrets=hide)
 
 
 def raw_there(host, words, call=None):

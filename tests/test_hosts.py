@@ -287,7 +287,7 @@ def test_test_says_what_is_wrong(remote):
 
 def test_local_is_this_machine(remote):
     command = h.argv("local", ["list", "--json"])
-    assert command[:2] == [sys.executable, "-I"] and command[2].endswith("sandbox/main.py")
+    assert command[:2] == [sys.executable, "-I"] and command[2].endswith(("sandbox/main.py", "sandbox/launcher/main.py"))
     with pytest.raises(ValueError, match="no host"):
         h.argv("nope", ["list"])
     with pytest.raises(ValueError, match="NUL"):
@@ -308,7 +308,8 @@ def test_the_command_line(remote):
     main = ROOT / "sandbox" / "main.py"
     env = {**os.environ, "SANDBOX_AI_NO_DEPRECATION": "1"}
     done = subprocess.run([sys.executable, "-I", str(main), "hosts", "list"], capture_output=True, text=True, env=env)
-    assert done.returncode == 0 and done.stdout.startswith("local"), done.stderr
+    assert done.returncode == 0 and done.stdout.splitlines()[1].startswith("local"), done.stderr
+    assert done.stdout.split()[:3] == ["NAME", "REACHED", "SANDBOX-AI"], "a table (cli tables 2026-12-30)"
     h.save({"ct1": h.check("ct1", {"ssh": "user@ct1"})})
     done = subprocess.run([sys.executable, "-I", str(main), "hosts", "run", "ct1", "--", "list", "--json"],
                           capture_output=True, text=True, env=env)
@@ -1170,13 +1171,17 @@ def test_from_here_with_a_version_is_refused_before_any_output_or_ssh(remote, mo
     assert lines == []
 
 
-def test_an_update_with_no_release_points_to_from_here(remote, monkeypatch):
+@pytest.mark.parametrize("said", [
+    "install.sh: https://github.com/c0decave/sandbox-ai has no published release",
+    # (a host that cannot reach the release server: "not updated" with nothing offered - dead-end round R23)
+    "install.sh: cannot reach api.github.com: [Errno 111] Connection refused"])
+def test_an_update_with_no_release_points_to_from_here(remote, monkeypatch, said):
     h.save({"ct1": h.check("ct1", {"ssh": "user@ct1"})})
     real = h.run
 
     def run(name, args, **kw):
         if args[:1] == ["update"]:
-            return 1, "", "install.sh: https://github.com/c0decave/sandbox-ai has no published release"
+            return 1, "", said
         return real(name, args, **kw)
     monkeypatch.setattr(h, "run", run)
     (remote["home"] / "kind").write_text("user")

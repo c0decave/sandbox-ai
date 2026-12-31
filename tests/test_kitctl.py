@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -197,8 +198,9 @@ def test_show_resolves_your_kit_then_built_in_then_default(shipped, tmp_path):
     make(kits_dir(), {"default/codex/prompts/p.md": "p"})
     assert json.loads(run("show", "default", "--json")[1])["kind"] == "user"
     status, text = run("show", "review")
-    assert status == 0 and "review: your kit" in text and "use: sandbox-ai claude --kit review" in text
-    assert "note: plugin x@elsewhere: this kit does not declare" in text and "claude path:" in text
+    flat = " ".join(text.split())  # (tables wrap their last column at the terminal's width: cli tables 2026-12-30)
+    assert status == 0 and "review: your kit" in flat and "use: sandbox-ai claude --kit review" in flat
+    assert "note: plugin x@elsewhere: this kit does not declare" in flat and "AGENT PATH claude " in flat
     assert run("show", "nope")[0] == 1
     assert run("show", "../x")[0] == 1
 
@@ -207,27 +209,31 @@ def test_list_text_names_how_to_use_and_install(shipped, tmp_path, monkeypatch):
     user_kits(tmp_path)
     status, text = run("list")
     assert status == 0
-    assert "review: your kit" in text and "use: sandbox-ai claude --kit review" in text
-    assert "plugins: sandcastle@sandbox-ai (not installed), x@elsewhere (not installed)" in text
-    assert "install its plugins: sandbox-ai plugins claude" in text
-    assert "egm: built-in kit of sandbox-ai, read-only" in text and "replaced by your kit egm for: claude" in text
-    assert "replaces sandbox-ai's built-in kit egm for: claude" in text
-    assert "opencode  npm plugins: oc-plugin@1.2.3" in text and "1 note(s): sandbox-ai kits show review" in text
-    assert "egm@sandbox-ai (github:google/elephant-goldfish-model; listed by egm, not installed)" in text
+    flat = " ".join(text.split())  # (tables wrap their last column at the terminal's width: cli tables 2026-12-30)
+    assert "review: your kit" in flat and "use: sandbox-ai claude --kit review" in flat
+    assert "plugins: sandcastle@sandbox-ai (not installed), x@elsewhere (not installed)" in flat
+    assert "install its plugins: sandbox-ai plugins claude" in flat
+    assert "egm: built-in kit of sandbox-ai, read-only" in flat and "replaced by your kit egm for: claude" in flat
+    assert "replaces sandbox-ai's built-in kit egm for: claude" in flat
+    assert "opencode npm plugins: oc-plugin@1.2.3" in flat and "1 note(s): sandbox-ai kits show review" in flat
+    # (its source last: one word that fits at 80 columns - cli review R2 2026-12-30)
+    assert re.search(r"egm@sandbox-ai not installed .* - listed by egm; github:google/elephant-goldfish-model", flat)
+    assert re.search(r"^  AGENT +BRINGS$", text, re.M), "each kit's agents: a table"
     assert run()[1] == text  # `sandbox-ai kits` alone lists
     # A built-in kit nobody replaced: its plugins are installed with --kit NAME where `plugins` knows it.
     import shutil
     shutil.rmtree(kits_dir() / "egm")
     monkeypatch.setattr(kc, "plugins_take_kit_option", lambda: True)
-    assert "install its plugins: sandbox-ai plugins claude --kit egm" in run("list")[1]
+    assert "install its plugins: sandbox-ai plugins claude --kit egm" in " ".join(run("list")[1].split())
     monkeypatch.setattr(kc, "plugins_take_kit_option", lambda: False)
-    assert "does not install a built-in kit's plugins" in run("list")[1]
+    assert "does not install a built-in kit's plugins" in " ".join(run("list")[1].split())
     # Installed plugins are no longer marked.
     make(data(), {"plugins/claude/.claude/plugins/known_marketplaces.json": json.dumps({"sandbox-ai": {}}),
                   "plugins/claude/.claude/plugins/installed_plugins.json":
                       json.dumps({"plugins": {"sandcastle@sandbox-ai": [{}], "egm@sandbox-ai": [{}]}})})
     text = run("list")[1]
-    assert "sandcastle@sandbox-ai, x@elsewhere (not installed)" in text and "plugins claude --kit egm" not in text
+    flat = " ".join(text.split())
+    assert "sandcastle@sandbox-ai, x@elsewhere (not installed)" in flat and "plugins claude --kit egm" not in flat
     assert kc.inventory()["installed"] == {"marketplaces": ["sandbox-ai"],
                                            "plugins": ["egm@sandbox-ai", "sandcastle@sandbox-ai"]}
 
@@ -265,14 +271,15 @@ def test_real_built_in_kit_egm_is_listed():
 
 def test_new_creates_the_missing_agent_directories(shipped):
     status, text = run("new", "review")
-    assert status == 0 and "use it with: sandbox-ai claude --kit review" in text
+    assert status == 0 and "use it with" not in text, "what comes next: a note of debug mode (quiet on success)"
     assert all((kits_dir() / "review" / agent / "skills").is_dir() for agent in AGENTS)
     assert stat.S_IMODE(kits_dir().stat().st_mode) == 0o700
     assert run("new", "review")[0] == 1
     (kits_dir() / "review/codex/skills").rmdir()
     (kits_dir() / "review/codex").rmdir()
     status, text = run("new", "review")
-    assert status == 0 and "created codex/skills" in text and "(claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, omp, vibe, zcode existed)" in text
+    flat = " ".join(text.split())  # (wrapped at the terminal's width - cli review R2 2026-12-30)
+    assert status == 0 and "created codex/skills" in flat and "(claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, omp, vibe, zcode existed)" in flat
     status, text = run("new", "solo", "--agent", "opencode")
     assert status == 0 and os.listdir(kits_dir() / "solo") == ["opencode"]
     status, text = run("new", "egm")

@@ -900,6 +900,7 @@ sandbox-ai schedule history nightly         # its runs: why, status, duration, w
 sandbox-ai schedule report nightly          # the last run's summary and report (Markdown); or a RUN of the history
 sandbox-ai schedule pause nightly           # resume goes on (what was due meanwhile is not made up)
 sandbox-ai schedule remove nightly --keep-history
+sandbox-ai schedule remove nightly --stop         # a run that runs now: its start stopped first (asked on a terminal)
 sandbox-ai schedule disable                 # the timer off; the schedules stay
 ```
 

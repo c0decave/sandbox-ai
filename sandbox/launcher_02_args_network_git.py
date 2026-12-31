@@ -212,7 +212,12 @@ def parse_args(argv, parser=None):
     if a.llm:
         llm = load_llm_module()
         llm.network_options(a, loopback_reachable(a))
-        a.llm_vpn_note = llm.apply_vpn(a)
+        try:
+            a.llm_vpn_note = llm.apply_vpn(a)
+        except ValueError as exc:  # (its VPN beside another --vpn: refused by validate, with the ways on - R29)
+            if not getattr(exc, "vpn_clash", False):
+                raise
+            a.llm_vpn_note, a.llm_vpn_clash = None, str(exc)
         before = note_opened(a, "llm", before)
     if getattr(a, "ssh_key", None):  # ssh key agent: the addresses among the targets of a key container's key
         load_ssh_key_agent_module().network_options(a)  # (their source in reach(): "ssh key NAME")
@@ -224,6 +229,8 @@ def parse_args(argv, parser=None):
         if agent in team(a):
             agent_module(agent).network_options(agent_view(a, agent))
     note_opened(a, "feature", before)
+    if not hasattr(a, "image_given"):  # (--image named it: never rebuilt by itself - launcher_03.refresh_check)
+        a.image_given = a.image is not None
     if a.image is None and companions(a) and not a.image_variant:
         # Every agent of the run in one image: the team image, with the layers of the agents beyond its base (a
         # built one that holds them all is taken instead when this one is not there: start_image_checks).
@@ -253,7 +260,8 @@ def settle_network(a, hosts, resolve_names):
     check_subnets(a, resolved)
     if not a.podman_url:  # (a remote engine's sandbox reaches that machine, not this one)
         warn_own_addresses(a)
-    for line in metadata_warnings(tcp_targets(a)):  # (as an MCP server's --allow-tcp: mcp.metadata_said)
+    # (as an MCP server's --allow-tcp and --allow-private: mcp.metadata_said)
+    for line in metadata_warnings(tcp_targets(a), getattr(a, "allow", None) or []):
         warner(None)(line)
     for key, version in (("subnet", "ipv4"), ("subnet6", "ipv6")):
         if getattr(a, key):
@@ -674,6 +682,16 @@ def pod_network(a):
     # to the Mac instead (runtime.PortRelay).
     ports = host_ports(a) if not on_machine(a) else []
     options = list(PASTA_OPTIONS)
+    if host_loopback(a) and not on_machine(a):
+        # The mode open: this host's loopback at HOST_LOOPBACK_PASTA (pasta 2024_08_21 and later), the gateway stays the
+        # gateway (--map-host-loopback in place of --no-map-gw, which is "--map-host-loopback none").
+        index = options.index("--no-map-gw")
+        options[index:index + 1] = ["--map-host-loopback", HOST_LOOPBACK_PASTA]
+        # Inbound too (Pentest Mode's restart, the user 2026-12-30): every port the agent listens on is forwarded from
+        # this host's addresses - a reverse shell's callback, a listener a target calls back (the input chain accepts).
+        for flag in ("-t", "-u"):
+            index = options.index(flag)
+            options[index + 1] = "auto"
     if ports:
         index = options.index("-T")
         options[index:index + 2] = [part for port in ports for part in ("-T", str(port))]
@@ -687,6 +705,8 @@ def pod_network(a):
         # DNS sent to .3 goes to the host's resolvers, as slirp4netns's forwarder does; the firewall lets it
         # through only for --nameserver .3. Podman adds its own (169.254.1.1) only when none is given.
         options += ["--dns-forward", subnet_hosts(ipaddress.ip_network(a.subnet))["dns"]]
+    elif host_resolver(a):  # (the mode open asks it: given here, not left to a Podman that adds it - 5.0 and later)
+        options += ["--dns-forward", host_resolver(a)]
     return "pasta:" + ",".join(options)
 
 
@@ -699,10 +719,80 @@ def pasta_rst(a):
 
 def slirp_command(a, pid, ready_fd):
     """slirp4netns for the bwrap sandbox PID: its own network or --subnet (--cidr; slirp4netns places the sandbox
-    at .100, its gateway at .2 and its DNS forwarder at .3), IPv6 always fd00::/64, the host's loopback hidden."""
-    return ["slirp4netns", "--configure", "--disable-host-loopback", "--enable-sandbox", "--enable-seccomp",
+    at .100, its gateway at .2 and its DNS forwarder at .3), IPv6 always fd00::/64, the host's loopback hidden - in the
+    mode open reached at the gateway (host_loopback)."""
+    return ["slirp4netns", "--configure", *([] if host_loopback(a) else ["--disable-host-loopback"]),
+            "--enable-sandbox", "--enable-seccomp",
             "--enable-ipv6", *([f"--cidr={a.subnet}"] if getattr(a, "subnet", None) else []),
             "--ready-fd", str(ready_fd), str(pid), "tap0"]
+
+
+# Where the mode open puts this host's loopback for a Podman start on Linux: an address of the link-local range that
+# Podman's own (169.254.1.1 its DNS forwarder, 169.254.1.2 host.containers.internal) leave free.
+HOST_LOOPBACK_PASTA = "169.254.1.3"
+
+
+def host_loopback(a):
+    """{"address", "how"}: where the start A reaches this host's loopback (127.0.0.1 there) - only in the mode open
+    (modes.open_addresses), on its own network (not --offline, --network or behind a VPN); None otherwise. pasta maps
+    HOST_LOOPBACK_PASTA to it, slirp4netns its gateway (10.0.2.2, the .2 of --subnet), podman machine on a Mac reaches
+    the Mac's loopback at the Mac's address in the VM (machine_host)."""
+    if not MODES.open_addresses(a) or a.offline or getattr(a, "network", None) or getattr(a, "vpn", None):
+        return None
+    if a.backend == "bwrap":
+        net = ipaddress.ip_network(a.subnet) if getattr(a, "subnet", None) else ipaddress.ip_network(SLIRP_SUBNETS[0])
+        return {"address": subnet_hosts(net)["gateway"], "how": "slirp4netns: its gateway is this host's loopback"}
+    if on_machine(a):
+        return {"address": machine_host(), "how": "podman machine: the Mac's address in the VM leads to its loopback"}
+    return {"address": HOST_LOOPBACK_PASTA, "how": "pasta --map-host-loopback"}
+
+
+# pasta's forwarder to this host's resolver (the first nameserver of its /etc/resolv.conf; Podman's own address for it):
+# what the mode open resolves names with (host_resolver).
+PASTA_DNS_FORWARD = "169.254.1.1"
+
+
+def host_resolver(a):
+    """The address at which the start A asks this host's own resolver - only in the mode open (its "addresses", as
+    host_loopback), on its own network: pasta's forwarder (PASTA_DNS_FORWARD; in podman machine's VM the VM's resolver,
+    gvproxy, which asks the Mac's), slirp4netns's (.3 of its network), with a --subnet its .3 on both. Each sends a
+    lookup to this host's /etc/resolv.conf nameservers (a systemd-resolved 127.0.0.53 too: open keeps the host's
+    loopback reachable), so LAN names resolve as on the host. None otherwise (lax asks the public ones)."""
+    if not MODES.open_addresses(a) or a.offline or getattr(a, "network", None) or getattr(a, "vpn", None):
+        return None
+    if getattr(a, "subnet", None):
+        return subnet_hosts(ipaddress.ip_network(a.subnet))["dns"]
+    if a.backend == "bwrap":
+        return subnet_hosts(ipaddress.ip_network(SLIRP_SUBNETS[0]))["dns"]
+    return PASTA_DNS_FORWARD
+
+
+# Podman's host.containers.internal on pasta's network (Podman 5.3 and later: --map-guest-addr): this host itself, at
+# its own address - where the sandbox's own copy of that address leads back into the sandbox.
+PODMAN_GUEST_HOST = "169.254.1.2"
+
+
+def host_hidden(a):
+    """[address]: where the start A would reach this host itself - podman machine's address of the Mac (its loopback,
+    machine_host) and gvproxy's gateway (its API forwards ports to the Mac), Podman's host.containers.internal
+    (PODMAN_GUEST_HOST), slirp4netns's gateway (the host's loopback: 10.0.2.2, the .2 of --subnet). Its firewall and
+    proxy refuse them to whatever opens everything (--egress-all-allow, a range such as 0.0.0.0/0): only a pair the
+    human names (--allow-tcp, an answered question) and --allow-host-port reach one (the user 2026-12-28: no mode but
+    open reaches the host's services). [] in the mode open (host_loopback) and without a network (--offline)."""
+    if MODES.open_addresses(a) or a.offline:
+        return []
+    found = []
+    if on_machine(a):
+        host = machine_host()
+        found += [host, str(ipaddress.ip_network(f"{host}/24", strict=False)[1])]
+    if getattr(a, "network", None):
+        return found
+    if a.backend == "bwrap":
+        net = ipaddress.ip_network(a.subnet) if getattr(a, "subnet", None) else ipaddress.ip_network(SLIRP_SUBNETS[0])
+        found.append(subnet_hosts(net)["gateway"])
+    else:
+        found.append(PODMAN_GUEST_HOST)
+    return list(dict.fromkeys(found))
 
 
 def subnet_hosts(net):
@@ -812,10 +902,11 @@ def host_addresses(files=None, run=None):
     return addresses
 
 
-def metadata_warnings(pairs):
+def metadata_warnings(pairs, nets=()):
     """[warning] for each (address, port) of PAIRS (--allow-tcp, net allow --allow-tcp) that is a cloud's metadata
-    service, named exactly: it is opened - you named it - and what it hands the sandbox is said (the same rule as an MCP
-    server's --allow-tcp, mcp.metadata_said; by a name it is never followed: runtime.follow_refusal)."""
+    service, named exactly, and each --allow-net range of NETS that holds one (metadata_held): it is opened - you named
+    it - and what it hands the sandbox is said (the same rule as an MCP server's --allow-tcp and --allow-private,
+    mcp.metadata_said - the user, 2026-12-28; by a name it is never followed: runtime.follow_refusal)."""
     found = []
     for address, port in pairs:
         try:
@@ -825,7 +916,25 @@ def metadata_warnings(pairs):
         if ip in RUNTIME.FOLLOW_METADATA or (ip.version == 6 and ip.ipv4_mapped in RUNTIME.FOLLOW_METADATA):
             found.append(f"--allow-tcp {printable(str(address))}:{int(port)} is a cloud's metadata service: the sandbox "
                          "reaches it and can take this host's cloud credentials there (its instance role, tokens)")
+    for value in nets:
+        held = metadata_held(value)
+        if held:
+            found.append(f"--allow-net {printable(str(value))} holds a cloud's metadata service ({', '.join(held)}): the "
+                         "sandbox reaches it and can take this host's cloud credentials there (its instance role, "
+                         "tokens)")
     return found
+
+
+def metadata_held(value):
+    """The clouds' metadata services (runtime.FOLLOW_METADATA) the network or address VALUE holds, in any notation (an
+    IPv4-mapped one, ::ffff:169.254.0.0/112, as its IPv4 network): [address]; [] for none or what is no network."""
+    try:
+        net = ipaddress.ip_network(str(value).strip(), strict=False)
+    except ValueError:
+        return []
+    if net.version == 6 and net.subnet_of(ipaddress.ip_network("::ffff:0:0/96")):
+        net = ipaddress.ip_network((int(net.network_address) & 0xFFFFFFFF, net.prefixlen - 96))
+    return [str(ip) for ip in RUNTIME.FOLLOW_METADATA if ip.version == net.version and ip in net]
 
 
 def warn_own_addresses(a, addresses=None, warn=None):
@@ -844,6 +953,11 @@ def warn_own_addresses(a, addresses=None, warn=None):
     for address in (host_addresses() if addresses is None else addresses):
         ip = ipaddress.ip_address(address)
         for value, net in nets:
+            if ip.version == net.version and ip in net and net.num_addresses == 1:
+                # (named alone: every port of it, the sandbox on a network of its own - own_address_subnets)
+                say(f"--allow-net {value} is {address}, an address of this computer: the sandbox reaches every port "
+                    "this computer serves there (one port alone: --allow-host-port PORT)")
+                break
             if ip.version == net.version and ip in net:
                 say(f"--allow {value} holds {address}, an address of this computer: the sandbox reaches what listens "
                     "there on this computer (a host port goes through --allow-host-port instead); narrow the range "
@@ -854,28 +968,47 @@ def warn_own_addresses(a, addresses=None, warn=None):
 # Podman's default network (pasta) gives the sandbox this computer's own address: a connection to it stays inside the
 # sandbox, where nothing listens - the proxy's dial is refused and the client reset (CI 13: ARTEX's curl to an
 # --allow-tcp target on the runner's own address). Where the run names an address of this computer exactly (an
-# --allow-tcp pair, an allowed host's address), the sandbox gets the first of these networks that is clear of the
-# host's routes and of every allowed destination (as --subnet gives it): pasta then makes that connection on this
-# computer. An --allow range holding one changes nothing: there the host stays hidden as before (warn_own_addresses).
+# --allow-tcp pair, an --allow-net of that one address, an allowed host's address), the sandbox gets the first of these
+# networks that is clear of the host's routes and of every allowed destination (as --subnet gives it): pasta then makes
+# that connection on this computer - every port of it for --allow-net (the user 2026-12-30: "allow-net ... sollte jetzt
+# nicht der ganze host also alle ports erreichbar sein"; every port was refused inside the sandbox). An --allow range
+# holding one changes nothing: there the host stays hidden as before (warn_own_addresses).
 OWN_ADDRESS_SUBNETS = {4: (*(f"10.231.{n}.0/24" for n in range(16)), "172.31.231.0/24", "192.168.231.0/24",
                            "100.127.231.0/24"),
                        6: tuple(f"fd5a:1d0:0:{n:x}::/64" for n in range(16))}
 
 
+def single_address_nets(a):
+    """[(value, network)] of the start A's --allow-net values that name one address (192.0.2.7, 192.0.2.7/32,
+    2001:db8::7/128): what own_address_subnets counts as an address named exactly. A range, or a value that is no
+    network, is none."""
+    found = []
+    for value in getattr(a, "allow", None) or []:
+        try:
+            net = ipaddress.ip_network(str(value), strict=False)
+        except ValueError:
+            continue
+        if net.num_addresses == 1:
+            found.append((str(value), net))
+    return found
+
+
 def own_address_subnets(a, addresses=(), own=None, warn=None):
     """A network of its own (a.subnet, a.subnet6, with its origin) for a sandbox on Podman's default network whose run
-    names an address of this computer (OWN, else host_addresses) exactly - an --allow-tcp pair, an allowed host's
-    resolved ADDRESSES: pasta would give the sandbox that very address. The first of OWN_ADDRESS_SUBNETS clear of the
-    host's routes and of every allowed destination (subnet_destinations); where none is, WARN (warner) says so and how
-    to choose one. Nothing (this computer's addresses not even read) where the network is not pasta's default or is
-    chosen already: --subnet/--subnet6, the defaults, the policy, --network, --offline, bwrap, --vpn, a remote engine,
-    podman machine. {key: subnet} of what it chose."""
+    names an address of this computer (OWN, else host_addresses) exactly - an --allow-tcp pair, an --allow-net of that
+    one address (single_address_nets), an allowed host's resolved ADDRESSES: pasta would give the sandbox that very
+    address. The first of OWN_ADDRESS_SUBNETS clear of the host's routes and of every allowed destination
+    (subnet_destinations); where none is, WARN (warner) says so and how to choose one. Nothing (this computer's
+    addresses not even read) where the network is not pasta's default or is chosen already: --subnet/--subnet6, the
+    defaults, the policy, --network, --offline, bwrap, --vpn, a remote engine, podman machine. {key: subnet} of what it
+    chose."""
     if getattr(a, "backend", None) != "podman" or getattr(a, "offline", False) or getattr(a, "network", None) or \
-            getattr(a, "vpn", None) or not (getattr(a, "allow_tcp", None) or addresses) or not local_engine(a) or \
-            on_machine(a) or (getattr(a, "subnet", None) and getattr(a, "subnet6", None)):
+            getattr(a, "vpn", None) or not (getattr(a, "allow_tcp", None) or addresses or single_address_nets(a)) or \
+            not local_engine(a) or on_machine(a) or (getattr(a, "subnet", None) and getattr(a, "subnet6", None)):
         return {}
     named = [(f"--allow-tcp {f'[{addr}]' if ':' in addr else addr}:{port}", ipaddress.ip_address(addr))
              for addr, port in tcp_targets(a)]
+    named += [(f"--allow-net {value}", net.network_address) for value, net in single_address_nets(a)]
     named += [(f"{addr} (an allowed host's address)", ipaddress.ip_address(addr)) for addr in addresses]
     if not named:
         return {}
@@ -1002,6 +1135,8 @@ def load_user_defaults(a):
             budget_usd(document["budget"], f"{path}: budget")
         except argparse.ArgumentTypeError as exc:
             raise ValueError(str(exc)) from None
+    if "login" in document and login_setting_problem(document["login"]):
+        raise ValueError(f"{path}: {login_setting_problem(document['login'])}")
     if "ask_timeout" in document and (isinstance(document["ask_timeout"], bool) or not isinstance(
             document["ask_timeout"], int) or not ASK_TIMEOUT_RANGE[0] <= document["ask_timeout"] <= ASK_TIMEOUT_RANGE[1]):
         raise ValueError(f"{path}: ask_timeout is a number of seconds, {ASK_TIMEOUT_RANGE[0]}-{ASK_TIMEOUT_RANGE[1]} "
@@ -1171,11 +1306,12 @@ def check_subnets(a, addresses=()):
     if not chosen:
         return
     if a.network:
-        raise ValueError("--subnet/--subnet6 set the default network; with --network the Podman network decides "
-                         "(use --ip/--ip6)")
+        raise conflict_ways(a, "--subnet/--subnet6 set the default network; with --network the Podman network "
+                               "decides (use --ip/--ip6)", ["--network", *(f"--{key}" for key in chosen)],
+                            lacking="--subnet/--subnet6 beside --network")
     if "subnet6" in chosen and a.backend == "bwrap":
-        raise ValueError(f"{subnet_label(a, 'subnet6')}: slirp4netns (bwrap) has no IPv6 option and always uses "
-                         f"{SLIRP_SUBNETS[1]}; use the Podman backend")
+        raise backend_ways(a, f"{subnet_label(a, 'subnet6')}: slirp4netns (bwrap) has no IPv6 option and always uses "
+                              f"{SLIRP_SUBNETS[1]}; use the Podman backend", "--subnet6")
     routes = host_routes() if local_engine(a) else []  # a remote Podman's (or podman machine's) are not visible here
     destinations = subnet_destinations(a, addresses)
     for key, value in chosen.items():
@@ -1631,8 +1767,9 @@ def check_identity(a):
     if identity is None:
         return
     if a.git_identity:
-        raise ValueError(f"--identity {name} brings its own commit name and address; drop "
-                         f"{given_from(a, '--git-identity')}")
+        # (the ways on as fixes of the plan, one question: without --git-identity, or without --identity - R11)
+        raise option_ways(a, f"--identity {name} brings its own commit name and address; drop "
+                             f"{given_from(a, '--git-identity')}", "--identity", ["--git-identity"])
     if getattr(a, "mcp_socket_dir", None):
         raise ValueError("--identity is for an agent's sandbox, not an MCP server's")
 
@@ -1818,7 +1955,7 @@ def follow_tcp_network(a, hosts, resolve_names, say=None):
         given, left = f"{name}:{port}", []
         for address in found.get(name) or []:
             ip = ipaddress.ip_address(address)
-            why = RUNTIME.follow_refusal(ip, True, own) or \
+            why = RUNTIME.follow_refusal(ip, True, own, open_=MODES.open_addresses(a)) or \
                 (None if within_ceiling(a, network=address) else "outside the administrator's networks")
             if why:
                 say(f"--allow-tcp {printable(given)}: {address} left out: {why}")
@@ -1872,7 +2009,9 @@ def follow_config(a):
                 and f"host:{host}" not in implied and host not in remembered]
     return {"explicit": sorted({*tcp, *explicit}), "hosts": sorted(set(explicit)),
             "tcp": {name: sorted(set(ports)) for name, ports in tcp.items()},
-            "own": [str(v) for v in (getattr(a, "subnet", None), getattr(a, "subnet6", None)) if v]}
+            "own": [str(v) for v in (getattr(a, "subnet", None), getattr(a, "subnet6", None)) if v],
+            # (the mode open: any name follows into private, link-local and metadata addresses - runtime.follow_refusal)
+            **({"open": True} if MODES.open_addresses(a) else {})}
 
 def config_store():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sandbox-ai" / "trusted.json"
@@ -2255,6 +2394,8 @@ def checked_project_document(a, path, data):
             budget_usd(document["budget"], f"{path}: budget")
         except argparse.ArgumentTypeError as exc:
             raise ValueError(str(exc)) from None
+    if "login" in document and login_setting_problem(document["login"]):
+        raise ValueError(f"{path}: {login_setting_problem(document['login'])}")
     if "name" in document and not (isinstance(document["name"], str) and re.fullmatch(SESSION_NAME, document["name"])):
         raise ValueError(f"{path}: name (the PROJECT part of the automatic names) is 1-40 letters, digits, '_', '.' "
                          "or '-', starting with a letter or digit")
@@ -2391,7 +2532,10 @@ def merge_config(argv, a, document):
     file_options = document.get("options", []) + (["--log-debug"] if document.get("log_debug") is True else []) + \
         (["--project-name", document["name"]] if isinstance(document.get("name"), str) else []) + \
         ({True: ["--keep"], False: ["--no-keep"]}.get(document.get("keep")) if "keep" in document else []) + \
-        (["--budget", str(document["budget"])] if "budget" in document else [])
+        (["--budget", str(document["budget"])] if "budget" in document else []) + \
+        (["--login", document["login"]] if isinstance(document.get("login"), str) else
+         ["--login", document["login"][a.agent]] if isinstance(document.get("login"), dict)
+         and isinstance(document["login"].get(a.agent), str) else [])
     if "canaries" in document:  # before the command line's options: --canaries/--no-canaries there win
         chosen = document["canaries"]
         file_options = (["--canaries", ",".join(chosen)] if chosen else ["--no-canaries"]) + file_options

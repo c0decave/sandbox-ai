@@ -1380,9 +1380,9 @@ def show(args, out=print, store=None, now=None):
                        allow_nan=False))
         return 0 if found else 1
     if not found:
-        out("no limits seen yet: they come with the answers of the model APIs a run uses (usage_limits passive: "
-            f"{'on' if load_defaults_settings()['passive'] else 'off'}); sandbox-ai llm limits NAME --poll asks a "
-            "provider you allowed")
+        module("textout").prose("no limits seen yet: they come with the answers of the model APIs a run uses "
+                                f"(usage_limits passive: {'on' if load_defaults_settings()['passive'] else 'off'}); "
+                                "sandbox-ai llm limits NAME --poll asks a provider you allowed", out=out)
         return 1
     for account in found:
         for line in account_lines(account, now, settings["warn"], settings["show"]):

@@ -787,17 +787,67 @@ def public_addresses_of(address):
         return False
 
 
+class NonPublic(ValueError):
+    """A name that resolves only to addresses that are not public (this host, the LAN, a VPN): opened only by the
+    human's own choice (approvals allow ID --private, asked on a terminal, a button in the app and the web)."""
+
+
+# What an answer says of such a name (the app and the web read it, and offer the choice): PRIVATE_SAID's words.
+PRIVATE_SAID = "resolves only to non-public addresses"
+PRIVATE_CHOICE = "open them anyway only if you mean it: --private"
+
+
+def pentest_on(record):
+    """The run RECORD (its run.json) is in Pentest Mode (`sandbox-ai pentest RUN`: run.json "pentest" on)."""
+    marked = record.get("pentest") if isinstance(record, dict) else None
+    return isinstance(marked, dict) and marked.get("on") is True
+
+
+def open_run(record):
+    """The run RECORD (its run.json) is in the security mode open - started so, switched to it (`sandbox-ai mode RUN
+    open`) or in Pentest Mode (`sandbox-ai pentest RUN`, run.json "pentest" on): the human's "everything allowed",
+    where the launcher's own answer (--ask allow, Pentest Mode's, a start's released wildcard) opens a name's private
+    and link-local addresses too and a lookup with a canary token goes on (canaries=report: the DNS stub reported it)."""
+    if not isinstance(record, dict):
+        return False
+    mode, pentest = record.get("mode"), record.get("pentest")
+    return (isinstance(mode, dict) and mode.get("name") == "open") or \
+        (isinstance(pentest, dict) and pentest.get("on") is True)
+
+
 def public_addresses(name, addresses):
-    """The public ones of ADDRESSES; refuses when there are none (a name the agent controls may resolve to
-    this host, the LAN or a VPN: those are allowed only explicitly, with sandbox-ai net allow)."""
+    """The public ones of ADDRESSES; refuses (NonPublic) when there are none (a name the agent controls may resolve
+    to this host, the LAN or a VPN: those are opened only by the human's choice, --private)."""
     # Global and no NAT64 (a local translator turns those into any IPv4 address: the LAN, this host).
     nat64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
     public = [a for a in addresses if (lambda ip: ip.is_global and not (ip.version == 6 and any(ip in n for n in nat64))
                                        )(ipaddress.ip_address(a.split("%")[0]))]
     if not public:
-        raise ValueError(f"{shown(name)} resolves only to non-public addresses ({', '.join(addresses) or 'none'}); "
-                         "allow them explicitly with sandbox-ai net allow --allow-tcp IP:PORT if you mean it")
+        raise NonPublic(f"{shown(name)} {PRIVATE_SAID} ({', '.join(addresses) or 'none'}: this host, your network or "
+                        "a VPN)")
     return public
+
+
+def private_release(run, host, resolved, scope, notes):
+    """The human's choice for a name HOST of RUN that resolves only to non-public addresses RESOLVED (--private): its
+    addresses opened as `net allow RUN --allow-host HOST` opens them (its checks: the policy, the security mode;
+    always also --keep, into the trusted project file). ValueError: net allow refused it."""
+    said, refused = [], []
+    status = net().main(["allow", run, "--allow-host", host, *(["--keep"] if scope == "always" else [])],
+                        out=said.append, brief=True, prog="approvals allow", err=refused.append,
+                        resolver=lambda hosts: {each: list(resolved) for each in hosts})
+    if status != 0:
+        raise ValueError("; ".join(line.removeprefix("sandbox-ai approvals allow: ") for line in refused) or
+                         "net allow refused it")
+    notes.append(f"{host} -> {', '.join(resolved)} (not public: opened as you chose, --private)")
+
+
+def private_asked(error, host, private):
+    """PRIVATE (--private given), else on a terminal the human's yes (No first) to opening ERROR's (NonPublic) name
+    HOST that points only at non-public addresses. False: ERROR stands, with the choice named."""
+    if private:
+        return True
+    return net().fixes_module().choice_asked(f"{shown(str(error), 400)}: open them anyway")
 
 
 def wait_done(path, seconds):
@@ -825,7 +875,7 @@ def not_applied(ident, applied, name, scope):
 
 def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None, out=print, wait=10.0,
            no_open=False, auto=None, name=False, domain=None, confirm=None, released=None, every_address=False,
-           address=False, mirrors=False):
+           address=False, mirrors=False, private=False):
     """Write the answer to question IDENT; side effects the supervisor cannot do itself happen here:
     a name is resolved and pinned, a browser is opened, an "always" is remembered for the project. NO_OPEN (a browser
     question only): allowed without opening the page on this host (the human opened it where they are: the web
@@ -843,7 +893,10 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
     the run - the agent picks the address, each connection proves the name by its certificate. ADDRESS (a connection
     question): EVERY port of its address, as `net allow RUN --allow-net ADDRESS` opens it (release_address) - a port
     scan's next ports are asked about no more. MIRRORS (a question about a package mirror in a run with a workbench:
-    mirrors_offer): every package mirror for the run (release_mirrors), this question's connection with them."""
+    mirrors_offer): every package mirror for the run (release_mirrors), this question's connection with them.
+    PRIVATE (a lookup whose name points only at non-public addresses: this host, the LAN, a VPN): those are opened, as
+    `net allow RUN --allow-host NAME` opens them - the human's choice (private_release); without it such a name is
+    refused (NonPublic), asked on a terminal."""
     if decision not in ("allow", "deny") or scope not in ("once", "run", "always"):
         raise ValueError("decision allow|deny, scope once|run|always")
     if address and decision != "allow":
@@ -1034,7 +1087,8 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             host = question.get("name")
             if not isinstance(host, str) or not HOST.fullmatch(host):
                 raise ValueError(f"not a host name: {shown(host)}")
-            if canary_in_name(record, host):  # looked up here, the token would leave through this host's DNS
+            if canary_in_name(record, host) and not open_run(record):  # looked up here, the token would leave
+                # through this host's DNS (the mode open, Pentest Mode: canaries=report - the stub reported it)
                 raise ValueError(f"{shown(host)} carries a canary token of the run: it is never looked up")
             # A run with --vpn: through the VPN's resolvers (its container), never past it. Allowing a name pins its
             # addresses: one that has none (it does not exist, no A/AAAA record, a reserved name) closes the question
@@ -1043,13 +1097,24 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                 resolved = name_lookup(host, record, resolver, ident)
             except NoSuchName as missing:
                 return close_missing(name, record, question, ident, missing, scope, auto, out, released)
-            addresses = public_addresses(host, resolved)
+            privately = False  # (the human's choice: net allow opened and pinned them - private_release)
+            try:
+                addresses = public_addresses(host, resolved)
+            except NonPublic as exc:
+                # (the mode open, Pentest Mode: private and link-local addresses by any name - the human's
+                # "everything allowed", so the launcher's own answer opens them as --private does)
+                if (auto or released) and not open_run(record) or \
+                        not (auto or released) and not private_asked(exc, host, private):
+                    raise NonPublic(f"{exc}; {PRIVATE_CHOICE}") from None
+                private_release(name, host, resolved, scope, notes)
+                addresses, privately = list(resolved), True
             if len(addresses) < len(resolved):
                 notes.append("not opened (not public): " + ", ".join(a for a in resolved if a not in addresses))
             reply["addresses"] = addresses
-            pin = {host: addresses}  # (after the sandbox opened them: see PIN_WAIT)
-            notes.append(f"{host} -> {', '.join(addresses)}")
-            if scope == "always":
+            if not privately:
+                pin = {host: addresses}  # (after the sandbox opened them: see PIN_WAIT)
+                notes.append(f"{host} -> {', '.join(addresses)}")
+            if scope == "always" and not privately:  # (net allow --keep kept the private one)
                 later = {"host": host}
         elif decision == "allow" and offer is not None:
             # The NAME: never a wildcard, inside the administrator's ceiling, never one with a canary token. Looked up
@@ -1109,7 +1174,13 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                 # A login's callback to the sandbox's loopback (redirect_uri=http://127.0.0.1:PORT/...): relayed once.
                 _, note = oauth_relay().start(ident, url, record_dir=record["directory"])
                 notes += [note] if note else []
-                (opener or open_browser)(url)
+                try:
+                    (opener or open_browser)(url)
+                except (OSError, ValueError) as exc:
+                    # (a host without a browser - a server over SSH: allowed all the same, as --no-open allows it, and
+                    # the page said to open where you are; before, the answer was refused and the question stayed
+                    # open - dead-end round R25)
+                    notes.append(f"not opened here ({shown(str(exc), 200)}): open it where you are: {shown(url, 2000)}")
         path = write_answer(record, ident, reply)
         unkept = False  # an "always" not remembered for the project (kept for the session's next start instead)
         if kept_decision:
@@ -1574,14 +1645,21 @@ def auto_answer(question, record, answer_with=None, out=None):
     (auto_scope; never "always": nothing is remembered for later starts), applied and recorded as a human's answer
     is (answer(): a name is resolved and pinned, a URL opened), with AUTO_REASON. Not answered (None): a canary's
     alarm (AUTO_SKIPPED) and a browser request whose URL carries a canary token of the run: they stay with the
-    human. Refused for the run at once, with why (AUTO_REFUSED): what no answer may allow (a lookup in a run that
+    human - the latter but in Pentest Mode (pentest_on: opened, reported in the log). Refused for the run at once, with why (AUTO_REFUSED): what no answer may allow (a lookup in a run that
     approves only once, a name with a canary token, outside the administrator's policy or without a public
-    address)."""
+    address - the last two not in the mode open or Pentest Mode: open_run)."""
     answer_with = answer_with or answer
     kind, ident = question.get("kind"), question.get("id")
     runs = {record.get("run", "run"): record}
-    if auto_skipped(question) or (kind == "browser" and canary_in_name(record, question.get("url", ""))):
+    if auto_skipped(question):
         return None
+    if kind == "browser" and canary_in_name(record, question.get("url", "")):
+        if not pentest_on(record):
+            return None
+        # (Pentest Mode: "everything passes" - the page is opened without the question, and that is reported; the user
+        # 2026-12-30, review P2-F)
+        LOG.warning("approvals", f"Pentest Mode opened a page whose URL carries a canary token of the run "
+                                 f"{shown(record.get('run', ''), 80)}: {shown(question.get('url', ''), 300)}")
     try:
         scope = auto_scope(question, record)
         if scope is None:
@@ -2083,6 +2161,20 @@ def settled(directory, asking, asker):
 
 
 FOLDER_QUIET_NS = 50_000_000  # a folder changed less than this long before a look may still change within the same tick of the clock
+LIVE_FILE = "mode-live.json"  # the run's directory (mode_cmd.LIVE_FILE), which the agent cannot see: what the host set live
+
+
+def live_ask(approvals_dir):
+    """(stamp, allow) of the run's mode-live.json beside APPROVALS_DIR: "ask": "allow" there - Pentest Mode
+    (`sandbox-ai pentest RUN`, pentest_mode.py) - answers every question at once as --ask allow does, while it runs.
+    Only the host writes it (the run's directory, out of the sandbox's sight): nothing in the sandbox can set it."""
+    path = Path(approvals_dir).parent / LIVE_FILE
+    try:
+        stamp = path.stat().st_mtime_ns
+        data = json.loads(path.read_text()[:1 << 17])
+    except (OSError, ValueError, RecursionError):
+        return None, False
+    return stamp, isinstance(data, dict) and data.get("ask") == "allow"
 
 
 def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wildcards=answer_wildcard, auto=False,
@@ -2103,7 +2195,15 @@ def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wil
     asker = origin(run_record(directory))
     title = f"sandbox-ai asks: {asker}" if asker else "sandbox-ai asks"
     last = None  # (the folder's stamp, when the look that found it began) of a look that left nothing to do again
+    started_auto, live_stamp = auto, None
     while not stop.wait(interval):
+        # Pentest Mode (live_ask): every question answered at once from now on, those waiting too (looked at again)
+        stamp_live, live = live_ask(directory) if not started_auto else (None, True)
+        if stamp_live != live_stamp:
+            live_stamp, last = stamp_live, None
+            if live and not auto:
+                seen = set()
+            auto = started_auto or live
         # A folder whose stamp is the last look's (a file made, renamed in or removed changes it) and that was quiet
         # for FOLDER_QUIET_NS when that look began, holds what it held: every look below would come to the same -
         # the questions seen, the decisions of those asked, the lookups answered. (It held the questions of the whole

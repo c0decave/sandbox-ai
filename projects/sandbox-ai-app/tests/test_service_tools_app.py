@@ -131,6 +131,7 @@ def test_the_captures_window_lists_saves_and_fetches_a_hosts_file(qapp, sai, tmp
 def test_wireshark_is_offered_only_when_it_is_installed(qapp, sai, monkeypatch):
     sai.answers[("service", "files")] = answer(FILES)
     monkeypatch.setattr(ST, "wireshark", lambda: None)
+    monkeypatch.setattr(ST, "wireshark_install", lambda sai, platform=None: [])  # (no package manager known)
     window = ST.ServiceFiles(None, sai, "local", "api", "pcap")
     assert not window.wireshark_button.isEnabled() and window.save_button.isEnabled()
     launched = []
@@ -186,3 +187,40 @@ def test_the_board_keeps_the_new_keys_as_sandbox_ai_reads_them(sai):
         pytest.skip("set SANDBOX_AI_HOME to a sandbox-ai checkout")
     assert module.spec_text(module.parse_spec(spec)) == spec, "the same text as sandbox-ai's own"
     assert B.service_spec(B.service_props(sai, spec)) == spec
+
+
+def test_wireshark_not_installed_is_installed_from_its_button_and_the_file_opens(qapp, sai, monkeypatch):
+    """Dead-end round R10: "Wireshark is not installed on this computer." greyed the button - nothing to do there.
+    Now a click offers its installation (the distribution's package with sudo, Homebrew's cask on a Mac) in a
+    terminal tab of the app, and the file opens in it once that ended well."""
+    from sandbox_ai_app import root_fix
+    sai.answers[("service", "files")] = answer(FILES)
+    installed = []
+    monkeypatch.setattr(ST, "wireshark", lambda: ["wireshark"] if installed else None)
+    ran, launched = [], []
+
+    def run(parent, sai_, host, commands, title, ended=None, ask=True, what=""):
+        ran.append((host, commands, title))
+        installed.append(True)
+        ended(0)
+        return True
+    monkeypatch.setattr(root_fix, "run", run)
+    monkeypatch.setattr(ST.subprocess, "Popen", lambda argv, **kw: launched.append(argv))
+    window = ST.ServiceFiles(None, sai, "local", "api", "pcap")
+    assert window.wireshark_button.isEnabled(), "a click offers the installation"
+    widgets.fix_of(window.wireshark_button)()  # (what a click runs: widgets.ClickFix)
+    assert ran and ran[0][0] == "local" and ran[0][1] == ST.wireshark_install(sai)
+    assert launched == [["wireshark", FILES["files"][0]["path"]]]
+    window.close()
+
+
+def test_the_commands_that_install_wireshark():
+    hostinit = SimpleNamespace(package_manager=lambda: ("apt", ["sudo", "apt", "install", "-y"]))
+    sai = SimpleNamespace(module=lambda name: hostinit)
+    assert ST.wireshark_install(sai, platform="linux") == [["sudo", "apt", "install", "-y", "wireshark"]]
+    hostinit.package_manager = lambda: ("pacman", ["sudo", "pacman", "-S", "--needed"])
+    assert ST.wireshark_install(sai, platform="linux") == [["sudo", "pacman", "-S", "--needed", "wireshark-qt"]]
+    assert ST.wireshark_install(sai, platform="darwin", which=lambda name: "/opt/homebrew/bin/brew") == [
+        ["brew", "install", "--cask", "wireshark"]]
+    hostinit.package_manager = lambda: (None, [])
+    assert ST.wireshark_install(sai, platform="linux") == []

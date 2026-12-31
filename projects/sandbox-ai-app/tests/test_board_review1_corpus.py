@@ -56,6 +56,9 @@ LIST_POOLS = {
     "--decide": ["young-packages=allow", "pushes=deny", "new-packages=ask"],
 }
 FEATURES = ["web", "browser", "-odd"]
+# Options whose launcher type takes only names of its own: values of that type (named logins of 0.2.91: --login takes
+# 1-32 of a-z, 0-9, '_', '.', '-' - a board with another one is refused by the launcher's type, as it should be).
+TYPED_POOLS = {"--login": ["work", "ci.bot", "a_b-1", "default"]}
 # Board.extra: options no part owns, among them ones a project file may not hold (--mode, --session, --project-name)
 # (--with and --helper have parts of their own since the Board's live agents: generate() adds those)
 EXTRAS = [["--mode", "high"], ["--mode=paranoid"], ["--project-name", "proj"], ["--session", "s1"], ["--probe"],
@@ -92,6 +95,8 @@ def value_of(rng, option, sai):
     if option.long in LIST_POOLS:
         pool = LIST_POOLS[option.long]
         return rng.sample(pool, rng.randint(1, min(3, len(pool))))
+    if option.long in TYPED_POOLS:
+        return rng.choice(TYPED_POOLS[option.long])
     if option.long.endswith("-enable"):
         return rng.sample(FEATURES, rng.randint(1, 2))
     if option.kind == "flag":

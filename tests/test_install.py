@@ -1600,7 +1600,7 @@ def test_update_mode_notify_download_apply_and_rollback_through_sandbox_ai(tmp_p
                               env={**base, "SANDBOX_AI_UPDATE_NOW": str(when)})
 
     shown = sai("update", "mode")
-    assert shown.returncode == 0 and "mode: notify (the default)" in shown.stdout, shown.stderr
+    assert shown.returncode == 0 and re.search(r"^mode +notify \(the default\)$", shown.stdout, re.M), shown.stderr
     config = tmp_path / "home/.config/sandbox-ai"
     config.mkdir(parents=True, exist_ok=True)
     (config / "defaults.json").write_text(json.dumps({"version": 1, "desktop_notifications": "none"}))
@@ -1633,7 +1633,7 @@ def test_update_mode_notify_download_apply_and_rollback_through_sandbox_ai(tmp_p
     downloaded = sai("update", "--scheduled", when=at + 3600)
     assert downloaded.returncode == 0 and "downloaded and checked: 9.2.0" in downloaded.stdout, downloaded.stderr
     assert (fetched(tmp_path) / "sandbox-ai-bundle-9.2.0.tar.gz").is_file() and current(tmp_path) == "9.1.0"
-    assert "downloaded: 9.2.0" in sai("update", "mode").stdout
+    assert re.search(r"^downloaded +9.2.0", sai("update", "mode").stdout, re.M)
 
     applied = sai("update", "--apply")
     assert applied.returncode == 0, applied.stderr

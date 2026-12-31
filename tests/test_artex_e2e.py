@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import time
 
 import pytest
@@ -275,7 +276,9 @@ def test_artex_data_lists_the_kept_volumes_and_removes_one_only_when_its_session
                                                    "deleted": "2026-12-18T10:00:00Z", "bytes": None}
     assert found["sandbox-ai-svc-stray_artex-0"]["state"] == "left"
     plain = host.run("artex", "data", "list")
-    assert "kept after the session pentest-old was deleted" in plain.stdout and "podman volume export" in plain.stdout
+    # (a table VOLUME SIZE STATE SESSION: cli tables 2026-12-30)
+    assert re.search(r"^sandbox-ai-svc-old_artex-0 +- +kept +pentest-old \(deleted", plain.stdout, re.M), plain.stdout
+    assert "podman volume export" in plain.stdout
     refused = host.run("artex", "data", "delete", "sandbox-ai-svc-lab_artex-0", "--yes")
     assert refused.returncode != 0 and "sandbox-ai delete lab --yes --artex-data delete" in refused.stderr
     unasked = host.run("artex", "data", "delete", "sandbox-ai-svc-old_artex-0")

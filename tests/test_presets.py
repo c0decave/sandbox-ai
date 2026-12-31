@@ -104,7 +104,8 @@ def test_the_categories_are_defined_once_and_older_ones_still_taken(own_config, 
     listed = json.loads(capsys.readouterr().out)
     assert [entry["id"] for entry in listed] == list(p.CATEGORIES)
     assert listed[0] == {"id": "development", **p.CATEGORY_INFO["development"]}
-    assert p.main(["categories"]) == 0 and "security     Security analysis: " in capsys.readouterr().out
+    assert p.main(["categories"]) == 0 and any(line.split()[:3] == ["security", "Security", "analysis"]
+                                               for line in capsys.readouterr().out.splitlines())
 
 
 def test_problems_name_what_is_wrong():
@@ -294,7 +295,7 @@ def test_the_dirs_commands(capsys, own_config, tmp_path, no_sandboxes):
     document = json.loads((own_config.parent / "defaults.json").read_text())
     assert document == {"version": 1, "preset_dirs": [str(team)]}
     assert p.main(["dirs", "add", str(team)]) == 1 and "listed already" in capsys.readouterr().err
-    assert p.main(["list"]) == 0 and f"(from {team})" in capsys.readouterr().out
+    assert p.main(["list"]) == 0 and f"(from {team})" in " ".join(capsys.readouterr().out.split())  # (wraps)
     assert p.main(["show", "team-tool"]) == 0 and f"from {team}" in capsys.readouterr().out
     assert p.main(["dirs", "list", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
@@ -335,7 +336,8 @@ def test_the_cli(capsys, own_config):
     listed = json.loads(capsys.readouterr().out)
     assert {entry["origin"] for entry in listed} == {"built-in"} and all("_path" not in entry for entry in listed)
     assert p.main(["show", "mini-ctf"]) == 0
-    assert "value port: Port of the CTF service on the host [port] (default 8099)" in capsys.readouterr().out
+    assert "value port Port of the CTF service on the host [port] (default 8099)" in \
+        " ".join(capsys.readouterr().out.split())  # (its fields aligned, the values wrapped)
     assert p.main(["check", "time-capsule", "--agent", "claude"]) == 1
     assert "missing:" in capsys.readouterr().out
     assert p.main(["check", "time-capsule", "--agent", "claude", "--value", "question=why"]) == 0
@@ -491,8 +493,9 @@ def test_presets_list_of_another_host_and_of_all_hosts(capsys, monkeypatch):
     assert "lab1 not read: lab1: ssh: no route to host" in captured.err, "a host that does not answer: said"
     assert p.main(["list", "--all-hosts"]) == 0
     text = capsys.readouterr().out
-    assert "tor-researcher" in text and "[coding-101 (yours)]" in text and "[local, coding-101]" in text
-    assert "[coding-101 (from /srv/team-presets)]" in text
+    rows = {line.split()[0]: line for line in text.splitlines() if line.startswith("  ")}  # PRESET  TITLE  HOSTS
+    assert rows["tor-researcher"].endswith("  coding-101 (yours)") and rows["mini-ctf"].endswith("  local, coding-101")
+    assert rows["team-tool"].endswith("  coding-101 (from /srv/team-presets)")
     with pytest.raises(SystemExit):
         p.main(["list", "--host", "coding-101", "--all-hosts"])
     capsys.readouterr()

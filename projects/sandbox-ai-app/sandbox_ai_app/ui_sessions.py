@@ -11,7 +11,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtCore import Qt, QTimer, Signal
 
 from . import agents_live_view, applog, ask_choice as AC, backend, bridges as BR, button_icons, canary_pause, widgets
-from . import restart_question, said_fix, why_view
+from . import load_marks as LM, restart_question, said_fix, why_view
 from .start_tree import ID_ROLE, KEY_ROLE, KIND_ROLE, orphans, ORPHANS, owners, related, row_id, SearchEdit, StartTree
 from .session_components import SessionComponents
 from .widgets import ago, find_row, fit_columns, flow, key_text, local_time, plain_label, safe_tooltip
@@ -451,8 +451,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
                 ("add-service", tr("Add a service…"), tr("Start a service (--service) beside the selected running "
                                                          "session now: one of its own options, or one you name "
                                                          "(sandbox-ai service add)"), self.add_service),
-                ("remove-service", tr("Remove a service…"), tr("End a service added while the selected session runs "
-                                                               "(sandbox-ai service remove)"), self.remove_service),
+                ("remove-service", tr("Remove a service…"), tr("End a service of the selected session: one added while it runs "
+                                                               "at once, one of its start with a restart (sandbox-ai "
+                                                               "service remove)"), self.remove_service),
                 ("add-kits", tr("Add skills/plugins…"), tr("Give the selected running start a kit, a skill, a command, "
                                                            "a subagent or a plugin now, read-only (sandbox-ai kits "
                                                            "attach, plugins attach)"), self.add_kits),
@@ -1009,7 +1010,12 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         self.fleet_changed.emit(self.fleet())
 
     def refresh_ssh(self):
-        """The SSH sessions box after each look: read in the background, shown while a running sandbox has an SSH proxy."""
+        """The SSH sessions box after each look: read in the background, shown while a running sandbox has an SSH proxy -
+        only while the page is shown (the box is seen nowhere else; the look that follows the page being shown reads
+        it). Hidden, each look (every 4th tick) read the SSH sessions of this machine's runs and asked every host with
+        running starts over SSH (`sandbox-ai ssh-keys sessions --json`) for nothing (performance round 0.2.91)."""
+        if not self.isVisible():
+            return
         self.ssh_box.refresh()
 
     def set_project(self, path):
@@ -1087,6 +1093,10 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
             if i.state in ("running", "paused") else (None, None, [])
         if mode_now and mode_started and mode_now != mode_started:
             state = tr("{state}, mode {mode}", state=state or "?", mode=mode_now)
+        # Pentest Mode (sandbox-ai pentest): every restriction lifted - the row's mark
+        pentest = (i.record or {}).get("pentest") is True and i.state in ("running", "paused")
+        if pentest:
+            state = f"{state}, {AC.WARN} {tr('Pentest Mode')}"
         # The kill switch holds (sandbox-ai net cut): what is cut, at a glance.
         cut = backend.cut_name((i.record or {}).get("cut")) if i.state in ("running", "paused") else None
         if cut:  # several at once (a shared server): each said
@@ -1106,6 +1116,10 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         newer = restart_question.newer_image(i)  # (sandbox-ai list: its image was built anew since it started - never restarted unasked)
         if newer:
             state = tr("{state}, newer image", state=state or "?")
+        # It keeps working at a limit (sandbox-ai list: "load" - 80 % or more for most of the last 10 minutes)
+        load = LM.load_of(i.record) if i.state in ("running", "paused") else []
+        if load:
+            state = tr("{state}, at limit: {what}", state=state or "?", what=LM.state_words(load))
         cells = [tr(KIND_TITLES.get(i.kind, i.kind)), printable(i.name), printable(i.project), printable(i.agent),
                  printable(i.backend), local_time(i.started), state,
                  "" if i.proxy is None else tr("on") if i.proxy else tr("off"),
@@ -1118,8 +1132,10 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
             color = "bad"  # the watch is about to end a process in it
         elif memory is not None and memory[0] >= 85 and color != "bad":
             color = "warn"
-        if (asking or allows_all) and color != "bad":
+        if (asking or allows_all or pentest) and color != "bad":
             color = "warn"
+        if load and color != "bad":
+            color = LM.level(load)
         if cut:
             color = "bad" if cut == "all" else "warn" if color != "bad" else color
         if stale is not None or i.state in ENDED_STATES and i.key.startswith("ended:"):
@@ -1138,6 +1154,8 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
             color = "warn" if color != "bad" else color
             tip.append(tr("A newer image of it is there: Restart with it takes it (sandbox-ai resume NAME --restart; "
                           "its state is kept, the agent continues). Until then it runs on the one it started with."))
+        if load:
+            tip.append(LM.tip(load, i.name))
         if leftover:
             color = "warn" if color != "bad" else color
             tip.append(tr("A leftover: {why}. Stop it (sandbox-ai gc ends all of them): it serves nobody.",
@@ -1390,6 +1408,14 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         if not self.loaded:
             text = tr("Reading what runs on this account…")
         self.summary.setText(text)
+        loads = getattr(self, "terminal_loads", None)  # (the Terminals page's tabs of the starts at a limit)
+        if callable(loads):
+            marks = {}
+            for i in active:
+                load = LM.load_of(i.record)
+                if load:
+                    marks[(getattr(i, "host", "local"), i.name)] = (LM.tip(load, i.name), LM.level(load))
+            loads(marks)
         self.counted.emit(len(running), len(here))
         self.selection_changed()
         self.read_components()  # (for the starts whose group is open: at most once per FRESH seconds each)

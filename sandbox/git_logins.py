@@ -3,7 +3,7 @@
 
   sandbox-ai git-logins add URL --secret NAME [--user USER]   a login: the token is the secret NAME
   sandbox-ai git-logins list [--json]                         the logins (servers, users, secret names)
-  sandbox-ai git-logins edit URL [--url NEW] [--user USER] [--secret NAME]
+  sandbox-ai git-logins edit URL [--url NEW [--replace]] [--user USER] [--secret NAME]
                                                               change a login: its server, its user, which secret
   sandbox-ai git-logins remove URL
   sandbox-ai git-logins check [URL]                           whether each login's secret is there
@@ -73,6 +73,17 @@ def settings_lock(file):
     return _filelock.locked(file)
 SECRET = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 USER = re.compile(r"[A-Za-z0-9._-]{1,64}")
+def textout():
+    """textout.py beside this file (aligned tables, state colours only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
+
+
 _launcher = None
 
 
@@ -287,6 +298,9 @@ def main(argv, out=print):
     edited.add_argument("--url", dest="new_url", metavar="NEW", help="the server's new address, http(s)://HOST[:PORT]")
     edited.add_argument("--user", metavar="USER", help="the user name sent with the token")
     edited.add_argument("--secret", metavar="NAME", help="the secret (sandbox-ai secrets) holding the access token")
+    edited.add_argument("--replace", action="store_true",
+                        help="with --url: a login the new address has already is replaced by this one (asked on a "
+                             "terminal without it)")
     removed = commands.add_parser("remove", help="forget a login")
     removed.add_argument("url")
     checked = commands.add_parser("check", help="whether each login's secret is there")
@@ -329,6 +343,15 @@ def main(argv, out=print):
         return 1
 
 
+def secret_name(name, nothing):
+    """NAME when it is a valid secret name; else, asked once on a terminal, its nearest valid one (secret_store's
+    name_offered: why, and "Use NAME instead? [Y/n]"); without a terminal the refusal names it (dead-end round R25:
+    "--secret is a secret's name (letters, digits, _)" said neither why nor the name to take)."""
+    if SECRET.fullmatch(name):
+        return name
+    return launcher().load_secret_store_module().name_offered(name, nothing)
+
+
 def edit(args, logins, out):
     """git-logins edit URL [--url NEW] [--user USER] [--secret NAME] (under the list's lock): the login changed in
     place, then what the change does not reach - the sandboxes that run, and what else names an address that
@@ -339,16 +362,25 @@ def edit(args, logins, out):
         raise ValueError(f"no login for {wanted} (sandbox-ai git-logins list)")
     if args.new_url is None and args.user is None and args.secret is None:
         raise ValueError("nothing to change: give --url NEW, --user USER or --secret NAME")
-    if args.secret is not None and not SECRET.fullmatch(args.secret):
-        raise ValueError("--secret is a secret's name (letters, digits, _)")
     if args.user is not None and not USER.fullmatch(args.user):
         raise ValueError("--user is letters, digits, ._-")
+    if args.secret is not None:
+        args.secret = secret_name(args.secret, "nothing was changed")
     before = dict(entry)
     if args.new_url is not None:
         fresh = server(args.new_url)["url"]
-        if fresh != wanted and any(server(e["url"])["url"] == fresh for e in logins):
-            raise ValueError(f"a login for {fresh} is there already: remove one of the two first (sandbox-ai "
-                             f"git-logins remove URL)")
+        other = next((e for e in logins if e is not entry and server(e["url"])["url"] == fresh), None)
+        if fresh != wanted and other is not None:
+            # (the other login goes in its place after one question, or with --replace - dead-end round R17: before,
+            # "remove one of the two first (sandbox-ai git-logins remove URL)" to copy)
+            if not (getattr(args, "replace", False) or launcher().FIXES.choice_asked(
+                    f"a login for {fresh} is there already (user {other.get('user')}, secret {other.get('secret')}): "
+                    f"replace it with this one")):
+                raise ValueError(f"a login for {fresh} is there already: give --replace to put this one in its "
+                                 "place")
+            logins.remove(other)
+            out(f"{fresh}: the login there before (user {other.get('user')}, secret {other.get('secret')}) is "
+                "replaced")
         entry["url"] = fresh
     if args.user is not None:
         entry["user"] = args.user
@@ -381,8 +413,9 @@ def run_command(args, out):
         logins = load()
         if args.command == "add":
             credential = server(args.url)
-            if not SECRET.fullmatch(args.secret) or not USER.fullmatch(args.user):
-                raise ValueError("--secret is a secret's name (letters, digits, _), --user letters, digits, ._-")
+            if not USER.fullmatch(args.user):
+                raise ValueError("--user is letters, digits, ._-")
+            args.secret = secret_name(args.secret, "nothing was added")
             logins = [e for e in logins if server(e["url"])["url"] != credential["url"]]
             logins.append({"url": credential["url"], "user": args.user, "secret": args.secret})
             save(logins)
@@ -396,11 +429,11 @@ def run_command(args, out):
         if args.command == "list":
             if args.json:
                 out(json.dumps(logins, indent=2))
+            elif not logins:
+                out("no Git logins; add one with: sandbox-ai git-logins add URL --secret NAME")
             else:
-                for entry in logins:
-                    out(f"{entry['url']:<40} {entry['user']:<20} secret {entry['secret']}")
-                if not logins:
-                    out("no Git logins; add one with: sandbox-ai git-logins add URL --secret NAME")
+                textout().grid(["SERVER", "USER", "SECRET"], [[entry["url"], entry["user"], entry["secret"]]
+                                                               for entry in logins], out=out, indent=0)
             return 0
         if args.command == "remove":
             wanted = server(args.url)["url"]
@@ -411,18 +444,30 @@ def run_command(args, out):
             out(f"{wanted}: removed")
             return 0
         wanted = server(args.url)["url"] if args.url else None
-        store, missing = launcher().load_secret_store_module(), 0
+        store, missing, rows, absent = launcher().load_secret_store_module(), 0, [], []
         for entry in logins:
             if wanted and server(entry["url"])["url"] != wanted:
                 continue
             token = store.get(entry["secret"])
+            if token is None and launcher().FIXES.secret_offered(entry["secret"], f"the Git login for {entry['url']}"):
+                token = store.get(entry["secret"])  # (kept right here, asked once on a terminal - round R15)
             # (a start leaves out a login whose secret is no access token - credentials() - so check says it too:
             # what is wrong with it, never the value)
             problem = launcher().token_problem(token.strip()) if token is not None else None
             missing += token is None or problem is not None
-            out(f"{entry['url']}: " + (f"the secret {entry['secret']} is missing" if token is None else
-                                      f"the secret {entry['secret']} is no access token - {problem}" if problem else
-                                      "ok"))
+            t = textout()
+            rows.append([entry["url"], entry["secret"], t.state("missing" if token is None else "invalid" if problem
+                                                                 else "ok"),
+                         f"no access token - {problem}" if problem else ""])
+            if token is None:
+                absent.append(entry["secret"])
+        textout().grid(["SERVER", "SECRET", "STATE", "NOTE"] if any(row[3] for row in rows) else
+                        ["SERVER", "SECRET", "STATE"], [row if any(r[3] for r in rows) else row[:3] for row in rows],
+                        out=out, indent=0, empty="no Git logins" + (f" for {wanted}" if wanted else "")
+                        + " (sandbox-ai git-logins add URL --secret NAME)")
+        # (one unwrapped line each: the web page offers the value field by these words - saidOffer)
+        for secret in dict.fromkeys(absent):
+            out(f"keep {secret}: sandbox-ai secrets set {secret}")
         return 1 if missing else 0
     except ValueError as exc:
         print(f"sandbox-ai git-logins: {exc}", file=sys.stderr)

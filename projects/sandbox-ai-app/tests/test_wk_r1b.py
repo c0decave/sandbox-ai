@@ -188,6 +188,7 @@ HELD = {
     "identities_page.py:read": 1,  # only an offer while typing
     "identities_page.py:refresh": 1,
     "prerequisites.py:read": 1,  # the launcher's plan refuses what the page could not look at
+    "service_live_view.py:ready_offered": 1,  # the ready services of Add a service: Other… (any spec) still is
     "team_build.py:read": 3,  # not answered: the restart says what is wrong itself
     "ui_sessions_live.py:read": 2,  # the MCP servers / the plan of Resume with…: typed in then, "On the Board…" says
     "usage_read.py:read": 1,  # the servers' hints beside the bars: the bars do not depend on them

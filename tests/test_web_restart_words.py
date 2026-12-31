@@ -98,6 +98,8 @@ def launcher_words():
         "macOS helper": ["resume", "web", "--restart", "--helper", "claude"],
         "plain": ["resume", "web", "--restart"],
         "without an agent": ["resume", "web", "--restart", "--drop-option", "with=codex"],
+        # (login give --setup-token to a start whose proxy cannot give it: its restart with the token - a flag)
+        "setup token": ["resume", "web", "--restart", "--auth-setup-token"],
     }
     return {key: [str(word) for word in words] for key, words in found.items() if words}
 

@@ -46,7 +46,8 @@ def test_full_says_the_plan_first_then_installs_when_nobody_can_be_asked(room, o
     err = result.stderr
     the_copy_was_built(tmp_path, err)  # (no terminal to ask: it does what it was told)
     assert "--full: what the rest of the installation takes" in err
-    assert "to install" in err and "download" in err and "data:malicious-packages" in err
+    # (install --plan a table since the CLI tables of 0.2.91: its DOWNLOAD column, was "download" in a line)
+    assert "to install" in err and "download" in err.lower() and "data:malicious-packages" in err
     assert err.index("to install") < err.index("fetching"), "the sizes come before the first download"
     assert "install all of this now?" not in err
 
@@ -94,6 +95,7 @@ def ask(tmp_path, answer, osv, source):
                                stderr=slave, env=env, close_fds=True)
     os.close(slave)
     seen, answered, deadline = b"", False, time.monotonic() + ASK_SECONDS
+    doctor = 0  # (a machine without Podman: install.sh's doctor asks about it at the end - dead-end R04; not this test's)
     try:
         while True:
             if time.monotonic() > deadline:
@@ -113,6 +115,9 @@ def ask(tmp_path, answer, osv, source):
             if not answered and b"install all of this now? [y/N]" in seen:
                 os.write(master, answer.encode() + b"\n")
                 answered = True
+            if seen.count(b"now and go on? [y]es, all / [c]hoose / [N]o") > doctor:
+                os.write(master, b"n\n")
+                doctor += 1
             if process.poll() is not None and not ready:
                 break
         process.wait(timeout=60)

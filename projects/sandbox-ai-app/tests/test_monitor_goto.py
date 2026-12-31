@@ -129,7 +129,7 @@ def test_a_run_row_has_both_entries_and_other_rows_say_why_not(qapp, window):
     choose(page, ("run", "session-work"))
     found = entries(page)
     assert found[GO_TERMINALS] and found[GO_SESSIONS], found
-    assert list(found)[:2] == ["Stop run…", "Raise budget…"], "after the entries there were"
+    assert list(found)[:3] == ["Stop run…", "Limits…", "Raise budget…"], "after the entries there were"
     choose(page, ("run", "mcp-git"))  # an MCP server's sandbox: no terminal, not a start of its own
     menu = widgets.menu_of(page.tree)
     for text in (GO_TERMINALS, GO_SESSIONS):

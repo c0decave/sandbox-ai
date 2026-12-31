@@ -402,6 +402,9 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
         makers = self.__dict__.get("page_makers")
         if makers is None or name not in makers:
             raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        if name in self.__dict__.get("pages_making", ()):  # (asked for by itself while it is made: not there yet -
+            # the Help page's first screenshot is of the Help page; it made another one, ~100 deep, 8 s at the start)
+            raise AttributeError(f"page {name!r} is being made")
         return self.build_page(name)
 
     def build_page(self, key):
@@ -418,10 +421,14 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
             frame = PageScroll()
             self.pages.replace_holder(holder, frame)
             holder = self.page_holders[key] = frame
+        making = self.__dict__.setdefault("pages_making", set())
+        making.add(key)
         try:
             page = self.page_makers[key]()
         except AttributeError as exc:  # (not "no such page", which __getattr__ would make of it)
             raise RuntimeError(f"page {key}: {exc}") from exc
+        finally:
+            making.discard(key)
         setattr(self, key, page)
         self.page_holders.pop(key, None)
         if isinstance(holder, PageScroll):
@@ -514,6 +521,7 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
             # (one branch for the page: a second `elif key == "monitor"` below was never reached - 0.2.82's CI)
             page.go_terminal = self.go_to_terminal  # a run's right click: its terminal tab, its row on Sessions
             page.go_session = self.go_to_session
+            page.go_limits = lambda host, run: self.sandboxes.limits(target=(host, run))  # its Limits…
             if page.host() != "local":
                 self.usage_indicator.host_changed()
         elif key == "launch":
@@ -546,6 +554,8 @@ class MainWindow(WindowChromeMixin, WindowProjectsMixin, WindowNoticesMixin, Win
             page.browser_closer = self.close_start_browser  # (its tab closes when it was stopped)
             page.start_tab = lambda host, name: self.built("terminals") is not None and \
                 self.terminals.has_start_tab(host, name)  # (a start that failed in a tab said why there)
+            page.terminal_loads = lambda marks: self.built("terminals") is not None and \
+                self.terminals.mark_loads(marks)  # (a start that keeps working at a limit: its tabs say so)
             # The fleet: the Hosts page lists what the Sandboxes and Approvals pages last saw of every host; the
             # Approvals page asks only the hosts where something runs for questions.
             page.fleet_changed.connect(self.fleet_changed)

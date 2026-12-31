@@ -90,8 +90,8 @@ from .ui_options import (  # noqa: F401
 )
 from .ui_launch import LaunchPage  # noqa: F401
 from .ui_dialogs import (  # noqa: F401
-    blocked_copy, by_address, CATALOG_CHOICE, COPY_CHOICE, DEVICE_EXAMPLE, DeviceDialog, DNS_ONLY_NOTE, first_few,
-    given_network, HELPER_TITLES, limit_texts, LimitsDialog, LiveMcpDialog, NetworkDialog, ResumeDialog, SHOWN_PER_KIND,
+    AddedList, blocked_copy, by_address, CATALOG_CHOICE, COPY_CHOICE, DEVICE_EXAMPLE, DeviceDialog, DNS_ONLY_NOTE, first_few,
+    given_network, HELPER_TITLES, limit_texts, LimitsDialog, LiveMcpDialog, metadata_risks, NetworkDialog, ResumeDialog, SHOWN_PER_KIND,
     size_text, workspace_label, WorkspaceDialog,
 )
 from .ui_sessions_data import (  # noqa: F401
@@ -99,7 +99,7 @@ from .ui_sessions_data import (  # noqa: F401
     DAMAGED_FOLDER, DAMAGED_MOST, damaged_folders, damaged_lines, remove_damaged, BELONGS_HELP, BULK_ACTIONS, bytes_text,
     CUT_CHOICES, CUT_STATES, DEMO_PORT, detail_lines, EMERGENCY_HELP, EMERGENCY_KEYS, ENDED_BY, ENDED_COLUMN,
     ENDED_STATES, gc_lines, gc_pending_lines, GROUPS_KEPT, HIDDEN_EVERY, history_details, history_time, HOME_KINDS,
-    IMAGE_GROUPS, KIND_TITLES, kinds_text, log_instance_changes, NO_AGENT, ORPHANS_HELP, OUTDATED_ASKED,
+    IMAGE_GROUPS, KIND_TITLES, kinds_text, log_instance_changes, NO_AGENT, ORPHANED_WHY, ORPHANS_HELP, OUTDATED_ASKED,
     OUTDATED_EVERY_SECONDS, OUTDATED_FIRST_SECONDS, OUTDATED_READ_EVERY, PART_TITLES, REMOTE_BACKOFF,
     REMOTE_SECONDS, REMOTE_SHOWN_SECONDS, REMOTE_WAIT, running_session, SESSION_ACTIONS, START_NAME, started_agent,
     starting_fix,
@@ -107,7 +107,7 @@ from .ui_sessions_data import (  # noqa: F401
     storage_notice, storage_of, storage_tip, TERMINAL_ACTIONS, terminal_of, UPDATE_ANNOUNCED, UPDATE_EVERY_SECONDS,
     usage_lines, USAGE_PARTS,
 )
-from .ui_sessions_live import SessionLiveMixin, start_of_plan  # noqa: F401
+from .ui_sessions_live import net_said, SessionLiveMixin, start_of_plan  # noqa: F401
 from .ui_sessions_actions import (  # noqa: F401
     ask_artex_data, has_artex, NO_KEEP_ORPHAN, orphan_resumable, SessionActionsMixin,
 )
@@ -140,5 +140,5 @@ from .ui_system import (  # noqa: F401
 from .ui_window_notices import WindowNoticesMixin  # noqa: F401
 from .ui_window_life import WindowLifeMixin  # noqa: F401
 from .ui_window_projects import OPERATOR_START_SECONDS, WindowProjectsMixin  # noqa: F401
-from .ui_window_chrome import WindowChromeMixin  # noqa: F401
+from .ui_window_chrome import README_URL, WindowChromeMixin  # noqa: F401
 from .ui_window import MainWindow  # noqa: F401

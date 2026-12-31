@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import l10n
-from .files import error_words
+from .files import error_words, printable_text
 from .widgets import safe_tooltip
 from . import chromium, login_browser as L, terminal_text as T
 from .i18n import N_, tr
@@ -734,8 +734,7 @@ def open_browser(url=None, parent=None, check=None, done=None):
                     if done_ is not None:
                         done_(None, why)
                     else:
-                        from .widgets import inform
-                        inform(valid(parent_), tr("Browser"), why, modal=False)
+                        offer_without_sandbox(valid(parent_), result if error is None else None, bool(url_), why)
                 return
             made = window() or Browser()
             _open[:] = [made]
@@ -776,6 +775,38 @@ def open_browser(url=None, parent=None, check=None, done=None):
     from .widgets import background
     background(chromium.check, done=ready, timeout=CHECK_TIMEOUT)
     return None
+
+
+def offer_without_sandbox(parent, result, opened, why):
+    """The browser could not start because Chromium's sandbox gets no namespaces now (RESULT: the probe; None: the
+    check itself failed - WHY says how): what that is, and Settings › Window › "Use web views without Chromium's
+    sandbox" switched on right here after one question that says its risk, then the app restarted (it applies at the
+    next start) - before, a box that named the setting and a sysctl to type elsewhere (dead-end round R17). OPENED:
+    the page went to the system browser meanwhile. Without the app's window (nothing to restart): said, as before."""
+    from . import update_offer
+    from .widgets import choose, inform, warn
+    main = update_offer.window_of(parent)
+    sai = getattr(main, "sai", None)
+    if result is None or sai is None or not callable(getattr(main, "restart_app", None)):
+        inform(parent, tr("Browser"), why, modal=False)
+        return False
+    text = tr("The app's browser cannot start now: Chromium's sandbox gets no user namespace ({why}).",
+              why=chromium.unavailable_why(result))
+    if opened:
+        text += " " + tr("The page opened in the system browser.")
+    text += "\n\n" + tr("Use web views without Chromium's sandbox? The browser and the terminal tabs then work when "
+                         "no user namespace is free. On: a bug in Chromium's renderer can reach your files and your "
+                         "session. It applies after the app's restart.")
+    if choose(parent, tr("Browser"), text, [("do", tr("Switch on and restart the app"))]) != "do":
+        return False
+    try:
+        sai.save_setting(chromium.SETTING, True)
+    except (OSError, ValueError) as exc:
+        warn(parent, tr("Browser"), printable_text(exc))
+        return False
+    log("INFO", "web views without Chromium's sandbox switched on from the browser: the app restarts")
+    main.restart_app()
+    return True
 
 
 def offer_webengine(parent, what):

@@ -11,6 +11,7 @@ schedule-timer); every command runs in the background, on another host through `
 """
 from __future__ import annotations
 
+import re
 import shlex
 
 from PySide6.QtWidgets import (
@@ -23,11 +24,13 @@ from .files import printable, printable_text
 from .host_choice import on_host
 from .i18n import N_, tr
 from .widgets import (
-    ask_first, background, delete_key, explanation, fill, flow, list_menu, outcome, plain_label, selected_keys,
-    set_enabled, show_text, table, warn,
+    ask_first, background, delete_key, explanation, fill, flow, list_menu, outcome, plain_label,
+    selected_keys, set_enabled, show_text, table, warn,
 )
 
 LOCAL = "local"
+# `schedule remove`'s refusal of a schedule whose run runs now (its --stop stops that run's start first)
+RUNNING_NOW = re.compile(r"a run of \S+ runs now(?: \(its start [^)\n]+\))?: let it end, or remove it with --stop")
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
           "pi", "omp", "vibe", "zcode")
 WHEN = (("every", N_("every (30m, 2h, 1d)")), ("at", N_("at (HH:MM daily, or YYYY-MM-DD HH:MM once)")),
@@ -438,14 +441,36 @@ class SchedulesBox(QGroupBox):
         if x is None:
             return
         name = x["name"]
+        if x.get("running"):  # (its run's start stopped first, asked as one question: schedule remove --stop)
+            self.remove_stopping(host, name)
+            return
         if not ask_first(self, "schedule-remove", tr("Schedules"), on_host(host, tr(
                 "Remove the schedule {name}? It starts nothing any more; its history and reports go too.",
                 name=printable(name))), tr("Remove")):
             return
+        self.removed(host, name, False)
+
+    def remove_stopping(self, host, name):
+        """A schedule whose run runs now: one question, then its start stopped and the schedule removed (dead-end
+        R18: "let it end (or stop its start), then remove it")."""
+        if ask_first(self, "schedule-remove", tr("Schedules"), on_host(host, tr(
+                "A run of {name} runs now: stop it, then remove the schedule? What the run did so far stays in the "
+                "workspace; its history and reports go too.", name=printable(name))), tr("Stop and remove")):
+            self.removed(host, name, True)
+
+    def removed(self, host, name, stop):
         said = tr("Removed: {name}", name=printable(name))
         self.status.setText(tr("Working…"))
-        background(lambda: self.sai.schedule_action(host, name, "remove"), owner=self, work=True,
-                   source=self.buttons(), timeout=180, done=lambda result, error: self.done(said, result, error))
+
+        def done(result, error):
+            status, out, err = outcome(result, error)
+            if status != 0 and not stop and RUNNING_NOW.search(out + err):  # (the list was older than the run)
+                self.status.setText("")
+                self.remove_stopping(host, name)
+                return
+            self.done(said, result, error)
+        background(lambda: self.sai.schedule_action(host, name, "remove", stop=stop), owner=self, work=True,
+                   source=self.buttons(), timeout=900 if stop else 180, done=done)
 
     def history(self):
         x, host = self.chosen(), self.host()

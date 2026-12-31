@@ -9,7 +9,7 @@
   sandbox-ai approvals allow ID --name [--scope once|run|always]    a connection's NAME: every address that proves it
   sandbox-ai approvals allow ID --domain [DOMAIN] [--scope run|always] [--yes]
                                                  its DOMAIN and every name below it (as net allow --allow-domain)
-  sandbox-ai approvals allow ID --mirrors          a question about a package mirror in a run with a workbench
+  sandbox-ai approvals allow ID --mirrors        a question about a package mirror in a run with a workbench
                                                  (--service bench): every mirror (Debian, PyPI, npm, crates.io) for
                                                  the run, in one step
   sandbox-ai approvals deny ID [--scope run|once]

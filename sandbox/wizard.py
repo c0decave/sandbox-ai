@@ -492,7 +492,10 @@ def ask_secret_name(p, label, default, pending=None):
                      default)
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name or ""):
             break
-        p.out("  A secret name has letters, digits and _, and does not start with a digit")
+        # (why, and its nearest valid name as the answer Enter takes - asked again)
+        store = secret_store()
+        default = store.nearest_name(name) or default
+        p.out(f"  {store.NAME_RULE}: Enter takes {default}")
     kept = True
     with contextlib.suppress(Exception):  # (not readable now - locked: the start says so, and unlocks it)
         kept = launcher().load_secret_store_module().get(name, ask=False) is not None
@@ -1752,6 +1755,12 @@ def trust(path, yes=False, prompt=None, out=print, digest=None):
         return 1
     if problem:
         out(problem)
+        # (a project's file that cannot be trusted as it is - a start offers its trust - is edited right here,
+        # asked once on a terminal: the wizard's edit writes and trusts it; not only "fix it first")
+        if digest is None and Path(path).name == launcher().CONFIG_NAME:
+            edited = launcher().FIXES.next_offered("edit it", ["sandbox-ai", "wizard", "edit", str(path)])
+            if edited is not None:
+                return edited
         return 1
     found = hashlib.sha256(data).hexdigest()
     if digest is not None and found != digest:
@@ -1834,11 +1843,25 @@ def trusted_list(as_json=False, out=print):
     if as_json:
         out(json.dumps(found, indent=2))
         return 0
+    t = textout()
     if not found:
-        out("No trusted project configurations.")
-    for entry in found:
-        out(f"{entry['state']:<10}  {launcher().printable(entry['path'])}")
+        out(t.style("No trusted project configurations.", "muted"))
+        return 0
+    # (a table, each state in its colour, ~ for your HOME - before: "STATE  PATH" lines)
+    t.table(["STATE", "PROJECT FILE"], [[t.state(entry["state"]), t.home_short(launcher().printable(entry["path"]))]
+                                        for entry in found], out, indent=0)
     return 0
+
+
+def textout():
+    """textout.py, loaded once (the layout of every command's tables)."""
+    loaded = globals().get("_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_wizard", HERE / "textout.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        globals()["_textout"] = loaded
+    return loaded
 
 
 def forget(path, out=print):

@@ -29,7 +29,7 @@ def browser_reply(line, approvals_dir, counter, notify, limit=20, auto=False, au
             os.replace(path.with_name(f".{ident}.json"), path)
             asker = origin(run_record(approvals_dir))
             done = None
-            if auto:
+            if auto or live_ask(approvals_dir)[1]:  # (--ask allow, or Pentest Mode while it runs)
                 record = {**run_record(approvals_dir), "directory": str(Path(approvals_dir).parent)}
                 done = (autos or auto_answer)(question, record)
             if done is None:  # (a phone channel says when: away, or always)
@@ -1128,20 +1128,28 @@ def rule_exception(record, entry, write=False):
     return plan
 
 
-def decide_again(found, decision, scope, out=print):
+def decide_again(found, decision, scope, out=print, private=False):
     """`approvals allow|deny ID` on a question FOUND (run, record, question) answered or refused already: what the run
-    decided is changed for the rest of it (redecide); "allow --scope always" keeps it for the project too."""
+    decided is changed for the rest of it (redecide); "allow --scope always" keeps it for the project too. PRIVATE: a
+    lookup whose name points only at non-public addresses opens them (the human's choice, --private)."""
     name, record, question = found
     kind, ident = question.get("kind"), question.get("id")
     if decision == "deny":
-        if scope != "run":
+        # (a deny for the rest of the run is what an answered question can still get: asked once on a terminal, --fix
+        # its yes - dead-end round R15; it only narrows)
+        if scope != "run" and not net().fixes_module().step_asked(
+                f"question {shown(ident)} was answered or refused already: deny it for the rest of the run",
+                ["sandbox-ai", "approvals", "deny", str(ident), "--scope", "run"]):
             raise ValueError(f"question {shown(ident)} was answered or refused already: deny it for the rest of the run "
                              "(--scope run); a name or address is blocked always while its question is open")
         redecide(ident, "deny", out=out)
         return 0
-    if scope == "once":
+    if scope == "once" and not net().fixes_module().choice_asked(
+            f"question {shown(ident)} was answered or refused already, so once is no more: allow it for the rest of "
+            "the run instead"):  # (it widens: the human's choice, No first - dead-end round R15)
         raise ValueError(f"question {shown(ident)} was answered or refused already: allow it for the rest of the run "
                          f"(--scope run), or let it be asked again: sandbox-ai approvals ask-again {shown(ident)}")
+    scope = "run" if scope == "once" else scope
     target = question_target(question)
     if kind == "dns" and target and canary_in_name(record, target["host"]):
         # `net allow --allow-host` looks the name up through this host's DNS: the token would leave.
@@ -1165,7 +1173,12 @@ def decide_again(found, decision, scope, out=print):
             out(f"{shown(name)}: {shown(str(missing), 300)} - nothing was opened, it stays as the run decided "
                 f"(sandbox-ai approvals ask-again {shown(ident, 40)} asks again once it exists)")
             return 0
-        addresses = public_addresses(host, resolved)
+        try:
+            addresses = public_addresses(host, resolved)
+        except NonPublic as exc:  # (the human's choice: --private, or a yes on a terminal - dead-end round R06)
+            if not private_asked(exc, host, private):
+                raise NonPublic(f"{exc}; {PRIVATE_CHOICE}") from None
+            addresses = list(resolved)
         if len(addresses) < len(resolved):
             out(f"  not opened (not public): {', '.join(shown(a, 60) for a in resolved if a not in addresses)}")
         status = net().main(["allow", str(record.get("run")), "--allow-host", host], out=out,
@@ -1390,7 +1403,8 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
         category, equals, value = str(word).partition("=")
         if not equals or not decide_key_valid(category) or not (
                 runtime().decide_value_ok(runtime().decide_split(category)[0], value)
-                or value == "default" and runtime().decide_split(category)[0] in GUARD_CATEGORIES):
+                or value == "default" and runtime().decide_split(category)[0] in (
+                    *GUARD_CATEGORIES, *getattr(runtime(), "DECIDE_LIMITS", {}))):
             raise ValueError(f"{shown(word, 100)}: CATEGORY=VALUE with CATEGORY one of {', '.join(DECIDE_CATEGORIES)} "
                              "or KIND@HOST for pushes and the URL guard's kinds (a DNS name in lower case) and VALUE "
                              "ask, allow or deny; proxy-requests: deny, ask, allow-inner, allow; embedded-urls: "
@@ -1402,7 +1416,8 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
                              "way only goes on as it came: unread by the secret guard, canaries, push check); "
                              "canaries: block, report (a canary token leaving passes, reported); xss, sqli, path-traversal, command-injection, destructive-http, destructive-sql: allow, "
                              "report, ask, block, then optionally +except=SUBRULE[:ask] or +allow=LABEL,...; "
-                             "test-actions: all, none or ids; default: the URL guard's kind as without a setting")
+                             "test-actions: all, none or ids; proxy-connections: the connections the proxy serves "
+                             "at once, 16 to 65536 (512 without a setting); default: the kind as without a setting")
         forbidden, unreadable = policy_forbid_decide_safe()
         held = runtime().decide_forbidden(forbidden, category, value)
         if held and unreadable:
@@ -1426,6 +1441,7 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
     result = {category: current.get(category, runtime().GUARD_DEFAULTS.get(category, "ask"))
               for category in DECIDE_CATEGORIES if category != "test-actions" or "test-actions" in current}
     result.update({key: value for key, value in sorted(current.items()) if "@" in key and decide_key_valid(key)})
+    result.update({key: current[key] for key in getattr(runtime(), "DECIDE_LIMITS", {}) if key in current})
     kept = []
     if keep:
         try:
@@ -1447,9 +1463,8 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
                             "effective": runtime().profile_view(current, profile)} if profile else {}),
                         **({"kept": kept} if keep else {}), **({"warnings": warnings} if warnings else {})}, indent=2))
         return result
-    width = max(len(category) for category in result)
-    for category, value in result.items():
-        out(f"{category:<{width}}  {value}")
+    t = textout()
+    t.pairs([(category, t.state(str(value))) for category, value in result.items()], out, indent=0)
     for line in kept:
         out(line)
     return result
@@ -1494,15 +1509,15 @@ def profile_summary(profile, now=None):
     if window and state != "active":
         text += " - " + ("not open yet: its allowances are off until it opens" if state == "before"
                          else "closed: its allowances are off")
-    lines = [f"pentest profile: {shown(profile['name'], 80)}",
-             f"  scope:  {shown(', '.join(profile['scope']) or 'every host', 400)}",
-             f"  rate:   {'none' if not profile.get('rate') else format(profile['rate'], 'g') + ' requests a second per target host'}",
-             f"  window: {shown(text, 300)}"]
-    if profile.get("all"):
-        lines.append("  all:    yes - every restriction of the connection proxy is lifted (--pentest-all); which targets "
-                     "the run reaches stays as it is")
-    width = max([len(kind) for kind in profile["decide"]] or [0])
-    lines += [f"  {kind:<{width}}  {value}" for kind, value in profile["decide"].items()]
+    lines, t = [f"pentest profile: {shown(profile['name'], 80)}"], textout()
+    # (its facts and each decision it sets, aligned and wrapped at the terminal's width: cli tables 2026-12-30)
+    t.wrapped_pairs([("scope", shown(", ".join(profile["scope"]) or "every host", 400)),
+                     ("rate", "none" if not profile.get("rate") else
+                      format(profile["rate"], "g") + " requests a second per target host"),
+                     ("window", shown(text, 300)),
+                     *([("all", "yes - every restriction of the connection proxy is lifted (--pentest-all); which "
+                                "targets the run reaches stays as it is")] if profile.get("all") else []),
+                     *((kind, t.state(str(value))) for kind, value in profile["decide"].items())], lines.append)
     return lines
 
 
@@ -1535,16 +1550,22 @@ def all_change(record, state=None, out=print, as_json=False, scope=None):
     if scope is not None and state != "on":
         raise ValueError("--scope goes with on: sandbox-ai approvals all RUN on --scope PATTERNS")
     if state == "on":
-        result = profile_change(record, ALL_PROFILE, scope=all_scope(None, scope) if scope is not None else UNSET,
-                                out=(lambda _line: None) if as_json else out, as_json=False)
+        try:
+            result = profile_change(record, ALL_PROFILE, scope=all_scope(None, scope) if scope is not None else UNSET,
+                                    out=(lambda _line: None) if as_json else out, as_json=False)
+        except ValueError as exc:
+            # (no scope of its own: every host is the human's word - asked on a terminal, No first, never unasked;
+            # dead-end round R06 - the refusal named `--scope all` to type)
+            if str(exc) != ALL_NO_SCOPE or scope is not None or as_json or not net().fixes_module().choice_asked(
+                    f"{shown(record.get('run') or '?', 80)} has no target of its own: pentest-all for every host "
+                    "(no restriction of the connection proxy anywhere; which targets it reaches stays as it is)"):
+                raise
+            result = profile_change(record, ALL_PROFILE, scope=all_scope(None, ["all"]), out=out, as_json=False)
     else:
         current = (net().ask(record["directory"], {"op": "pentest-profile", "action": "list"}) or {}).get("profile")
-        if state == "off":
-            if not (current or {}).get("all"):
-                raise ValueError(f"pentest-all is not on in {shown(record.get('run') or '?', 80)} (sandbox-ai approvals "
-                                 "profile RUN shows its profile)")
+        if state == "off" and (current or {}).get("all"):
             result = profile_change(record, off=True, out=(lambda _line: None) if as_json else out)
-        else:
+        else:  # (off when it is off already: done - it is off)
             result = {"profile": current, "run": record.get("run")}
     profile = result.get("profile")
     on = bool((profile or {}).get("all")) and profile_state(profile) == "active"
@@ -1726,8 +1747,10 @@ def profiles_command(args, out=print):
         if args.json:
             out(json.dumps(entry, indent=2))
         else:
-            out(f"{shown(entry['name'], 80)} ({'built-in, read-only' if entry['builtin'] else 'yours'}): "
-                f"{shown(entry['description'], 300)}")
+            t = textout()
+            t.section(shown(entry["name"], 80), out, note="built-in, read-only" if entry["builtin"] else "yours")
+            for line in t.wrap(shown(entry["description"], 300), t.width() - 2):
+                out(f"  {line}")
             for line in profile_summary(entry["profile"])[1:]:
                 out(line)
     elif action == "save":
@@ -1770,18 +1793,20 @@ def show(ident, out=print, runs=None):
                  if question.get("state") == "timeout" else "open") if result is None else \
             f"answered: {shown(result.get('decision'), 10)} ({shown(result.get('scope'), 10)}), " \
             f"{shown(result.get('reason', ''), 300)}"
-        out(f"question: {shown(ident)}\nsandbox:  {origin(record) or shown(name)}\nkind:     "
-            f"{shown(question.get('kind'), 40)}\nasked:    {shown(question.get('time'), 40)}\nstate:    {state}\n"
-            f"what:     {describe(question)}"
-            # (what Allow the name and Allow always would keep: the buttons' words, not in the question itself)
-            + "".join(f"\n{label}{shown(text.removeprefix('; '), 500)}" for label, text in
-                      (("name:     ", name_note(question)), ("always:   ", always(question))) if text))
+        t = textout()
+        t.wrapped_pairs([("question", shown(ident)), ("sandbox", origin(record) or shown(name)),
+                         ("kind", shown(question.get("kind"), 40)), ("asked", shown(question.get("time"), 40)),
+                         ("state", state), ("what", describe(question)),
+                         # (what Allow the name and Allow always would keep: the buttons' words, not in the question)
+                         *((label, shown(text.removeprefix("; "), 500)) for label, text in
+                           (("name", name_note(question)), ("always", always(question))) if text)], out, indent=0)
         text = question_details(question)
         if text:
-            out("arguments in full, as the call will send them (pretty-printed JSON; credentials redacted):")
+            out(t.style("arguments in full, as the call will send them (pretty-printed JSON; credentials redacted):",
+                        "muted"))
             out(text)
         if result is None:
-            out(f"answer: sandbox-ai approvals allow|deny {shown(ident)} [--scope once|run]")
+            out(t.style(f"answer: sandbox-ai approvals allow|deny {shown(ident)} [--scope once|run]", "muted"))
     return 0
 
 
@@ -1891,6 +1916,11 @@ def main(argv, out=print):
                                  help="a connection question's address with EVERY port (a port scan asks no more "
                                       "about its next ports), as net allow RUN --allow-net ADDRESS (run; always: "
                                       "--keep, into the project file); refused where --allow-net is")
+            command.add_argument("--private", action="store_true",
+                                 help="a lookup whose name points only at addresses that are not public (this host, "
+                                      "your network, a VPN: nas.lan): open them, as net allow RUN --allow-host NAME "
+                                      "(always: --keep); your choice - without it such a name is refused (asked on a "
+                                      "terminal)")
             command.add_argument("--mirrors", action="store_true",
                                  help="a question about a package mirror in a run with a workbench (--service bench): "
                                       "every package mirror (Debian, PyPI, npm, crates.io) for the run, as net allow "
@@ -2185,7 +2215,8 @@ def main(argv, out=print):
         if args.command in ("allow", "deny") and ID.fullmatch(args.id) and not still_open:
             found = answered_question(args.id)
             if found is not None:
-                return decide_again(found, args.command, args.scope or "run", out)
+                return decide_again(found, args.command, args.scope or "run", out,
+                                    **({"private": True} if getattr(args, "private", False) else {}))
         if args.command == "allow" and args.scope is None and getattr(args, "address", False):
             args.scope = "run"  # (every port of an address: for the run at least)
         if args.command == "allow" and args.scope is None and (domain is not None or args.name and not any(
@@ -2201,15 +2232,19 @@ def main(argv, out=print):
                 out(json.dumps(known, indent=2))
             elif not known:
                 out("nothing is allowed or blocked always")
-            for project, entry in ({} if args.json else known).items():
-                out(shown(project, 1000))
-                details = entry.get("details", {})
+            t = textout()
+            for index, (project, entry) in enumerate(({} if args.json else known).items()):
+                if index:
+                    out("")
+                t.section(t.home_short(shown(project, 1000)), out)  # (a heading per project, a table of its entries)
+                details, rows = entry.get("details", {}), []
                 for verb, fields in (("allow", ("hosts", "tcp", "mcp_requests", "privacy_warnings", "push_warnings",
                                           "kept_domains")),
                                      ("block", ("blocked_hosts", "blocked_tcp"))):
                     for field in fields:
-                        for value in entry.get(field, []):
-                            out(f"  {verb} {shown(value)}  {origin_of(details.get(detail_key(field, value)), field)}")
+                        rows += [[t.state(verb), shown(value), origin_of(details.get(detail_key(field, value)), field)]
+                                 for value in entry.get(field, [])]
+                t.grid(["ACTION", "ENTRY", "WHAT IT IS, WHERE IT CAME FROM"], rows, out=out)
             return 0
         if args.command == "forget":
             if not forget(args.project, args.entry):
@@ -2307,6 +2342,7 @@ def main(argv, out=print):
                **({"every_address": True} if getattr(args, "every_address", False) else {}),
                **({"address": True} if getattr(args, "address", False) else {}),
                **({"mirrors": True} if getattr(args, "mirrors", False) else {}),
+               **({"private": True} if getattr(args, "private", False) else {}),
                **({"domain": domain, "confirm": confirm} if domain is not None else {}))
         return 0
     except (ValueError, OSError) as exc:

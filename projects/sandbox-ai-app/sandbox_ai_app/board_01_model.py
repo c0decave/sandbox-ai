@@ -39,7 +39,8 @@ KINDS = {kind.key: kind for kind in (
          help=N_("Another folder or file of this machine at a path you choose (e.g. /mnt/data), read-only or "
                  "writable: data, models, caches - not where the agent works")),
     Kind("home", N_("HOME and login"), ("--state-dir", "--copy", "--copy-auth", "--no-auth", "--auth-file",
-                                        "--auth-from-session", "--import-codex-auth"), column=0,
+                                        "--auth-from-session", "--auth-setup-token", "--login", "--import-codex-auth"),
+         column=0,
          help=N_("The agent's HOME in the sandbox - the start's own, or a folder of yours that stays - and where "
                  "its login comes from (the stored one, a file, another session, none)")),
     Kind("kits", N_("Kits, memory, plugins"), ("--kit", "--kit-dir", "--skip-kit", "--no-default-kit", "--no-memory",
@@ -109,8 +110,8 @@ KINDS = {kind.key: kind for kind in (
          help=N_("A toolchain brings a compiler or SDK from the signed catalog (Go, Rust, a JDK, Node ...): read-only "
                  "at /opt/toolchains/NAME, its commands on the agent's PATH. The start opens its package registry "
                  "(crates.io for Rust); the modes high and paranoid keep it closed")),
-    Kind("limits", N_("Limits"), ("--memory", "--cpus", "--pids", "--tmp-size"), column=0,
-         help=N_("The most the sandbox may use: memory, CPUs, processes and the size of /tmp")),
+    Kind("limits", N_("Limits"), ("--memory", "--swap", "--cpus", "--pids", "--tmp-size"), column=0,
+         help=N_("The most the sandbox may use: memory, swap, CPUs, processes and the size of /tmp")),
     Kind("display", N_("Display"), ("--gui", "--gui-screen", "--gui-vnc", "--gui-wayland"), column=0,
          help=N_("A virtual screen inside the sandbox, so that GUI programs and browsers can run there; a VNC "
                  "socket lets you watch it")),

@@ -10,6 +10,7 @@ The API for other parts of the app (the operator window's left bar):
     sai.mode_set(run, mode, restart, drop, host)   the change made (the human's yes first: plan_text, ask_first)
     change(page, sai, instance, mode, restart) the whole flow with its dialog, as the menus use it
     mode_text(record), plan_text(plan)         the words
+    pentest_entry(page, sai, instance)         the menus' "Pentest Mode" entry (`sandbox-ai pentest RUN on|off`)
 
 Stricter is applied at once by sandbox-ai; here every change is shown first (the dialog names both parts), and a laxer
 one says what opens. On another host the same commands run through `sandbox-ai hosts run`; a host whose sandbox-ai has
@@ -20,6 +21,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
 from . import backend, stop_keep, widgets
+from .ask_choice import ValueChoice
 from .files import printable
 from .i18n import N_, tr
 from .short_notices import short_notice
@@ -28,6 +30,8 @@ LOCAL = "local"
 MODES = backend.MODE_NAMES
 # What each mode is, in a line (the menu's tooltips; sandbox/modes.py MODES has the full summaries).
 MODE_TIPS = {
+    "open": N_("Everything allowed: no questions, no request filtering, no privacy check; the local network, metadata "
+               "services and this machine's loopback reachable; telemetry stays off"),
     "lax": N_("Every outbound destination, logged; no approval questions"),
     "low": N_("The development hosts (the provider, PyPI, npm, GitHub, the OpenAI and Anthropic APIs); approvals on"),
     "medium": N_("The agent's provider only; approvals on (the default)"),
@@ -35,6 +39,28 @@ MODE_TIPS = {
                "are asked"),
     "paranoid": N_("As high, and every HTTP request but the provider's refused; answers only once"),
 }
+# The words a mode is shown with where they differ from its name (the mode open: the user's "Alles erlaubt").
+MODE_LABELS = {"open": N_("Everything allowed")}
+
+
+def mode_label(mode):
+    """The mode MODE as the menus and choosers show it: "Everything allowed" for open, else its name."""
+    return tr(MODE_LABELS[mode]) if mode in MODE_LABELS else str(mode)
+
+
+def mode_tip(mode):
+    """The one line of the mode MODE (its entry's tooltip in the choosers), None for none ("": unset)."""
+    return f"{mode_label(mode)}: {tr(MODE_TIPS[mode])}" if mode in MODE_TIPS else None
+
+
+class ModeChoice(ValueChoice):
+    """--mode's and --mode-at-least's drop-down (the Board's, the options'): each mode by its label ("Everything
+    allowed" for open), its one line as the entry's tooltip; the value stays the mode's name (ask_choice.ValueChoice)."""
+
+    def __init__(self, choices, default=None, parent=None):
+        super().__init__(choices, default, parent, label=mode_label, tip=mode_tip)
+
+
 # What changes at once, by the key `sandbox-ai mode --json` names ("live": [{"key"}]).
 LIVE_TEXTS = {
     "network": N_("what it may reach by default"),
@@ -46,6 +72,9 @@ LIVE_TEXTS = {
     "packages_base": N_("the package guard's decisions"),
     "secrets": N_("the secret guard's decisions"),
     "canaries": N_("what a read of a canary file and a canary token leaving do"),
+    "pentest_all": N_("no request filtering (--pentest-all)"),
+    "decide": N_("the decisions per kind of question"),
+    "privacy_check": N_("the privacy check of pushes and writes"),
 }
 # What needs a restart ("restart": [{"key", "value"}]); {value} as sandbox-ai names it.
 RESTART_TEXTS = {
@@ -60,6 +89,8 @@ RESTART_TEXTS = {
     "taint": N_("questions before MCP tool calls and the agent's own tools in a tainted run; the rule for devices "
                 "handed over later"),
     "option": N_("{value} stays until the restart; the new mode refuses it at a start: the restart leaves it out"),
+    "addresses": N_("this machine's loopback, and names that lead into the local network, link-local and metadata "
+                    "addresses ({value})"),
 }
 WORKSPACES = {"all": N_("all"), "others": N_("those after the first"), "none": N_("none")}
 # What opens or closes ("opens", "closes": [{"kind", "values"}]).
@@ -215,7 +246,7 @@ def menu_for(parent, instance, choose):
         if restart:
             menu.addSeparator()
         for mode in MODES:
-            action = QAction(tr("{mode} and restart", mode=mode) if restart else mode, menu)
+            action = QAction(tr("{mode} and restart", mode=mode_label(mode)) if restart else mode_label(mode), menu)
             action.setObjectName(f"mode-{mode}" + ("-restart" if restart else ""))
             tip = tr(MODE_TIPS[mode])
             if not restart:
@@ -358,3 +389,108 @@ def change(page, sai, instance, mode, restart=False, done=None, resumed=False):
 
     widgets.background(lambda: sai.mode_plan(run, mode, host), owner=page, timeout=backend.MODE_WAIT + 30,
                        done=planned, what=f"what the security mode {mode} changes for {name}")
+
+
+# -- Pentest Mode (`sandbox-ai pentest RUN on|off`, sandbox/pentest_mode.py): every restriction lifted in one step --------
+PENTEST_TIP = N_("Every restriction lifted at once: every host, net and port, TLS with any certificate (logins too), no "
+                 "questions, no request filtering. Only the administrator's policy holds something back; telemetry stays "
+                 "off.")
+
+
+def pentest_on(instance):
+    """Whether INSTANCE (a start of the Sessions list) is in Pentest Mode (list --json "pentest")."""
+    record = instance.record if instance is not None and isinstance(getattr(instance, "record", None), dict) else {}
+    return record.get("pentest") is True
+
+
+def pentest_entry(page, sai, instance):
+    """The right-click entry "Pentest Mode" of a start (Sessions) and of a terminal tab: on asks once, naming it; off
+    puts back what the run had. Disabled, with the reason, for a start that does not run."""
+    on = pentest_on(instance)
+    why = why_not(instance)
+    fixable = why is not None and getattr(why, "maker", None) is not None
+    return (tr("Pentest Mode off") if on else tr("Pentest Mode"), why is None or fixable,
+            widgets.fix_tip(why) if fixable else why, lambda: pentest_change(page, sai, instance, not on),
+            tr("Back to what it had before Pentest Mode.") if on else tr(PENTEST_TIP))
+
+
+def pentest_change(page, sai, instance, on, done=None, resumed=False, restart=False):
+    """Pentest Mode ON (or off) for INSTANCE: on is confirmed once (the app's confirmation policy, the action
+    pentest-mode), then `sandbox-ai pentest RUN on --yes --json` in the background on its host. Quiet on success: the
+    row's mark shows it (the list is read again). What the administrator's policy held back is said in one line each;
+    what waits for a restart is offered as one question right there (the agent continues its conversation)."""
+    from . import live_fixes
+    finish = done or (lambda result: None)
+    why = why_not(instance)
+    title = tr("Pentest Mode")
+    go_on = lambda: pentest_change(page, sai, instance, on, done, resumed=True, restart=restart)  # noqa: E731
+    if why is not None and resumed and getattr(why, "maker", None) is not None:
+        why = None
+    if why is not None:
+        fix = live_fixes.fix_for(page, why, go_on)
+        if fix is not None:
+            fix()
+            return None
+        widgets.inform(page, title, why, modal=False)
+        return finish(None)
+    run, host = run_of(instance)
+    name = printable(str(getattr(instance, "name", "") or run))
+    heading = tr("{name}: Pentest Mode", name=name)
+    if on and not restart and not widgets.ask_first(
+            page, "pentest-mode", heading, tr("Everything passes for {name}, at once: every host, net and port, TLS with "
+                                              "any certificate (logins too), no questions, no request filtering. Only "
+                                              "the administrator's policy holds something back.", name=name),
+            tr("Switch on")):
+        return finish(None)
+
+    def changed(result, problem):
+        if problem is not None:
+            refused = live_fixes.refusal(error=problem)
+            # (paused: its resume, asked; a canary's pause - its restart too - the canary's own question: on yes
+            # `canaries resume` there, then Pentest Mode once more; never the raw refusal, never asked twice in a row)
+            from . import canary_pause
+            code = getattr(refused, "code", None)
+            asked = any(canary_pause.answered(host, which) for which in (getattr(refused, "resume", None), run,
+                                                                          getattr(instance, "name", None)) if which)
+            if (code == "paused" and not resumed or code == "canary-paused" and not asked) and \
+                    live_fixes.handled(page, sai, host, refused, go_on, title, start=run):
+                return None
+            widgets.warn(page, heading, problem_text(problem, host), modal=False)
+            return over(None)
+        if not isinstance(result, dict) or result.get("refused") or result.get("restart_error"):
+            widgets.warn(page, heading, printable(str((result or {}).get("refused") or (result or {}).get(
+                "restart_error") or tr("Nothing was changed."))), modal=False)
+            return over(result)
+        held = [f"{printable(str(item.get('what')))}: {printable(str(item.get('why')))}"
+                for item in result.get("held") or [] if isinstance(item, dict)]
+        if held:  # (errors first: what the administrator's policy holds back)
+            widgets.warn(page, tr("{name}: held back", name=name), "\n".join(held), modal=False)
+        waiting = [printable(str(item.get("text") or "")) for item in result.get("restart") or [] if isinstance(item, dict)]
+        applied = result.get("applied") if isinstance(result.get("applied"), dict) else {}
+        over(result)
+        if not (on and waiting and not applied.get("restart")):
+            return None
+        from . import canary_pause  # (its restart never sent to a start a canary paused: the canary's question first)
+
+        def restart_now():
+            pentest_change(page, sai, instance, True, done, resumed=True, restart=True)
+        if canary_pause.instead(page, sai, host, str(getattr(instance, "name", "") or run), restart_now):
+            return None
+        if widgets.ask_first(
+                page, "mode-restart", heading, tr("The rest of Pentest Mode holds only after a restart: {what}. A restart "
+                                                  "ends its running processes; the agent continues its conversation.",
+                                                  what="; ".join(waiting)), tr("Restart")):
+            restart_now()
+        return None
+
+    def over(result):
+        refresh = getattr(page, "refresh_soon", None)
+        if callable(refresh):
+            refresh(again=True)
+        if host != LOCAL and callable(getattr(page, "refresh_remote", None)):
+            page.refresh_remote([host])
+        finish(result)
+
+    widgets.background(lambda: sai.pentest_set(run, on, host, restart=restart), owner=page, work=True,
+                       timeout=(backend.MODE_RESTART_WAIT if restart else backend.MODE_WAIT) + 30, done=changed,
+                       what=f"Pentest Mode {'on' if on else 'off'} for {name}" + (" (restart)" if restart else ""))

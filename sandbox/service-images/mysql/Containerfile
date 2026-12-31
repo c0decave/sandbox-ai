@@ -1,0 +1,15 @@
+# MySQL 8.4.11 LTS (the official image): a relational SQL database beside the agent
+#
+# Build it once: sandbox-ai images build-image mysql --builtin mysql (a start with --service mysql offers it).
+# Added is one configuration file (sandbox-ai.cnf: smaller defaults for one agent's database in memory); the FROM
+# below names an exact release (MySQL 8.4.11 on Oracle Linux, its image of 2026-10-19) pinned by its digest. Like
+# every image of yours it is marked UNCHECKED: sandbox-ai has not reviewed MySQL's image (GPLv2; pulled from Docker
+# Hub, never redistributed).
+#
+# As a service (--service mysql) it runs beside the agent in the sandbox's pod: no capabilities, a read-only root,
+# user 999:999 (the mysql user of this image), its data and socket folder in memory, its network the sandbox's. The
+# agent gets DATABASE_URL and MYSQL_HOST, MYSQL_TCP_PORT, MYSQL_USER, MYSQL_PWD, MYSQL_DATABASE (127.0.0.1: a MySQL
+# client takes "localhost" for its socket); the password (also root's) is made for the run.
+FROM docker.io/library/mysql:8.4.11@sha256:0f51e63e537a1f176423fa03ef559aabe6fa4372a53160a44bc7e75da7d15364
+COPY sandbox-ai.cnf /etc/mysql/conf.d/sandbox-ai.cnf
+USER 999:999

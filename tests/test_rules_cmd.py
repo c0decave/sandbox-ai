@@ -46,7 +46,9 @@ def test_check_files_and_the_default_ones(tmp_path, config, monkeypatch):
     good, bad = write(tmp_path / "good.json", GITHUB), write(tmp_path / "bad.json", {"version": 1, "http": [{}]})
     lines = []
     assert rc.main(["check", str(good)], out=lines.append) == 0
-    assert lines == [f"ok     --rules good.json ({good}): 1 HTTP, 0 MCP, 0 tool, 0 device rules; defaults: http deny"]
+    assert lines[0].split() == ["STATE", "RULESET", "SUMMARY"]
+    assert " ".join(" ".join(lines[1:]).split()) == f"ok --rules good.json 1 HTTP, 0 MCP, 0 tool, 0 device rules; " \
+        f"defaults: http deny ({rc.module('textout').home_short(good)})"
     lines.clear()
     assert rc.main(["check", str(good), str(bad), "--json"], out=lines.append) == 1
     result = json.loads("\n".join(lines))
@@ -58,11 +60,13 @@ def test_check_files_and_the_default_ones(tmp_path, config, monkeypatch):
         {"id": "no-delete", "server": "files", "tool": "delete*", "decision": "deny"}]}})
     lines.clear()
     assert rc.main(["check"], out=lines.append) == 0
-    assert [line.split()[1] for line in lines] == ["rules.json", "policy", "project"]
-    assert "1 MCP" in lines[2] and "not trusted" in lines[2]
+    rows = [line for line in lines[1:] if not line.startswith(" ")]  # (a wrapped rest starts with spaces)
+    assert [line.split()[1] for line in rows] == ["rules.json", "policy", "project"]
+    project = " ".join(" ".join(lines[lines.index(rows[2]):]).split())
+    assert "1 MCP" in project and "not trusted" in project
     L.trust_config(config / ".sandbox-ai.json")
     lines.clear()
-    assert rc.main(["check", "--project", str(config)], out=lines.append) == 0 and "not trusted" not in lines[2]
+    assert rc.main(["check", "--project", str(config)], out=lines.append) == 0 and "not trusted" not in " ".join(lines)
     write(config / ".sandbox-ai.json", {"version": 1, "agent": "codex", "rules": {"version": 2}})
     assert rc.main(["check"], out=lines.append) == 1
 
@@ -88,8 +92,11 @@ def test_show_names_each_ruleset_and_where_it_comes_from(tmp_path, config, monke
     assert rc.main(["show", "--agent", "claude", "--project", str(elsewhere), "--", "--rules", str(mine)],
                    out=lines.append) == 0
     assert lines[0].startswith("rulesets of a start of claude here")
-    assert any(line.startswith(f"--rules mine.json (from {mine}): 1 HTTP") for line in lines)
-    assert any("gh-read: allow" in line for line in lines)
+    # (its note beside the name, or below it when the line would be wider than the terminal - cli review R2)
+    assert any(line.startswith(f"--rules mine.json  from {mine}: 1 HTTP") for line in lines) or \
+        any(line == "--rules mine.json" and after.startswith(f"  from {mine}: 1 HTTP")
+            for line, after in zip(lines, lines[1:]))
+    assert any(line.split()[:3] == ["http", "gh-read", "allow"] for line in lines)
     # The same rulesets as the launcher's own plan of that start (no drift between the two).
     plan = subprocess.run([sys.executable, "-I", str(ROOT / "sandbox/agent_sandbox.py"), "codex", "--rules", str(mine),
                            "--telemetry", "on", "--dry-run"], capture_output=True, text=True, cwd=config,

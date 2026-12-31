@@ -45,6 +45,9 @@ def when(value):
 
 def source_text(row):
     """Where the session's login came from, in words."""
+    if row.get("source") in ("setup-token", "token-secret"):  # (a token: what it uses, in words)
+        from .session_login_switch import uses_text
+        return uses_text({**row, "shadows": []})
     if row.get("source") == "session":
         return tr("from session {name}", name=printable(str(row.get("source_session") or "?")))
     key = row.get("source")
@@ -62,6 +65,25 @@ def account_text(info):
 def kind_text(info):
     kind = info.get("kind") if isinstance(info, dict) else None
     return tr(KINDS[kind]) if kind in KINDS else printable(str(kind or ""))
+
+
+def shadows_of(row):
+    """What in a session's HOME wins over its login file (login --status --sessions "shadows"): [{variable, file,
+    line, real}] - names only."""
+    found = row.get("shadows") if isinstance(row, dict) and isinstance(row.get("shadows"), list) else []
+    return [s for s in found if isinstance(s, dict) and isinstance(s.get("variable"), str)]
+
+
+def shadow_names(row):
+    return ", ".join(tr("{variable} from {file}", variable=printable(s["variable"]), file=printable(str(s.get("file"))))
+                     for s in shadows_of(row)[:4])
+
+
+def shadow_text(row):
+    """The Login from cell of a session whose HOME sets what wins over its login file."""
+    text = tr("wins over its login file: {what}", what=shadow_names(row))
+    return text + (" · " + tr("a real token, readable by the agent") if any(s.get("real") for s in shadows_of(row))
+                   else "")
 
 
 def info_of(row):
@@ -120,6 +142,7 @@ class SessionLoginsBox(QWidget):
         super().__init__(parent)
         self.sai, self.changed, self.use, self.give = sai, changed, use, give
         self.host, self.rows, self.central, self.token, self.dialog = LOCAL, [], {}, 0, None
+        self.setup_token = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(plain_label(tr("Logins of the sessions"), role="section"))
@@ -149,15 +172,22 @@ class SessionLoginsBox(QWidget):
                                        "this host (sandbox-ai login give RUN --from-session NAME); shown first, "
                                        "asked first"))
         self.give_button.clicked.connect(lambda _=False: self.give_to_running())
+        # what in its HOME wins over its login file (a token in ~/.claude/settings.json "env", an rc file's export):
+        # taken out after a question, its agent started again (sandbox-ai login give NAME --unshadow --restart)
+        self.unshadow_button = QPushButton(tr("Remove the token from settings.json…"))
+        self.unshadow_button.setToolTip(tr("Take the variable that wins over this session's login file out of its HOME "
+                                           "(the rest of the file stays) and start its agent again; asked first"))
+        self.unshadow_button.clicked.connect(lambda _=False: self.unshadow())
         self.refresh_button = QPushButton(tr("Refresh"))
         self.refresh_button.setToolTip(tr("Read the sessions' logins again (on the host chosen)"))
         self.refresh_button.clicked.connect(lambda _=False: self.refresh())
         # (a row that wraps: five buttons with their German names are wider than a small window)
         layout.addWidget(flow(self.details_button, self.import_button, self.use_button, self.give_button,
-                              self.refresh_button))
+                              self.unshadow_button, self.refresh_button))
         self.message = plain_label("", role="secondary")
         layout.addWidget(self.message)
         list_menu(self.list, lambda: [self.details_button, self.import_button, self.use_button, self.give_button,
+                                      *([self.unshadow_button] if shadows_of(self.chosen() or {}) else []),
                                       self.refresh_button])
         self.list.itemSelectionChanged.connect(self.update_buttons)
         self.update_buttons()
@@ -188,6 +218,8 @@ class SessionLoginsBox(QWidget):
             return
         self.rows = [row for row in result.get("sessions") or [] if isinstance(row, dict)]
         self.central = result.get("central") if isinstance(result.get("central"), dict) else {}
+        self.setup_token = result.get("claude_setup_token") if isinstance(result.get("claude_setup_token"), dict) \
+            else None
         self.show_rows()
 
     def show_rows(self):
@@ -200,7 +232,12 @@ class SessionLoginsBox(QWidget):
                                                                                     tr("no login"))),
                           kind_text(info) if row.get("login") else "", when(info.get("expires")),
                           printable(str(info.get("fingerprint") or ""))])
-            colours.append(None if row.get("login") else "muted")
+            if shadows_of(row):  # (what wins over its login file, named in its Login from: never a value)
+                cells[-1][3] = shadow_text(row)
+            elif row.get("uses") in ("token", "api-key"):  # (a token Claude Code takes before its login file)
+                from .session_login_switch import uses_text
+                cells[-1][3] = uses_text(row, self.setup_token)
+            colours.append("warn" if shadows_of(row) else None if row.get("login") else "muted")
         fill(self.list, cells, colours, keys=[f"{row.get('id')}\t{row.get('name')}" for row in self.rows])
         self.message.setText(tr("{count} sessions.", count=len(self.rows)) if self.rows else
                              tr("No running or kept session of an agent whose login sandbox-ai keeps."))
@@ -223,6 +260,7 @@ class SessionLoginsBox(QWidget):
         set_enabled(self.import_button, usable, why)
         set_enabled(self.use_button, usable and self.use is not None, why)
         set_enabled(self.give_button, usable and self.give is not None, why)
+        self.unshadow_button.setVisible(bool(row and shadows_of(row)))
 
     def details(self):
         row = self.chosen()
@@ -287,6 +325,36 @@ class SessionLoginsBox(QWidget):
             self.refresh()
         if self.changed is not None:
             self.changed()
+
+    def unshadow(self):
+        """Remove the token from settings.json…: what wins over the session's login file named, asked, taken out of
+        its HOME and its agent started again - on the host chosen."""
+        row = self.chosen()
+        if row is None or not shadows_of(row):
+            return False
+        name, agent, host = row.get("name"), row.get("agent"), self.host
+        where = "" if host == LOCAL else " " + tr("on {host}", host=printable(host))
+        text = tr("Take {what} out of the HOME of {name}{where} and start its agent again? The rest of the file "
+                  "stays; it then uses its login file.", what=shadow_names(row), name=printable(str(name)), where=where)
+        if not ask_first(self, "login-unshadow", tr("Remove the token"), text, tr("Remove")):
+            return False
+        self.message.setText(tr("Taking it out of the HOME of {name}…", name=printable(str(name))))
+        background(lambda: self.sai.unshadow_session_login(host, name, agent), owner=self, work=True,
+                   source=self.unshadow_button, timeout=240,
+                   done=lambda result, error: self.unshadowed(host, row, result, error))
+        return True
+
+    def unshadowed(self, host, row, result, error):
+        if not alive(self):
+            return
+        if error is not None:
+            self.message.setText(tr("Not taken out: {error}", error=printable_text(str(error))[:300]))
+            return
+        notes = [printable(str(note)) for note in (result.get("notes") or []) if isinstance(note, str)]
+        self.message.setText(" ".join([tr("Taken out of the HOME of {name}.", name=printable(str(row.get("name")))),
+                                       *notes]))
+        if host == self.host:
+            self.refresh()
 
     def give_to_running(self):
         """Give to a running sandbox…: this session's login for another sandbox of its agent that runs on the host

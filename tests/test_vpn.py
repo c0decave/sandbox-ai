@@ -304,7 +304,7 @@ def test_wireguard_profile_keeps_its_keys_in_the_secret_store(home, capsys):
     assert v.main(["show", "corp", "--json"]) == 0 and v.main(["list"]) == 0
     out = capsys.readouterr().out
     assert PRIVATE not in out and PRESHARED not in out and v.public_key(PRIVATE) in out
-    assert "corp  wireguard" in out and "vpn.example.org:51820" in out
+    assert any(line.split()[:2] == ["corp", "wireguard"] for line in out.splitlines()) and "vpn.example.org:51820" in out
     with pytest.raises(ValueError, match="exists already"):
         v.main(["add", "corp", "--wireguard", str(source)])
     assert v.main(["remove", "corp"]) == 0

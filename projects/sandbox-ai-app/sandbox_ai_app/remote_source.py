@@ -11,7 +11,8 @@ from pathlib import Path
 import posixpath
 import re
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QSpinBox)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QPushButton,
+                               QSpinBox)
 
 from .files import printable
 from .i18n import tr
@@ -177,7 +178,16 @@ class RemoteSourceDialog(QDialog):
         form.addRow(tr("Machine"), self.host)
         form.addRow(tr("User"), self.user)
         form.addRow(tr("Port"), self.port)
-        form.addRow(tr("Folder there"), self.path)
+        # Choose…: the folders of that machine, listed over SSH from here (remote_chooser; a host of sandbox-ai as
+        # sandbox-ai reaches it) - user 2026-12-28: "Ordner hinzufügen -> anderer Host -> warum gibt es da keinen
+        # Dateibrowser für den Remote-Host?"
+        self.browse_button = QPushButton(tr("Choose…"))
+        self.browse_button.setToolTip(tr("The folders of that machine, listed over SSH"))
+        self.browse_button.clicked.connect(lambda _=False: self.browse())
+        path_row = QHBoxLayout()
+        path_row.addWidget(self.path, 1)
+        path_row.addWidget(self.browse_button)
+        form.addRow(tr("Folder there"), path_row)
         self.shown = plain_label(selectable=True)
         form.addRow(tr("Source"), self.shown)
         self.problem = plain_label(role="notice-warn", selectable=True)
@@ -204,6 +214,35 @@ class RemoteSourceDialog(QDialog):
         self.port.valueChanged.connect(lambda *_: self.check())
         self.check()
         self.resize(520, 0)
+
+    def browse_target(self):
+        """(host, target) the chooser lists: a host of sandbox-ai named alone - as sandbox-ai reaches it (its key,
+        its known hosts) -, else the machine as ssh reaches it (~/.ssh/config, the user and port given here). None
+        without a machine."""
+        from . import remote
+        machine = self.host.currentText().strip()
+        if not machine or not (HOST.fullmatch(machine) or machine.startswith("[")):
+            return None
+        user, port = self.user.text().strip(), self.port.value() or 0
+        if not user and not port and machine in known_hosts():
+            return machine, None
+        return machine, remote.Target(machine.strip("[]"), user, port)
+
+    def browse(self):
+        """Choose…: a folder of the machine named, browsed over SSH; its path there goes into the field."""
+        from . import remote_chooser as RC
+        found = self.browse_target()
+        if found is None:
+            self.problem.setText(tr("Which machine? A name or an address"))
+            self.problem.setVisible(True)
+            return ""
+        machine, target = found
+        start = self.path.text().strip()
+        path = RC.choose_folder(self, machine, tr("Folder there"), key="sshfs",
+                                start=start if start.startswith("/") else "", target=target)
+        if path:
+            self.path.setText(path)
+        return path
 
     def source(self):
         return build(self.host.currentText(), self.path.text(), self.user.text(), self.port.value() or None)

@@ -559,8 +559,8 @@ class SandboxAIProjects:
         stays in the question), `secrets unlock --password-stdin` there, and the store is repeated, once. PLAIN:
         unencrypted, chosen. UNLOCKED: the question about the lock was asked already."""
         argv = self.set_secret_argv(name, value, plain)
-        if argv is None:
-            return 2, "", "invalid name or value"
+        if argv is None:  # (why, and the nearest valid name: secret_problem)
+            return 2, "", self.secret_problem(name, value)
         if host != "local":
             result = self.host_run(host, *argv[3:], timeout=90, input=value + "\n")
             too_old = self.too_old_text(host, result, ("secrets", "set", "--plain")) if plain else None
@@ -1297,9 +1297,24 @@ class SandboxAIProjects:
             args.append("--update-sudo")
         return self.checked(*args, "--", name, ssh, timeout=30)
 
-    def host_set(self, name, update_sudo):
-        """`sandbox-ai hosts set NAME --update-sudo on|off`: whether hosts update runs its update with sudo."""
-        return self.checked("hosts", "set", name, "--update-sudo", "on" if update_sudo else "off", timeout=30)
+    def host_set(self, name, update_sudo=None, ssh=None, port=None, identity=None, description=None, command=None):
+        """`sandbox-ai hosts set NAME ...`: what is given (not None) changed in place - the address, the port, the key
+        ("": the SSH agent's), the description, sandbox-ai's path there ("": the usual) and whether hosts update runs
+        its update with sudo. Each value joined to its option (a value starting with "-" is never an option)."""
+        args = ["hosts", "set"]
+        if ssh is not None:
+            args.append(f"--ssh={ssh}")
+        if port is not None:
+            args.append(f"--port={int(port)}")
+        if identity is not None:
+            args.append(f"--identity={identity}")
+        if description is not None:
+            args.append(f"--description={description}")
+        if command is not None:
+            args.append(f"--command={path_value(command, 'sandbox-ai on the host') if command else ''}")
+        if update_sudo is not None:
+            args.append(f"--update-sudo={'on' if update_sudo else 'off'}")
+        return self.checked(*args, "--", name, timeout=30)
 
     def host_remove(self, name):
         return self.checked("hosts", "remove", name, timeout=30)
@@ -1742,63 +1757,6 @@ class SandboxAIProjects:
             raise SupplyChainUnavailable()
         raise ValueError(said_fix.ending(said, f"exit status {status}")[:1500])
 
-    def mcp_tool_pins(self, host="local"):
-        """The MCP tool definitions pinned for every project on HOST (`sandbox-ai mcp tools --all --json`): [{"project",
-        "server", "tools", "pinned", "how", "seen", "differs"}]. ValueError: not answered."""
-        status, out, err = self.host_run(host, "mcp", "tools", "--all", "--json", timeout=60)
-        try:
-            data = json.loads(out) if status == 0 else None
-        except (ValueError, RecursionError):
-            data = None
-        if not isinstance(data, list):
-            text = (err or out).strip()
-            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
-        return [entry for entry in data if isinstance(entry, dict) and isinstance(entry.get("server"), str)
-                and re.fullmatch(MCP_NAME, entry["server"])]
-
-    def mcp_tool_pin(self, project, server, host="local"):
-        """SERVER's pin for PROJECT with the list seen last and how it differs (`mcp tools NAME --project DIR --json`):
-        {"server", "pinned", "how", "tools": {name: {"digest", "definition"}}, "seen", "changes"} or None."""
-        status, out, err = self.host_run(host, "mcp", "tools", self.pin_server(server), "--json",
-                                         f"--project={self.pin_project(project)}", timeout=60)
-        try:
-            data = json.loads(out) if status == 0 else ValueError
-        except (ValueError, RecursionError):
-            data = ValueError
-        if data is ValueError or not (data is None or isinstance(data, dict)):
-            text = (err or out).strip()
-            raise ValueError(printable_text(said_fix.ending(text, f"exit status {status}"))[:1500])
-        return data
-
-    def mcp_pin_change(self, project, server, action, host="local"):
-        """Re-pin SERVER for PROJECT to the list seen last (ACTION "repin"; asked first: mcp-pin-repin) or drop its pin
-        (ACTION "forget"; asked first: mcp-pin-forget) on HOST. ValueError: refused (its words)."""
-        if action not in ("repin", "forget"):
-            raise ValueError("re-pin or forget")
-        status, out, err = self.host_run(host, "mcp", "tools", self.pin_server(server), f"--{action}", "--json",
-                                         f"--project={self.pin_project(project)}", timeout=60)
-        try:
-            data = json.loads(out) if status == 0 else None
-        except (ValueError, RecursionError):
-            data = None
-        if not isinstance(data, dict):
-            text = (err or out).strip()
-            raise ValueError(printable_text("\n".join(text.splitlines()[-12:]) if text else f"exit status {status}")
-                             [:2000])
-        return data
-
-    @staticmethod
-    def pin_server(server):
-        if not isinstance(server, str) or not re.fullmatch(MCP_NAME, server):
-            raise ValueError("invalid MCP server name")
-        return server
-
-    @staticmethod
-    def pin_project(project):
-        if not absolute_line(project):
-            raise ValueError("a project is an absolute folder")
-        return project
-
     # --- a start's agent memory and session files, read only; its folder as one archive (sandbox-ai session) ---------
 
     def session_inspect_supported(self, host="local"):
@@ -2198,8 +2156,9 @@ class SandboxAIProjects:
                                 read_at=ended - min(1.0, ended - started) if stamp else started)
 
     def limits_shown(self, run, host="local"):
-        """{"memory", "memory_high", "cpus", "pids"} (None: no limit) of the running sandbox RUN on HOST, from
-        `sandbox-ai limits RUN --show --json`; numbers only are taken. ValueError: not answered."""
+        """{"memory", "memory_high", "cpus", "pids", "swap", "swap_used"} (None: no limit, or not known; swap 0: no
+        swap allowed) of the running sandbox RUN on HOST, from `sandbox-ai limits RUN --show --json`; numbers only are
+        taken (a sandbox-ai before 0.2.91 says no swap: None). ValueError: not answered."""
         if not valid_run(run):
             raise ValueError("invalid run")
         data = self.host_json(host, "limits", run, "--show", "--json", timeout=60)
@@ -2209,6 +2168,9 @@ class SandboxAIProjects:
         for key, kind in (("memory", int), ("memory_high", int), ("cpus", (int, float)), ("pids", int)):
             value = data.get(key)
             found[key] = value if isinstance(value, kind) and not isinstance(value, bool) and value > 0 else None
+        for key in ("swap", "swap_used"):  # (0 is a value here: no swap allowed, none used)
+            value = data.get(key)
+            found[key] = value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
         return found
 
     def review_home(self, name, host="local"):
@@ -2340,14 +2302,11 @@ class SandboxAIProjects:
 
     def host_terminal(self, name, *args, env=None):
         """argv of `sandbox-ai ARGS` on host NAME in a terminal (ssh -tt for another host); ENV: variables the command
-        there gets (hosts.REMOTE_ENV: the start's app tab)."""
+        there gets (hosts.REMOTE_ENV: the start's app tab; the tab asks before a copy: the host passes that on)."""
         no_empty_command(args)
-        hosts = self.module("hosts")
-        if callable(getattr(hosts, "asking_terminal_env", None)):  # (the tab asks before a copy: the host passes it on)
-            env = {**hosts.asking_terminal_env(host=name), **(env or {})}
-        if env:
-            return list(hosts.argv(name, list(args), tty=True, env=env))
-        return list(hosts.argv(name, list(args), tty=True))
+        hosts, asking = self.module("hosts"), getattr(self.module("hosts"), "asking_terminal_env", None)
+        env = {**asking(host=name), **(env or {})} if callable(asking) else env
+        return list(hosts.argv(name, list(args), tty=True, **({"env": env} if env else {})))
 
     def host_commands_terminal(self, name, commands):
         """argv of COMMANDS ([[word, ...]], run one after the other while each succeeds) on host NAME in a terminal:
@@ -2558,12 +2517,13 @@ class SandboxAIProjects:
             raise ValueError("sandbox-ai presets dirs list --json: not a list of directories")
         return document
 
-    def preset_dir_command(self, action, path):
+    def preset_dir_command(self, action, path, writable=False):
         """`sandbox-ai presets dirs add|remove -- PATH`: its checks apply (an absolute directory, never one where
-        sandboxes write)."""
+        sandboxes write - WRITABLE: add it all the same, --writable, only after the human's yes to that)."""
         if action not in ("add", "remove") or not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
             return 2, "", "invalid action or path"
-        return self.call("presets", "dirs", action, "--", path, timeout=60)
+        return self.call("presets", "dirs", action, *(["--writable"] if writable and action == "add" else []), "--",
+                         path, timeout=60)
 
     def sandbox_defaults(self):
         """(document, problem): sandbox-ai's defaults file ({} without it); a broken file is a problem, never
@@ -2981,10 +2941,3 @@ class SandboxAIProjects:
         review.widening = [(name, printable(value or "")) for name, value in
                            weakening_options(launcher, document.get("options", []))]
         return review
-
-    def trust_project(self, review):
-        """Trust exactly the bytes shown in REVIEW (if the file changed since, the launcher refuses it)."""
-        if review.problems:
-            raise ValueError("this configuration cannot be used: " + "; ".join(review.problems))
-        self.launcher.trust_config(review.path, digest=review.digest)
-        keep_trusted_copy(review.data)

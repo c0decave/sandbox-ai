@@ -324,7 +324,7 @@ def test_privacy_check_command(tmp_path, capsys):
     (repo / "new.txt").write_text(f"{PEM}\n")
     assert p.main([str(repo)]) == 1
     out = capsys.readouterr().out
-    assert "1 blocking" in out and "new.txt:1 (untracked) [private-key]" in out
+    assert "1 blocking" in out and "new.txt:1 (untracked)  block  private-key  " in out  # (a table of findings)
     assert p.main(["check", "--json", str(repo)]) == 1
     result = json.loads(capsys.readouterr().out)
     assert result[0]["findings"][0]["id"] == "private-key"
@@ -334,7 +334,8 @@ def test_privacy_check_command(tmp_path, capsys):
     (rules_dir / "repo.rules.json").write_text(json.dumps({"pattern": [
         {"id": "codename", "regex": r"\bbluefin\b", "severity": "block", "reason": "codename"}]}))
     assert p.main(["check", "--all", "--rules-dir", str(rules_dir), str(repo)]) == 1
-    assert "old.txt:1 (not staged) [codename]" in capsys.readouterr().out
+    assert any(line.split()[:5] == ["old.txt:1", "(not", "staged)", "block", "codename"]
+               for line in capsys.readouterr().out.splitlines())
 
 
 def test_privacy_check_json_names_what_was_not_checked(tmp_path, capsys):

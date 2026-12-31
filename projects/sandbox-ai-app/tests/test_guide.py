@@ -68,7 +68,7 @@ SAMPLES = {"path": "/home/u/src/app", "source": "/home/u/data", "dest": "/mnt/da
            "--no-inspect": ["pinned.example.org"], "--git-token-env": ["https://github.com=GH_TOKEN"],
            "name": "demo", "--llm": "local", "--allow-host": ["api.example.org"],
            "--allow-domain": ["example.org"], "--vpn": "work",
-           "--device": ["/dev/kvm"], "--toolchain": ["go", "rust"], "--memory": "4g", "--cpus": "2", "--pids": "1024", "--gui-vnc": "/home/u/vnc",
+           "--device": ["/dev/kvm"], "--toolchain": ["go", "rust"], "--memory": "4g", "--swap": "1g", "--cpus": "2", "--pids": "1024", "--gui-vnc": "/home/u/vnc",
            "--log-dir": "/home/u/logs", "--image-variant": "gpu", "image": "redis", "--browser-profile": "session",
            "peer": "docs", "--cairn-workers": "claude=sonnet", "--cairn-origin": "The machine 10.0.0.5",
            "--cairn-goal": "Its flaws, proven", "--cairn-hint": "Start at port 80",

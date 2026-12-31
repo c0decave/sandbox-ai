@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import types
 from unittest.mock import Mock
 
 import pytest
@@ -468,7 +469,12 @@ def test_login_logout_and_status(scenario, private_home, capsys):
     if scenario == "happy":
         assert login.status() == 0
         text = capsys.readouterr().out
-        assert "claude    login store" in text and "codex     host" in text and "no login" in text
+        # (the table of every login since 0.2.91 - `sandbox-ai login` and `login --status`: one row per login, the
+        # central one "in use", an agent with none "no login")
+        rows = {line.split()[0]: line for line in text.splitlines()[1:] if line.strip()}
+        assert text.split()[:3] == ["AGENT", "WHERE", "ACCOUNT"]
+        assert "central" in rows["claude"] and "in use" in rows["claude"]
+        assert "this computer" in rows["codex"] and "no login" in rows["codex"]
         assert "a1" not in text and "r1" not in text
     else:
         assert login.logout("claude") == 0
@@ -479,17 +485,25 @@ def test_login_logout_and_status(scenario, private_home, capsys):
 def test_login_cli(scenario, monkeypatch):
     calls = []
     monkeypatch.setattr(login, "login", lambda *a: calls.append(a) or 0)
-    monkeypatch.setattr(login, "status", lambda: calls.append("status") or 0)
+    monkeypatch.setattr(login, "logout", lambda *a: calls.append(("logout", *a)) or 0)
+    # (`login --status` and plain `sandbox-ai login` show the table of every login: login_overview.show)
+    shown = types.SimpleNamespace(show=lambda agent, **kw: calls.append(("status", agent, kw.get("hint"))) or 0)
+    monkeypatch.setattr(login, "overview", lambda: shown)
     if scenario == "happy":
         assert login.cli(["codex", "--backend", "bwrap", "--", "login"]) == 0
         # Review finding: launcher options before the agent name work too.
         assert login.cli(["--backend", "bwrap", "claude"]) == 0
         assert calls == [("codex", ["--backend", "bwrap"], ["login"]), ("claude", ["--backend", "bwrap"], None)]
     elif scenario == "sad":
+        # `--logout` without AGENT removed every agent's login: it asks for AGENT (0.2.91), nothing is forgotten.
         with pytest.raises(SystemExit):
-            login.cli([])
+            login.cli(["--logout"])
+        assert calls == []
     else:
-        assert login.cli(["--status"]) == 0 and calls == ["status"]
+        assert login.cli(["--status"]) == 0 and login.cli(["--status", "claude"]) == 0
+        # Plain `sandbox-ai login` shows the overview too, with its hint how to log in (it was refused before 0.2.91).
+        assert login.cli([]) == 0
+        assert calls == [("status", None, False), ("status", "claude", False), ("status", None, True)]
 
 
 def test_login_write_store_replaces_in_place(scenario, private_home, tmp_path):
@@ -656,7 +670,7 @@ def test_doctor_is_a_table_by_section_in_colour(monkeypatch):
     assert "\033[32mok  \033[0m" in text, "ok in green"
     assert "\033[38;5;208mWARN\033[0m" in text and "\033[38;5;208m-> sandbox-ai login claude\033[0m" in text, "orange"
     assert "\033[31mFAIL\033[0m" in text and "\033[90m--  \033[0m" in text, "problems red, not checked grey"
-    assert lines[-1] == "\033[31m1 problem(s), 1 warning(s)\033[0m", "the summary in the colour of the worst"
+    assert lines[-1] == "\033[31m1 problem, 1 warning\033[0m", "the summary in the colour of the worst"
     sections = [line for line in lines if line.startswith("\033[36m")]
     assert [s.replace("\033[36m", "").replace("\033[0m", "") for s in sections] == ["Engine", "Agents", "Project"]
     plain = []

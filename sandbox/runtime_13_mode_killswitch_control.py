@@ -19,7 +19,7 @@
 # relays and the hook server), read-only workspaces, limits, devices, displays, the canary files planted, the
 # telemetry level, whether questions are asked at all (--ask off started no broker) - the launcher says so.
 # The administrator's min_mode is held here too (config.json's policy): a request written by hand reaches the socket.
-MODE_NAMES = ("lax", "low", "medium", "high", "paranoid")  # as modes.NAMES (a test keeps both the same)
+MODE_NAMES = ("open", "lax", "low", "medium", "high", "paranoid")  # as modes.NAMES (a test keeps both the same)
 MODE_STRICT = ("high", "paranoid")  # as modes.STRICT: they come with what they refuse, a scope, a ruleset and a base
 MODE_BASE_KEYS = ("all", "nets", "https", "tcp", "dns", "loopback")
 MODE_PASS = LazyRegex(r"[a-z0-9 .:/,={}-]{1,200}")
@@ -251,7 +251,13 @@ class RunMode:
                 # (first: a write that fails leaves the run as it was - not a stricter network and rules with the
                 # run's own --decide allows still allowing)
                 self.decisions.forget_allows()
-            shown = self.network.set_base(base, reset=reset)
+            direct = self.network.quic_direct
+            self.network.quic_direct = record["name"] == "open"  # (HTTP/3 to any address: udp_relay_parts)
+            try:
+                shown = self.network.set_base(base, reset=reset)
+            except BaseException:
+                self.network.quic_direct = direct
+                raise
             self.rules.set_mode(source, settings)
             if self.broker is not None:
                 scope = narrowest_scope(self.ask_max_scope, record["approval_scope"])
@@ -303,6 +309,9 @@ class RuntimeNetwork:
         # which goes back to the chains as the launcher made them (empty_chains).
         self.rules_applied = None
         self.dns_stub = True  # the supervisor says whether the run has its DNS stub (inner_bootstrap)
+        # The security mode open (at the start, or since RunMode.switch): HTTP/3 goes out directly, past the QUIC
+        # gateway's redirect (udp_relay_parts QUIC_DIRECT).
+        self.quic_direct = False
         # What `net allow --no-inspect HOST` and `--upstream-ca HOST=FILE` gave during the run (the allow file's "tls": the
         # proxy reads them anew). TLS_START: the start's --no-inspect; TLS_WATCHERS: what holds its own copy of the list
         # (the rules, the broker, the names: their no_inspect follows); TLS_CHECK(hosts) refuses a host that cannot pass
@@ -469,7 +478,7 @@ class RuntimeNetwork:
         udp = self.udp_map(state)
         if self.proxied:
             parts.append((relay_rules(self.relays).splitlines(), {}, True, True))
-            parts.append((*udp_relay_parts(udp), True, True))
+            parts.append((*udp_relay_parts(udp, self.quic_direct), True, True))
         if self.gated:
             parts.append((*gate_parts(merged_allow(self.base, effective), list(self.relays), self.refused,
                                       probe=self.dial_first), True, True))
@@ -1868,7 +1877,7 @@ class RunRules:
             bare = value[2:] if value.startswith("*.") else value
             public = sorted(host for host in self.public_git if bare == host or bare.endswith("." + host)
                             or host.endswith("." + bare))
-            if public and self.push_check:
+            if public and self.push_check and (self.settings or {}).get("privacy_check") != "off":
                 return (f"--no-inspect {value} would let pushes to {', '.join(public)} pass unchecked; the privacy check "
                         "needs to see them (start with --privacy-check off)")
             held = next((host for host in known if host and self.same_server(host, value)), None)
@@ -1999,7 +2008,7 @@ class RunRules:
         if isinstance(settings.get("packages"), dict):
             by = settings["packages"].get("by")
             kept["packages"] = {**package_settings({k: v for k, v in settings["packages"].items()
-                                                    if k in PACKAGE_KEYS}),
+                                                    if k in PACKAGE_KEYS}, report=True),
                                 "by": {str(k)[:40]: str(v)[:300] for k, v in by.items()} if isinstance(by, dict)
                                 else {}}
         if isinstance(settings.get("secrets"), dict):
@@ -2007,6 +2016,8 @@ class RunRules:
                                                if k in ("on_send", "on_shape")})
         if isinstance(settings.get("canary_block"), bool):
             kept["canary_block"] = settings["canary_block"]
+        if settings.get("privacy_check") in ("on", "off"):  # (off: lifted live - ProxyServer.privacy_lifted)
+            kept["privacy_check"] = settings["privacy_check"]
         return source, kept
 
     def set_mode(self, source, settings):
@@ -2114,7 +2125,7 @@ class RunDecisions:
                 return []
             changed = {**{k: v for k, v in self.decide.items() if k not in guards},
                        **{kind: "ask" for kind in taken}}
-            profile = {**{k: v for k, v in self.profile.items() if k != "all"},
+            profile = {**{k: v for k, v in self.profile.items() if k not in ("all", "logins")},
                        "decide": {kind: value for kind, value in self.profile["decide"].items()
                                   if kind not in profiled}} if profiled or everything else self.profile
             if self.proxy_run is not None and Path(self.proxy_run).is_dir():
@@ -2132,12 +2143,14 @@ class RunDecisions:
             raise ValueError("decide-kind: list or set")
         category, value = request.get("category"), request.get("value")
         # (default: the URL guard's kind back to what it does without a setting - its key is dropped)
-        reset = value == "default" and decide_known(category) and decide_split(category)[0] in GUARD_VALUES
+        reset = value == "default" and decide_known(category) and decide_split(category)[0] in (*GUARD_VALUES,
+                                                                                                 *DECIDE_LIMITS)
         if not decide_known(category) or not (reset or decide_value_ok(decide_split(category)[0], value)):
             raise ValueError(f"decide-kind: a category ({', '.join(DECIDE_CATEGORIES)}, or KIND@HOST with a DNS "
                              f"name in lower case) and a value ({', '.join(DECIDE_VALUES)}; the URL guard's kinds "
                              "and test-actions take their own: "
-                             + "; ".join(k + ": " + ", ".join(v) for k, v in GUARD_VALUES.items()) + ")")
+                             + "; ".join(k + ": " + ", ".join(v) for k, v in GUARD_VALUES.items())
+                             + "; " + "; ".join(f"{k}: {v[0]} to {v[1]}" for k, v in DECIDE_LIMITS.items()) + ")")
         held = None if reset else decide_forbidden(self.forbid, category, value)
         if held:
             raise ValueError(f"the administrator's policy forbids loosening {held} (forbid_decide): {category}={value} "
@@ -2149,8 +2162,11 @@ class RunDecisions:
             raise ValueError("the administrator's policy approves at most once: an allow for the rest of the run is "
                              "not given (answer each question instead)")
         with self.lock:
-            was = self.decide.get(category, GUARD_DEFAULTS.get(kind_, "ask"))
+            was = self.decide.get(category, GUARD_DEFAULTS.get(kind_, str(PROXY_CONNECTIONS) if kind_ in DECIDE_LIMITS
+                                                               else "ask"))
             changed = {**self.decide, category: value}
+            if kind_ in DECIDE_LIMITS and (reset or value == str(PROXY_CONNECTIONS)):
+                changed.pop(category, None)  # (the runtime's own limit again)
             if kind_ in (*GUARD_VALUES, "test-actions") and (reset or value in (GUARD_DEFAULTS.get(kind_), "none")):
                 # (the default again: the key is dropped - but a host's "none" is what ends the run's wider set for that
                 # host (guard_scope), so it stays while the run has one)
@@ -2897,7 +2913,10 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                               **({"start_allow": {"all": started.get("all") is True,
                                                   "nets": [str(n) for n in started.get("nets") or []],
                                                   "https": [str(n) for n in started.get("https") or []],
-                                                  "tcp": [[str(a), int(p)] for a, p in started.get("tcp") or []]}}
+                                                  "tcp": [[str(a), int(p)] for a, p in started.get("tcp") or []],
+                                                  # (this host itself: only a pair named reaches it, launcher.host_hidden)
+                                                  **({"hidden": [str(h) for h in started["hidden"]]}
+                                                     if isinstance(started.get("hidden"), list) else {})}}
                                  if request.get("op") == "show" and isinstance(
                                      started := getattr(network, "base", None), dict) else {}),
                               **({"taint": taint.shown()} if taint is not None and request.get("op") == "show" else {}),

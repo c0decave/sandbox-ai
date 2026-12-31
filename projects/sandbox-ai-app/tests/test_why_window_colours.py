@@ -107,3 +107,28 @@ def test_an_older_hosts_failed_start_keeps_its_log_path_and_the_count_of_more_wa
     assert parts["warnings"] == ["slow disk", i18n.tr("More warnings in the log: {count}", count=3)]
     assert parts["text"].splitlines()[:2] == ["Podman said:", "Error: x"]
     assert parts["text"].splitlines()[-1] == "Log: /state/sessions/s1/supervisor.log"
+
+
+def test_a_supervisor_that_ended_without_a_word_is_the_error_its_last_heartbeat_a_line_its_fix_a_button():
+    """0.2.91 (user report 2026-12-29: "no clear why"): an orphaned start's proven cause - or what was ruled out - is
+    the error line, when it was last seen alive a line of its own, and a system journal it could not read offered as
+    the text window's button (the launcher's block: a terminal of that host where sudo asks)."""
+    from sandbox_ai_app import said_fix
+    alive = "last seen alive 12:03:02 (210 MB; host memory 93 % used); it ended between 12:03:02 and 12:03:22"
+    cause = ("its supervisor (PID 7) ended without a word: the cause was not found - ruled out: a kill by sandbox-ai "
+             "itself; not checked: the kernel's OOM killer")
+    orphan = {"name": "q1", "state": "orphaned", "ended_by": None, "cause_text": cause, "alive_text": alive,
+              "evidence": f"its sandbox runs on without its supervisor: {cause}; {alive}; save your work in it, then: "
+                          "sandbox-ai stop q1", "help": None, "supervisor_tail": [], "warnings": [],
+              "fixes": [{"id": "journal:group", "commands": [["sudo", "usermod", "-aG", "systemd-journal", "user"]],
+                         "verdict": "manual"}]}
+    parts = why_view.why_parts(Sai(orphan), "nas", "q1")
+    assert parts["error"] == (f"its sandbox runs on without its supervisor: {cause}; save your work in it, then: "
+                              "sandbox-ai stop q1")
+    assert parts["text"].splitlines()[0] == alive[:1].upper() + alive[1:]
+    fix = said_fix.found(parts["text"], ran_on="nas")
+    assert fix is not None and fix.lines() == ["sudo usermod -aG systemd-journal user"]
+    crashed = {**FAILED, "ended_by": "crash", "words": "its supervisor crashed", "warnings": [],
+               "evidence": "its supervisor (PID 7) ended without a word: it crashed: Segmentation fault at x.py:3 in f"}
+    assert why_view.why_parts(Sai(crashed), "local", "q1")["error"].startswith(
+        i18n.tr("its supervisor crashed") + " - its supervisor (PID 7) ended without a word: it crashed")

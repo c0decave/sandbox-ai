@@ -1282,7 +1282,9 @@ def test_a_token_file_given_during_the_run_is_held_as_a_start_holds_it(host, tmp
     assert "goes through the link" in given.stderr and "sandbox-ai git-logins:" in given.stderr
     assert not (run.session / "git-tokens.json").exists()
     assert files_with([run.session], [REGISTRY_TOKEN]) == {}
-    # A token file of yours inside the workspace: your choice, given - with the warning a start gives.
+    # A token file of yours inside the workspace: your choice, given - with the warning a start gives (a risk you
+    # chose: a note of what worked, said in debug mode - quiet on success).
+    host.env["SANDBOX_AI_DEBUG"] = "1"
     inside = host.workspace / "token"
     inside.write_text(GIT_TOKEN + "\n")
     inside.chmod(0o600)
@@ -1312,7 +1314,9 @@ def test_a_relative_token_file_is_kept_as_the_file_it_named(host, tmp_path, monk
     token = elsewhere / "tokens" / "gitea"
     token.write_text(GIVEN_TOKEN + "\n")
     token.chmod(0o600)
+    host.env["SANDBOX_AI_DEBUG"] = "1"  # (how to keep it is a note of what worked: debug mode only, dead-end R06)
     hinted = host.run("git-logins", "give", run.run, "http://localhost:3080", "--file", "tokens/gitea", cwd=elsewhere)
+    del host.env["SANDBOX_AI_DEBUG"]
     assert hinted.returncode == 0, hinted.stderr
     assert f"--git-token-file http://localhost:3080={token}" in hinted.stdout
     kept = host.run("git-logins", "give", run.run, "http://localhost:3080", "--file", "tokens/gitea", "--keep",
@@ -1344,7 +1348,7 @@ def web(host, monkeypatch):
     ran = []
 
     def runner(command, **kwargs):
-        assert command[:3] == [sys.executable, "-I", str(ROOT / "sandbox" / "main.py")], command
+        assert command[:3] == [sys.executable, "-I", str(ROOT / "sandbox" / "launcher" / "main.py")], command
         ran.append(command[3:])
         return subprocess.run([str(host.bin / "python3"), *command[1:]], env=host.env, cwd=host.workspace, **kwargs)
     api = w.Api(lambda name, args, timeout=120, input=None:

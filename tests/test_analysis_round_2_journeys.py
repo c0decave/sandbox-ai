@@ -116,7 +116,8 @@ def test_a_new_users_default_preset_reaches_its_model(host, agent):
     not so. Every basic preset reaches its model once its key is kept (OpenHands: Anthropic's API by its key, as
     nanobot's, Letta Code's and Pi's), and with --browser OpenHands' Canvas is in the sandbox's browser."""
     shown = host.run("presets", "show", f"default-{agent}")
-    options = next((line for line in shown.stdout.splitlines() if line.strip().startswith("options:")), "")
+    # (its fields aligned since the CLI tables of 0.2.91: "options  --api-key ...", was "options: --api-key ...")
+    options = next((line for line in shown.stdout.splitlines() if line.split()[:1] in (["options"], ["options:"])), "")
     for word in options.split():
         if "_API_KEY" in word and "=" in word:
             keep_secret(host, word.rsplit("=", 1)[1])

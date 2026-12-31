@@ -38,8 +38,9 @@ def tor(host, *words, env=None):
 def test_e2e_status_says_what_tor_says_bootstrap_circuits_streams_version_and_warnings(running):
     result = tor(running, "status", "web")
     assert result.returncode == 0, result.stderr
-    first = result.stdout.splitlines()[0]
-    assert first == "web: Tor ready - bootstrapped 100% (Done), 2 circuits built, 3 streams, tor 0.4.8.12", result.stdout
+    lines = result.stdout.splitlines()  # (the start and its tor's state, then its figures as aligned fields)
+    assert lines[:5] == ["web  Tor ready", "  bootstrapped  100% (Done)", "  circuits      2 built", "  streams       3",
+                         "  version       tor 0.4.8.12"], result.stdout
     assert "read 120.6 KiB, written 7.7 KiB" in result.stdout
     assert "Your guard Guardian is failing" in result.stdout
     execs = (running.directory / "tor-container" / "execs.jsonl").read_text().splitlines()
@@ -57,7 +58,8 @@ def test_e2e_status_json_with_circuits_has_the_relays_and_their_countries(runnin
         ("Guardian", "de", "203.0.113.10"), ("Middleman", "nl", "203.0.113.20"), ("Exiter", None, "203.0.113.30")]
     assert hops[0]["fingerprint"] == FP_GUARD and hops[2]["fingerprint"] == FP_EXIT
     text = tor(running, "status", "web", "--circuits").stdout
-    assert "circuit 11: GENERAL BUILT, 2 streams" in text and "1. Guardian (DE) 203.0.113.10 guard" in text
+    row = next(line for line in text.splitlines() if line.split()[:1] == ["11"])  # (the circuits: a table)
+    assert row.split()[:4] == ["11", "GENERAL", "BUILT", "2"] and "1. Guardian (DE) 203.0.113.10 guard" in text
     assert "3. Exiter (?) 203.0.113.30 exit" in text
 
 
@@ -112,7 +114,8 @@ def test_e2e_a_tor_start_without_a_control_socket_is_down_with_the_reason_and_it
     assert result.returncode == 0 and data["state"] == "down" and data["problem"]["code"] == "no-control"
     assert "older sandbox-ai" in data["problem"]["error"]
     plain = tor(running, "status", "web").stdout
-    assert plain.splitlines()[0].startswith("web: Tor does not answer (tor has no control socket here")
+    assert plain.splitlines()[0] == "web  Tor does not answer", plain  # (why: below it, red on a terminal)
+    assert plain.splitlines()[1].startswith("  tor has no control socket here"), plain
 
 
 def test_e2e_an_unknown_start_and_a_stopped_one_are_refused(running):

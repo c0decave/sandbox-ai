@@ -537,8 +537,9 @@ def test_ended_while_it_starts_there_says_that_it_was_imported_and_how_to_go_on(
     host = Ended()
     with pytest.raises(guard.Interrupted):
         st.transfer(m, "work", "ct1", move=True, run=host.run, run_stream=host.run_stream, out=lines.append)
-    assert any("was imported on ct1 as work; its start there was ended" in line and "resume work" in line
-               and "stays here as it was" in line for line in lines), lines
+    # (how to go on: the one command that starts it there and finishes the move - R2 C6)
+    assert any("was imported on ct1 as work; its start there was ended" in line and "session move work ct1 --finish"
+               in line and "stays here as it was" in line for line in lines), lines
 
 
 # --- a folder of two spellings (a link in its path): the map holds for both (user 2026-12-13) -----------------------
@@ -627,7 +628,8 @@ def test_a_copy_with_its_state_sends_its_rules_file_not_this_machines_path(tmp_p
 def test_a_copy_with_its_state_takes_the_projects_own_ruleset_along(tmp_path, st, monkeypatch):
     """Class review round 2 (R2A-1): a session whose trusted project file has its own "rules" was refused on the
     state path ("holds only on this machine") although the config-only path sends it (`rules receive`). Both send
-    it now; an export (no host) still says that it does not go along."""
+    it now; an export (no host) carries it in its start plan (archive version 4: user 2026-12-28 - transfer_mcp.py),
+    and its import keeps it."""
     make_session(tmp_path)
     monkeypatch.setattr(m.launcher(), "load_project_config",
                         lambda a: ("/srv/w/.sandbox-ai.json", {"version": 1, "agent": "claude", "rules": RULES}))
@@ -638,7 +640,11 @@ def test_a_copy_with_its_state_takes_the_projects_own_ruleset_along(tmp_path, st
     options = start_options(host.archives[-1])
     assert options[options.index("--rules") + 1] == RECEIVED, options
     result, out = export(st, tmp_path)
-    assert any("holds only on this machine" in line for line in st.export_lines(result))
+    assert not any("holds only on this machine" in line for line in st.export_lines(result))
+    import tarfile
+    with tarfile.open(out) as tar:
+        manifest = json.loads(tar.extractfile(next(n for n in tar.getnames() if n.endswith("/manifest.json"))).read())
+    assert manifest["version"] == 4 and manifest["parts"]["start"]["along"]["rules"] == RULES
 
 
 def test_a_check_with_its_state_sends_the_ruleset_its_dry_run_needs_and_says_so(tmp_path, st):

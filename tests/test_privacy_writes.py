@@ -205,7 +205,9 @@ def test_allow_always_remembers_the_rule_to_the_host_and_forget_takes_it_back(ru
         assert known["details"]["privacy_warnings:privacy:ticket@api.github.com"]["question"] == "1-1-1"
         listed = []
         assert approvals.main(["remembered"], out=listed.append) == 0
-        assert any(line.startswith("  allow privacy:ticket@api.github.com  privacy warning; added") for line in listed)
+        # (a table with an ACTION and an ENTRY column since the CLI tables of 0.2.91)
+        assert any(line.split()[:4] == ["allow", "privacy:ticket@api.github.com", "privacy", "warning;"]
+                   and "added" in line for line in listed), listed
         assert approvals.main(["forget", project, "privacy:ticket@api.github.com"], out=listed.append) == 0
         assert approvals.privacy_for(tmp_path / "app") == []
     finally:

@@ -1116,11 +1116,42 @@ def sessions_command(args, out=print, runs=None, directories=None):
     if args.json:
         out(json.dumps(items, indent=2))
         return 0
+    t = textout()
     if not items:
-        out(f"no SSH sessions recorded ({origin})")
-    for item in items:
-        out((f"{one_line(item['name'], 60)}: " if several else "") + describe(item))
+        t.paragraph(f"no SSH sessions recorded ({origin})", "muted", out)
+        return 0
+    # (a table, the state in its colour and the command last - before: describe()'s one line per session)
+    t.table([*(["RUN"] if several else []), "ID", "KIND", "STARTED", "USER@TARGET", "STATE", "IN", "OUT", "WHAT"],
+            [[*([one_line(item["name"], 60)] if several else []), one_line(item.get("id") or "?", 40),
+              one_line(item.get("kind") or "?", 12), when(item.get("started")),
+              f"{one_line(item.get('user') or '', 24)}@{one_line(item.get('target') or '', 40)}",
+              t.style("live", "ok") if item.get("live") else t.style("ended", "muted"),
+              bytes_shown(item.get("bytes_in", 0)), bytes_shown(item.get("bytes_out", 0)),
+              " - ".join(part for part in (one_line(item.get("command") or "", 80), "" if item.get("live") else
+                                           f"ended {one_line(item.get('reason') or '', 200)}".strip()) if part)
+              or "-"] for item in items], out, indent=0)
     return 0
+
+
+def bytes_shown(value):
+    """A count of bytes as a size ("512 B", "1.5 KiB"); any other value as one line."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return one_line(value, 20)
+    for unit, shift in (("GiB", 30), ("MiB", 20), ("KiB", 10)):
+        if value >= 1 << shift:
+            return f"{value / (1 << shift):.1f} {unit}"
+    return f"{value} B"
+
+
+def textout():
+    """textout.py, loaded once (the layout of every command's tables)."""
+    loaded = globals().get("_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_ssh_proxy", HERE / "textout.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        globals()["_textout"] = loaded
+    return loaded
 
 
 def decode_text(text):

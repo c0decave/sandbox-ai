@@ -315,6 +315,18 @@ def test_the_sandboxes_page_lists_the_bridges_and_marks_both_sessions(window, en
     assert state_of(page, "alpha")[0] == "running" and box.empty.isVisibleTo(box) and not box.table.isVisibleTo(box)
 
 
+def test_a_bridge_with_both_sessions_in_pentest_mode_is_marked(window, env, monkeypatch, wait):
+    """0.2.91 (review P4 E3): both sessions in Pentest Mode - the bridge asks nothing and lifts its limits - is one
+    short mark in its row ("pentest": true of bridge list --json), in German too."""
+    page = bridge_page(window, env, monkeypatch, wait, rows=[dict(row, pentest=row["id"] == "1a2b3c4d") for row in ROWS])
+    box, state = page.bridges_box, 4
+    assert box.table.item(widgets.find_row(box.table, "1a2b3c4d"), state).text() == "active · Pentest Mode"
+    assert "Pentest" not in box.table.item(widgets.find_row(box.table, "5e6f7a8b"), state).text()
+    i18n.set_language("de")
+    box.show_rows()
+    assert "Pentest-Modus" in box.table.item(widgets.find_row(box.table, "1a2b3c4d"), state).text()
+
+
 def test_new_bridge_offers_the_running_agent_sessions_and_confirms_the_egress_warning(window, env, monkeypatch, wait):
     page = bridge_page(window, env, monkeypatch, wait)
     box = page.bridges_box

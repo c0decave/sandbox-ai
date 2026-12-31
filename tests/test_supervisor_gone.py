@@ -71,9 +71,10 @@ def test_a_pod_podman_cannot_remove_keeps_its_run_directory_is_ended_or_cut_and_
     assert "start: ended with exit status" in log  # (its end is not recorded in its history: it has not ended)
     # sandbox-ai list says precisely what happened and what to do, not only "orphaned" (and so does --json).
     listed = host.run("list", env=LIVE)
-    assert "orphaned" in listed.stdout and f"{record['name']} is orphaned: its supervisor ended at " in listed.stdout
-    assert "no space left on device" in listed.stdout and "its network could not be cut" in listed.stdout
-    assert f"then: sandbox-ai stop {record['name']}, then: sandbox-ai resume {record['name']}" in listed.stdout
+    said = " ".join(listed.stdout.split())  # (the notes below the table wrap at the width: CLI tables A of 0.2.91)
+    assert "orphaned" in said and f"{record['name']} is orphaned: its supervisor ended at " in said
+    assert "no space left on device" in said and "its network could not be cut" in said
+    assert f"then: sandbox-ai stop {record['name']}, then: sandbox-ai resume {record['name']}" in said
     entry = [e for e in json.loads(host.run("list", "--json", env=LIVE).stdout) if e.get("run") == record["run"]][0]
     assert entry["state"] == "orphaned" and "no space left on device" in entry["orphaned_why"]
     # sandbox-ai stop ends it (its kept run directory names it) and removes what was left
@@ -378,7 +379,9 @@ def test_a_session_orphaned_by_its_supervisors_end_says_why_in_status_list_and_d
     assert why.endswith("sandbox-ai stop sandbox-ai-coding, then: sandbox-ai resume sandbox-ai-coding")
     lines = []
     h.st.show([entry], out=lines.append, colour=False, flat=True)
-    assert lines[-1] == f"sandbox-ai-coding is orphaned: {why}"
+    # (wrapped at the width, each further line indented by 2: CLI tables A of 0.2.91)
+    note = "\n".join(lines).rsplit("\nsandbox-ai-coding is orphaned: ", 1)[1]
+    assert " ".join(f"sandbox-ai-coding is orphaned: {note}".split()) == " ".join(f"sandbox-ai-coding is orphaned: {why}".split())
     doctor = load("doctor")
     level, title, said, fix = doctor.check_orphans(lambda: [entry])
     assert (level, title) == ("fail", "Orphaned starts") and "sandbox-ai-coding" in said and why in fix

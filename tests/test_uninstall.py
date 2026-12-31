@@ -626,11 +626,12 @@ def test_a_copy_not_installed_by_install_sh_removes_nothing(fake_copy, monkeypat
     assert "pipx uninstall sandbox-ai-app" in said and "--purge" in said and lines == []
     monkeypatch.setattr(u, "copy_kind", lambda *a, **k: {"kind": "checkout", "data": None, "prefix": None,
                                                          "how": "a git checkout", "refused": None})
-    assert u.main(["--purge", "--secrets", "--yes"], out=lines.append) == 1, "a checkout: never purged from there"
+    assert u.main(["--yes"], out=lines.append) == 1, "a checkout without --purge: nothing of it is ours to remove"
     assert (home / "state/sandbox-ai/sessions").is_dir() and (home / "data/sandbox-ai/secrets").is_dir()
+    assert "--purge removes it" in capsys.readouterr().err, "the way on is named: --purge (dead-end round R23)"
 
 
-@pytest.mark.parametrize("kind", ["pip", "pipx", "package"])
+@pytest.mark.parametrize("kind", ["pip", "pipx", "package", "checkout", "folder"])
 def test_purge_of_a_pip_or_package_copy_removes_the_data_and_says_how_to_remove_the_program(fake_copy, monkeypatch,
                                                                                             capsys, kind):
     """--purge for a pip, pipx, AppImage or .pyz copy: the data goes as for an install.sh installation (the same
@@ -638,7 +639,11 @@ def test_purge_of_a_pip_or_package_copy_removes_the_data_and_says_how_to_remove_
     home, ran = fake_copy
     how = {"pip": "installed with pip: /venv/bin/python -m pip uninstall sandbox-ai-app",
            "pipx": "installed with pipx: pipx uninstall sandbox-ai-app",
-           "package": "runs from /apps/sandbox-ai.pyz: delete that file to uninstall it: rm /apps/sandbox-ai.pyz"}[kind]
+           "package": "runs from /apps/sandbox-ai.pyz: delete that file to uninstall it: rm /apps/sandbox-ai.pyz",
+           # (a git checkout, a loose folder: their data purged too, the folder itself is yours - dead-end round R23:
+           # "nothing removed", with no way on but deleting sandbox-ai's folders by hand)
+           "checkout": "runs from a git checkout (/src/sandbox-ai): delete the checkout yourself",
+           "folder": "runs from a folder install.sh did not install (/opt/sai): delete it yourself"}[kind]
     monkeypatch.setattr(u, "copy_kind", lambda *a, **k: {"kind": kind, "data": None, "prefix": None, "how": how,
                                                          "refused": None})
     monkeypatch.setattr(u, "installer_targets", lambda copy: pytest.fail("no install.sh installation to list"))
@@ -695,14 +700,23 @@ def test_copy_kind_names_the_program_to_remove(tmp_path):
 # --- end to end ---------------------------------------------------------------------------------------------------
 
 def test_e2e_a_checkout_says_what_to_do_and_removes_nothing(world):
-    for args in (["uninstall", "--yes"], ["uninstall", "--purge", "--secrets", "--yes"], ["uninstall", "--dry-run"]):
+    for args in (["uninstall", "--yes"], ["uninstall", "--dry-run"]):
         result = world.run(*args)
         assert result.returncode == 1, (args, result.stdout, result.stderr)
         assert "git checkout" in result.stdout + result.stderr and str(ROOT) in result.stdout + result.stderr
+        assert "--purge removes it" in result.stderr, "the way on is named"
     assert (world.state / "sessions/web/home/.bashrc").is_file() and (world.config / "defaults.json").is_file()
     world.secrets_intact()
     world.theirs_intact()
     assert "localhost/claude-sandbox:latest" in world.image_names()
+    # --purge: sandbox-ai's data goes as for any copy, the checkout itself stays yours (dead-end round R23: it was
+    # "nothing removed" with no way on)
+    result = world.run("uninstall", "--purge", "--secrets", "--yes")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert not (world.state / "sessions").exists() and not (world.config / "defaults.json").exists()
+    assert "the program itself stays" in result.stdout and "git checkout" in result.stdout
+    assert (ROOT / "sandbox" / "uninstall.py").is_file()
+    world.theirs_intact()
 
 
 def test_e2e_installed_copy(world):

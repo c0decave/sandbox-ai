@@ -362,9 +362,10 @@ def test_e2e_the_profiles_settings_reach_the_tor_container(host):
     text = result.stdout + result.stderr
     assert "Tor did not finish its bootstrap in 1 attempt (each 300 s, up to 600 s while it still rose" in text
     assert "stalled at 69% (Loading relay descriptors) for 6" in text and "trying again" not in text
-    shown = host.run("vpn", "show", "tor-test")
-    assert "bootstrap: 300 s per attempt (up to 600 s while its percentage still rises), 1 attempt, tried again " \
-           "after 60 s" in shown.stdout
+    # (aligned fields, wrapped, since the CLI tables of 0.2.91: read with its blanks joined)
+    shown = " ".join(host.run("vpn", "show", "tor-test").stdout.split())
+    assert "bootstrap 300 s per attempt (up to 600 s while its percentage still rises), 1 attempt, tried again " \
+           "after 60 s" in shown, shown
 
 
 def test_e2e_the_users_start_through_tor_goes_on_after_a_stall_and_says_it_in_launcher_log(host):

@@ -165,7 +165,7 @@ def test_store_writeback_keeps_the_login_and_says_why(issuer, tmp_path):
     (store / ".codex/auth.json").chmod(0o600)
     (home / ".codex/auth.json").write_text(json.dumps(stored))
     original = s.auth_store
-    s.auth_store = lambda agent: store
+    s.auth_store = lambda agent, name=None: store  # (named logins, 0.2.91: auth_store(agent, name))
     try:
         a = s.parse_args(["codex"])
         before = s.store_writeback_state(a, home)
@@ -191,7 +191,7 @@ def store_and_home(tmp_path, stored, monkeypatch):
         (folder / ".codex").mkdir(parents=True)
         (folder / ".codex/auth.json").write_text(json.dumps(stored))
         (folder / ".codex/auth.json").chmod(0o600)
-    monkeypatch.setattr(s, "auth_store", lambda agent: store)
+    monkeypatch.setattr(s, "auth_store", lambda agent, name=None: store)
     a = s.parse_args(["codex"])
     return home, store, a, s.store_writeback_state(a, home)
 

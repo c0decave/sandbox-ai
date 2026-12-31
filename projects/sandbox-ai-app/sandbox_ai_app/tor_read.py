@@ -7,6 +7,15 @@ from . import backend
 from .files import error_words, printable_text
 
 
+class Said(str):
+    """The words of a refusal with sandbox-ai's CODE ("paused", "old-container", "not-tor" ...): what its fix is."""
+
+    def __new__(cls, text, code=None):
+        made = super().__new__(cls, text)
+        made.code = code
+        return made
+
+
 def read(sai, host, start, circuits=False):
     """(status, error): `sandbox-ai tor status` for START on HOST - its document, or None with the words that say why
     there is none (a start that does not run behind Tor, one of an older sandbox-ai, a host without the command).
@@ -16,6 +25,6 @@ def read(sai, host, start, circuits=False):
     except backend.HostTooOld as exc:
         return None, printable_text(str(exc))
     except backend.AgentsRefused as exc:
-        return None, printable_text(str(exc))
+        return None, Said(printable_text(str(exc)), getattr(exc, "code", None))
     except (ValueError, OSError) as exc:
         return None, error_words(exc)

@@ -35,6 +35,7 @@ symbol, flag tags) and the joiners of scripts that need them are no findings.
                                      them (exit 0: none, 1: findings, 2: a path not readable)
 """
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -484,14 +485,46 @@ def main(argv, out=print):
     if a.json:
         out(json.dumps({"paths": results, "findings": total, "unreadable": missing}, ensure_ascii=True))
     else:
+        t = textout()
+        # (each path a heading with what was found, its findings a table: where, the rule, what - before: one line of
+        # up to 300 characters each)
         for item in results:
-            if item["findings"]:
-                out(f"{item['path']}: {summary(item['findings'])}")
-                for line in lines(item["findings"], limit=len(item["findings"])):
-                    out(f"  {line}")
-            else:
-                out(f"{item['path']}: no findings")
+            shown = t.home_short(escaped(item["path"], 300))
+            if not item["findings"]:
+                out(t.style(shown, "accent") + "  " + t.style("no findings", "ok"))
+                continue
+            out(t.style(shown, "accent") + "  " + t.style(summary(item["findings"]), "warn"))
+            rows = [finding_row(finding) for finding in item["findings"]]
+            # (a WHERE of a deep folder - a rootfs's etc/pam.d/... - took the table to 260 of 80 columns: it keeps its
+            #  first folder, its file and line, its middle cut, so WHAT has 30 columns at least; cli review R5)
+            rule = max([4] + [len(row[1]) for row in rows])
+            room = max(24, t.width() - 2 - rule - 4 - 30)
+            t.table(["WHERE", "RULE", "WHAT"], [[t.path_shortened(where, room), *rest] for where, *rest in rows], out)
     return 2 if missing else 1 if total else 0
+
+
+def finding_row(finding):
+    """[where, rule, what] of a finding for scan's table (line_of's words)."""
+    where = f"{finding['file']}:{finding['line']}" if finding.get("file") else f"line {finding['line']}"
+    evidence = finding.get("chars") or finding.get("match") or ""
+    what = finding["reason"] + (f" ({evidence})" if evidence else "")
+    if finding.get("hidden"):
+        what += f"; hidden text: {escaped(finding['hidden'], 120)!r}"
+    elif finding.get("text"):
+        what += f": {finding['text']}"
+    return [where, finding["rule"], what]
+
+
+def textout():
+    """textout.py, loaded once (the layout of every command's tables)."""
+    loaded = globals().get("_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_lint", Path(__file__).resolve().parent
+                                                      / "textout.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        globals()["_textout"] = loaded
+    return loaded
 
 
 if __name__ == "__main__":

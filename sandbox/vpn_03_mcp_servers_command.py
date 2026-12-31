@@ -877,14 +877,34 @@ def show(name, as_json=False, out=print):
     if as_json:
         out(json.dumps(facts, indent=2))
         return 0
-    for key, value in facts.items():
-        if key == "settings":  # (what vpn set changes: for the app and the web; its values are in the lines above)
-            continue
-        out(f"{key}: {', '.join(map(str, value)) if isinstance(value, list) else value}")
-    named = {key: value for key, value in facts.get("settings", {}).items() if key.endswith("secret") and value}
-    for key, value in named.items():
-        out(f"{key.replace('-', ' ')}: {value}")
+    t = textout()
+    # (the profile as the heading, its facts as aligned fields: words, not True/False or lists - before: "key: value")
+    t.section(facts["profile"], out=out, note=f"{facts['type']}, {facts['provider']}")
+    t.fields([(key.replace("_", " "), fact_text(value)) for key, value in facts.items()
+              if key not in ("settings", "profile", "type", "provider")]  # (settings: for the app and the web)
+             + [(key.replace("-", " "), value) for key, value in facts.get("settings", {}).items()
+                if key.endswith("secret") and value], out=out)
     return 0
+
+
+def fact_text(value):
+    """A fact of describe() in words: a list's items with commas, yes/no for a truth, "-" for none."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (list, tuple)):
+        return ", ".join(map(str, value)) or "-"
+    return "-" if value is None or value == "" else str(value)
+
+
+def textout():
+    """textout.py, loaded once (the layout of every command's tables)."""
+    loaded = globals().get("_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout_for_vpn", HERE / "textout.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        globals()["_textout"] = loaded
+    return loaded
 
 
 def list_command(as_json=False, out=print):
@@ -898,11 +918,15 @@ def list_command(as_json=False, out=print):
     if as_json:
         out(json.dumps(rows, indent=2))
     elif not rows:
-        out("no VPN profiles; add one with: sandbox-ai vpn add NAME --wireguard FILE (or --openvpn, --mullvad, "
-            "--tailscale, --tor)")
+        textout().paragraph("no VPN profiles; add one with: sandbox-ai vpn add NAME --wireguard FILE (or --openvpn, "
+                            "--mullvad, --tailscale, --tor)", "muted", out)
     else:
-        for facts in rows:
-            out(f"{facts['profile']}  {facts['type']}  {facts['provider']}  {', '.join(facts.get('endpoints') or [])}")
+        t = textout()
+        # (a table, a damaged profile's error in red where its endpoints are - before: "NAME  TYPE  ..." unaligned)
+        t.table(["PROFILE", "TYPE", "PROVIDER", "ENDPOINTS"],
+                [[facts["profile"], facts["type"], facts["provider"],
+                  t.style(f"damaged: {facts['error']}", "bad") if facts.get("error") else
+                  ", ".join(facts.get("endpoints") or []) or "-"] for facts in rows], out, indent=0)
     return 0
 
 
@@ -1042,7 +1066,9 @@ def command(args, out=print):
     if not args.tor and (args.bridges or args.bridge_secret or args.exit_country or args.socks
                          or any(getattr(args, key) is not None for key in BOOTSTRAP_OPTIONS)):
         raise ValueError("--bridges, --bridge-secret, --exit-country, --socks and --bootstrap-* are for --tor")
-    if profile_path(args.name).exists() and not args.force:
+    if profile_path(args.name).exists() and not args.force and not fixes_module().choice_asked(
+            f"a VPN profile {args.name} exists already: replace it (the tunnel of every start that uses it changes)"):
+        # (asked on a terminal, No first: a yes replaces it right here - dead-end round R15)
         raise ValueError(f"a VPN profile {args.name} exists already; add --force to replace it")
     clash = [other for other in list_profiles() if other != args.name and
              secret_name(other, "") == secret_name(args.name, "")]
@@ -1060,7 +1086,9 @@ def command(args, out=print):
         profile = add_tailscale(args, out)
     save_profile(profile)
     facts = describe(profile)
-    out(f"VPN profile {args.name} added: {facts['type']}, {facts['provider']}, "
-        f"{', '.join(facts.get('endpoints') or [])}; check it with: sandbox-ai vpn check {args.name}")
+    # (its provider said once - "tor, tor, the Tor network" before, review R4)
+    said = list(dict.fromkeys([facts["type"], facts["provider"], ", ".join(facts.get("endpoints") or [])]))
+    out(f"VPN profile {args.name} added: {', '.join(part for part in said if part)}; check it with: "
+        f"sandbox-ai vpn check {args.name}")
     fixes_module().next_offered("check it", ["sandbox-ai", "vpn", "check", args.name])  # (asked once on a terminal)
     return 0

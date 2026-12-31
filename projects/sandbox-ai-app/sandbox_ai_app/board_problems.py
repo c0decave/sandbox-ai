@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QPlainTextEdit, QVBoxLayout,
 )
 
-from . import applog, board as B
+from . import applog, board as B, widgets
 from .files import printable, printable_text
 from .again import alive
 from .i18n import tr
@@ -78,7 +78,7 @@ class ProblemDetails(QDialog):
         self.lacking = plain_label(role="secondary", selectable=True)
         self.lacking.setAccessibleName(tr("What fixes it"))
         self.lacking.hide()
-        layout.addWidget(self.lacking)
+        layout.addWidget(widgets.bounded(self.lacking, lines=10))  # (a long list of lines scrolls)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         self.fix_button = buttons.addButton(tr("Fix…"), QDialogButtonBox.ButtonRole.ActionRole)
         self.fix_button.setToolTip(safe_tooltip(tr(

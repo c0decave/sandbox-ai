@@ -117,6 +117,17 @@ def launcher():
     return _launcher
 
 
+def textout():
+    """textout.py beside this file (aligned tables, state colours only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
+
+
 def given(a):
     return [option for option, dest in OPTIONS.items() if getattr(a, dest, None) not in (None, False)]
 
@@ -1105,13 +1116,29 @@ def pending(runs=None, alive=None):
     return found
 
 
-def restart_offered(name):
-    """The session NAME started again for a new ARTEX (sandbox-ai resume NAME --restart: its conversation continues),
-    asked on a terminal (fixes.restart_offered); its exit status, None when nobody was asked or it was declined."""
+def restart_offered(name, more=()):
+    """The session NAME started again for a new ARTEX (sandbox-ai resume NAME --restart [MORE]: its conversation
+    continues), asked on a terminal (fixes.restart_offered); its exit status, None when nobody was asked or it was
+    declined."""
     spec = importlib.util.spec_from_file_location("sandbox_ai_fixes_for_artex", HERE / "fixes.py")
     fixes = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixes)
-    return fixes.restart_offered(None, ["resume", name, "--restart"])
+    return fixes.restart_offered(None, ["resume", name, "--restart", *more])
+
+
+def without_artex(name, runs=None, alive=None):
+    """The start's name of the running start NAME (its name or run) that has no ARTEX - one start only - or None."""
+    folder = Path(runs) if runs is not None else launcher().runs_dir()
+    found = []
+    for record_path in sorted(folder.glob("*/run.json")):
+        record = read_json(record_path)
+        if record is None or record.get("artex") or record.get("kind", "agent") != "agent" or \
+                not (alive or run_alive)(record):
+            continue
+        start = record.get("start") if isinstance(record.get("start"), str) else None
+        if name in (record_path.parent.name, record.get("run"), start, record.get("name")) and start:
+            found.append(start)
+    return found[0] if len(set(found)) == 1 else None
 
 
 def ended_console_text(entry):
@@ -1191,13 +1218,15 @@ def data_command(args, out=print, l=None, run=None, ask=None):
         if not found:
             out("no volume of ARTEX's data on this machine")
             return 0
-        for entry in found:
-            whose = {"in use": f"of the session {entry['session']}",
-                     "kept": f"kept after the session {entry['session']} was deleted ({entry['deleted']})",
-                     "left": "its session is gone"}[entry["state"]]
-            out(f"{entry['volume']}  {size_words(entry['bytes'])}  {whose}")
+        t = textout()
+        t.grid(["VOLUME", "SIZE", "STATE", "SESSION"],
+               [[entry["volume"], "-" if entry["bytes"] is None else size_words(entry["bytes"]), t.state(entry["state"]),
+                 {"in use": f"{entry['session']}",
+                  "kept": f"{entry['session']} (deleted {str(entry['deleted'])[:16].replace('T', ' ')})",
+                  "left": "gone"}[entry["state"]]] for entry in found], right=(1,), out=out, indent=0)
         if any(entry["state"] != "in use" for entry in found):
-            out(f"back one up: {BACKUP.format(volume='VOLUME')}; remove one: sandbox-ai artex data delete VOLUME")
+            t.prose(f"back one up: {BACKUP.format(volume='VOLUME')}; remove one: sandbox-ai artex data delete VOLUME",
+                    out, "muted")
         return 0
     by_name = {entry["volume"]: entry for entry in found}
     for volume in args.volume:
@@ -1236,6 +1265,27 @@ def data_command(args, out=print, l=None, run=None, ask=None):
     return 1 if failed else 0
 
 
+def carry_command(args, out=print, l=None):
+    """sandbox-ai artex data send SESSION | receive SESSION (artex_carry.py): ARTEX's data of a session to standard
+    output (exit status 3: it has none), or from standard input into the stopped session's own volume."""
+    from importlib import util
+    l = l or launcher()
+    spec = util.spec_from_file_location("sandbox_ai_artex_carry", HERE / "artex_carry.py")
+    carry = util.module_from_spec(spec)
+    spec.loader.exec_module(carry)
+    sessions = l.load_sessions_module()
+    if args.action == "send":
+        if sys.stdout.isatty():
+            raise ValueError("send writes ARTEX's data to standard output: pipe it (| sandbox-ai artex data receive "
+                             "SESSION)")
+        if carry.send(sessions, args.session, sys.stdout.buffer) is None:
+            print(f"sandbox-ai artex: no ARTEX data of {l.printable(args.session)} here", file=sys.stderr)
+            return carry.NONE
+        return 0
+    out(carry.receive(sessions, args.session, sys.stdin.buffer))
+    return 0
+
+
 def console_command(argv, out=print, runs=None):
     import argparse
     parser = argparse.ArgumentParser(prog="sandbox-ai artex", description="ARTEX beside an agent (--artex): its "
@@ -1259,7 +1309,19 @@ def console_command(argv, out=print, runs=None):
     removing = actions.add_parser("delete", help="remove volumes of ARTEX's data whose session was deleted")
     removing.add_argument("volume", nargs="+", metavar="VOLUME", help="a volume, as sandbox-ai artex data list names it")
     removing.add_argument("-y", "--yes", action="store_true", help="without asking")
+    # (the two ends of ARTEX's data going along with a copy or move of its session: artex_carry.py)
+    sending = actions.add_parser("send", help="ARTEX's data of SESSION to standard output (a copy or move sends it)")
+    sending.add_argument("session", metavar="SESSION")
+    taking = actions.add_parser("receive", help="ARTEX's data from standard input as the data of the stopped "
+                                                "SESSION (a copy or move sends it, before its first start)")
+    taking.add_argument("session", metavar="SESSION")
     args = parser.parse_args(argv)
+    if args.command == "data" and args.action in ("send", "receive"):
+        try:
+            return carry_command(args, out)
+        except ValueError as exc:
+            print(f"sandbox-ai artex: {exc}", file=sys.stderr)
+            return 2
     if args.command == "data":
         try:
             return data_command(args, out)
@@ -1299,6 +1361,12 @@ def console_command(argv, out=print, runs=None):
         if not waiting:
             print(shown("sandbox-ai artex: no running start with ARTEX's console"
                         + (f" named {args.run}" if args.run else "") + " (start one with --artex)"), file=sys.stderr)
+            # (a start of that name runs without ARTEX: its restart with it asked - No first - and done here; the
+            # conversation continues - dead-end round R10)
+            start = without_artex(args.run, runs) if args.run and not args.json else None
+            if start:
+                status = restart_offered(start, ["--artex"])
+                return 1 if status is None else status
         return 1
     entry = found[0]
     if entry.get("state") == "ended":
@@ -1317,8 +1385,9 @@ def console_command(argv, out=print, runs=None):
             f"{BACKUP.format(volume=entry['volume'])})" if entry["volume"] else
             "kept with the session (its Podman volume)" if entry["data"] == "session" else
             "new at every start (gone with the run)")
-    out(f"{entry['name']}: {entry['url']}\n  user:     {entry['user']}\n  password: {entry['password']}\n"
-        f"  data:     {data}")
+    t = textout()
+    t.section(f"{entry['name']}: {entry['url']}", out)
+    t.pairs([("user", entry["user"]), ("password", entry["password"]), ("data", data)], out)
     return 0
 
 

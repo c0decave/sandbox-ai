@@ -101,7 +101,8 @@ def test_list_and_show(sandbox, tmp_path):
                                             "by_name": []}
 
 
-def test_allow_host_reaches_firewall_proxy_and_hosts_in_place(sandbox):
+def test_allow_host_reaches_firewall_proxy_and_hosts_in_place(sandbox, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode only)
     status, lines = run_net(["allow", "--allow-host", "example.org", "--allow-tcp", "192.0.2.9:5432"])
     assert status == 0
     text = "\n".join(lines)
@@ -402,7 +403,8 @@ def test_a_forged_control_request_meets_the_mode(tmp_path):
 
 # --- DNS during the run (sandbox-ai net allow --dns) ----------------------------------------------------------
 
-def test_allow_dns_opens_port_53_of_the_nameservers_only(sandbox):
+def test_allow_dns_opens_port_53_of_the_nameservers_only(sandbox, monkeypatch):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode only)
     status, lines = run_net(["allow", "--dns"])
     assert status == 0, lines
     rules = sandbox["applied"][-1]
@@ -589,6 +591,7 @@ def git_fill(tokens, url, extra_config=()):
 
 
 def test_allow_git_token_gives_the_running_sandbox_a_login(sandbox, monkeypatch, capsys):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode only)
     tokens = git_ready(sandbox)
     monkeypatch.setenv("GITEA_TOKEN", TOKEN)
     # Without the human's word nothing is put where the agent can read it: refused, naming the run and the way.
@@ -921,6 +924,7 @@ def talk(port, line=b"ping\n"):
 
 
 def test_allow_host_port_relays_the_hosts_port_until_revoked(sandbox, monkeypatch, host_service, capsys):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode only)
     listening = relay_ready(sandbox, monkeypatch)
     status, lines = run_net(["allow", "--allow-host-port", str(host_service)])
     assert status == 0, capsys.readouterr().err
@@ -1771,6 +1775,7 @@ def proxy_ready(sandbox, tmp_path, monkeypatch=None, **fields):
 
 
 def test_allow_api_key_gives_the_running_sandboxs_proxy_a_key(sandbox, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SANDBOX_AI_NOTES", "1")  # (how to keep it: a note of what worked, debug mode only)
     keys = proxy_ready(sandbox, tmp_path, monkeypatch)
     monkeypatch.setattr(net.launcher(), "load_secret_store_module",
                         lambda: type("S", (), {"get": staticmethod(lambda name: {"OPENROUTER": KEY}.get(name))}))
@@ -1920,7 +1925,7 @@ def test_net_list_says_in_short_what_each_running_sandbox_may_reach(tmp_path, mo
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     lines = []
     assert net.main(["list"], out=lines.append) == 0
-    assert lines == ["No sandbox is running. Start one with: sandbox-ai claude (or another agent: sandbox-ai --help)"]
+    assert lines == ["No sandbox is running. Start one: sandbox-ai claude (or another agent)"]
     runs = net.launcher().runs_dir()
     now = time.time()
 

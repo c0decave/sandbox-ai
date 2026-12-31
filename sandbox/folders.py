@@ -10,6 +10,9 @@
                                            keep standard input as the file NAME in DIR (never over one that is there)
   sandbox-ai folder get --root DIR [--] NAME > FILE
                                            the file NAME in DIR on standard output
+  sandbox-ai folder browse [--files] [--hidden] [--json] [--] [PATH]
+                                           the folders (and files) of PATH, default your HOME: what a chooser of a
+                                           path on this host lists (`sandbox-ai hosts ls HOST PATH` from elsewhere)
 
 What a start offers for a --mount whose folder is not there (fixes.py: "the folder DIR of --mount DIR:/mnt/x:ro is
 not there -> make it, empty"), and what the app and the web interface run for it on the start's host. A folder that
@@ -418,6 +421,127 @@ def listed(root, name=""):
     return {"path": path, "entries": entries[:LIST_LIMIT], "more": len(entries) > LIST_LIMIT}
 
 
+BROWSE_LIMIT = 1000   # the most entries `folder browse` names (the rest: "more", type the path)
+BROWSE_SCAN = 20000   # the most entries of one folder it reads (a folder of millions is never read whole)
+
+
+def browse(value="", files=False, hidden=False):
+    """The folder VALUE of this machine ("": this user's HOME; ~/... is in it) for a chooser of a path here - the
+    web's, a host's for the app: {"path" (the folder listed), "home", "parent" (None at /), "entries": [{"name",
+    "kind": dir|file|link|other, "size" (files), "target" and "to_dir" (links: named, never followed)}], "more" (cut
+    at BROWSE_LIMIT), "hidden" (names with a leading dot left out), "problem" (why it cannot be read: the folder is
+    still the one listed), "missing" (the path asked for, not there yet: listed at the nearest folder that is),
+    "selected" (a file asked for: its folder listed, its name here)}. Folders and links only unless FILES; hidden
+    names only with HIDDEN. Names only: nothing is opened but the folder, nothing made or changed. ValueError for a
+    path that is no absolute one."""
+    l = launcher()
+    home = os.path.expanduser("~")
+    given = str(value or "").strip() or home
+    if given == "~" or given.startswith("~/"):
+        given = home + given[1:]
+    if not given.startswith("/") or any(c in given for c in ("\0", "\n", "\r")):
+        raise ValueError(f"{l.printable(str(value))}: give an absolute path of this host (or ~/...)")
+    path = "/" + os.path.normpath(given).lstrip("/")
+    result = {"path": path, "home": home, "parent": None, "entries": [], "more": False, "hidden": 0,
+              "problem": None}
+    if os.path.lexists(path) and not os.path.isdir(path):
+        result["selected"] = os.path.basename(path)
+        path = os.path.dirname(path) or "/"
+    asked = path
+    while path != "/" and not os.path.isdir(path):
+        path = os.path.dirname(path) or "/"
+    if path != asked:
+        result["missing"] = asked
+    result["path"], result["parent"] = path, None if path == "/" else os.path.dirname(path)
+    entries, seen = [], 0
+    try:
+        with os.scandir(path) as found:
+            for entry in found:
+                seen += 1
+                if seen > BROWSE_SCAN:
+                    result["more"] = True
+                    break
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                kind = "link" if stat.S_ISLNK(info.st_mode) else "dir" if stat.S_ISDIR(info.st_mode) else \
+                    "file" if stat.S_ISREG(info.st_mode) else "other"
+                if not files and kind not in ("dir", "link"):
+                    continue
+                if entry.name.startswith(".") and not hidden:
+                    result["hidden"] += 1
+                    continue
+                item = {"name": entry.name, "kind": kind, "size": info.st_size if kind == "file" else None}
+                if kind == "link":
+                    try:
+                        item["target"] = os.readlink(entry.path)
+                    except OSError:
+                        item["target"] = None
+                    item["to_dir"] = os.path.isdir(entry.path)
+                    if not files and not item["to_dir"]:
+                        # (choosing a folder: a link to a file is no choice - but one that leads nowhere is named)
+                        if os.path.exists(entry.path):
+                            continue
+                entries.append(item)
+    except OSError as exc:
+        result["problem"] = l.printable(exc.strerror or str(exc))
+        entries = []
+    entries.sort(key=lambda item: (item["kind"] != "dir", item["name"].casefold(), item["name"]))
+    result["entries"] = entries[:BROWSE_LIMIT]
+    result["more"] = result["more"] or len(entries) > BROWSE_LIMIT
+    return result
+
+
+def browse_command(a, out=print):
+    """`folder browse [PATH]`: 0 with the listing (its problem in it); 1 for a path that is no absolute one."""
+    l = launcher()
+    try:
+        found = browse(a.path, files=a.files, hidden=a.hidden)
+    except ValueError as exc:
+        print(f"sandbox-ai folder: {exc}", file=sys.stderr)
+        return 1
+    if a.json:
+        out(json.dumps(found))
+        return 0
+    t = textout()
+    t.section(t.home_short(l.printable(found["path"])), out)
+    if found["problem"]:
+        out(t.style(f"  cannot be read: {found['problem']}", "bad"))
+    if found["entries"] or not found["problem"]:
+        t.grid(["KIND", "SIZE", "NAME"],
+               [[entry["kind"], "" if entry.get("size") is None else size_words(entry["size"]),
+                 l.printable(entry["name"]) + ("/" if entry["kind"] == "dir" else "") +
+                 (f" -> {l.printable(entry.get('target') or '?')}" if entry["kind"] == "link" else "")]
+                for entry in found["entries"]], right=(1,), out=out, empty="(empty)")
+    if found["more"]:
+        out(t.style(f"  (more than {BROWSE_LIMIT} entries: type the path)", "muted"))
+    if found["hidden"]:
+        out(t.style(f"  ({found['hidden']} hidden: --hidden)", "muted"))
+    return 0
+
+
+def size_words(size):
+    """SIZE in bytes for a reader: 5 B, 12.0 KiB, 3.4 MiB, 1.2 GiB."""
+    size = float(size)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TiB"
+
+
+def textout():
+    """textout.py beside this file (aligned tables, colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
+
+
 def put(root, name, source, replace=False):
     """Keep what SOURCE (a binary stream) gives as the file NAME below ROOT: written beside it first (0600), renamed
     once all of it arrived. Returns the bytes kept. ValueError: a file there already (without REPLACE), a name that
@@ -502,11 +626,13 @@ def file_command(a, out=print):
             if a.json:
                 out(json.dumps(found))
             else:
-                for entry in found["entries"]:
-                    out(f"{entry['kind']:5} {'' if entry['size'] is None else entry['size']:>12} "
-                        f"{l.printable(entry['name'])}")
+                t = textout()
+                t.grid(["KIND", "SIZE", "NAME"],
+                       [[entry["kind"], "" if entry["size"] is None else size_words(entry["size"]),
+                         l.printable(entry["name"])] for entry in found["entries"]],
+                       right=(1,), out=out, indent=0, empty="(empty)")
                 if found["more"]:
-                    out(f"(more than {LIST_LIMIT} entries: the rest is not listed)")
+                    out(t.style(f"(more than {LIST_LIMIT} entries: the rest is not listed)", "muted"))
         elif a.command == "put":
             if sys.stdin.isatty():
                 raise ValueError("put reads the file from standard input: sandbox-ai folder put --root DIR NAME < FILE")
@@ -568,7 +694,18 @@ def main(argv, out=print):
                                              "followed.")
     getter.add_argument("--root", required=True, metavar="DIR", help="a folder a sandbox was given, or one below it")
     getter.add_argument("name", metavar="NAME", help="the file below DIR")
+    browser = commands.add_parser("browse", help="the folders (and files) of a folder of this host, for a chooser",
+                                  description="The folders and links - and files, with --files - of PATH (default: "
+                                              "your HOME). Hidden names only with --hidden; links are named with "
+                                              "their target, never followed; a path not there yet is listed at the "
+                                              "nearest folder that is.")
+    browser.add_argument("--files", action="store_true", help="list files too")
+    browser.add_argument("--hidden", action="store_true", help="list names with a leading dot too")
+    browser.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    browser.add_argument("path", nargs="?", default="", metavar="PATH", help="an absolute folder (or ~/...)")
     a = parser.parse_args(argv)
+    if a.command == "browse":
+        return browse_command(a, out)
     if a.command == "own":
         return own_command(a, out)
     if a.command in ("list", "put", "get"):

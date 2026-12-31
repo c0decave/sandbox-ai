@@ -109,9 +109,12 @@ def test_mcp_copy_says_the_network_in_words():
 def test_e2e_defaults_show_aligns_every_value(host):
     done = host.run("defaults", "show", timeout=120)
     assert done.returncode == 0, done.stderr
-    rows = [line for line in done.stdout.splitlines() if line.startswith("  ")]
-    starts = {len(line) - len(line[2:].split(None, 1)[1]) for line in rows}  # where each value begins
-    assert len(rows) > 5 and len(starts) == 1, done.stdout
+    # (a table KEY FROM VALUE since the cli tables review 2026-12-30; a long value wraps under itself)
+    lines = done.stdout.splitlines()
+    head = next(line for line in lines if line.split() == ["KEY", "FROM", "VALUE"])
+    at = head.index("VALUE")
+    rows = [line for line in lines[lines.index(head) + 1:] if line.startswith("  ") and line[2] != " "]
+    assert len(rows) > 5 and all(row[at - 2:at] == "  " and row[at] != " " for row in rows), done.stdout
 
 
 def test_a_copy_that_is_refused_never_says_imported_above_it():

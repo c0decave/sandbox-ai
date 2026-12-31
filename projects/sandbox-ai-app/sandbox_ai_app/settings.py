@@ -44,6 +44,8 @@ from .widgets import (
 )
 
 LOCAL = "local"
+# A preset folder sandboxes can write, refused without --writable (sandbox-ai presets.dirs_add): asked, then added.
+WRITABLE_REFUSAL = "sandbox-ai presets dirs add --writable"
 SIZE = QSize(760, 600)  # the dialog's size at first, when the screen has the room
 LOWEST = 420  # the lowest it may become (each tab scrolls)
 
@@ -210,14 +212,16 @@ class PresetDirs(QWidget):
             return
         self.entries = [e for e in result.get("dirs", []) if isinstance(e, dict) and isinstance(e.get("path"), str)]
         for entry in self.entries:
-            text = (tr("{path}  ({count} presets)", path=printable(entry["path"]), count=entry.get("presets", 0))
+            text = (tr("{path}  ({count} presets; sandboxes can write it: read as you chose)", path=printable(
+                entry["path"]), count=entry.get("presets", 0)) if entry.get("state") == "used" and entry.get("writable")
+                    else tr("{path}  ({count} presets)", path=printable(entry["path"]), count=entry.get("presets", 0))
                     if entry.get("state") == "used" else
                     tr("{path}  (skipped: {why})", path=printable(entry["path"]), why=printable(entry.get("why") or "")))
             item = QListWidgetItem(text)
             item.setData(256, entry["path"])
             self.list.addItem(item)
         self.status.setText(tr("Presets are read from your folder {yours} first, then from these in their order, then "
-                               "the built-in ones. A folder sandboxes can write is refused.",
+                               "the built-in ones. A folder sandboxes can write is read only when you choose it.",
                                yours=breakable(printable(str(result.get("yours") or "")))))
         self.update_buttons()
 
@@ -255,21 +259,30 @@ class PresetDirs(QWidget):
         if items:
             self.run("remove", items[0].data(256))
 
-    def run(self, action, path):
+    def run(self, action, path, writable=False):
         host = self.host()
         PR.HOST_DOCUMENTS.pop(host, None)  # the presets that host offers change: read again where they are shown
+        then = (lambda result, error: self.done(result, error, host, action, path, writable))
+        more = {"writable": True} if writable else {}  # (only after the human's yes to that folder)
         if host == LOCAL:
-            background(lambda: self.sai.preset_dir_command(action, path), owner=self, work=True,
-                       source=[self.add_button, self.remove_button], timeout=90,
-                       done=lambda result, error: self.done(result, error))
+            background(lambda: self.sai.preset_dir_command(action, path, **more), owner=self, work=True,
+                       source=[self.add_button, self.remove_button], timeout=90, done=then)
         else:
-            background(lambda: self.sai.host_preset_dir_command(host, action, path), owner=self, work=True,
-                       source=[self.add_button, self.remove_button], timeout=120,
-                       done=lambda result, error: self.done(result, error))
+            background(lambda: self.sai.host_preset_dir_command(host, action, path, **more), owner=self, work=True,
+                       source=[self.add_button, self.remove_button], timeout=120, done=then)
 
-    def done(self, result, error):
+    def done(self, result, error, host=None, action=None, path=None, writable=False):
         status, out, err = outcome(result, error)
         text = printable_text((out + err).strip())[-1500:]  # (what sandbox-ai there wrote: escaped, bounded)
+        if status != 0 and action == "add" and not writable and host == self.host() and WRITABLE_REFUSAL in text:
+            # A folder sandboxes can write: your choice, asked here and done (dead-end R14: it was refused after
+            # the question above, and only the command line had the way on).
+            if ask_first(self, "preset-dir-writable", tr("Preset folders"),
+                         tr("{path} lies in a folder sandboxes can write: an agent there could change what a preset of "
+                            "it starts with. Read presets from it all the same?", path=printable(path)),
+                         tr("Read from it")):
+                self.run("add", path, writable=True)
+            return
         if status != 0:
             warn(self, tr("Preset folders"), text or tr("Failed (exit status {status}).", status=status))
         elif text:

@@ -269,7 +269,8 @@ def test_memory_state(scenario, tmp_path):
     group = fake_cgroup(tmp_path, "g")
     if scenario == "happy":
         assert s.memory_state(group) == {"current": 4294967296, "usage": 4294967296, "limit": 8589934592,
-                                         "oom_kill": 2, "anon": 3000, "shmem": 500}
+                                         "oom_kill": 2, "anon": 3000, "shmem": 500, "swap": None,
+                                         "swap_limit": None}  # (no swap files: not known, no limit; 0.2.90)
     elif scenario == "sad":
         (group / "memory.max").write_text("max\n")  # no memory limit (the watch may still watch the CPU): 0
         assert s.memory_state(group)["limit"] == 0
@@ -554,10 +555,14 @@ def test_check_platform(scenario, monkeypatch):
     """macOS: Podman (podman machine) only; this host's devices and Wayland are refused with what works instead."""
     monkeypatch.setattr(s.sys, "platform", "linux" if scenario == "edge" else "darwin")
     if scenario == "happy":
-        s.check_platform(s.parse_args(["claude", "--backend", "podman", "--gui", "--gpu", "nvidia"]))
+        s.check_platform(s.parse_args(["claude", "--backend", "podman", "--gui"]))
+        # (--gpu nvidia from a Mac: only with --podman-url of a Linux host that has one - dead-end round R19)
+        s.check_platform(s.parse_args(["claude", "--backend", "podman", "--gpu", "nvidia",
+                                       "--podman-url", "ssh://u@gpu-box/run/user/1000/podman/podman.sock"]))
     elif scenario == "sad":
         for argv, text in ((["--backend", "bwrap"], "needs Linux"), (["--device", "/dev/ttyUSB0"], "Linux VM"),
-                           (["--gpu", "dri"], "Linux VM"), (["--gui-wayland"], "Wayland session")):
+                           (["--gpu", "dri"], "Linux VM"), (["--gui-wayland"], "Wayland session"),
+                           (["--gpu", "nvidia"], "NVIDIA GPU")):  # (a Mac has none, its VM neither: R19)
             with pytest.raises(ValueError, match=text):
                 s.check_platform(s.parse_args(["claude", *argv]))
     else:  # Linux: nothing of it is refused here (the other checks decide)

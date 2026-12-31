@@ -496,6 +496,41 @@ def keep_entries(entry, agent, staging, items, out):
     return kit
 
 
+FLAGS = {"skills": "skill", "commands": "command", "agents": "agent-file", "prompts": "command"}  # kits attach's
+
+
+def kept_loose(entry, agent, loose):
+    """Whether every item of LOOSE ({(kind, name): source}) is in the start ENTRY's kit start-NAME already (the fix of
+    the refusal that asked to keep it, done: the attach again goes on as kept)."""
+    root = kits().kits_dir() / start_kit_name(entry) / agent
+    return bool(loose) and all(os.path.lexists(root / kind / name) for kind, name in loose)
+
+
+def keep_sources(entry, agent, loose, out):
+    """Copies of LOOSE ({(kind, name): source path}: a skill folder, a command or subagent file given to a start
+    without a read-only folder for its kind) in the kit start-NAME of yours, which the start then names (--kit), with
+    the checks of a kit's copy. The kit's name."""
+    k = kits()
+    kit = start_kit_name(entry)
+    root = k.kits_dir() / kit / agent
+    with kit_changes():
+        for part in (k.kits_dir(), k.kits_dir() / kit, root):
+            if part.is_symlink():
+                raise ValueError(f"{printable(part)} is a symlink; nothing kept")
+        root.mkdir(mode=0o755, parents=True, exist_ok=True)
+        for (kind, name), source in loose.items():
+            folder = root / kind
+            if folder.is_symlink():
+                raise ValueError(f"{printable(folder)} is a symlink; nothing kept")
+            folder.mkdir(mode=0o755, exist_ok=True)
+            if os.path.lexists(folder / name):
+                continue
+            k.copy_tree(Path(source), folder / name, lambda path, label: None, f"kit {kit}", {"files": 0, "bytes": 0},
+                        [])
+    keep_option(entry, kit)
+    return kit
+
+
 def unkeep_entries(entry, agent, items):
     """ITEMS ([(kind, name)]) out of the kit start-NAME again; the kit out of the start's options once it is empty."""
     k = kits()
@@ -636,6 +671,25 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
     missing = [kind for kind in entries if kind not in live["kinds"] or not (staging / kind).is_dir()
                or (staging / kind).is_symlink()]
     if missing:
+        loose = {(kind, name): path for kind in missing for name, (_, path) in entries[kind].items()} \
+            if kit is None and entry.get("directory") else {}
+        if loose and (keep or kept_loose(entry, run_agent, loose)):
+            # (a skill, command or subagent file of its own: into the kit start-NAME of yours, which its next start
+            # has - the restart is what is left; dead-end R14: "put it into a kit of the start" to do by hand)
+            kept = keep_sources(entry, run_agent, loose, out)
+            raise refused(f"{shown} has no read-only folder for {', '.join(missing)} (it was started without any kit "
+                          f"for them): kept in kit {kept} for its later starts - restart it now to have it: "
+                          f"sandbox-ai resume {shown} --restart", "restart", ["resume", entry["name"], "--restart"])
+        if loose:
+            given = [f"--{FLAGS[kind]}" for kind in missing][0]
+            source = str(next(iter(loose.values())))
+            raise refused(f"{shown} has no read-only folder for {', '.join(missing)} (it was started without any kit "
+                          f"for them): keep it for its later starts (--keep) and restart it (sandbox-ai resume "
+                          f"{shown} --restart)", "keep", fixes=[launcher().FIXES.fix(
+                              "kit", start_kit_name(entry), f"{shown} takes it only at its next start",
+                              "keep it for its later starts", [["sandbox-ai", "kits", "attach", entry["name"], given,
+                                                                source, "--keep"]], duration="seconds",
+                              ident=f"kit-keep:{start_kit_name(entry)}")])
         raise refused(f"{shown} has no read-only folder for {', '.join(missing)} (it was started without any kit "
                       f"for them): put it into a kit of the start and restart it (sandbox-ai resume {shown} --kit "
                       "KIT --restart)", "restart" if kit is not None else None,
@@ -721,15 +775,17 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
         restart_agent(start, out=out, target_found=(entry, record, live))
         result["restarted"] = True
     names = ", ".join(f"{kind[:-1]} {name}" for kind, name in added)
+    # (kept for its later starts: a note of what worked - result["kept"], launcher.log, debug mode)
     result["message"] = (f"{shown} has the {names} now, read-only at "
-                         f"{', '.join(dict.fromkeys(live['kinds'][kind] for kind, _ in added))}"
-                         f"{', kept for its later starts (' + kept + ')' if kept else ''}. "
+                         f"{', '.join(dict.fromkeys(live['kinds'][kind] for kind, _ in added))}. "
                          + ("The agent was started again (its conversation continues)." if result["restarted"] else
                             " ".join(item["text"].replace("START", shown) + "." for item in reloads)))
     for note in notes:
         out(f"  {printable(note)}")
     mcp().LOG.info("kits", f"attach {label} to {entry['name']}: {names}" + (f"; kept ({kept})" if kept else ""))
     out(result["message"])
+    if kept:
+        mcp().LOG.note(f"  kept for its later starts ({kept})", out)
     return result
 
 
@@ -1109,6 +1165,26 @@ def keep_plugin(entry, agent, plugin, add=True):
     return kit
 
 
+def kept_plugin(entry, agent, plugin):
+    """Whether PLUGIN is kept for AGENT in the start ENTRY's kit start-NAME already (an earlier attach --keep: the fix
+    of the refusal that asked for it - the attach again then goes on as kept)."""
+    try:
+        path = kits().kits_dir() / start_kit_name(entry) / agent / kits().PLUGINS_FILE
+        document = json.loads(path.read_text()) if path.is_file() and not path.is_symlink() else {}
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(document, dict) and plugin in (document.get("plugins") or [])
+
+
+def keep_fix(entry, plugin):
+    """The fix of a plugin a start gets only at its next start: kept for its later starts (plugins attach --keep);
+    the attach again then says the restart that gives it (dead-end R05: app and web had no way on)."""
+    return launcher().FIXES.fix("plugin", plugin, f"{plugin} reaches {entry['name']} only at its next start",
+                                "keep it for its later starts",
+                                [["sandbox-ai", "plugins", "attach", entry["name"], plugin, "--keep"]],
+                                duration="seconds", ident=f"plugin-keep:{plugin}")
+
+
 def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=print, allow_findings=False):
     """`sandbox-ai plugins attach START NAME@MARKETPLACE`: the plugin installed into the store if it is not, reviewed
     (what it brings, its hooks' approval), and enabled in the running sandbox (Claude Code); for Codex and OpenCode 2
@@ -1127,15 +1203,24 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
     if agent not in k.STORE_AGENTS:
         raise ValueError(f"{agent_title(agent)} takes no plugins of the plugin store (Claude Code, Codex and OpenCode "
                          "2 do)")
+    # (Claude Code of a sandbox started without the plugin store gets it, as Codex and OpenCode 2 get a plugin, only at
+    # the sandbox's next start: kept, then the restart - dead-end R05: it was a refusal with lines to type)
+    store_less = agent == "claude" and not live.get("plugin_store")
+    if (agent != "claude" or store_less) and not keep and entry.get("directory") and kept_plugin(entry, agent, plugin):
+        keep = True  # (kept already - the fix below, done by the app or the web: the attach again goes on)
     if agent != "claude" and not keep:
         raise refused(f"{agent_title(agent)} gets a plugin only at its sandbox's start (a read-only mount of its "
                       f"own): add --keep (it is kept for its later starts), then restart it: sandbox-ai resume "
-                      f"{shown} --restart", "keep")  # (plugins_cli asks to keep it, then the restart - r9 s5a)
+                      f"{shown} --restart", "keep",  # (plugins_cli asks to keep it, then the restart - r9 s5a)
+                      fixes=[keep_fix(entry, plugin)] if entry.get("directory") else None)
     if keep and not entry.get("directory"):
         raise ValueError(f"{shown} is a run without a kept start: --keep has no options to keep it in")
-    if agent == "claude" and not live.get("plugin_store"):
-        raise ValueError(f"{shown} started without the plugin store (it held nothing then, or --no-plugins): keep the "
-                         f"plugin for its later starts (--keep) and restart it (sandbox-ai resume {shown} --restart)")
+    if store_less and not keep:
+        raise refused(f"{shown} started without the plugin store (it held nothing then, or --no-plugins): keep the "
+                      f"plugin for its later starts (--keep) and restart it (sandbox-ai resume {shown} --restart)",
+                      "keep", fixes=[keep_fix(entry, plugin)] if entry.get("directory") else None)
+    if restart and store_less:
+        restart = False  # (its agent started again inside would still have no store: the sandbox's restart, offered)
     if restart and (agent != "claude" or not live.get("restart")):
         raise refused(f"{shown}: --restart starts the agent again inside the sandbox; "
                       + ("Codex and OpenCode 2 need the sandbox's restart for a plugin: sandbox-ai resume "
@@ -1186,7 +1271,7 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
         elif agent == "claude":
             notes.append(f"its {hooks['count']} approved hook(s) run")
     attached = "next start"
-    if agent == "claude":
+    if agent == "claude" and not store_less:
         with run_lock(record):
             # Tracked first, enabled after (review r3 of 0.2.54): a state file that could not be written, after the plugin
             # was enabled, left it on in the sandbox with no entry for `plugins detach` to find. One that cannot be
@@ -1207,10 +1292,10 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
         try:
             kept = f"kit {keep_plugin(entry, agent, plugin)}"
         except (OSError, ValueError) as exc:
-            if agent != "claude":
+            if agent != "claude" or store_less:
                 raise
             out(f"  not kept for its later starts: {printable(exc)}")
-        if kept and agent == "claude":
+        if kept and agent == "claude" and not store_less:
             with run_lock(record):
                 state = read_state(record)
                 for item in state["plugins"]:
@@ -1218,6 +1303,11 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
                         item["kept"] = kept
                 write_state(record, state)
     reload = {"kind": "plugins", **advice(agent, "plugins", bool(record.get("container")), bool(live.get("restart")))}
+    if store_less:  # (the store is a mount of the sandbox's start: only its restart gives it)
+        reload = {"kind": "plugins", "reload": "sandbox", "command": None,
+                  "text": "Claude Code of this sandbox has no plugin store (started without it): it is in the start's "
+                          "kits now; restart the sandbox to use it: sandbox-ai resume START --restart (the "
+                          "conversation continues)"}
     result = {"start": entry["name"], "run": record.get("run"), "agent": agent, "plugin": plugin,
               "installed_now": installed_now, "brings": parts, "hooks": hooks, "attached": attached, "kept": kept,
               "notes": notes, "reload": [reload], "restarted": False}
@@ -1226,8 +1316,7 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
         result["restarted"] = True
     what = f" ({', '.join(parts)})" if parts else ""
     if attached == "live":
-        result["message"] = (f"{shown}: the plugin {plugin}{what} is enabled in its Claude Code"
-                             f"{', kept for its later starts (' + kept + ')' if kept else ''}. "
+        result["message"] = (f"{shown}: the plugin {plugin}{what} is enabled in its Claude Code. "
                              + ("The agent was started again (its conversation continues)." if result["restarted"]
                                 else reload["text"].replace("START", shown) + "."))
     else:
@@ -1237,6 +1326,8 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
         out(f"  {plugin}: {printable(note)}")
     mcp().LOG.info("kits", f"plugins attach {plugin} to {entry['name']}: {attached}")
     out(result["message"])
+    if kept and attached == "live":  # (a note of what worked: debug mode)
+        mcp().LOG.note(f"  kept for its later starts ({kept})", out)
     return result
 
 

@@ -46,17 +46,18 @@ def in_options(options):
                for word, following in zip(words, words[1:] + [""]))
 
 
-class AskChoice(QComboBox):
-    """--ask's values, each in words (label). Like every choice of the forms it speaks in values: currentText(),
-    setCurrentText(), itemText() and findText() take the value itself (on, off, allow), whatever is shown. Allow is
-    marked, and explained in its entry's tooltip (the box's own tooltip stays the option's help)."""
+class ValueChoice(QComboBox):
+    """A drop-down of an option's values, each shown by its label (LABEL(value): words in the current language; TIP(value):
+    its entry's tooltip, or None). Like every choice of the forms it speaks in values: currentText(), setCurrentText(),
+    itemText() and findText() take the value itself, whatever is shown (--ask's on/off/allow, the security mode's open
+    shown as "Everything allowed"). A changed choice: currentIndexChanged (currentTextChanged carries the label)."""
 
-    def __init__(self, choices, default=None, parent=None):
+    def __init__(self, choices, default=None, parent=None, label=str, tip=lambda value: None):
         super().__init__(parent)
         for value in [str(choice) for choice in choices]:
             self.addItem(label(value), value)
-            if value in WARNED:
-                self.setItemData(self.count() - 1, tr(ALLOW_HELP), Qt.ItemDataRole.ToolTipRole)
+            if tip(value):
+                self.setItemData(self.count() - 1, tip(value), Qt.ItemDataRole.ToolTipRole)
         if default is not None:
             self.setCurrentText(str(default))
 
@@ -75,3 +76,12 @@ class AskChoice(QComboBox):
 
     def findText(self, text, flags=Qt.MatchFlag.MatchExactly):  # noqa: N802
         return self.findData(str(text))
+
+
+class AskChoice(ValueChoice):
+    """--ask's values, each in words (label). Allow is marked, and explained in its entry's tooltip (the box's own
+    tooltip stays the option's help)."""
+
+    def __init__(self, choices, default=None, parent=None):
+        super().__init__(choices, default, parent, label=label,
+                         tip=lambda value: tr(ALLOW_HELP) if value in WARNED else None)

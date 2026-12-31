@@ -484,12 +484,13 @@ def test_changes_need_the_csrf_token_same_origin_json_and_a_known_host_name():
     ("POST", "/api/hosts/ct1/projects/forget", {"path": "/home/u/web/.sandbox-ai.json", "confirm": True},
      ["wizard", "forget", "/home/u/web/.sandbox-ai.json"]),
     ("GET", "/api/hosts/ct1/mcp", None, ["mcp", "list", "--json"]),
-    ("POST", "/api/hosts/ct1/mcp/files/start", {}, ["mcp", "start", "files"]),
+    ("POST", "/api/hosts/ct1/mcp/files/start", {}, ["mcp", "start", "--json", "files"]),
     ("POST", "/api/hosts/ct1/mcp/files/start", {"backend": "bwrap", "vpn": "home"},
-     ["mcp", "start", "--backend=bwrap", "--vpn=home", "files"]),
+     ["mcp", "start", "--backend=bwrap", "--vpn=home", "--json", "files"]),
     ("POST", "/api/hosts/ct1/mcp/files/start", {"for": "web", "restart": True, "confirm": True},
      ["mcp", "start", "--for=web", "--json", "--restart", "files"]),
     ("POST", "/api/hosts/ct1/mcp/files/stop", {"confirm": True}, ["mcp", "stop", "files"]),
+    ("POST", "/api/hosts/ct1/mcp/files/remove", {"confirm": True}, ["mcp", "remove", "files", "--yes", "--json"]),
     ("POST", "/api/hosts/ct1/mcp-catalog", {}, ["mcp", "catalog", "--json"]),
     ("POST", "/api/hosts/ct1/mcp-catalog", {"catalogs": ["/home/u/catalog.json", "https://example.org/c.json"]},
      ["mcp", "catalog", "--json", "--catalog=/home/u/catalog.json", "--catalog=https://example.org/c.json"]),
@@ -520,6 +521,7 @@ def test_changes_need_the_csrf_token_same_origin_json_and_a_known_host_name():
     ("GET", "/api/hosts/ct1/publish-logins", None, ["publish-logins", "list", "--json"]),
     ("GET", "/api/hosts/ct1/publish-logins/kinds", None, ["publish-logins", "kinds"]),
     ("GET", "/api/hosts/ct1/login-status", None, ["login", "--status"]),  # review 5 W6
+    ("GET", "/api/hosts/ct1/login-overview", None, ["login", "--status", "--json"]),  # every login (2026-12-30)
     ("POST", "/api/hosts/ct1/publish-logins", {"kind": "npm", "secret": "NPM_TOKEN", "url": "https://npm.example.org"},
      ["publish-logins", "add", "--secret=NPM_TOKEN", "--url=https://npm.example.org", "npm"]),
     ("POST", "/api/hosts/ct1/publish-logins/pypi/remove", {"confirm": True}, ["publish-logins", "remove", "pypi"]),
@@ -619,7 +621,51 @@ def test_changes_need_the_csrf_token_same_origin_json_and_a_known_host_name():
 def test_each_action_is_one_fixed_command(logged_in, method, path, data, args):
     status, out = logged_in(method, path, data)
     assert status == 200, out
+    if args[:2] in (["net", "allow"], ["net", "revoke"]):  # (asked for its structured answer: live refusal, R06)
+        args = [*args, "--json"]
     assert logged_in.runner.calls[-1][1] == args and logged_in.runner.calls[-1][0] == path.split("/")[3]
+
+
+def test_every_login_of_every_host_is_asked_from_here_and_an_older_host_is_said(logged_in):
+    """The logins page's Every login on every host: `login --status --all-hosts --json` on this machine (it asks the
+    hosts); one host's Every login from an older sandbox-ai there (no "logins"): marked older, its update offered."""
+    logged_in.runner.answers[("login", "--status", "--all-hosts")] = (0, json.dumps({
+        "hosts": [{"host": "local"}, {"host": "nas", "error": "ssh: refused", "code": "unreachable"}],
+        "logins": [{"host": "local", "agent": "claude", "where": "central", "use": "in use"}]}), "")
+    status, out = logged_in("GET", "/api/login-overview")
+    assert status == 200 and out["hosts"][1]["code"] == "unreachable", out
+    assert logged_in.runner.calls[-1][:2] == ("local", ["login", "--status", "--all-hosts", "--json"])
+    status, out = logged_in("GET", "/api/hosts/ct1/login-overview")
+    assert status == 200 and out["older"] is True and out["logins"] == []
+
+
+def test_what_wins_over_a_sessions_login_file_is_taken_out_after_a_confirmation(logged_in):
+    """A token in a session's ~/.claude/settings.json (user 2026-12-30, l4mp3): the logins page's Take the token out…
+    is `login give RUN claude --unshadow --yes --restart --json` there, asked first (login-unshadow)."""
+    status, out = logged_in("POST", "/api/hosts/ct1/session-logins/unshadow", {"run": "l4mp3", "agent": "claude"})
+    assert status == 400 and out.get("confirm") == "login-unshadow", out
+    status, out = logged_in("POST", "/api/hosts/ct1/session-logins/unshadow", {"run": "l4mp3", "agent": "claude",
+                                                                               "restart": True, "confirm": True})
+    assert status == 200, out
+    assert logged_in.runner.calls[-1] == ("ct1", ["login", "give", "l4mp3", "claude", "--unshadow", "--yes",
+                                                  "--restart", "--json"])
+
+
+def test_a_named_login_is_given_by_its_name_and_a_bad_name_is_refused(logged_in):
+    """Named logins (coordinator 2026-12-30): Login… on a start's row offers each login kept with `login claude --name
+    NAME` (/session-logins "named"); given, it is `login give RUN claude --name=NAME`, asked first as every give."""
+    status, out = logged_in("POST", "/api/hosts/ct1/session-logins/give", {"run": "web", "agent": "claude",
+                                                                           "login": "work", "check_only": True})
+    assert status == 200, out
+    assert logged_in.runner.calls[-1] == ("ct1", ["login", "give", "web", "claude", "--name=work", "--dry-run",
+                                                  "--json"])
+    for bad in ("../x", "Work", "-x", 5):
+        status, out = logged_in("POST", "/api/hosts/ct1/session-logins/give", {"run": "web", "agent": "claude",
+                                                                               "login": bad, "check_only": True})
+        assert status == 400 and "login is the name" in out["error"], (bad, out)
+    status, out = logged_in("POST", "/api/hosts/ct1/session-logins/give", {"run": "web", "login": "work",
+                                                                           "from_session": "x", "check_only": True})
+    assert status == 400
 
 
 @pytest.mark.parametrize("method, path, data, status", [
@@ -643,7 +689,7 @@ def test_each_action_is_one_fixed_command(logged_in, method, path, data, args):
     ("POST", "/api/hosts/ct1/approvals/1-2", {"decision": "allow", "all_of_kind": True, "host": "yes"}, 400),
     ("POST", "/api/hosts/ct1/approvals/1-2", {"decision": "allow", "all_of_kind": True, "host": True, "keep": 1}, 400),
     ("POST", "/api/hosts/ct1/approvals/-x", {"decision": "allow", "no_open": True}, 400),
-    ("POST", "/api/hosts/ct1/defaults", {"key": "mode", "value": "lax"}, 400),
+    ("POST", "/api/hosts/ct1/defaults", {"key": "mode", "value": "open"}, 400),  # (the weakest: unread; lax may be a step up)
     ("POST", "/api/hosts/ct1/defaults", {"key": "telemetry", "value": "on"}, 400),
     ("POST", "/api/hosts/ct1/defaults", {"key": "telemetry", "value": "on", "confirm": True}, 400),  # always off
     ("POST", "/api/hosts/ct1/defaults", {"key": "canaries", "value": []}, 400),

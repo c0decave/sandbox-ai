@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QPalette
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
@@ -72,6 +72,10 @@ HOOK_EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "Session
 # What a kit change does to every later start with that kit (webui.KIT_WIDENS, KIT_NARROWS): widens it (asked first:
 # kit-add) or narrows it (asked first: kit-remove). A new skill is sandbox-ai's own template text, written as the web
 # writes it, without a question (review 6).
+# `kits add-skill`'s refusal of a skill the kit has already (its --replace puts the new copy in its place).
+# `kits add-hook`'s of a hook file the kit has already, the same way (dead-end round R18).
+REPLACEABLE = re.compile(r"kit (?P<kit>\S+) already has the (?P<what>skill|hook) (?P<skill>\S+) for "
+                         r"(?P<agents>[^;\n]+); give --replace")
 WIDENS = ("add-skill", "add-plugin", "add-marketplace", "add-hook", "enable-plugin", "import-marketplace")
 NARROWS = ("remove-skill", "remove-plugin", "remove-hook", "disable-plugin", "remove-marketplace")
 # Where a marketplace was found (`plugins marketplaces --json` "origins"), as the web's Kits page says it.
@@ -941,11 +945,21 @@ class KitsPage(QWidget):
             return
         dialog = GiveDialog(self, self.sai, host=self.host() or LOCAL, kind=offered[0], value=offered[1])
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
+            if dialog.wants_start:  # (nothing ran there: its Start a session…)
+                self.give_after_start(*dialog.values())
             return
         host, start, kind, value, keep = dialog.values()
         if not start:
             return
         give(self, self.sai, host, start, kind, value, keep, source=self.give_button)
+
+    def give_after_start(self, host, _start, kind, value, _keep):
+        """Give to a running sandbox… with nothing running on HOST: the Board's start there (start_offer) - a kit put
+        onto it (--kit KIT: the start has it, nothing to give afterwards) - else the dialog again once it runs."""
+        from . import start_offer
+        options = (["--kit", value], []) if kind == "kit" and value and value != "default" else None
+        return start_offer.offer(self, host or LOCAL, tr("No kept start runs there now."),
+                                 tr("Give to a running sandbox"), then=self.give, options=options, ask=False)
 
     def update_buttons(self):
         if self.task.running:
@@ -958,7 +972,8 @@ class KitsPage(QWidget):
         none = tr("Select a kit first.")
         folder = kit.get("path") or "" if kit else ""
         read_only = tr("sandbox-ai's own kits are read-only: create a kit of your own (New kit…).")
-        remove_why = (none if kit is None else None if kind in ("user", "default") else read_only)
+        # (a built-in kit's: taken out of a copy of yours, made first after the question - dead-end R05)
+        remove_why = (none if kit is None else None if kind in ("user", "default", "builtin") else read_only)
         delete_why = (none if kit is None else None if kind == "user" else
                       tr("The default kit is part of every sandbox: it is not deleted; its skills are edited in its "
                          "folder: {path}", path=printable(folder)) if kind == "default" else read_only)
@@ -1334,10 +1349,14 @@ class KitsPage(QWidget):
                 self.disable_button: tr("sandbox-ai kits disable-plugin: declared (and installed) but off with the "
                                         "kit; it can turn off a plugin the default kit enables"),
                 self.plugin_remove_button: tr("sandbox-ai kits remove-plugin: out of the kit")}
+        # (dead-end R27: a reason whose way on is a button beside it does that on a click - "add it first": the
+        # plugin added, which enables it; "not read yet: Refresh": the marketplaces read)
+        fixes = {tr("Not in this kit: add it first."): lambda: self.plugin_action("add-plugin"),
+                 tr("The marketplaces are not read yet: Refresh."): self.refresh_markets}
         for reasons in (self.market_reasons(), self.plugin_reasons()):
             for button, why in reasons.items():
                 button._tooltip = tips[button]  # the tooltip of the enabled button (set_enabled keeps the first)
-                set_enabled(button, why is None, why, tooltip=tips[button])
+                set_enabled(button, why is None, why, tooltip=tips[button], fix=fixes.get(why))
         remove_why = self.market_reasons()[self.market_remove_button]
         set_enabled(self.with_plugins, remove_why is None, remove_why)
         fetch_why = (self.market_status.text() if self.market_old else None)
@@ -1466,13 +1485,14 @@ class KitsPage(QWidget):
     # -- actions --
 
     def run(self, action, name, *arguments, options=(), title=None, create=False, question=None, market=False,
-            host=None, draft=None):
+            host=None, draft=None, asked=False):
         """`sandbox-ai kits ACTION ... NAME ARGUMENTS` in the background on HOST (default: the one chosen; one taken
         before a dialog or question: the chooser may show another by the answer); CREATE: `sandbox-ai kits new NAME`
-        first (nothing more runs when that fails). What widens every later start with the kit is asked first
+        first - a list: with these options (--from KIT: a copy of a built-in kit) - (nothing more runs when that
+        fails). What widens every later start with the kit is asked first
         (kit-add), what narrows it too (kit-remove): QUESTION, naming the host and the kit. MARKET: from the
         marketplace browser (whose rows must be the host's chosen). DRAFT: the key of the dialog's draft (drafts.py),
-        dropped once the command succeeded."""
+        dropped once the command succeeded. ASKED: the question was answered already (a run again after its fix)."""
         if self.busy_change():
             return
         host = self.host() if host is None else host
@@ -1483,7 +1503,9 @@ class KitsPage(QWidget):
             warn(self, title or tr("Kits"), tr("The kits shown were {old}'s: those of {host} are read now.",
                                                old=self.hosts.label(shown), host=self.hosts.label(host)))
             return
-        if action in WIDENS:
+        if asked:
+            pass
+        elif action in WIDENS:
             what = " ".join(printable(a) for a in arguments) or printable(name)
             if not ask_first(self, "kit-add", title or tr("Kits"), question or on_host(host, tr(
                     "Add {what} to the kit {name}? Every later start with this kit gets it; a plugin or a hook runs "
@@ -1497,16 +1519,21 @@ class KitsPage(QWidget):
 
         def work():
             first = ""
-            if create:
-                status, out, err = self.sai.host_kit_command(host, "new", name)
+            if create:  # (a list: the options of that `kits new` - a copy of a built-in kit, --from)
+                status, out, err = self.sai.host_kit_command(host, "new", name,
+                                                             options=create if isinstance(create, list) else ())
                 if status != 0:
                     return status, out, err
                 first = out
             status, out, err = self.sai.host_kit_command(host, action, name, *arguments, options=options)
             return status, first + out, err
+        def replaced():  # (a skill or hook the kit has already: replaced after one question - dead-end R17, R18)
+            self.run(action, name, *arguments, options=[*options, "--replace"], title=title, create=False,
+                     market=market, host=host, draft=draft, asked=True)
+        again = replaced if action in ("add-skill", "add-hook") and "--replace" not in options else None
         self.start_change(work, title or f"sandbox-ai kits {action}", tr("sandbox-ai kits {action} {name} is running…",
                                                                          action=action, name=printable(name)),
-                          host=host, draft=draft)
+                          host=host, draft=draft, replace=again)
 
     def change_sources(self):
         """The buttons that change kits (or read them): off while a change runs, so two clicks never start two."""
@@ -1522,7 +1549,7 @@ class KitsPage(QWidget):
             return True
         return False
 
-    def start_change(self, work, title, text, host=None, draft=None):
+    def start_change(self, work, title, text, host=None, draft=None, replace=None):
         """WORK (sandbox-ai commands, on HOST: default the one chosen) in the background with the busy bar, its output
         as it comes and Cancel; the outcome in the message area of this host's page (a late one, after another host
         was chosen, is dropped). False when another change runs - one that started while a question was open: said,
@@ -1535,11 +1562,11 @@ class KitsPage(QWidget):
             self.show_message(tr("{title}: another change began while it was asked about - it starts once that one "
                                  "has ended.", title=title), "warn")
             live_fixes.wait_then(self, lambda: not self.task.running,
-                                 lambda: self.start_change(work, asked, text, host, draft), seconds=1800)
+                                 lambda: self.start_change(work, asked, text, host, draft, replace), seconds=1800)
             return False
         self.message.setText("")
         return self.task.call_watched(self.sai, work, lambda result, error: self.done(host, title, result, error,
-                                                                                     draft), text,
+                                                                                     draft, replace), text,
                                       source=self.change_sources())
 
     def user_kits(self):
@@ -1569,10 +1596,11 @@ class KitsPage(QWidget):
         new = new and name not in self.user_kits()
         return name, new, self.kits.get(f"user:{name}")
 
-    def done(self, host, title, result, error, draft=None):
+    def done(self, host, title, result, error, draft=None, replace=None):
         """What a change said, in the message area (wrapped, plain text; an error in its colour); the kits are read
         again. For a host no longer chosen: only read again (its rows went when the host changed). DRAFT: a dialog's
-        draft, done with once the change succeeded (drafts.py)."""
+        draft, done with once the change succeeded (drafts.py). REPLACE: what runs it again with --replace when it
+        was refused for what the kit has already - after one question."""
         status, out, err = outcome(result, error)
         if draft is not None and status == 0 and not self.task.cancelled:
             from . import drafts
@@ -1587,6 +1615,23 @@ class KitsPage(QWidget):
             self.show_message(tr("{title}: cancelled. What sandbox-ai did up to then stays; the kits are read "
                                  "again.",
                                  title=title), "notice-warn")
+        elif status != 0 and replace is not None and REPLACEABLE.search(text):
+            found = REPLACEABLE.search(text)
+            hook = found["what"] == "hook"
+            question = tr("The kit {kit} has a hook {skill} already ({agents}): replace it with this one? Every later "
+                          "start with this kit runs the new one, once its hooks are approved again.",
+                          kit=printable(found["kit"]), skill=printable(found["skill"]),
+                          agents=printable(found["agents"])) if hook else tr(
+                "The kit {kit} has a skill {skill} already ({agents}): replace it with the new copy? Every later "
+                "start with this kit gets the new one.", kit=printable(found["kit"]), skill=printable(found["skill"]),
+                agents=printable(found["agents"]))
+            if widgets.confirm(self, title, on_host(host, question), tr("Replace")):
+                QTimer.singleShot(0, replace)  # (once this change has ended: one at a time)
+                return
+            self.show_message(title + ": " + (tr("Not replaced: the kit keeps its hook {hook}.",
+                                                 hook=printable(found["skill"])) if hook else
+                                              tr("Not replaced: the kit keeps its skill {skill}.",
+                                                 skill=printable(found["skill"]))), "secondary")
         elif status != 0:
             self.show_message(title + ": " + (text or tr("Failed (exit status {status}).", status=status)), "bad")
         else:
@@ -1729,10 +1774,15 @@ class KitsPage(QWidget):
             return
         kind, agent, value = dialog.chosen()
         action = {"skill": "remove-skill", "hook": "remove-hook"}.get(kind, "remove-plugin")
+        builtin = kit.get("kind") == "builtin"
+        question = tr("The kit {name} is one of sandbox-ai's own: a copy of yours replaces it for {agent} (kits new "
+                      "--from). Make it and take {what} out of it?", what=printable(value), agent=printable(agent),
+                      name=printable(kit["name"])) if builtin else \
+            tr("Take {what} ({agent}) out of the kit {name}? Every later start with this kit is without it.",
+               what=printable(value), agent=printable(agent), name=printable(kit["name"]))
         self.run(action, kit["name"], value, options=[f"--agent={agent}"], title=tr("Remove from the kit"),
-                 question=on_host(host, tr(
-                     "Take {what} ({agent}) out of the kit {name}? Every later start with this kit is without it.",
-                     what=printable(value), agent=printable(agent), name=printable(kit["name"]))), host=host)
+                 question=on_host(host, question), host=host,
+                 create=[f"--from={kit['name']}", f"--agent={agent}"] if builtin else False)
 
     def add_hook(self):
         host = self.host()

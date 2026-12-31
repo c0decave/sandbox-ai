@@ -47,6 +47,7 @@ TERMINAL_BYTES = 128 << 10   # bytes of one snapshot's text
 TERMINAL_SECONDS = 5.0       # seconds a snapshot may take (the peer's relay can stall it)
 TERMINAL_INTERVAL = 2.0      # seconds between two snapshots of one side
 CHECK_INTERVAL = 1.0         # seconds between the broker's checks of both runs
+PENTEST_LOOK = 1.0           # seconds between two looks whether both sessions are in Pentest Mode (the mark)
 START_WAIT = 15.0            # seconds `add` waits for the broker's sockets
 CONTENT_TOOLS = ("inbox", "ask", "list_files", "read_file", "watch_activity", "watch_llm", "watch_changes",
                  "watch_terminal")
@@ -460,6 +461,67 @@ def run_alive(side):
     return bool(module("net").alive(record.get("pid"), record.get("pid_start")))
 
 
+# --- Pentest Mode on both sides (the user 2026-12-30: "Both in Pentest") -------------------------------------------
+#
+# A bridge's questions (--ask first/each, every write), its rate, size and daily limits pass unasked ONLY while both
+# sessions are in Pentest Mode (`sandbox-ai pentest`), looked at when it matters (each question, each limit reached):
+# either side's `pentest off` brings them back at once. A side on another host is asked of its half there (its host's
+# files and policy). The administrator's policy holds them (pentest_held). What passed so is in the bridge's log, by
+# PENTEST_BY.
+
+POLICY_FILE = Path("/etc/sandbox-ai/policy.json")  # the administrator's policy (agent_sandbox.POLICY_FILE)
+MODE_LIVE = "mode-live.json"  # the run's directory (pentest_mode.LIVE_FILE): "ask": "allow" while Pentest Mode is on
+PENTEST_BY = "Pentest Mode: both sides"  # what the bridge's log says of what passed unasked
+
+
+def admin_policy():
+    """The administrator's policy ({} without one: the launcher is not loaded for that); ValueError when it cannot be
+    read (load_policy fails closed)."""
+    if not os.path.lexists(POLICY_FILE):
+        return {}
+    return module("agent_sandbox").load_policy(POLICY_FILE)
+
+
+def pentest_held(policy=None):
+    """Why the administrator's POLICY (default: this host's) keeps a bridge's questions and limits although both
+    sessions are in Pentest Mode, or None: a min_mode above open (no "everything allowed" here), a forbid of --ask
+    (allow or off: nothing passes unasked), a policy that cannot be read (fail closed)."""
+    if policy is None:
+        try:
+            policy = admin_policy()
+        except (ValueError, OSError) as exc:
+            return f"the administrator's policy cannot be read ({shown(exc, 200)})"
+    if not isinstance(policy, dict):
+        return "the administrator's policy is no object"
+    least = policy.get("min_mode")
+    if least is not None and least != "open":
+        return f"the administrator's policy sets the security mode {shown(least, 20)} at least (min_mode)"
+    for entry in policy.get("forbid") or []:
+        option, _, value = str(entry).partition("=")
+        if option == "--ask" and value in ("", "allow", "off"):
+            return f"the administrator's policy forbids {shown(entry, 40)} (forbid)"
+    return None
+
+
+def side_pentest(side):
+    """The session SIDE (a bridge's side record) of this host is in Pentest Mode now: its run (the same launcher
+    the bridge joined) has run.json "pentest" on and mode-live.json "ask": "allow" (what `sandbox-ai pentest` sets
+    and `off` takes back: pentest_mode.mark), read at each look. A side on another host: False (its half there says)."""
+    if not isinstance(side, dict) or is_remote(side) or not isinstance(side.get("directory"), str):
+        return False
+    record = run_record(side["directory"])
+    if record is None or record.get("pid") != side.get("pid") or record.get("pid_start") != side.get("pid_start"):
+        return False
+    marked = record.get("pentest")
+    if not (isinstance(marked, dict) and marked.get("on") is True):
+        return False
+    try:
+        live = json.loads((Path(side["directory"]) / MODE_LIVE).read_text()[:1 << 17])
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(live, dict) and live.get("ask") == "allow"
+
+
 def find_side(name):
     """The side record of the running agent session NAME (a start's name, its id, or a run id)."""
     net = module("net")
@@ -475,6 +537,12 @@ def find_side(name):
         if entry.get("state") == "paused":  # (the human's pause or a canary's: fixes.paused_refusal)
             raise module("fixes").paused_refusal(entry.get("directory"), shown(entry["name"]), "add the bridge",
                                                  entry["name"])
+        if entry.get("state") == "stopped" and module("fixes").resume_offered(entry["name"], "stopped",
+                                                                               "add the bridge"):
+            # (a kept start that is stopped: started again after a yes, the bridge then - dead-end round R10)
+            again = net.appearing(entry["name"], net.RESUME_SECONDS, net.running)
+            if again is not None:
+                return find_side(name)
         if entry.get("state") != "running":
             raise ValueError(f"{shown(entry['name'])} does not run ({shown(entry.get('state'), 20)}): a bridge joins "
                              "running sessions")
@@ -1141,6 +1209,8 @@ def listing(include_all=False):
                              "a_to_b": grant_text(data["grants"]["a"]), "b_to_a": grant_text(data["grants"]["b"]),
                              "observer_actions": data["grants"]["a"].get("actions", []), "ask": data.get("ask"),
                              "calls": data.get("calls", 0), "warnings": len(data.get("warnings") or []),
+                             # both sessions in Pentest Mode: its questions and limits pass unasked (the broker's mark)
+                             "pentest": data.get("pentest") is True and state == "active",
                              # a relayed bridge whose link was lost (this machine slept): re-established meanwhile
                              "reconnecting": (data.get("link") or {}).get("state") == "reconnecting"
                              and state in LIVE_STATES, "reconnects": int(data.get("reconnects") or 0)})
@@ -1161,6 +1231,18 @@ def recent_calls(ident, count=20):
     return found
 
 
+def recent_result(call):
+    """The RESULT cell of one record of the bridge's log in `bridge show`: a refusal's words; what Pentest Mode on
+    both sides let pass, said as such ("allow (Pentest Mode: both sides)", "rate lifted (...)", "on (...)")."""
+    if call.get("result"):
+        return shown(call["result"], 120)
+    if not call.get("by"):
+        return "-"
+    what = call.get("decision") or (f"{call['limit']} lifted" if call.get("limit") else
+                                    ("on" if call.get("on") else "off") if "on" in call else "")
+    return shown(f"{what} ({call['by']})".strip(), 120)
+
+
 def show(ident, out=print, as_json=False):
     data = load(ident)
     document = {**{k: v for k, v in data.items() if k not in ("canary_baseline",)}, "state": live(data),
@@ -1168,7 +1250,9 @@ def show(ident, out=print, as_json=False):
     if as_json:
         out(json.dumps(document, indent=2))
         return document
-    out(f"bridge {ident}: {live(data)}" + (f" ({shown(data.get('reason'), 300)})" if data.get("reason") else ""))
+    t = module("textout")
+    out(f"bridge {ident}: {t.state(live(data))}" + (f" ({shown(data.get('reason'), 300)})" if data.get("reason")
+                                                   else ""))
     link = data.get("link") or {}
     if link.get("state") == "reconnecting" and live(data) in LIVE_STATES:
         out(f"  reconnecting since {shown(link.get('since'), 20)}: {shown(link.get('reason'), 200)} (both halves are "
@@ -1176,6 +1260,8 @@ def show(ident, out=print, as_json=False):
     elif data.get("reconnects"):
         out(f"  re-established {int(data['reconnects'])} time(s) after its link was lost (last: "
             f"{shown(data.get('reconnected'), 20)})")
+    if data.get("pentest") is True and live(data) == "active":
+        out(f"  {PENTEST_BY}")
     out(f"  created {data.get('created')}; " + (f"until {data['until']}" if data.get("until")
                                                   else "until either session ends"))
     for actor, peer in (("a", "b"), ("b", "a")):
@@ -1190,12 +1276,16 @@ def show(ident, out=print, as_json=False):
         f"{(data.get('volume') or {}).get('bytes', 0)} B")
     for warning in data.get("warnings") or []:
         out(f"  warning: {warning}")
-    for alert in (data.get("alerts") or [])[-10:]:
-        out(f"  alert {shown(alert.get('time'), 20)} from {shown(alert.get('from'))} "
-            f"({shown(alert.get('severity'), 10)}): {shown(alert.get('text'), ALERT_TEXT)}")
-    for call in document["recent"]:
-        out(f"  {shown(call.get('time'), 20)} {shown(call.get('side', '-'), 2)} "
-            f"{shown(call.get('tool') or call.get('event'), 40)} {shown(call.get('result', ''), 120)}")
+    alerts = (data.get("alerts") or [])[-10:]  # (the newest alerts and calls, each a table: cli tables 2026-12-30)
+    if alerts:
+        t.grid(["ALERT", "FROM", "SEVERITY", "TEXT"],
+                [[shown(alert.get("time"), 20), shown(alert.get("from")), shown(alert.get("severity"), 10),
+                  shown(alert.get("text"), ALERT_TEXT)] for alert in alerts], out=out)
+    if document["recent"]:
+        t.grid(["TIME", "SIDE", "TOOL", "RESULT"],
+                [[shown(call.get("time"), 20), shown(call.get("side", "-"), 2),
+                  shown(call.get("tool") or call.get("event"), 40), recent_result(call)]
+                 for call in document["recent"]], out=out)
     return document
 
 

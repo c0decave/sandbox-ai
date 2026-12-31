@@ -835,30 +835,16 @@ def test_prepare_refuses_when_the_newest_tag_is_not_in_the_work_branch(world, ca
     assert drive(world) == 0, output(capsys)
 
 
-def test_weekday_stops_before_github(world, capsys):
-    assert drive(world, clock=WEDNESDAY) == 3
-    text = output(capsys)
-    assert "Saturday" in text and "--any-day" in text
-    assert ref(world.tmp / "gitea.git", f"refs/tags/{TAG}") is not None  # Gitea: any day
-    assert ref(world.github_repo(), f"refs/tags/{TAG}") is None
-    assert "privacy-check" not in world.kinds()
+def test_a_weekday_releases_everything(world, capsys):
+    """The weekend rule is gone (the user 2026-12-31): GitHub and PyPI any day, without --any-day."""
+    assert drive(world, clock=WEDNESDAY) == 0, output(capsys)
+    assert ref(world.github_repo(), f"refs/tags/{TAG}") is not None and V in world.pypi
+    assert "privacy-check" in world.kinds()
 
 
-def test_weekday_stop_says_what_is_done_and_what_is_left(world, capsys):
-    """R5-6: the stop named "everything before it is done" while Gitea had a tag and no release."""
-    assert drive(world, clock=WEDNESDAY) == 3
-    text = output(capsys)
-    error = text[text.index("ERROR"):]
-    assert "Done: prepare, merge, tag, gitea-push" in error, error
-    assert f"Gitea: main and {TAG}, no release" in error, error
-    assert "Left (Saturday/Sunday): github-push, ci, artifacts" in error and "pypi, verify" in error, error
-    assert "everything before it is done" not in error
-    assert "--gitea-only" in error
-
-
-def test_gitea_only_on_a_weekday_makes_a_partial_gitea_release(world, capsys):
-    """R5-6: "Gitea any day" - the files built here (no AppImage, no disk image: only GitHub's CI builds those),
-    signed, as a partial Gitea release, checked; GitHub and PyPI untouched; --status says PARTIAL."""
+def test_gitea_only_makes_a_partial_gitea_release_and_names_what_is_left(world, capsys):
+    """R5-6: the files built here (no AppImage, no disk image: only GitHub's CI builds those), signed, as a partial
+    Gitea release, checked; GitHub and PyPI untouched; --status says PARTIAL; the next run completes it."""
     assert drive(world, "--gitea-only", clock=WEDNESDAY) == 3, output(capsys)
     text = output(capsys)
     item = world.releases["gitea"][TAG]
@@ -872,18 +858,18 @@ def test_gitea_only_on_a_weekday_makes_a_partial_gitea_release(world, capsys):
     assert "check-gitea" in world.kinds() and "osv-gitea" in world.kinds()
     error = text[text.index("ERROR"):]
     assert "partial" in error and ASSETS.appimage("x86_64") in error, error
-    assert "Left (Saturday/Sunday): github-push" in error, error
+    assert "Done: prepare, merge, tag, gitea-push" in error and "Left: github-push" in error, error
+    assert "everything before it is done" not in error and "Saturday" not in error
     assert not world.tokens
     capsys.readouterr()
     assert drive(world, "--status", clock=WEDNESDAY) == 1
     status = output(capsys)
     assert re.search(r"^gitea-release\s+PARTIAL", status, re.M), status
-    # on the weekend the whole release follows; the Gitea release gets every file
-    assert drive(world) == 0, output(capsys)
+    assert drive(world, clock=WEDNESDAY) == 0, output(capsys)
     assert not ASSETS.missing(list(world.releases["gitea"][TAG]["assets"]), V)
 
 
-def test_any_day_overrides_the_weekend_rule(world, capsys):
+def test_any_day_is_still_accepted(world, capsys):
     assert drive(world, "--any-day", clock=WEDNESDAY) == 0, output(capsys)
     assert ref(world.github_repo(), f"refs/tags/{TAG}") is not None
 

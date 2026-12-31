@@ -257,8 +257,23 @@ def memory_state(cgroup, top=None):
     # sandbox with half a GiB in processes was "78 %", its watch ended processes for cache (the user, 2026-12-27).
     usage = current
     current = max(0, current - max(0, stat.get("inactive_file", 0)))
+    # Swap beside it (cgroup v2 counts it apart: memory.current holds none, so the share above is memory alone): what
+    # CGROUP has swapped out (memory.swap.current, None without swap accounting) and the smallest memory.swap.max up
+    # to TOP (None: no limit; 0: no swap allowed).
+    swap = swap_limit = None
+    with contextlib.suppress(OSError, ValueError):
+        swap = int((cgroup / "memory.swap.current").read_text().strip())
+    directory = cgroup
+    for _ in range(64):
+        with contextlib.suppress(OSError):
+            value = (directory / "memory.swap.max").read_text().strip()
+            if value.isdigit() and (swap_limit is None or int(value) < swap_limit):
+                swap_limit = int(value)
+        if directory == top or directory.parent == directory:
+            break
+        directory = directory.parent
     return {"current": current, "usage": usage, "limit": limit, "oom_kill": events.get("oom_kill", 0),
-            "anon": stat.get("anon", 0), "shmem": stat.get("shmem", 0)}
+            "anon": stat.get("anon", 0), "shmem": stat.get("shmem", 0), "swap": swap, "swap_limit": swap_limit}
 
 
 def cpu_state(cgroup):
@@ -441,7 +456,9 @@ class ResourceWatch:
         cpu, pids = self.cpu or {}, self.pids or {}
         return {"memory": {"used_bytes": state["current"], "limit_bytes": state["limit"] or None,
                            "percent": round(100 * state["current"] / state["limit"], 1) if state["limit"] else None,
-                           "tmpfs_bytes": state["shmem"]},
+                           "tmpfs_bytes": state["shmem"],
+                           # swapped out (not in used_bytes) and the swap allowed (null: no limit; 0: none)
+                           "swap_bytes": state.get("swap"), "swap_limit_bytes": state.get("swap_limit")},
                 "cpu": {"used_cpus": cpu.get("cpus"), "limit_cpus": cpu.get("limit") or None,
                         "host_cpus": self.host_cpus, "percent": cpu.get("percent"),
                         "throttled_percent": cpu.get("throttled_percent")},
@@ -882,6 +899,8 @@ def load_checkpoints_module():
             if _checkpoints_module is None:
                 loaded = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(loaded)
+                if run_net_module() is not None:  # (the run's net.py, not one of its own: 0.75 MiB)
+                    loaded._modules.setdefault("net", run_net_module())
                 _checkpoints_module = loaded
     return _checkpoints_module
 
@@ -1004,6 +1023,9 @@ def start_monitor(a, safeguard=None, watched=False):
         state = {"located": None, "tries": 0, "stats_at": None, "pids": []}
         remote_every = max(interval, min(M.REMOTE_INTERVAL, 3 * interval))
         own = M.cgroup_of(os.getpid()) if local else None
+        start_limits = {}
+        with contextlib.suppress(Exception):  # (podman stats has no CPU limit: the start's, or what limits set since)
+            start_limits = resource_limits(a)
 
         def locate():
             state["tries"] += 1
@@ -1034,7 +1056,8 @@ def start_monitor(a, safeguard=None, watched=False):
             if state["stats_at"] is not None and now - state["stats_at"] < remote_every - 0.5:
                 return None
             state["stats_at"] = now
-            return M.stats_counters(M.podman_stats(podman_command(a)), f"{pod}-")
+            return M.module("load_watch").fill_limits(M.stats_counters(M.podman_stats(podman_command(a)), f"{pod}-"),
+                                                      start_limits, getattr(a, "control_dir", None))
 
         activity = {}
 
@@ -1043,7 +1066,10 @@ def start_monitor(a, safeguard=None, watched=False):
                 return
             # (a memory watch that has not found the run's cgroup tells nothing: the monitor's warning is the one)
             told = watched if isinstance(watched, bool) else getattr(watched, "cgroup", None) is not None
-            if safeguard is not None and not (told and warning["kind"] in MONITOR_WATCHED_KINDS):
+            if warning.get("phone"):  # working at 95 % of a limit (load_watch.py): the phone, once per episode
+                with contextlib.suppress(Exception):  # (the phone unreachable: app, web and list still show it)
+                    load_approvals_module().phone("limits", warning["title"], warning["text"], run=run_name(a))
+            elif safeguard is not None and not (told and warning["kind"] in MONITOR_WATCHED_KINDS):
                 fix = warning["advice"] + (f" (sandbox-ai {' '.join(warning['argv'])})" if warning.get("argv") else "")
                 safeguard("resources", warning["text"], warning["title"], fix, target=warning["kind"])
             if a.log_dir:
@@ -1669,14 +1695,18 @@ def run_bwrap(a, session, home):
 
 
 def load_sessions_module():
-    # Launchers run with -I, so the script directory is not on sys.path.
-    spec = importlib.util.spec_from_file_location("sandbox_sessions", HERE / "sessions.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    # This launcher for it (a kept start's directory, sessions.begin): it loaded agent_sandbox.py and the runtime a
-    # second time, about 25 ms of a start.
-    module._launcher = RunningLauncher()
-    return module
+    def load():
+        # Launchers run with -I, so the script directory is not on sys.path.
+        spec = importlib.util.spec_from_file_location("sandbox_sessions", HERE / "sessions.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # This launcher for it (a kept start's directory, sessions.begin): it loaded agent_sandbox.py and the runtime
+        # a second time, about 25 ms of a start.
+        module._launcher = RunningLauncher()
+        if RUN_MODULES is not None:  # (the run's starts.py and services.py, not a copy of each of its own: 2.5 MiB)
+            module._starts_source, module._services_source = load_starts_module, load_services_module
+        return module
+    return once_per_run("sessions", load)  # (a session's start ran its 4 files 18 times: 4 ms each)
 
 
 def load_canary_module():
@@ -1697,6 +1727,8 @@ def load_safeguards_module():
         spec = importlib.util.spec_from_file_location("sandbox_safeguards", HERE / "safeguards.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        if run_module("activity") is not None:  # (the run's timeline module, not a second one: 0.5 MiB)
+            module._modules.setdefault("activity", run_module("activity"))
         _safeguards_module = module
     return _safeguards_module
 
@@ -1738,12 +1770,18 @@ def plant_canaries(a, home, cleanup):
 
 
 def load_activity_module():
-    spec = importlib.util.spec_from_file_location("sandbox_activity", HERE / "activity.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    # This launcher and its runtime for it: the run's timeline loaded the runtime a second time to redact its record.
-    module._modules.update(runtime=RUNTIME, agent_sandbox=RunningLauncher())
-    return module
+    """activity.py, once per run (once_per_run)."""
+    def load():
+        spec = importlib.util.spec_from_file_location("sandbox_activity", HERE / "activity.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # This launcher and its runtime for it: the run's timeline loaded the runtime a second time to redact its
+        # record. The run's canary.py too, when it has one (once_per_run).
+        module._modules.update(runtime=RUNTIME, agent_sandbox=RunningLauncher())
+        if run_module("canary") is not None:
+            module._modules.setdefault("canary", run_module("canary"))
+        return module
+    return once_per_run("activity", load)
 
 
 def canary_token_values(a):
@@ -1971,6 +2009,44 @@ def note_run_start(a, cleanup):
     END_RECORD.update({"dir": str(directory) if directory else None, "run": a.run_id,
                        "runtime": runtime if runtime and os.path.isdir(runtime) else None})
     cleanup.callback(lambda run=a.run_id: END_RECORD.clear() if END_RECORD.get("run") == run else None)
+    start_life_signs(a, cleanup, directory)
+
+
+def start_life_signs(a, cleanup, directory, environ=None):
+    """While the run goes, its supervisor's life signs in its start's DIRECTORY (lifesigns.py): faulthandler's and
+    an uncaught error's tracebacks in crash.log (a fatal signal or a fault of its own is named with its place), and
+    every lifesigns.BEAT seconds its heartbeat (when it was last alive, its memory, the host's) - what `sandbox-ai why`
+    says of a supervisor that ended without a word. None without a directory or with SANDBOX_AI_CRASH_CAPTURE=0 (the
+    tests); else (capture, heartbeat), stopped by CLEANUP."""
+    environ = os.environ if environ is None else environ
+    if directory is None or environ.get("SANDBOX_AI_CRASH_CAPTURE") == "0" or getattr(a, "dry_run", False):
+        return None
+    try:
+        life = load_lifesigns_module()
+        capture = life.CrashCapture(directory, a.run_id).start()
+        beat = life.Heartbeat(directory, a.run_id).start()
+    except Exception as exc:  # noqa: BLE001 - life signs are never in the way of a run
+        LOG.debug("start", "its life signs (crash.log, heartbeat) could not be kept", exc)
+        return None
+    cleanup.callback(capture.stop)
+    cleanup.callback(beat.stop)
+    return capture, beat
+
+
+_lifesigns_module = None
+
+
+def load_lifesigns_module():
+    """lifesigns.py: a supervisor's crash.log, heartbeat and the kills sandbox-ai sends."""
+    global _lifesigns_module
+    if _lifesigns_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_lifesigns", HERE / "lifesigns.py")
+        with LOADING:
+            if _lifesigns_module is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _lifesigns_module = loaded
+    return _lifesigns_module
 
 
 def start_end_watch(a, memory_watch=None):

@@ -12,7 +12,7 @@ POLICY_FILE = Path("/etc/sandbox-ai/policy.json")
 DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days", "telemetry", "preset_dirs",
                  "safeguard_mute", "name_style", "desktop_notifications", "loop_guard", "llm_traffic",
                  "llm_traffic_limit", "file_reads", "log_days", "connection_bodies", "ask_timeout",
-                 "monitor_interval", "budget", "checkpoint_start", "checkpoint_every", "checkpoint_mounts",
+                 "monitor_interval", "budget", "login", "checkpoint_start", "checkpoint_every", "checkpoint_mounts",
                  "checkpoint_days", "checkpoint_count", "checkpoint_gb", "checkpoint_exclude", "update_mode",
                  "update_window", "update_source", "hide_secrets",
                  # true: the records (connection log, LLM traffic, MCP calls, processes, Activity) are redacted

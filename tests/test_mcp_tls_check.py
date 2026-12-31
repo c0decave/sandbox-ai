@@ -296,7 +296,11 @@ def test_the_relay_holds_a_bounded_number_of_connections(rig):
     first = r.connect()
     try:
         time.sleep(0.2)
-        with r.connect() as second:
+        try:
+            second = r.connect()
+        except ConnectionResetError:  # (closed so soon that the connect's own check of the socket saw the reset)
+            return
+        with second:
             assert reset_or_closed(second), "the second is closed unread while the first holds the only place"
     finally:
         first.close()

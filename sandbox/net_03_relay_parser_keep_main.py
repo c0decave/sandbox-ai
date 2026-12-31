@@ -346,6 +346,10 @@ def parser(lean=False):
             short = [launcher().SHORT_OPTIONS[f"--allow-{preset}"]] if f"--allow-{preset}" in launcher().SHORT_OPTIONS else []
             command.add_argument(*short, f"--allow-{preset}", action="append_const", const=preset, dest="presets",
                                  default=[], help=f"host set: {', '.join(hosts)} (TCP/443)")
+        command.add_argument("-j", "--json", action="store_true",
+                             help="as JSON, for the app and the web interface: {\"ok\": true, \"output\"}, or what it "
+                                  "refused with what gives it ({\"ok\": false, \"error\", \"code\": restart|paused|"
+                                  "fixes|refused, \"restart\", \"resume\"}) - nothing is asked then")
         if name == "allow":
             command.add_argument("-k", "--keep", action="store_true",
                                  help="also keep it for the next starts: the options go into the project's "
@@ -394,6 +398,20 @@ def kept_options(args, ports):
     tokens += [token for host, path in (launcher().RUNTIME.upstream_ca_item(v) for v in getattr(args, "upstream_ca", None) or [])
                for token in ("--upstream-ca", f"{host}={os.path.abspath(os.path.expanduser(path))}")]
     return tokens
+
+
+def restart_pairs(tokens):
+    """TOKENS (kept_options') as a restart's words: OPTION VALUE pairs only, as the app and the web page send a
+    restart back (restart_with) - a host set as its hosts, --dns left out (a run that needs a restart for a wildcard
+    resolves for real already)."""
+    words, items = [], iter(tokens)
+    for token in items:
+        preset = token[len("--allow-"):] if token.startswith("--allow-") else None
+        if preset in launcher().PRESETS:
+            words += [word for host in launcher().PRESETS[preset] for word in ("--allow-host", host)]
+        elif token != "--dns":
+            words += [token, next(items, "")]
+    return words
 
 
 HOST_NAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,62}")
@@ -1043,6 +1061,61 @@ def inside_subnet(record, request):
                                  "destination")
 
 
+def own_address_refusal(record, request, given_nets=(), own=None):
+    """The refusal (with the restart that gives it, restart_refusal) of an allow of the run RECORD that names an address
+    of this computer exactly (OWN, else launcher.host_addresses) - an --allow-net of that one address (GIVEN_NETS: the
+    values as typed), an --allow-tcp or --allow-udp pair of REQUEST - where the run's sandbox has that very address:
+    Podman's default network on this Linux host (pasta gives the sandbox this computer's own address) without a network
+    of its own for that IP version (run.json "subnets", --network, --ip). Its connections there stay inside the
+    sandbox, where nothing listens: every port would be refused while the allow said done (the user 2026-12-30:
+    "allow-net ... sollte jetzt nicht der ganze host also alle ports erreichbar sein"). A new start with the same
+    option gets a network of its own (launcher.own_address_subnets), where pasta makes those connections on this
+    computer. None where nothing of that holds."""
+    if not isinstance(record, dict) or record.get("backend") != "podman" or record.get("podman_url") or \
+            sys.platform != "linux" or launcher().machine_record(record) or record.get("vpn_profile"):
+        return None
+    try:  # (long names: -o and the other short forms as their options)
+        words = launcher().canonical_options([str(word) for word in record.get("start_options") or []])
+    except Exception:  # noqa: BLE001 - options not read: as given
+        words = [str(word) for word in record.get("start_options") or []]
+    if any(word.split("=", 1)[0] in ("--network", "--offline") for word in words):
+        return None
+    versions = set()
+    for value in record.get("subnets") or []:
+        with contextlib.suppress(ValueError):
+            versions.add(ipaddress.ip_network(str(value), strict=False).version)
+    versions |= {4 for word in words if word.split("=", 1)[0] == "--ip"}
+    versions |= {6 for word in words if word.split("=", 1)[0] == "--ip6"}
+    named = []
+    for value in given_nets:
+        with contextlib.suppress(ValueError):
+            net = ipaddress.ip_network(str(value), strict=False)
+            if net.num_addresses == 1:
+                named.append((["--allow-net", str(value)], net.network_address))
+    for option, key in (("--allow-tcp", "tcp"), ("--allow-udp", "udp")):
+        for address, port in request.get(key) or []:
+            with contextlib.suppress(ValueError, TypeError):
+                ip = ipaddress.ip_address(str(address))
+                named.append(([option, f"[{ip}]:{int(port)}" if ip.version == 6 else f"{ip}:{int(port)}"], ip))
+    if not named:
+        return None
+    mine = set()
+    for address in (launcher().host_addresses() if own is None else own):
+        with contextlib.suppress(ValueError):
+            mine.add(ipaddress.ip_address(str(address)))
+    hits = [(words_given, ip) for words_given, ip in named if ip in mine and ip.version not in versions]
+    if not hits:
+        return None
+    shown = ", ".join(" ".join(words_given) for words_given, _ in hits)
+    address = hits[0][1]
+    return restart_refusal(
+        f"{shown}: {address} is this computer's own address, which Podman's network gives "
+        f"{launcher().printable(record.get('run', '?'))} too - its connections there stay inside the sandbox, where "
+        "nothing listens, so every port would stay closed; a new start with it gets a network of its own, where they "
+        "reach this computer (its conversation continues)", record,
+        [word for words_given, _ in hits for word in words_given])
+
+
 def relay_main(argv):
     """--internal-relay DIRECTORY PORT PID START: the host end of a relay (start_relay runs it)."""
     if len(argv) != 4:
@@ -1077,6 +1150,100 @@ def change_network(record, args, request, network, ports):
     return result
 
 
+def started_hosts_refusal(record, hosts):
+    """The refusal of `net revoke --allow-host HOSTS` for names the run RECORD did not get during the run: what opened
+    each at its start (run.json "reach": its options, its project file, an approval "always", its resume) and that it
+    stays until the run ends - with the restart without them where the start's own options gave them all (asked
+    once on a terminal, code "restart" for the app and the web: `resume START --restart --drop-option
+    --allow-host=HOST`). Dead-end round R15: "HOST was not allowed during this run" said nothing of the way."""
+    reach = record.get("reach") if isinstance(record.get("reach"), list) else []
+    sources = {}
+    for entry in reach:
+        if isinstance(entry, dict) and entry.get("kind") == "https" and entry.get("what") in hosts:
+            sources.setdefault(entry["what"], str(entry.get("source") or ""))
+    shown = ", ".join(printable(host) for host in hosts)
+    if not sources or set(sources) != set(hosts):
+        return ValueError(f"{shown} was not allowed during this run")
+    words = {"option": "its options", "project": "its project file", "approved": "an approval \"always\" of the "
+             "project", "again": "released again at its resume", "provider": "the agent's provider"}
+    why = "; ".join(f"{printable(host)}: {words.get(sources[host], 'its start')}" for host in hosts)
+    text = f"{shown} was opened by its start ({why}) and stays open until the run ends"
+    if set(sources.values()) == {"option"}:
+        return restart_refusal(text + "; a restart without it takes it away (its conversation continues)", record,
+                               [word for host in hosts for word in ("--drop-option", f"--allow-host={host}")])
+    project = record.get("workspace")
+    if set(sources.values()) == {"approved"} and isinstance(project, str) and project:
+        if fixes_module().choice_asked(f"forget the approval \"always\" of {shown} for {printable(project)} (its later "
+                                       "starts ask again)"):
+            failed = [host for host in hosts if fixes_module().run_one(
+                ["sandbox-ai", "approvals", "forget", project, host], True)[0] != 0]
+            if not failed:
+                return ValueError(text + "; its later starts ask again")
+        return ValueError(text)
+    if set(sources.values()) == {"again"}:
+        with contextlib.suppress(Exception):  # noqa: BLE001 - the refusal is what matters
+            keep_module().note_released(record, [{"kind": "host", "value": host} for host in hosts], drop=True)
+        return ValueError(text + "; its next resume does not release it again")
+    return ValueError(text)
+
+
+# The start options that give what `net revoke` takes back, by the kind of reach() (run.json "reach"): each value as
+# (option, its value) - a wildcard *.D is --allow-host *.D, --allow-shared-wildcard *.D or --allow-domain D.
+STARTED_OPTIONS = {"wildcard": lambda value: [("--allow-host", value), ("--allow-shared-wildcard", value),
+                                              ("--allow-domain", value[2:])],
+                   "tcp": lambda value: [("--allow-tcp", value)]}
+
+
+def started_refusal(message, record, kind, values):
+    """The refusal MESSAGE of `net revoke` for VALUES (of KIND: "wildcard", "tcp") the run RECORD got at its start:
+    with the restart without them - `resume START --restart --drop-option OPTION=VALUE ...`, asked once on a
+    terminal, code "restart" for the app and the web - where its own options gave each one (run.json "reach" says
+    "option", "start_options" holds it); else MESSAGE alone. Dead-end round R25: a host name had that way (R15), a
+    wildcard and a TCP target only "it stays until the run ends"."""
+    reach = record.get("reach") if isinstance(record.get("reach"), list) else []
+    sources = {entry.get("what"): entry.get("source") for entry in reach
+               if isinstance(entry, dict) and entry.get("kind") == kind}
+    try:
+        given = launcher().canonical_options([str(word) for word in record.get("start_options") or []])
+    except Exception:  # noqa: BLE001 - the options not read: the refusal alone
+        given = []
+    pairs = set()
+    for index, word in enumerate(given):
+        option, equals, value = word.partition("=")
+        if equals:
+            pairs.add((option, value))
+        elif index + 1 < len(given):
+            pairs.add((word, given[index + 1]))
+    words = []
+    for value in values:
+        found = next((pair for pair in STARTED_OPTIONS[kind](value) if pair in pairs), None)
+        if sources.get(value) != "option" or found is None:
+            return ValueError(message)
+        words += ["--drop-option", f"{found[0]}={found[1]}"]
+    return restart_refusal(message + "; a restart without it takes it away (its conversation continues)", record,
+                           words)
+
+
+def destination_word(made, argv):
+    """What `net allow|revoke` says of a destination given as a word ("net allow api example.com": argparse said
+    "unrecognized arguments: example.com" under net's usage, cli review R5): the option that gives it, the command
+    line with it; None when the words parse."""
+    try:
+        parsed, extra = made.parse_known_args(argv)
+    except SystemExit:
+        return None  # (an error of its own: argparse says it)
+    words = [word for word in extra if not word.startswith("-")]
+    if not words:
+        return None
+    given = [w for w in [getattr(parsed, "run", None), *words] if w]
+    word = next((w for w in given if re.search(r"[.:\[]", w)), words[0])  # (a name with a dot, an address: it)
+    option = "--allow-tcp" if re.fullmatch(r"(\d{1,3}(\.\d{1,3}){3}|\[[0-9A-Fa-f:]+\]):\d+", word) else "--allow-host"
+    shown = launcher().printable
+    rest = [w for w in argv[1:] if w != word]
+    return (f"{shown(word)}: a destination is given with {option} (one RUN at most): sandbox-ai net {argv[0]} "
+            f"{option} {shown(word)} {' '.join(shown(w) for w in rest)}".rstrip())
+
+
 def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=None, err=None):
     """BRIEF: an allow or revoke says what it gave or took back, without the table of everything the run was given
     (git-logins give, secrets give: net show and their list --run have it). PROG: the command a refusal names
@@ -1093,8 +1260,18 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             options += [word, next(rest, "")] if word == "--part" else [word] if word.startswith("-") else []
             words += [] if word.startswith("-") else [word]
         argv = ["peek", *words, *options]
-    args = parser(lean=argv[:1] in (["list"], ["show"], ["untaint"], ["resume-writes"], ["stop"],
-                                    ["cut"], ["peek"])).parse_args(argv)
+    made = parser(lean=argv[:1] in (["list"], ["show"], ["untaint"], ["resume-writes"], ["stop"], ["cut"], ["peek"]))
+    if argv[:1] in (["allow"], ["revoke"]) and not any(word in ("-h", "--help") for word in argv):
+        said = destination_word(made, argv)
+        if said:
+            print(f"sandbox-ai net {argv[0]}: {said}", file=sys.stderr)
+            return 2
+    args = made.parse_args(argv)
+    said = None
+    if args.command in ("allow", "revoke") and args.json:
+        # (one JSON object for a program: what it did, or live_refusal's - the restart or resume that gives it)
+        said, printing = [], out
+        out = said.append
     if args.command == "peek":  # [RUN] [on|off]
         args.state = args.words.pop() if args.words and args.words[-1] in ("on", "off") else None
         args.run = args.words[0] if len(args.words) == 1 else None
@@ -1280,7 +1457,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             confirm_shared(args)  # --allow-host '*.D' below a shared service: --yes, or asked on a terminal
         apexes = {h[2:] for h in args.allow_host if h.startswith("*.")}
         request, names, hosts = request_for(args, args.command, public_resolver(chosen, notes, apexes) if public_only
-                                            else chosen, own=run_own(record) if args.allow_tcp or public_only else ())
+                                            else chosen, own=run_own(record) if args.allow_tcp or public_only else (),
+                                            opened=launcher().load_approvals_module().open_run(record))
         tls = tls_request(args, record)
         request.update(tls)
         wildcards = request.pop("wildcards", [])
@@ -1322,6 +1500,9 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
         if args.command == "allow":
             telemetry_refusal(record, args)
             inside_subnet(record, request)
+            own = own_address_refusal(record, request, args.allow)
+            if own is not None:  # (said with the restart that gives it - never a done that leaves every port closed)
+                raise own
             # The run's security mode (run.json): what it refuses at the start stays closed during the run. The
             # supervisor checks it as well.
             own_hosts = [h for h in args.allow_host if h not in args.domain_hosts and h not in shared
@@ -1346,7 +1527,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             if refused:
                 raise ValueError(refused)
         if wildcards:
-            change_wildcards(record, args.command, wildcards, apply=False, shared=shared)
+            change_wildcards(record, args.command, wildcards, apply=False, shared=shared,
+                             options=restart_pairs(kept_options(args, ports)) if args.command == "allow" else None)
         if args.command == "revoke" and request["tcp"]:
             # A TCP target the run did not get during it - opened by its start (its options, or released again at its
             # resume) - cannot be taken back while it runs: the revoke changed nothing there and said nothing (r5 M2).
@@ -1362,16 +1544,17 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             if started:
                 forgotten = keep_module().note_released(record, [
                     {"kind": "address", "value": value} for value in started], drop=True)
-                raise ValueError(f"{', '.join(started)} was opened by its start (its options, or released again at its "
-                                 "resume) and stays open until the run ends" + (
-                                     "; its next resume does not release it again" if forgotten else ""))
+                raise started_refusal(f"{', '.join(started)} was opened by its start (its options, or released again "
+                                      "at its resume) and stays open until the run ends" + (
+                                          "; its next resume does not release it again" if forgotten else ""),
+                                      record, "tcp", started)
         if args.command == "revoke" and hosts:
             # The addresses these names had when they were allowed, minus those another name allowed during
             # the run still needs (a CDN serves many names from one address).
             known = remembered(record)
             missing = [host for host in hosts if host not in known and host not in launcher().HOST_NETWORKS]
             if missing:
-                raise ValueError(f"{', '.join(missing)} was not allowed during this run")
+                raise started_hosts_refusal(record, missing)
             kept = {a for host, entry in known.items() if host not in hosts for a in entry.get("addresses", [])}
             mine = {a for host in hosts for a in known.get(host, {}).get("addresses", [])}
             request["https"] = sorted((set(request["https"]) | {f"{a}/32" if ":" not in a else f"{a}/128" for a in mine})
@@ -1578,16 +1761,23 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                 else:
                     out(f"{name}: {launcher().printable(path)} already has it")
             elif public_only:
-                out(f"{name}: allowed until the sandbox ends (its public addresses); add --keep to allow it always "
-                    "for this project, as an approval")
+                # (the one result line; how to keep it is a note of what worked: debug mode only - quiet on success)
+                out(f"{name}: allowed until the sandbox ends (its public addresses)")
+                launcher().LOG.note(f"  add --keep to allow it always for this project, as an approval", out)
             else:
-                out(f"{name}: allowed until the sandbox ends; to keep it, start with: {options} "
-                    f"(or add --keep: into the project's .sandbox-ai.json)")
+                out(f"{name}: allowed until the sandbox ends")
+                launcher().LOG.note(f"  to keep it, start with: {options} (or add --keep: into the project's "
+                                    ".sandbox-ai.json)", out)
+        if said is not None:
+            printing(json.dumps({"ok": True, "output": "\n".join(str(line) for line in said)}))
         return 0
     except (ValueError, OSError) as exc:  # OSError: a run directory or socket gone meanwhile; never a traceback
         where = getattr(exc, "filename", None)
         text = f"{exc.strerror}: {where}" if getattr(exc, "strerror", None) and where else \
             getattr(exc, "strerror", None) or exc
+        if said is not None:  # (for a program: the refusal with what gives it - asked there, never here)
+            printing(json.dumps({**launcher().live_refusal(exc), "error": launcher().printable(str(text))}))
+            return 1
         (err or (lambda line: print(line, file=sys.stderr)))(f"sandbox-ai {prog}: {text}")
         if getattr(exc, "restart", None) and err is None and not getattr(locals().get("args"), "json", False):
             # (only a new start gives it: asked once on a terminal - No first - and that start run right here)

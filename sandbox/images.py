@@ -218,6 +218,23 @@ def history_file():
 _launcher = None
 
 
+def printable(text):
+    """TEXT for a terminal: control and other unprintable characters escaped (what an image says of itself may hold
+    any)."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in str(text))
+
+
+def textout():
+    """textout.py beside this file (aligned tables, colour only for a terminal): the one copy of this process."""
+    loaded = sys.modules.get("sandbox_ai_textout")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
+        made = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(made)
+        loaded = sys.modules.setdefault("sandbox_ai_textout", made)
+    return loaded
+
+
 def launcher():
     global _launcher
     if _launcher is None:
@@ -408,7 +425,9 @@ def resolve(target):
         return name, owners[0]
     if owners:
         raise ValueError(f"{name} is a variant of {' and '.join(owners)}: name one of them, e.g. {name}@{owners[0]}")
-    raise ValueError(f"no variant {target}; create it with: sandbox-ai images new {target} --from AGENT")
+    error = ValueError(f"no variant {target}; create it with: sandbox-ai images new {target} --from AGENT")
+    error.variant = str(target)  # (images extend asks for its agent and creates it - main; dead-end round R10)
+    raise error
 
 
 def agent_of(target):
@@ -2050,8 +2069,9 @@ def packages(agent, podman_url=None, run=subprocess.run):
         raise ValueError(f"agent must be one of {', '.join(AGENTS)} or a variant") from None
     image = image_name(agent, owner)
     if inspect(image, podman_url, run) is None:  # (asked once on a terminal, built, read again: main)
-        raise made_by(ValueError(f"the image of {agent} is not built ({image})"), "build it",
-                      *build_words(agent))
+        # (its words are the ones the web reads as "image-missing" and offers Build it for - dead-end round R29)
+        raise made_by(ValueError(f"the image of {agent} is not built yet ({image}): sandbox-ai "
+                                 f"{' '.join(build_words(agent))}"), "build it", *build_words(agent))
     result = run(podman(podman_url) + ["run", "--rm", "--pull=never", "--network=none", "--read-only",
                                        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint=/bin/sh",
                                        image, "-c", PACKAGES_SCRIPT],
@@ -2212,7 +2232,7 @@ def derive(name, source, packages, replace=False, run=None, out=print, npm=(), p
                          "nodejs npm, py3-NAME; Fedora: nodejs, python3-NAME) with --add-os, or write a Containerfile "
                          "(sandbox-ai images build-image). On Alpine (musl libc) many wheels from PyPI, built for "
                          "glibc, do not install at all")
-    entry = services.record(source)
+    entry = services.record_or_pulled(source, run=run, out=out)
     found = osp.describe(entry.get("os") or {})
     family = found["family"]
     if family is None:
@@ -2263,7 +2283,8 @@ def build_layer(target, base_id, podman_url=None, run=subprocess.run):
     if document.get("base"):  # on its own base (the agent's layers on your image): that one's ID
         own = inspect(base_of(target, document), podman_url, run)
         if own is None:
-            raise ValueError(f"no base image {base_of(target, document)}: run {build_command(target)}")
+            raise made_by(ValueError(f"the base image {base_of(target, document)} is not built yet: "
+                                     f"{build_command(target)}"), "build it", *build_words(target))
         base_id = str(own.get("Id", ""))
     text = containerfile(target, document, fragment)
     digest = extension_hash(text, files)
@@ -2302,7 +2323,7 @@ def build_layers(target, with_variants=False, podman_url=None, run=subprocess.ru
     own_base = target != agent and bool(load(target, strict=False)[0].get("base"))
     base = None if own_base else inspect(base_image(agent), podman_url, run)
     if base is None and not own_base:
-        raise made_by(ValueError(f"no base image {base_image(agent)}: run sandbox-ai build {agent}"),
+        raise made_by(ValueError(f"the base image {base_image(agent)} is not built yet: sandbox-ai build {agent}"),
                       "build it", "build", agent)
     base_id = str(base.get("Id", "")) if base else ""
     jobs = [target] if target != agent else [agent] + ([f"{n}@{a}" for n, a in variants() if a == agent] if with_variants else [])
@@ -2364,15 +2385,14 @@ STATUS_TEXT = {"current": "current", "outdated": "extension changed: rebuild", "
 
 
 def show(description, out):
+    t = textout()
     kind = f"variant of {description['agent']}" if description["variant"] else "extension of the agent's image"
-    out(f"{description['target']} ({kind}) -> {description['image']}")
-    for key in KINDS:
-        out(f"  {key:9} {' '.join(description[key]) or '-'}")
+    t.section(f"{description['target']} ({kind}) -> {description['image']}", out)
     files = [f"{e['source']} -> {e['target']} ({e['mode']})" for e in description["files"]]
-    out(f"  {'files':9} {', '.join(files) or '-'}")
     lines = [line for line in description["fragment"].splitlines() if line.strip()]
-    out(f"  {'fragment':9} {len(lines)} line(s) in {Path(description['path']) / FRAGMENT}" if lines else
-        f"  {'fragment':9} -")
+    t.pairs([*((key, " ".join(description[key]) or "-") for key in KINDS), ("files", ", ".join(files) or "-"),
+             ("fragment", f"{len(lines)} line(s) in {t.home_short(Path(description['path']) / FRAGMENT)}" if lines
+              else "-")], out)
     for item in description["findings"]:
         out(f"  {format_finding(item)}")
 
@@ -2396,6 +2416,20 @@ def fixes_module():
     fixes = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixes)
     return fixes
+
+
+def variant_asked(name, argv, out=print, run=subprocess.run, stdin=None, read=None):
+    """`images extend NAME` of a variant that is not there, and NAME names no agent (NAME@AGENT would): on a terminal
+    asked once which agent's variant it is to be (Enter: none) - created as `images new NAME --from AGENT` makes it,
+    then the extend done (dead-end round R10: "create it with: sandbox-ai images new NAME --from AGENT" was a line to
+    fill in, then the extend to type again). The exit status."""
+    fixes = fixes_module()
+    said = fixes.answer(f"create {name} as a variant of which agent ({', '.join(AGENTS)}; Enter: none)?", read)
+    if said not in AGENTS:
+        return 1
+    new_variant(name, said)
+    out(f"variant {name} of {said}: {image_name(name, said)}")
+    return main(argv, out, run, stdin, again=True)
 
 
 def made_by(error, title, *command):
@@ -2549,8 +2583,9 @@ def main(argv, out=print, run=subprocess.run, stdin=None, again=False):
             if as_json:
                 out(json.dumps([{"kind": k, "name": n, "version": v} for k, n, v in rows], indent=2))
             else:
-                for kind, name, version in rows:
-                    out(f"{kind:5} {name:40} {version}")
+                textout().grid(["KIND", "NAME", "VERSION"], [[printable(kind), printable(name), printable(version)]
+                                                              for kind, name, version in rows], out=out, indent=0,
+                                empty="no packages found")
             return 0
         if args.command == "extend":
             if args.fragment is not None and args.clear_fragment:
@@ -2675,11 +2710,14 @@ def main(argv, out=print, run=subprocess.run, stdin=None, again=False):
             if as_json:
                 out(json.dumps(found, indent=2))
                 return 0
-            out(f"{found['system']} ({found['manager']}): {len(found['results'])} of {found['count']} packages")
+            t = textout()
+            t.section(f"{printable(found['system'])} ({found['manager']})", out,
+                      note=f"{len(found['results'])} of {found['count']} packages")
             if found.get("stale"):
-                out(f"note: {found['stale']}")
-            for row in found["results"]:
-                out(f"{row['name']:36} {row['version']:24} {row['summary']}")
+                out(t.style(f"note: {printable(found['stale'])}", "warn"))
+            t.grid(["NAME", "VERSION", "SUMMARY"],
+                    [[printable(row["name"]), printable(row["version"]), printable(row["summary"])]
+                     for row in found["results"]], out=out, indent=0, empty="no package matches")
             return 0
         if args.command == "derive":
             if args.podman_url:
@@ -2700,9 +2738,13 @@ def main(argv, out=print, run=subprocess.run, stdin=None, again=False):
             entries = history(args.target)
             if as_json:
                 out(json.dumps(entries, indent=2))
-            for entry in [] if as_json else entries:
-                extra = " ".join(entry.get("changes", [])) or (entry.get("hash") or "")[:12]
-                out(f"{entry.get('time', '?'):20} {entry.get('action', '?'):12} {entry.get('target', '?'):16} {extra}")
+            if not as_json:
+                textout().grid(["TIME", "ACTION", "TARGET", "CHANGES"],
+                                [[printable(str(entry.get("time", "?")))[:16].replace("T", " "),
+                                  printable(str(entry.get("action", "?"))), printable(str(entry.get("target", "?"))),
+                                  printable(" ".join(entry.get("changes", [])) or (entry.get("hash") or "")[:12]
+                                            or "-")] for entry in entries], out=out, indent=0,
+                                empty="no changes or builds of extensions yet")
             return 0
         if args.command == "build-hash":
             out(build_hash(args.agent))
@@ -2717,18 +2759,24 @@ def main(argv, out=print, run=subprocess.run, stdin=None, again=False):
         if as_json:
             out(json.dumps(found, indent=2))
             return 0
+        t, rows = textout(), []
         for image in found:
             label = image["target"] if not image["variant"] else f"{image['target']} ({image['agent']})"
             if not image["present"]:
-                out(f"{label:18} not built ({build_command(image['target']) if image['variant'] else 'sandbox-ai build ' + image['target']})"
-                    + ("; the extension has errors" if image["status"] == "invalid" else ""))
-            else:
-                size = f"{image['size'] / 1e9:.1f} GB"
-                extension = STATUS_TEXT[image["status"]] if image["extended"] or image["status"] == "rebuild" else \
-                    "no extension"
-                out(f"{label:18} {image['image']:44} {image['agent_version'] or '?':12} {image['created']}  "
-                    f"{size:>7}  {extension}"
-                    + (f"  on your image {image['base_image']} (UNCHECKED)" if image.get("base_image") else ""))
+                rows.append([label, "-", "-", "-", t.state("not built") + " ("
+                             + (build_command(image["target"]) if image["variant"] else
+                                "sandbox-ai build " + image["target"]) + ")"
+                             + ("; the extension has errors" if image["status"] == "invalid" else "")])
+                continue
+            extension = STATUS_TEXT[image["status"]] if image["extended"] or image["status"] == "rebuild" else \
+                "no extension"
+            rows.append([label, printable(image["agent_version"] or "?"),
+                         str(image["created"] or "-")[:16].replace("T", " "), f"{image['size'] / (1 << 30):.1f} GiB",
+                         (t.state(extension) if image["status"] == "current" else t.style(extension, "warn")
+                          if image["status"] != "invalid" else t.style(extension, "bad"))
+                         + (f"; on your image {image['base_image']} (UNCHECKED)" if image.get("base_image") else "")])
+        # (the image of each: localhost/AGENT-sandbox[-VARIANT]:latest, in --json - a column of it left no room)
+        t.grid(["NAME", "AGENT", "CREATED", "SIZE", "EXTENSION"], rows, right=(3,), out=out, indent=0)
         try:
             mine = services_module().read_registry_parts()[0]  # (a damaged record hides none of the others)
         except ValueError:
@@ -2769,6 +2817,10 @@ def main(argv, out=print, run=subprocess.run, stdin=None, again=False):
         return 1
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         made = getattr(exc, "makes", None)
+        if getattr(exc, "variant", None) and args.command == "extend" and not again and not as_json and \
+                fixes_module().on_terminal():
+            print(f"sandbox-ai images: {exc}", file=sys.stderr)
+            return variant_asked(exc.variant, argv, out, run, stdin)
         if made and not again and "--json" not in argv and "-j" not in argv and fixes_module().on_terminal():
             # What it lacks is made by one command of sandbox-ai's own (the base image built, the variant made):
             # asked once on a terminal and done, then this command again (dead-end audit r2, C24).

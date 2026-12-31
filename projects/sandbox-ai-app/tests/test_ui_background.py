@@ -69,7 +69,7 @@ def test_stopping_a_command_does_not_wait_on_the_gui_thread(qapp, tmp_path, wait
 # -- credentials --
 
 
-def test_credentials_page_logins_and_secrets(window, env, wait):
+def test_credentials_page_logins_and_secrets(window, env, wait, monkeypatch):
     page = window.credentials
     page.refresh()  # in a thread: asking the keyring may take seconds
     assert wait(lambda: not widgets.busy(page))
@@ -89,8 +89,11 @@ def test_credentials_page_logins_and_secrets(window, env, wait):
     assert not any("very-secret-value" in text for text in texts(window)), "a secret's value is never shown"
     page.name.setText("bad name")
     page.value.setText("x")
-    page.set_secret()
-    assert page.value.text() == "x"  # refused before anything ran
+    # (its nearest valid name is offered since 6f69eff86 - Use BAD_NAME; declined here: nothing runs)
+    with monkeypatch.context() as declined:
+        declined.setattr(widgets, "confirm", lambda *args, **kwargs: False)
+        page.set_secret()
+    assert page.value.text() == "x" and page.name.text() == "bad name"  # refused before anything ran
     page.name.setText("DEMO_TOKEN")
     page.delete_secret()
     assert wait(lambda: not widgets.busy(page) and page.secrets.rowCount() == 0, 60)

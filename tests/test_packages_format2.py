@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -220,7 +221,8 @@ def test_a_copy_changed_after_the_sync_is_damaged_wherever_it_is_read(tmp_path, 
         info = pk.status()
         assert info["present"] and why in info["problem"], info["problem"]
         assert pk.damaged(lists) and pk.next_try() is None           # the refresh is due at once
-        assert "problem: " in "\n".join(pk.status_lines(info, colour=False))
+        # (a field of status: "problem  ..." - aligned fields since cli review R2 2026-12-30)
+        assert re.search(r"^  problem +\S", "\n".join(pk.status_lines(info, colour=False)), re.M)
         # the run side says it too: the proxy's own check when it maps the lists
         opened = rt.open_package_lists(lists)
         return opened
@@ -369,7 +371,8 @@ def test_this_client_takes_format_2_and_format_1_from_a_source_that_has_no_other
     assert pk.main(["sync", "--from", str(only_old), "--old"], out=lambda line: None) == 0
     info = pk.status()
     assert info["format"] == 1 and info["without"] == ["rubygems", "nuget", "maven", "packagist"] and info["signed"]
-    assert "no list of: rubygems, nuget, maven, packagist" in "\n".join(pk.status_lines(info, colour=False))
+    shown = "\n".join(pk.status_lines(info, colour=False))  # (aligned fields since cli review R2 2026-12-30)
+    assert re.search(r"^  no list of +rubygems, nuget, maven, packagist", shown, re.M)
     # the run says which ecosystems it cannot look up
     lists = rt.open_package_lists(pk.data_dir())
     assert lists["maven"].problem == "no list" and lists["npm"].problem is None

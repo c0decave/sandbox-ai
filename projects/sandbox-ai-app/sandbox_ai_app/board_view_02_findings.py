@@ -206,9 +206,10 @@ class BoardFindingsMixin:
         if tools or getattr(self, "tools_found", None):
             self.tools_found, self.tools_state = tools, getattr(self, "checking_state", None)
             self.fill_findings()
-        warned = B.path_warnings(B.launcher_warnings(message)) if plan is not None else ""
+        # You decide what a sandbox gets: a risky folder is given - accepted, no problem: what the launcher says it
+        # means is a note, shown in debug mode only (applog.notes_shown; user 2026-12-28).
+        warned = B.path_warnings(B.launcher_warnings(message)) if plan is not None and applog.notes_shown() else ""
         if plan is not None and warned:
-            # You decide what a sandbox gets: a risky folder is given, and the launcher says what it means.
             self.verdict.setText(tr("The launcher accepts these options, with a warning: {message}",
                                     message=" ".join(warned.split())[:400]),
                                  whole=tr("The launcher accepts these options, with a warning: {message}",
@@ -955,17 +956,20 @@ class BoardFindingsMixin:
         if offer_central:
             widgets.set_row_tip(combo, combo.findData("central"), tr(
                 "No central {agent} login is stored on this host yet: choosing it offers Log in…", agent=agent))
-        elif central is True:  # a stored one is what the automatic choice takes
-            widgets.set_row_enabled(combo, combo.findData("host"), False)
+        elif central is True:  # a stored one is what the automatic choice takes: chosen, forgetting it is offered
             widgets.set_row_tip(combo, combo.findData("host"), tr(
-                "A central {agent} login is stored: sandboxes get it instead of this computer's own (sandbox-ai login "
-                "{agent} --logout forgets it)", agent=agent))
+                "A central {agent} login is stored: sandboxes get it instead of this computer's own; choosing this "
+                "offers to forget it", agent=agent))
         takes = tuple(self.sai.login_agents())
         if agent not in takes:  # (the launcher refuses a login from a session for it: not offered)
             widgets.set_row_enabled(combo, combo.findData("session"), False)
             widgets.set_row_tip(combo, combo.findData("session"), tr(
                 "{agent} has no login sandbox-ai takes from a session (only {takes})", agent=agent,
                 takes=", ".join(takes)))
+        if agent != "claude":  # (the setup token is Claude Code's: claude setup-token)
+            widgets.set_row_enabled(combo, combo.findData("token"), False)
+            widgets.set_row_tip(combo, combo.findData("token"), tr(
+                "The setup token is Claude Code's (claude setup-token), not {agent}'s", agent=agent))
         combo.setCurrentIndex(max(0, combo.findData(choice)))
 
         def chosen(_index):
@@ -986,6 +990,18 @@ class BoardFindingsMixin:
                 go_to.said(self, tr("Login from"), text,
                            tr("Log in…"), "credentials", "login", host=host, tab="logins", args=(False, agent),
                            warning=False)
+                return
+            if key == "host" and central is True:  # (dead-end round R16: greyed, the command to type its tip)
+                combo.blockSignals(True)
+                combo.setCurrentIndex(max(0, combo.findData(B.login_choice(node_.props, central))))
+                combo.blockSignals(False)
+                self.forget_central_login(node_id, agent)
+                return
+            if key == "token":  # (none kept on the board's host: asked for and kept first - session_login_switch)
+                combo.blockSignals(True)
+                combo.setCurrentIndex(max(0, combo.findData(B.login_choice(node_.props, central))))
+                combo.blockSignals(False)
+                self.choose_setup_token(node_id)
                 return
             value = None
             if key == "session":
@@ -1041,6 +1057,56 @@ class BoardFindingsMixin:
         instead.clicked.connect(lambda _=False: self.import_instead(node_id, row))
         self.inspector.addRow("", instead)
         self.import_instead_button = instead
+
+    def forget_central_login(self, node_id, agent):
+        """Login from › This computer's login while a central AGENT login is stored on the board's host (it would win):
+        asked once, forgotten there (`sandbox-ai login AGENT --logout`, as the Credentials page's Log out), the logins
+        read again - then the start takes that computer's own."""
+        host = self.host()
+        text = tr("A central {agent} login is stored on {host}: sandboxes get it instead of that computer's own. "
+                  "Forget it? Every {agent} sandbox started there from now on uses the computer's own login.",
+                  agent=agent, host=printable(host)) if host != LOCAL else \
+            tr("A central {agent} login is stored on this computer: sandboxes get it instead of its own. Forget it? "
+               "Every {agent} sandbox started here from now on uses this computer's own login.", agent=agent)
+        if not ask_first(self, "login-logout", tr("Log out"), text, tr("Log out")):
+            return False
+
+        def done(result, error):
+            if not alive(self):
+                return
+            status, out, err = result if error is None and isinstance(result, tuple) else (1, "", str(error or ""))
+            if status != 0:
+                warn(self, tr("Log out"), on_host(host, tr("Not forgotten: {error}", error=printable_text(
+                    (err or out or "").strip()[-500:]) or tr("exit status {status}", status=status))))
+                return
+            node_ = self.board.node(node_id)
+            if node_ is not None and B.login_choice(node_.props, False) != "host":
+                self.change(tr("Change {name}", name=tr("Login from")), lambda: B.set_login_choice(node_.props, "host"))
+            self.load_session_logins(host, now=True)
+            self.inspect_timer.start()
+        background(lambda: self.sai.host_run(host, "login", agent, "--logout", timeout=90), owner=self, work=True,
+                   timeout=120, done=done)
+        return True
+
+    def choose_setup_token(self, node_id):
+        """Login from › Claude setup token: the start takes the central setup token of the board's host
+        (--auth-setup-token) - kept there first when none is (asked for; the token on standard input)."""
+        from . import session_login_switch as S
+        host = self.host()
+        data = (getattr(self, "session_login_data", None) or {}).get(host)
+        kept = data.get("claude_setup_token") if isinstance(data, dict) else S.UNKNOWN
+
+        def use(_fingerprint=None):
+            node_ = self.board.node(node_id)
+            if node_ is None or not alive(self):
+                return
+            self.change(tr("Change {name}", name=tr("Login from")), lambda: B.set_login_choice(node_.props, "token"))
+            self.load_session_logins(host, now=True)
+            self.inspect_timer.start()
+        if isinstance(kept, dict) and kept.get("fingerprint"):
+            use()
+        else:
+            S.ensure_token(self, self.sai, host, use, known=kept is not S.UNKNOWN)
 
     def import_instead(self, node_id, row):
         """Import as central login instead: ROW's login (a session's, login --status --sessions) imported as the
@@ -1323,8 +1389,11 @@ class BoardFindingsMixin:
             mode = QComboBox()
             mode.setAccessibleName(tr("{what} of {agent}", what=tr("Mode"), agent=agent))
             mode.addItem(tr("(the team's)"), "")
+            from .security_mode import mode_label, mode_tip  # (each mode by its label: open "Everything allowed")
             for choice in modes:
-                mode.addItem(str(choice), str(choice))
+                mode.addItem(mode_label(str(choice)), str(choice))
+                if mode_tip(str(choice)):
+                    mode.setItemData(mode.count() - 1, mode_tip(str(choice)), Qt.ItemDataRole.ToolTipRole)
             own = props.get("modes") if isinstance(props.get("modes"), dict) else {}
             mode.setCurrentIndex(max(0, mode.findData(own.get(agent) or "")))
             mode.currentIndexChanged.connect(lambda _=0, a=agent, m=mode: self.set_member_value(

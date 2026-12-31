@@ -254,7 +254,15 @@ def test_the_kits_table_moves_the_browsers_kit_and_shows_disabled_plugins(browse
 def test_plugins_are_added_enabled_disabled_and_removed(browser, monkeypatch):
     page = browser
     pick(page, "claude:acme", "lint@acme")
-    assert page.plugin_add_button.isEnabled() and not page.enable_button.isEnabled()
+    # (dead-end R27: Enable of a plugin not in the kit was greyed "add it first" - a click adds it, which enables it)
+    assert page.plugin_add_button.isEnabled() and widgets.fix_of(page.enable_button) is not None
+    assert "add it first" in page.enable_button.toolTip()
+    seen = []
+    page.plugin_action = seen.append  # (the page's own add, as the Add button runs it)
+    widgets.run_fix_of(page.enable_button)
+    page.wait(lambda: seen, 5)
+    del page.plugin_action
+    assert seen == ["add-plugin"]
     assert not page.plugin_remove_button.isEnabled() and page.plugin_remove_button.toolTip() == widgets.safe_tooltip("Not in this kit.")
     # Cancel: nothing runs
     monkeypatch.setattr(widgets, "AUTO_ANSWER", False)

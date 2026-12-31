@@ -596,7 +596,9 @@ def test_a_start_names_the_missing_login_of_each_of_its_agents(host, given):
 ])
 def test_the_fix_plan_refuses_what_the_dry_run_refuses(options):
     """On a host where the team image is not built yet, --fix-plan (what the app and the web ask about before a start)
-    answered with the image to build - minutes - for a start its own checks refuse once it is built."""
+    answered with the image to build - minutes - for a start its own checks refuse once it is built. A refusal that
+    carries its ways on (dead-end R02: --offline beside another agent - without --offline, without --with) is in the
+    plan with them, the one question before the builds."""
     host = live_fakes.Host(Path(tempfile.mkdtemp(prefix="maf-", dir=os.environ.get("TMPDIR") or "/tmp")))
     try:
         assert host.run("llm", "add", "loc", "--kind", "ollama", "--url", "http://127.0.0.1:11434", "--model",
@@ -605,7 +607,12 @@ def test_the_fix_plan_refuses_what_the_dry_run_refuses(options):
         if dry.returncode == 0:
             pytest.skip("the start is not refused any more (R3 fixed): nothing for the plan to say")
         plan = host.run(*options, "--fix-plan")
-        assert plan.returncode != 0, plan.stdout[-1500:]
+        if plan.returncode == 0:  # (else refused, as the dry run)
+            fixes = json.loads(plan.stdout)["fixes"]
+            ways = [item for item in fixes if item["kind"] == "option" and item.get("choice")]
+            assert ways and fixes.index(ways[-1]) < min(
+                (index for index, item in enumerate(fixes) if item["kind"] == "image"), default=len(fixes)), fixes
+            assert any(way["missing"] in dry.stderr for way in ways), (ways, dry.stderr)
     finally:
         shutil.rmtree(host.directory, ignore_errors=True)
 

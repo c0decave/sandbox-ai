@@ -50,9 +50,9 @@ sandbox-ai prompts agents                                      # welche Agenten 
 ## Eigene, Vorlagen, Import und Export
 
 - Ihre eigenen sind Dateien: `~/.config/sandbox-ai/prompts/NAME.md`, der Ordner `0700`, jede Datei `0600`. Ein kleiner Kopf (`name`, `description`, `kind`, `replace: true|false`) zwischen zwei `---`-Zeilen, dann der Text.
-- `sandbox-ai prompts save NAME --kind instructions|task [--description D] [--replaces-builtin | --appends] (--text T | --file F | Standardeingabe)`, `edit`, `delete`, `copy NAME NEU`, `save NAME --from VORLAGE`.
-- Die Vorlagen sind schreibgeschützt: kopieren Sie eine (`prompts copy "Code review" "Mein Review"`) und bearbeiten Sie die Kopie.
-- `prompts export NAME [DATEI]` schreibt die `.md`; `prompts import DATEI [--name N] [--force]` liest eine: streng geprüft (kein Schlüssel doppelt, kein unbekannter Schlüssel, kein Steuer- oder unsichtbares Zeichen, höchstens 64 KiB) und **nie ausgeführt**.
+- `sandbox-ai prompts save NAME --kind instructions|task [--description D] [--replaces-builtin | --appends] (--text T | --file F | Standardeingabe)` (auf einem Terminal ohne eins davon öffnet sich Ihr `$EDITOR` für den Text), `edit`, `delete`, `copy NAME NEU`, `save NAME --from VORLAGE`.
+- Die Vorlagen sind schreibgeschützt: kopieren Sie eine (`prompts copy "Code review" "Mein Review"`) und bearbeiten Sie die Kopie; `prompts edit` einer Vorlage bietet diese Kopie auf einem Terminal selbst an („Code review (mine)“). Ein Name, den Sie schon behalten, wird erfragt, bevor er ersetzt wird (`--force`: ungefragt).
+- `prompts export NAME [DATEI] [--force]` schreibt die `.md` (eine vorhandene Datei: auf einem Terminal gefragt, `--force` ersetzt sie); `prompts import DATEI [--name N] [--force]` liest eine: streng geprüft (kein Schlüssel doppelt, kein unbekannter Schlüssel, kein Steuer- oder unsichtbares Zeichen, höchstens 64 KiB) und **nie ausgeführt**.
 
 ## In der App und in Teams
 

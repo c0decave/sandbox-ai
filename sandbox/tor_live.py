@@ -255,36 +255,46 @@ def sizes(count):
     return f"{value:.1f} GiB"
 
 
+# A tor's state in the colour of its kind (textout.STATES: ready as running, bootstrapping as starting, down as down).
+STATE_KINDS = {"ready": "ok", "bootstrapping": "warn", "no-circuits": "warn", "down": "bad"}
+
+
 def status_lines(result):
-    """The lines `tor status` prints."""
+    """The lines `tor status` prints: the start and its tor's state as the heading, its figures as aligned fields, the
+    circuits a table (their hops last), tor's warnings yellow - before: one sentence of every figure."""
+    t = module("textout")
     boot = result["bootstrap"]
-    shown = printable(result["start"])
+    lines = []
     if result["state"] == "down" and result.get("problem"):
-        head = f"{shown}: Tor does not answer ({printable(result['problem']['error'])})"
+        t.section(printable(result["start"]), out=lines.append, note="")
+        lines[-1] += "  " + t.style("Tor does not answer", "bad")
+        t.paragraph(printable(result["problem"]["error"]), "bad", lines.append, indent=2)
     else:
-        head = (f"{shown}: Tor {result['state']} - bootstrapped {boot['percent']}%"
-                + (f" ({boot['summary']})" if boot.get("summary") else "")
-                + f", {result['circuits_built']} circuit{'s' if result['circuits_built'] != 1 else ''} built, "
-                  f"{result['streams']} stream{'s' if result['streams'] != 1 else ''}"
-                + (f", tor {result['version']}" if result.get("version") else ""))
-    lines = [head]
-    if result["traffic"]:
-        lines.append("  traffic since tor started: read " + sizes(result["traffic"].get("read", 0))
-                     + ", written " + sizes(result["traffic"].get("written", 0)))
-    if boot.get("warning"):
-        lines.append(f"  bootstrap warning: {boot['warning']}")
-    for circuit in result.get("circuits", []):
-        lines.append(f"  circuit {circuit['id']}: {circuit['purpose'] or '?'} {circuit['status']}"
-                     + (f", {circuit['streams']} stream{'s' if circuit['streams'] != 1 else ''}"
-                        if circuit["streams"] else ""))
-        for number_, hop in enumerate(circuit["hops"], 1):
-            lines.append(f"    {number_}. {hop['nickname'] or hop['fingerprint'][:8]} "
-                         f"({(hop['country'] or '?').upper()})" + (f" {hop['address']}" if hop["address"] else "")
-                         + (" " + "/".join(flag for flag in hop["flags"] if flag in ("Guard", "Exit")).lower()
-                            if any(flag in ("Guard", "Exit") for flag in hop["flags"]) else ""))
+        lines.append(t.style(printable(result["start"]), "accent") + "  "
+                     + t.style(f"Tor {result['state']}", STATE_KINDS.get(result["state"], "")))
+        t.fields([("bootstrapped", f"{boot['percent']}%" + (f" ({boot['summary']})" if boot.get("summary") else "")),
+                  ("circuits", f"{result['circuits_built']} built"),
+                  ("streams", result["streams"]),
+                  *([("version", f"tor {result['version']}")] if result.get("version") else []),
+                  *([("traffic", "read " + sizes(result["traffic"].get("read", 0)) + ", written "
+                      + sizes(result["traffic"].get("written", 0)) + " (since tor started)")]
+                    if result["traffic"] else []),
+                  *([("bootstrap warning", t.style(boot["warning"], "warn"))] if boot.get("warning") else [])],
+                 out=lines.append)
+    if result.get("circuits"):
+        t.section("circuits", out=lines.append)
+        t.table(["ID", "PURPOSE", "STATUS", "STREAMS", "HOPS"],
+                [[circuit["id"], circuit["purpose"] or "?", t.state(circuit["status"]), circuit["streams"] or "-",
+                  " -> ".join(f"{number_}. {hop['nickname'] or hop['fingerprint'][:8]} ({(hop['country'] or '?').upper()})"
+                              + (f" {hop['address']}" if hop["address"] else "")
+                              + (" " + "/".join(flag for flag in hop["flags"] if flag in ("Guard", "Exit")).lower()
+                                 if any(flag in ("Guard", "Exit") for flag in hop["flags"]) else "")
+                              for number_, hop in enumerate(circuit["hops"], 1))]
+                 for circuit in result["circuits"]], lines.append)
     if result["warnings"]:
-        lines.append("  tor's warnings (newest last):")
-        lines += [f"    {line}" for line in result["warnings"]]
+        t.section("tor's warnings", out=lines.append, note="newest last")
+        for line in result["warnings"]:
+            t.paragraph(line, "warn", lines.append, indent=2)
     return lines
 
 

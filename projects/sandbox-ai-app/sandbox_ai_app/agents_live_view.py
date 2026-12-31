@@ -20,7 +20,7 @@ from .widgets import ask_first, background, choose, exec_dropped, explanation, i
 TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
           "hermes": "Hermes Agent", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
           "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode"}
-MODES = ("", "lax", "low", "medium", "high", "paranoid")
+MODES = ("", "open", "lax", "low", "medium", "high", "paranoid")
 # The submenu's entries (the Sessions page's run buttons of RUN_GROUPS "agents"): key, text, what it does.
 ACTIONS = (("agents-add", N_("Add agent…"),
             N_("Another agent for the selected running session now: in its sandbox (a companion, its own terminal "
@@ -115,6 +115,10 @@ class AddAgentDialog(QDialog):
         # Why an agent cannot help now (sandbox-ai's own words: the mode, --offline, no kept start ...); a sandbox-ai
         # before 0.2.42 does not say it - every agent is offered then, and its add's dry run says it.
         self.why_helper = dict(can.get("why_helper") or {}) if isinstance(can.get("why_helper"), dict) else {}
+        # One that helps only with a restart of the session (macOS: podman machine's VM takes no socket while it
+        # runs): offered - its add's dry run says the restart, asked as every restart (dead-end round R07).
+        self.helper_restart = [a for a in can.get("helper_restart") or [] if isinstance(a, str)] \
+            if isinstance(can.get("helper_restart"), list) else []
         taken = {row.get("agent") for row in listed.get("agents") or [] if row.get("kind") in ("lead", "companion")}
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -184,6 +188,10 @@ class AddAgentDialog(QDialog):
     def explain(self):
         agent, how = self.value()
         self.add.setEnabled(True)
+        if how == "helper" and agent in self.helper_restart and agent not in self.helpers:
+            self.show_note(tr("{agent} helps this session only with a restart (its conversation continues): asked "
+                              "first.", agent=title(agent)))
+            return
         if how == "helper" and agent in self.why_helper and agent not in self.helpers:
             # (greyed, with why: nothing is offered that sandbox-ai refuses after the yes)
             self.add.setEnabled(False)
@@ -460,10 +468,21 @@ class Agents:
                           what=f"agents add {start} {agent} --dry-run",
                         done=lambda plan, error: self.confirm_companion(host, start, agent, plan, error, done))
 
+    def offered(self, host, start, agent, error, again):
+        """What gives the refused add of AGENT to START on HOST - a restart (macOS: the helper comes with it), a
+        paused start's resume, what it lacks - asked once here and done (live_fixes), then AGAIN(). True when it was
+        dealt with so (dead-end round R07: the refusal was a warning with its command to type)."""
+        from . import live_fixes
+        return live_fixes.handled(self.page, self.sai, host, live_fixes.refusal(error=error), again,
+                                  tr("Add agent"), start=start)
+
     def confirm_helper(self, host, start, agent, listed, plan, error, done, model, provider, yes, said):
-        """The helper's dry run said: refused (its words), or asked first and added on the human's yes."""
+        """The helper's dry run said: refused (its words, or what gives it offered), or asked first and added on the
+        human's yes."""
         if error is not None:
-            self.refused(tr("Add agent"), error)
+            again = lambda: self.join(host, start, agent, "helper", listed, done, model, provider, said)  # noqa: E731
+            if not self.offered(host, start, agent, error, again):
+                self.refused(tr("Add agent"), error)
             return self.finish(done, None)
         offer = (listed.get("can") or {}).get("llm")
         text = said if isinstance(offer, dict) and said else tr(
@@ -499,7 +518,8 @@ class Agents:
 
     def added(self, host, start, agent, result, error, done=None):
         if error is not None:
-            self.refused(tr("Add agent"), error)
+            if not self.offered(host, start, agent, error, lambda: self.refresh()):
+                self.refused(tr("Add agent"), error)
             return self.finish(done, None)
         self.refresh()
         terminal = result.get("terminal")
@@ -611,12 +631,23 @@ class Agents:
                        tr("{start} leads a new team now, without a restart: its task board is attached to it. Add "
                           "members afterwards (Agents › Add member…).", start=printable(start)), tr("Make it a team")):
             return self.finish(done, None)
-        return background(self.sai.team_from_session, host, start, name, **self.held(),
-                          what=f"team from-session {start}",
-                          done=lambda result, error: self.made(start, result, error, done))
 
-    def made(self, start, result, error, done=None):
+        def team_now(again=False):
+            # `team from-session` of START on HOST (asked above). AGAIN: after what gave it (a resume) - a refusal
+            # then is said, never offered once more (no loop).
+            return background(self.sai.team_from_session, host, start, name, **self.held(),
+                              what=f"team from-session {start}",
+                              done=lambda result, error: self.made(start, result, error, done,
+                                                                   None if again else host, name,
+                                                                   lambda: team_now(again=True)))
+        return team_now()
+
+    def made(self, start, result, error, done=None, host=None, name=None, again=None):
+        """What `team from-session` of START gave: RESULT, or ERROR - offered its way (HOST: a resume, an update),
+        then AGAIN() - else said."""
         if error is not None:
+            if host is not None and again is not None and self.team_way(host, start, error, again):
+                return self.finish(done, None)
             self.refused(tr("Make it a team"), error)
             return self.finish(done, None)
         self.refresh()
@@ -627,6 +658,22 @@ class Agents:
                   start=printable(start), team=printable(result.get("team") or "")) + (f"\n\n{words}" if words else ""),
                modal=False)
         return self.finish(done, result)
+
+    def team_way(self, host, start, error, again):
+        """What gives the refused `team from-session` of START on HOST, offered in place (dead-end round R26: "resume
+        it (sandbox-ai resume NAME), then: sandbox-ai team from-session NAME" was a warning to copy from): a paused
+        start resumed after one question and the team made then (AGAIN), a canary's pause its own question, a run of
+        an older sandbox-ai the one restart question. True when it was offered so."""
+        from . import live_fixes, restart_question
+        code = getattr(error, "code", None)
+        if code in ("paused", "canary-paused"):
+            refused = error if getattr(error, "resume", None) else None
+            return live_fixes.handled(self.page, self.sai, host, refused, again, tr("Make it a team"), start=start)
+        words = getattr(error, "restart", None)
+        if code == "too-old" and words and restart_question.checked_words(start, words) is not None:
+            return restart_question.offer_restart(self.page, self.sai, host, start, words, why=str(error),
+                                                  title=tr("Make it a team")) or True
+        return False
 
     # -- Add member… / Remove member… --
 

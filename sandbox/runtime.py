@@ -94,39 +94,6 @@ def part_code(path):
 AGENT_HELPERS = sibling_module("sandbox_ai_agent_helpers", AGENT_HELPERS_FILE)  # (hook_client, git_credential ...)
 
 
-class LazyRegex:
-    """re.compile(PATTERN, FLAGS), done at the pattern's first use instead of at import: this file holds about a hundred
-    patterns, and compiling them took 12 ms of every process that loads it (the launcher, every command that reads its
-    helpers); most processes use a few. Used as a compiled pattern is: match, search, fullmatch, sub, subn, split,
-    findall, finditer, pattern, flags, groups and groupindex; the first of them compiles it (re's own cache makes a
-    second compile of the same text cheap) and puts the real pattern's methods in this object, so that the next use
-    costs what a compiled pattern's does. A pattern that does not compile fails at its first use, not at import
-    (tests/test_performance_round3.py compiles every one)."""
-
-    _METHODS = ("match", "search", "fullmatch", "sub", "subn", "split", "findall", "finditer")
-
-    def __init__(self, pattern, flags=0):
-        self._source, self._flags = pattern, flags
-
-    def compiled(self):
-        """The real pattern (compiled now when it was not)."""
-        found = self.__dict__.get("_real")
-        if found is None:
-            found = re.compile(self._source, self._flags)
-            self.__dict__.update({name: getattr(found, name) for name in self._METHODS},
-                                 pattern=found.pattern, flags=found.flags, groups=found.groups,
-                                 groupindex=found.groupindex, _real=found)
-        return found
-
-    def __getattr__(self, name):
-        if name.startswith("_") or name == "compiled":  # (a copy or a pickle looks for __deepcopy__ before __init__ ran)
-            raise AttributeError(name)
-        return getattr(self.compiled(), name)
-
-    def __repr__(self):
-        return f"LazyRegex({self._source!r}, {self._flags!r})"
-
-
 LOG_DIR = Path("/sandbox/log")
 VNC_DIR = Path("/sandbox/vnc")
 TMUX_DIR = "/sandbox/tmux"
@@ -149,11 +116,6 @@ RELAY_SHELL = f"{RELAY_DIR}/shell.sock"
 RELAY_HANDOFF = f"{RELAY_DIR}/guard.sock"
 RELAY_FDS = (3, 4)           # the guard's descriptors of the two listeners (attach, shell), as its script names them
 RELAY_HANDOFF_SECONDS = 120  # the supervisor waits this long for the guard (Firejail's start), the guard for it
-# Connections served at once by a relay (security review SAI-12): each attach is a thread, a pty and a tmux client,
-# each shell a thread and a command's process group - every process of the sandbox may connect, and all of them count
-# against the run's process limit, which the supervisor and the proxy share. More are refused before anything is
-# allocated for them.
-RELAY_AT_ONCE = {"attach": 16, "shell": 32}
 GUI_CONFIG = Path("/sandbox/session/gui.json")
 SESSION_CONFIG = Path("/sandbox/session/config.json")
 # `sandbox-ai secrets give RUN NAME --env`: the secrets given while it runs, for new shells - beside config.json, where
@@ -184,155 +146,6 @@ INOTIFY_EVENTS = {0x8: "write", 0x10: "read", 0x100: "create", 0x200: "delete", 
 
 def x_socket(display):
     return Path("/tmp/.X11-unix/X" + display[1:])
-
-
-PROC_FD = "/proc/self/fd"
-
-
-def bind_long(server, path):
-    """Bind SERVER to PATH, whose name is too long for a socket (107 bytes on Linux, 104 on macOS): through the
-    directory's descriptor under /proc on Linux, else (macOS) through a short link to the directory made for the
-    moment in the temporary folder."""
-    path = Path(path)
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        if os.path.isdir(PROC_FD):
-            server.bind(f"{PROC_FD}/{directory}/{path.name}")
-            return
-    finally:
-        os.close(directory)
-    links = tempfile.mkdtemp(prefix="sai-", dir=tempfile.gettempdir())
-    try:
-        os.symlink(path.parent, os.path.join(links, "d"))
-        server.bind(os.path.join(links, "d", path.name))
-    finally:
-        shutil.rmtree(links, ignore_errors=True)
-
-
-def connect_long(client, path):
-    """Connect CLIENT to the socket PATH, also where its name is too long for a socket (bind_long's counterpart):
-    through the directory's descriptor under /proc on Linux."""
-    path = Path(path)
-    if len(os.fsencode(str(path))) <= 100 or not os.path.isdir(PROC_FD):
-        client.connect(str(path))
-        return
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        client.connect(f"{PROC_FD}/{directory}/{path.name}")
-    finally:
-        os.close(directory)
-
-
-def listen_unix(socket_path):
-    """Listening Unix socket that appears under its name only once it accepts."""
-    path = Path(socket_path)
-    # bind() creates the file before listen(); a client waiting for the file
-    # would otherwise be refused in between.
-    staging = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
-    staging.unlink(missing_ok=True)
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        if len(str(staging)) <= 100:
-            server.bind(str(staging))
-        else:
-            bind_long(server, staging)
-        server.listen(16)
-    except BaseException:
-        server.close()
-        raise
-    os.replace(staging, path)
-    return server
-
-
-# What an accept() may meet while its listener is fine: no descriptor to be had (EMFILE: this process's, ENFILE: the
-# system's), no memory or buffers for one more, a connection gone before it was taken. The loop waits a moment and
-# goes on; any other error (the listener closed) ends it.
-ACCEPT_TRANSIENT = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM, errno.ECONNABORTED,
-                              errno.EPROTO})
-
-
-def accept_transient(exc, pause=0.1, sleep=time.sleep):
-    """True, after PAUSE seconds (no busy loop), when EXC - an accept()'s OSError - is one of ACCEPT_TRANSIENT and the
-    loop should go on; False when it should end (the listener closed or broken, a timeout: not this one's to judge).
-    The accept loops of the supervisor and the relays ended at the first EMFILE for good: the run's control socket
-    (net allow, approvals, workspace add), the agent's hooks, a host port's relay, the terminal's relay."""
-    if isinstance(exc, OSError) and not isinstance(exc, socket.timeout) and exc.errno in ACCEPT_TRANSIENT:
-        sleep(pause)
-        return True
-    return False
-
-
-def read_frames(buffer):
-    """Complete frames from BUFFER and the unconsumed remainder."""
-    frames = []
-    while len(buffer) >= 5:
-        size = struct.unpack("!I", buffer[1:5])[0]
-        if len(buffer) < 5 + size:
-            break
-        frames.append((buffer[:1], buffer[5:5 + size]))
-        buffer = buffer[5 + size:]
-    return frames, buffer
-
-
-def not_dumpable(libc=None):
-    """PR_SET_DUMPABLE 0 for this process: a process of the same user - the agent's - cannot open /proc/PID/fd/N, environ
-    or mem of it (without CAP_SYS_PTRACE, which it has not), so it cannot write into the pipes this process holds to the
-    supervisor (system lines of the log and the notes: "agent-sandbox: ..." forged) nor read its memory. True when set."""
-    try:
-        return (libc or ctypes.CDLL(None, use_errno=True)).prctl(4, 0, 0, 0, 0) == 0
-    except (OSError, AttributeError):
-        return False
-
-
-def attach_relay(socket_path, command):
-    """Inside the sandbox: run COMMAND (tmux attach) on its own pty per connection."""
-    not_dumpable()  # (what it runs is not: exec makes a process dumpable again)
-    return serve_relay(socket_path, relay_terminal, command, at_once=RELAY_AT_ONCE["attach"])
-
-
-def relay_listener(socket_path):
-    """The listening socket of a relay: SOCKET_PATH "fd:N" is the descriptor N the guard inherited from the supervisor
-    (take_relays: the socket lies where no process of the sandbox can replace it), else a path it is bound to here."""
-    found = re.fullmatch(r"fd:([0-9]{1,6})", str(socket_path))
-    if not found:
-        return listen_unix(socket_path)
-    fd = int(found.group(1))
-    if not stat.S_ISSOCK(os.fstat(fd).st_mode):
-        raise OSError(errno.ENOTSOCK, f"descriptor {fd} is no socket")
-    os.set_inheritable(fd, False)  # never a command's (a tmux client, a shell): only this relay accepts on it
-    return socket.socket(fileno=fd)
-
-
-def serve_relay(socket_path, handler, *args, at_once=None):
-    """Accept connections on SOCKET_PATH (relay_listener) for ever: HANDLER(connection, *ARGS) in a thread of its own
-    per connection, AT_ONCE of them at most (None: no limit) - one more is closed at once, before a thread, a pty or
-    a process is made for it."""
-    server = relay_listener(socket_path)
-    slots = threading.BoundedSemaphore(at_once) if at_once else None
-
-    def serve(connection):
-        try:
-            handler(connection, *args)
-        finally:
-            if slots is not None:
-                slots.release()
-    while True:
-        try:
-            connection, _ = server.accept()
-        except OSError as exc:
-            if accept_transient(exc):
-                continue
-            raise
-        if slots is not None and not slots.acquire(blocking=False):
-            connection.close()  # too many at once: this one is refused (the client sees the relay close)
-            continue
-        try:
-            threading.Thread(target=serve, args=(connection,), daemon=True).start()
-        except RuntimeError:  # no thread to be had (the sandbox's process limit): this attachment only
-            if slots is not None:
-                slots.release()
-            connection.close()
-            time.sleep(0.1)
 
 
 class SealedRelays:
@@ -475,6 +288,7 @@ def take_relays(handoff=RELAY_HANDOFF, timeout=RELAY_HANDOFF_SECONDS, targets=RE
 
 
 PARTS = (
+    "runtime_00_terminal_relay.py",  # (the first: what the terminal's entry points need, TERMINAL_ENTRIES)
     "runtime_01_terminal_shell_mcp.py",
     "runtime_02_mcp_seccomp_isolation.py",
     "runtime_03_nested_logging.py",
@@ -496,6 +310,7 @@ PARTS = (
     "runtime_19_name_follow.py",
     "runtime_20_publish_check.py",
     "runtime_21_package_guard.py",
+    "runtime_22_attribution.py",
 )
 
 
@@ -513,7 +328,15 @@ class RuntimeParts:
             cls.run_part(file)
 
 
-RuntimeParts.run_all()
+# The entry points of the terminal - its relays (those of a sandbox started before their own file, TERMINAL_RELAY_PATH)
+# and the clients that macOS's `podman exec` runs at every attach and shell - need part 0 alone.
+TERMINAL_ENTRIES = ("--internal-attach-relay", "--internal-shell-relay", "--internal-attach-client",
+                    "--internal-shell-client", "--internal-attach-probe")
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in TERMINAL_ENTRIES:
+    RuntimeParts.run_part(PARTS[0])
+else:
+    RuntimeParts.run_all()
 
 if __name__ == "__main__":
     SANDBOX_PROCESS = True  # (see there: only a process of the sandbox itself is filtered and judged)

@@ -69,8 +69,8 @@ def test_a_choice_stands_alone_in_its_option():
 def test_describe_lists_the_choices():
     lines = []
     p.describe({**minimal(options=["{mode}"], values={"mode": MODE}), "_origin": "built-in"}, out=lines.append)
-    text = "\n".join(lines)
-    assert "value mode: What the connection proxy filters [choice: fine-grained (default) | all]" in text, text
+    text = " ".join(" ".join(lines).split())  # (its fields aligned, the values wrapped)
+    assert "value mode What the connection proxy filters [choice: fine-grained (default) | all]" in text, text
 
 
 @pytest.mark.parametrize("ident", PENTEST)

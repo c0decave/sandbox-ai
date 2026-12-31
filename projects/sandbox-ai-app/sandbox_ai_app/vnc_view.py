@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButto
 from . import applog, button_icons, tor_view, widgets
 from .files import error_words, printable, printable_text
 from .i18n import N_, tr
-from .widgets import ElidedLabel, safe_tooltip, shown_as_text
+from .widgets import ElidedLabel, fix_tip, safe_tooltip, shown_as_text
 
 MAX_SIZE = 8192
 CUT_LIMIT = 1 << 20
@@ -1052,7 +1052,18 @@ class BrowserPanel(QWidget):
         save_size(self.size_key(), "fit" if value == "fit" else f"{value[0]}x{value[1]}")
         applog.log("INFO", "browser", f"the browser of {self.name or '?'}: its display "
                                       + ("fits the view" if value == "fit" else f"at {value[0]}x{value[1]}"))
+        if self.older():
+            # (its runtime keeps the size it started with: its browser started again - asked first -, which takes
+            # the size kept just now once it is connected; dead-end round R07: greyed, "stop and start it again")
+            self.start_again()
+            return
         self.apply_size()
+
+    def older(self):
+        """Whether this machine's browser was started by an older sandbox-ai, whose display keeps its size until the
+        browser starts again (resizable's reason)."""
+        able, _why = self.resizable()
+        return not able and self.forward is None and self.state is None and bool(self.name)
 
     def folder(self):
         return Path(self.path).parent
@@ -1152,6 +1163,8 @@ class BrowserPanel(QWidget):
     def size_commands(self):
         """[(key, text, enabled, checked, why, callback)] of Display size (the bar's menu and the right click)."""
         able, why = self.resizable()
+        if self.older():  # (a click starts its browser again, asked first, with the size chosen: choose_size)
+            able, why = True, fix_tip(why)
         choice = self.size_choice()
         found = [("fit", tr("Fit the display to the view"), able, choice == "fit", why,
                   lambda: self.choose_size("fit"))]

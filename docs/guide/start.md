@@ -97,11 +97,13 @@ What is offered:
 Details of the offers:
 
 - **What sandbox-ai cannot do for you** is listed with its command: a host package (`sudo apt install -y catatonit`, sshfs; on a terminal asked about, then run - **sudo asks for the password itself**; never by `--fix` alone), a device's udev rule, an LLM server's kind and address, your own `--service` image. An LLM server that does not answer is named with `sandbox-ai llm check NAME`; the start goes on.
+- **A workspace below a folder only root can write** (`/srv/project` with `/srv` root's): `sudo install -d -o YOU -g YOUR-GROUP DIR`, asked on a terminal, run in a terminal by the app and the web.
 - **A missing `--mount` folder:**
   - A source that reads like a file (`~/.npmrc`, `data.json`) is shown, not made; whether it is a file or a folder is yours to say.
   - Made without a question: sandbox-ai's own `~/sandbox-ai/PRESET/NAME`, a preset's default folder (`android-debugging`: `~/sandbox-ai/android-debugging/apks` and `.../out`; the preset's value says `"create": true`). The start makes it, empty (0700), and says so; a dry run and `--fix-plan` make nothing. Never through a link that leads out of `~/sandbox-ai`.
 - **A way only you choose** is asked on its own, default No: a Tor profile for a VPN profile that is not there (`sandbox-ai vpn add NAME --tor`; your own VPN's command beside it); for Bubblewrap without the agent's executable, the same start with `--backend podman`. "all" and `--fix` never take it; `--fix-only vpn:NAME` does.
 - **A choice between ways to start** is offered where a start names what its own options do not give it: `--cairn-workers claude` in a session without claude, an `--AGENT-enable` without that agent.
+  - And where its own options do not go together: an option that widens the security mode (`--mode paranoid --gui`: the start in `high`, or without `--gui`), one of the other backend (`--backend bwrap --allow-host-port 3000`: with Podman, or without it), one that needs the proxy beside `--no-proxy` (with the proxy, or without it), `--gui-wayland` without Wayland (`--gui`). An option of the project file or a preset is left out there (named, not done for you).
   - "all" and `--fix` never choose; `--fix-only option:with-claude` names one. Without a terminal the refusal ends with each way as a whole command line (`Start it one of these ways instead:`).
 
 Rules:
@@ -906,6 +908,8 @@ sandbox-ai mcp add mcp:imap --env IMAP_HOST=imap.example.org --env IMAP_USER=me@
 - A value of kind `choice` offers a few named choices, each one flag without a value or none: `{"kind": "choice", "default": "fine-grained", "choices": {"fine-grained": {"label": "...", "value": ""}, "all": {"label": "...", "value": "--pentest-all"}}}`, its `"{mode}"` a token of its own in the options (the app and the web interface show a choice, not a field to type). A choice with a flag may carry `"options"` too: tokens added after its flag when it is chosen, only `--pentest-scope`, `--pentest-rate` and `--pentest-window` with their values (`"options": ["--pentest-scope", "{target}"]`; a `--pentest-scope` given more than once adds up).
 
 **Further preset directories** (a private collection or a team's checkout) are added with `sandbox-ai presets dirs add DIR` (listed with `presets dirs`, removed with `presets dirs remove DIR`; kept as `"preset_dirs"` in `~/.config/sandbox-ai/defaults.json`, also in the app under Settings > sandbox-ai).
+
+- One that lies in a folder sandboxes can write (a workspace, a rw mount) is asked about (`presets dirs add` on a terminal, the app's and the web's Add…: an agent there could change what a preset of it starts with); without a terminal `--writable` chooses it. Never sandbox-ai's own folder or yours.
 
 - Such a preset is someone else's text, so the start, `presets show` (and its `--json`: `"warnings"`, `"secrets_handed_on"`, `"shadows"`) and the app's board say before it runs:
   - when it takes the place of a built-in preset of the same name (`presets list` marks it "in place of the built-in one");

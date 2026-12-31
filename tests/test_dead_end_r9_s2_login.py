@@ -30,6 +30,8 @@ def on_terminal(monkeypatch, answers, ran=None, effect=None):
 def test_a_give_without_a_central_login_logs_in_first_and_gives_it(tmp_path, running, monkeypatch):
     kept(tmp_path, "alpha", "codex", files={})
     running("alpha")
+    # (its launcher told of the login given - auth review R2's LOGIN_GIVEN; this fake run has no run directory)
+    monkeypatch.setattr(sl, "note_given", lambda target, agent, from_session, written: None)
     with pytest.raises(ValueError, match=r"no central codex login is stored \(sandbox-ai login codex\)"):
         sl.cli_give(["alpha", "--yes"], out=lambda line: None)
     ran = []
@@ -42,15 +44,18 @@ def test_a_give_without_a_central_login_logs_in_first_and_gives_it(tmp_path, run
     assert (tmp_path / "state" / "sandbox-ai" / "sessions" / "alpha" / "home" / ".codex" / "auth.json").is_file()
 
 
-def test_a_give_to_a_stopped_run_starts_it_again_with_that_login(tmp_path, monkeypatch):
+def test_a_give_to_a_stopped_run_is_kept_for_its_next_start(tmp_path, monkeypatch):
+    """0.2.91 (user 2026-12-29: switch a session's login, running or stopped): a stopped start whose HOME is kept takes
+    the login into that HOME now - its next start has it; nothing is started, nothing asked on a terminal."""
     kept(tmp_path, "alpha", "codex")
-    kept(tmp_path, "beta", "codex", files={})
-    with pytest.raises(ValueError, match="does not run"):
-        sl.cli_give(["beta", "--from-session", "alpha", "--yes"], out=lambda line: None)
+    beta = kept(tmp_path, "beta", "codex", files={})
     ran = []
-    asked = on_terminal(monkeypatch, [""], ran)
-    assert sl.cli_give(["beta", "--from-session", "alpha", "--yes"], out=lambda line: None) == 0
-    assert ran == [["sandbox-ai", "resume", "beta", "--auth-from-session", "alpha"]] and "with that login" in asked[0]
+    on_terminal(monkeypatch, [""], ran)
+    said = []
+    assert sl.cli_give(["beta", "--from-session", "alpha", "--yes"], out=said.append) == 0
+    assert ran == [] and any("for its next start" in line for line in said), said
+    assert any("sandbox-ai resume beta" in line for line in said)
+    assert (beta / ".codex/auth.json").exists()
 
 
 def test_an_import_over_a_login_of_another_account_replaces_it_after_a_no_first_question(tmp_path, monkeypatch):

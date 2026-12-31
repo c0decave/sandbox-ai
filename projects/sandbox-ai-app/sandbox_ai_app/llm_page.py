@@ -193,6 +193,7 @@ class LlmDialog(QDialog):
         super().__init__(parent)
         self.remote, self.existing, self.run, self.taken = remote, existing, run, set(taken or ())
         self.sai = sai  # this machine's sandbox-ai: the models' traffic light (model_profile.support_of)
+        self.host = host or LOCAL  # where the server is kept: its CA file is chosen from that host's files
         self.host_label, self.require = host_label, require
         self.insecure_confirmed = None  # the URL plain http outside the local networks was allowed for (Test)
         self.on_save, self.saved, self.saving, self.check_after, self.tests = None, False, False, False, 0
@@ -318,7 +319,16 @@ class LlmDialog(QDialog):
         self.value_row = widgets.secret_value(self.value)  # the field with its "Show value" toggle
         self.form.addRow(tr("Its value"), self.value_row)
         self.form.addRow(tr("Headers from secrets"), self.headers)
-        self.form.addRow(tr("CA certificate"), self.ca)
+        # (… chooses the PEM file from that host's files: remote_chooser, over SSH for another host)
+        ca_browse = QPushButton("…")
+        ca_browse.setAccessibleName(tr("Choose…"))
+        ca_browse.setToolTip(tr("Choose the PEM file on that host"))
+        ca_browse.clicked.connect(lambda _=False: self.choose_ca())
+        ca_row = QHBoxLayout()
+        ca_row.addWidget(self.ca, 1)
+        ca_row.addWidget(ca_browse)
+        self.ca_browse = ca_browse
+        self.form.addRow(tr("CA certificate"), ca_row)
         self.form.addRow("", self.no_ca)
         self.form.addRow("", self.insecure)
         self.form.addRow("", self.replace)
@@ -362,6 +372,15 @@ class LlmDialog(QDialog):
             "name": self.name, "kind": self.kind, "url": self.url, "model": self.model_box, "vpn": self.vpn,
             "anthropic": self.anthropic, "translate": self.translate, "secret": self.secret,
             "headers": self.headers, "ca": self.ca})
+
+    def choose_ca(self):
+        """…: the CA's PEM file, chosen from the files of the host the server is kept on."""
+        from . import remote_chooser as RC
+        path = RC.choose_file(self, self.host, tr("CA certificate"), "llm-ca", start=self.ca.text().strip(),
+                              sai=self.sai)
+        if path:
+            self.ca.setText(path)
+        return path
 
     def prefill(self, fields):
         """The dialog's fields as FIELDS (wizard_llm.fields_of) say."""

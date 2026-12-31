@@ -75,6 +75,7 @@ def run_dialog(monkeypatch, typed, answers, supported=frozenset({"--allow-host",
     page = types.SimpleNamespace(sai=Recorder(), run_buttons=[], update_buttons=lambda: None,
                                  reported=lambda title, result, error, draft=None: None)
     page.network_send = lambda *a: ui.SandboxesPage.network_send(page, *a)  # (the dialog's choice, sent)
+    page.network_run = lambda *a: ui.SandboxesPage.network_run(page, *a)
     answers = iter(answers)
     monkeypatch.setattr(ui, "ask_first", lambda parent, action, title, text, accept, **kw: asked.append(
         (action, text, accept)) or next(answers))

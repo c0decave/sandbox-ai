@@ -529,7 +529,10 @@ API-Level - `android-sdk`: die Plattform `android-37.0` mit den build-tools 37.0
 des Hosts. Eine Toolchain bringt alles mit außer dem Kernel, der C-Bibliothek und den wenigen Bibliotheken, die
 ihr Eintrag nennt (`sandbox-ai toolchain show NAME`: `needs: glibc 2.28+, libstdc++.so.6`). Ein Host darunter wird
 mit dem Grund abgelehnt, bevor etwas eingehängt wird; ein eigenes Image (`--image`) ist nicht bekannt und bekommt
-einen Hinweis.
+einen Hinweis. Eine Bibliothek, die dem Agenten-Image fehlt, wird im Image selbst nachgesehen (`ldconfig -p`, ohne
+Netz); eine, die wirklich fehlt, wird als Erweiterung des Images mit ihrem Debian-Paket und einem Neubau angeboten
+(`images extend AGENT --add-os PKG`, dann der Build), und ein Bubblewrap-Start auf einem zu alten Host unter Podman
+(`--backend podman`).
 
 **In der Sandbox.** `/opt/toolchains` ist ein Ordner des Laufs auf dem Host, in der Sandbox nur lesbar: sandbox-ai
 schreibt je Befehl einen kleinen Wrapper nach `/opt/toolchains/bin` (vorn im PATH des Agenten; die eigenen Prozesse
@@ -552,8 +555,11 @@ Sandbox ein (Linux 5.12 oder neuer). Ein Befehl, den der Agent danach startet, f
 Ordner stand von Anfang an in seinem PATH); jedes neue `bash -c` hat auch ihre Variablen (`BASH_ENV`), eine schon
 offene Shell liest sie mit `. /opt/toolchains/env.sh`. `detach` nimmt zuerst die Befehle weg, dann den Mount -
 abgelehnt, solange ein Prozess der Sandbox noch aus der Toolchain läuft oder eine ihrer Dateien offen hat
-(`--force` löst sie trotzdem). Eine beim Start gegebene Toolchain bleibt für den Lauf; eine an eine Sitzung
-eingehängte steht in deren Optionen, ein Neustart beginnt also mit ihr. Unter macOS gibt es eine Toolchain nur bei
+(`--force` löst sie trotzdem). Eine beim Start gegebene Toolchain bleibt für den Lauf; `detach` nimmt sie aus den
+Optionen der Sitzung und bietet den Neustart ohne sie an. Eine an eine Sitzung eingehängte steht in deren Optionen,
+ein Neustart beginnt also mit ihr. Eine Toolchain, die eine andere braucht (`jdk` für `android-sdk`), wird nach
+dieser gelöst, vorher gefragt; `toolchain remove` einer, die eine laufende Sandbox nutzt, fragt, ob sie dort zuerst
+gelöst (oder bei einer beim Start gegebenen der Lauf gestoppt) wird. Unter macOS gibt es eine Toolchain nur bei
 einem Start (die Namespaces der Sandbox liegen in der VM von `podman machine`), ebenso für einen Lauf eines älteren
 sandbox-ai oder auf einem anderen Podman-Dienst: Dort behält `attach` `--toolchain NAME` in den Optionen der Sitzung
 und sagt es - der Neustart `sandbox-ai resume NAME --restart` beginnt mit ihr (ein Lauf ohne aufbewahrte Sitzung:
@@ -789,8 +795,8 @@ IDs, Produkt, der Hash der Seriennummer, die Regel) erscheint in `sandbox-ai
 approvals`, in der App und als Desktop-Benachrichtigung, und nach der Erlaubnis
 wird das Gerät eingehängt. *Allow always* gilt für den Lauf, und mit `run` wird
 beim Neuanstecken nicht erneut gefragt. Mit `--ask off` wird ein Start mit einem
-Gerät, das eine ask-Regel anhält, abgewiesen; `devices add` wartet im Terminal
-auf die Antwort.
+Gerät, das eine ask-Regel anhält, abgewiesen; `devices add` stellt die Frage im
+Terminal gleich dort (Nein zuerst), sonst wartet es auf die Antwort.
 
 **Das Log.** Mit einem Log-Verzeichnis (Standard mit dem Proxy) hält
 `devices.jsonl` jede Freigabe, Ablehnung, Rückfrage, Antwort sowie jedes

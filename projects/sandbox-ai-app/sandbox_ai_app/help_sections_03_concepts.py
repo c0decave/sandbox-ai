@@ -43,9 +43,11 @@ SECTIONS = (
         tours=("first-start",)),
     section(
         "security-modes", "concepts", ("Security modes", "Sicherheitsmodi"),
-        ("A security mode is a preset of options, from `lax` to `paranoid`, chosen with `--mode`. The mode sets "
+        ("A security mode is a preset of options, from `open` to `paranoid`, chosen with `--mode`. The mode sets "
          "defaults; options may only narrow it. In `high` and `paranoid` an option that would widen the sandbox "
          "is refused, with the laxer mode that would allow it.\n\n"
+         "- `open` (Everything allowed): as lax, and no request filtering, no privacy check, the guards only report, "
+         "the local network, metadata services and this machine's loopback reachable; telemetry stays off.\n"
          "- `lax`: every destination, each connection logged, no questions.\n"
          "- `low`: the development hosts (provider, PyPI, npm, GitHub, the OpenAI and Anthropic APIs).\n"
          "- `medium` (default): the agent's provider only; exactly a start without `--mode`.\n"
@@ -56,10 +58,13 @@ SECTIONS = (
          "`~/.config/sandbox-ai/defaults.json`, else `medium`. The administrator's `min_mode` is a floor. The mode "
          "holds during the run too: `sandbox-ai net allow` opens nothing it refuses. The dry run shows the mode "
          "and where it came from.",
-         "Ein Sicherheitsmodus ist eine Voreinstellung von Optionen, von `lax` bis `paranoid`, gewählt mit "
+         "Ein Sicherheitsmodus ist eine Voreinstellung von Optionen, von `open` bis `paranoid`, gewählt mit "
          "`--mode`. Der Modus setzt Vorgaben; Optionen dürfen sie nur enger machen. In `high` und `paranoid` wird "
          "eine Option, die die Sandbox erweitern würde, abgelehnt, mit dem laxeren Modus, der sie erlauben "
          "würde.\n\n"
+         "- `open` (Alles erlaubt): wie lax, dazu keine Filterung der Anfragen, keine Datenschutzprüfung, die Wächter "
+         "melden nur, das lokale Netz, Metadatendienste und das Loopback dieses Rechners erreichbar; Telemetrie "
+         "bleibt aus.\n"
          "- `lax`: jedes Ziel, jede Verbindung protokolliert, keine Fragen.\n"
          "- `low`: die Entwicklungs-Hosts (Anbieter, PyPI, npm, GitHub, die OpenAI- und Anthropic-APIs).\n"
          "- `medium` (Standard): nur der Anbieter des Agenten; gilt für jeden Start ohne `--mode`.\n"
@@ -70,7 +75,7 @@ SECTIONS = (
          "`~/.config/sandbox-ai/defaults.json`, sonst `medium`. `min_mode` des Administrators ist eine Untergrenze. "
          "Der Modus gilt auch während des Laufs: `sandbox-ai net allow` öffnet nichts, was er ablehnt. Der "
          "Probelauf zeigt den Modus und woher er kommt."),
-        cli=("--mode lax|low|medium|high|paranoid", "--mode-at-least", "sandbox-ai doctor"),
+        cli=("--mode open|lax|low|medium|high|paranoid", "--mode-at-least", "sandbox-ai doctor"),
         see=("network", "approvals", "taint", "canaries", "policy"),
         tours=("first-start",)),
     section(
@@ -82,8 +87,9 @@ SECTIONS = (
          "`/opt`. A device file is given with `--device` (a mount of it cannot be used).\n"
          "- You decide what a sandbox gets: a workspace or mount that is or holds your HOME, `/`, `~/.config`, "
          "`~/.ssh`, sandbox-ai's own folders or launcher, `/proc`, `/sys`, `/dev`, a folder of sockets or a file "
-         "the launcher reads is given, and the launcher says what the agent can do there (its warning on the "
-         "Board's verdict, after a folder is made, after a workspace is added); read-only is the safer choice. Only "
+         "the launcher reads is given, and the launcher notes what the agent can do there (in debug mode on the "
+         "Board's verdict, after a folder is made, after a workspace is added; always in launcher.log: it worked, "
+         "no box); read-only is the safer choice. Only "
          "what an engine cannot bind fails, with its message.\n"
          "- sandbox-ai records every tree a sandbox could write; a path through a symlink inside such a tree is "
          "refused: an agent may have planted it, you did not choose it.\n\n"
@@ -99,8 +105,9 @@ SECTIONS = (
          "- Sie entscheiden, was eine Sandbox bekommt: Ein Arbeitsordner oder Mount, der Ihr HOME, `/`, "
          "`~/.config`, `~/.ssh`, die eigenen Ordner oder den Launcher von sandbox-ai, `/proc`, `/sys`, `/dev`, einen "
          "Ordner mit Sockets oder eine Datei, die der Launcher liest, ist oder enthält, wird gegeben, und der "
-         "Launcher sagt, was der Agent dort tun kann (seine Warnung im Urteil des Boards, nach dem Anlegen eines "
-         "Ordners, nach dem Hinzufügen eines Arbeitsordners); nur lesbar ist die sicherere Wahl. Nur was eine Engine "
+         "Launcher vermerkt, was der Agent dort tun kann (im Debug-Modus im Urteil des Boards, nach dem Anlegen "
+         "eines Ordners, nach dem Hinzufügen eines Arbeitsordners; immer in launcher.log: es hat geklappt, keine "
+         "Box); nur lesbar ist die sicherere Wahl. Nur was eine Engine "
          "nicht einbinden kann, scheitert, mit ihrer Meldung.\n"
          "- sandbox-ai merkt sich jeden Baum, den eine Sandbox schreiben konnte; ein Pfad über einen Symlink in "
          "einem solchen Baum wird abgelehnt: Ein Agent kann ihn gelegt haben, Sie haben ihn nicht gewählt.\n\n"

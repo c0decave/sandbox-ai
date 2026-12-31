@@ -272,7 +272,7 @@ def test_builder_refuses_removed_update_option(fake_podman):
 def test_builder_help_does_not_build(fake_podman):
     result = subprocess.run([str(ROOT / "sandbox-ai"), "build", "--help"], capture_output=True, text=True)
     assert result.returncode == 0
-    assert "codex|claude|opencode" in result.stdout
+    assert "codex, claude, opencode" in result.stdout
     assert not fake_podman.exists()
 
 
@@ -284,7 +284,7 @@ def test_builder_help_after_a_target_is_builds_own_help(args, fake_podman):
     `podman build`): it is build's own help now, as `build --help` is, and nothing is built."""
     result = subprocess.run([str(ROOT / "sandbox-ai"), "build", *args], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.startswith("Usage:  sandbox-ai build [OPTIONS] TARGET...") and "codex|claude|opencode" in result.stdout
+    assert result.stdout.startswith("Usage:  sandbox-ai build [OPTIONS] TARGET...") and "codex, claude, opencode" in result.stdout
     assert not fake_podman.exists()
 
 

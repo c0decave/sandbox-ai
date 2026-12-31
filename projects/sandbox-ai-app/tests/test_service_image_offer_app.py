@@ -13,7 +13,7 @@ from sandbox_ai_app import backend, images_page, widgets  # noqa: E402
 from sandbox_ai_app import board as B  # noqa: E402
 from test_image_choices import board, home, needs_sai, record_images, said  # noqa: E402,F401
 
-REFERENCE = "docker.io/library/mariadb:11"
+REFERENCE = "docker.io/cockroachdb/cockroach:v25.4"
 
 
 def pulling(monkeypatch, sai, home, dialogs, on_pull=None):
@@ -47,13 +47,13 @@ def test_the_start_page_adds_the_image_on_its_host_then_the_start_goes_on(home, 
     dialogs = []
     ran = pulling(monkeypatch, page.sai, home, dialogs)
     page.set_option("--workspace", [str(home)])
-    page.set_option("--service", ["db:image=mariadb"])
+    page.set_option("--service", ["db:image=cockroachdb"])
     went_on = []
     assert page.services_unchecked("Not started", lambda: went_on.append(True)) is True
     assert wait(lambda: went_on == [True], 30), [t for _, t, _ in widgets.SHOWN]
-    assert dialogs == ["mariadb"], "the name is filled in"
-    assert ("local", ("images", "pull", REFERENCE, "--as", "mariadb", "--json")) in ran
-    assert "mariadb is none of your images" in said("Not started")[0]
+    assert dialogs == ["cockroachdb"], "the name is filled in"
+    assert ("local", ("images", "pull", REFERENCE, "--as", "cockroachdb", "--json")) in ran
+    assert "cockroachdb is none of your images" in said("Not started")[0]
     page.deleteLater()
 
 
@@ -64,11 +64,11 @@ def test_the_board_adds_the_image_on_its_host_then_starts_again(board, home, wai
     ran = pulling(monkeypatch, board.sai, home, dialogs, on_pull=lambda: monkeypatch.setattr(
         board, "start", lambda *a, **k: again.append(True) or False))
     board.add_node("workspace", path=str(home / "work"), readonly=False)
-    board.add_node("service", **{**B.default_service("db"), "image": "mariadb"})
+    board.add_node("service", **{**B.default_service("db"), "image": "cockroachdb"})
     assert board.start() is False
     assert wait(lambda: again, 30), [t for _, t, _ in widgets.SHOWN]
-    assert dialogs == ["mariadb"], (again, widgets.SHOWN)
-    assert ("local", ("images", "pull", REFERENCE, "--as", "mariadb", "--json")) in ran
+    assert dialogs == ["cockroachdb"], (again, widgets.SHOWN)
+    assert ("local", ("images", "pull", REFERENCE, "--as", "cockroachdb", "--json")) in ran
     assert board.wanted == [], "the Images page is not needed"
 
 
@@ -80,7 +80,7 @@ def test_close_drops_the_start_and_adds_nothing(home, wait, monkeypatch):  # noq
     ran = pulling(monkeypatch, page.sai, home, [])
     monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
     page.set_option("--workspace", [str(home)])
-    page.set_option("--service", ["db:image=mariadb"])
+    page.set_option("--service", ["db:image=cockroachdb"])
     went_on = []
     page.services_unchecked("Not started", lambda: went_on.append(True))
     assert wait(lambda: said("Not started"), 30)

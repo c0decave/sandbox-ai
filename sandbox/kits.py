@@ -290,6 +290,71 @@ def sources(a):
     return result
 
 
+NEEDED_API_KEY = r"([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)=([A-Za-z_][A-Za-z0-9_]{0,63})"
+
+
+def kit_needs(name):
+    """What sandbox-ai's built-in kit NAME declares that its skills need from a start (kit.json "needs"):
+    {"api_keys": [(HOST, VARIABLE)]} - a key its skills send to HOST, read from VARIABLE, which a start gives as
+    `--api-key HOST=VARIABLE` (the key stays out of the sandbox). Empty lists for a kit without a declaration or one
+    that cannot be read; a malformed entry is left out."""
+    try:
+        with open(BUILTIN_KITS / name / "kit.json", encoding="utf-8") as handle:
+            needs = json.load(handle).get("needs") or {}
+    except (OSError, ValueError, AttributeError, RecursionError):
+        needs = {}
+    found = []
+    for entry in needs.get("api_keys") or [] if isinstance(needs, dict) else []:
+        match = re.fullmatch(NEEDED_API_KEY, entry) if isinstance(entry, str) else None
+        if match:
+            found.append((match.group(1), match.group(2)))
+    return {"api_keys": found}
+
+
+def needs_missing(a, given_keys):
+    """[(kit, host, variable)] of the built-in kits the start A names whose API keys (kit_needs) it gives in no way -
+    neither --api-key nor --secret-env of that variable: what an --api-key HOST=VARIABLE added gives them."""
+    found = []
+    secret_env = {value.partition("=")[0] for value in getattr(a, "secret_env", None) or []}
+    for name in dict.fromkeys(getattr(a, "kit", None) or []):
+        try:
+            if kit_path(name, a.agent).parent.parent != BUILTIN_KITS:
+                continue
+        except ValueError:
+            continue
+        found += [(name, host, variable) for host, variable in kit_needs(name)["api_keys"]
+                  if (host, variable) not in given_keys and variable not in secret_env]
+    return found
+
+
+def needs_notes(a, given_keys, open_hosts):
+    """Notes for the built-in kits the start A names (--kit) whose declared needs (kit_needs) it does not give: the
+    option to add. GIVEN_KEYS: [(host, variable)] of its --api-key; OPEN_HOSTS: the host names it opens. A kit of the
+    user's of the same name (it replaces the built-in one) declares nothing."""
+    notes = []
+    secret_env = {value.partition("=")[0] for value in getattr(a, "secret_env", None) or []}
+    for name in dict.fromkeys(getattr(a, "kit", None) or []):
+        try:
+            if kit_path(name, a.agent).parent.parent != BUILTIN_KITS:
+                continue
+        except ValueError:
+            continue
+        for host, variable in kit_needs(name)["api_keys"]:
+            if (host, variable) in given_keys:
+                continue
+            if variable in secret_env and host in open_hosts:
+                continue
+            if variable in secret_env:
+                notes.append(f"kit {name}: --secret-env {variable} gives its skills the key, but {host} is not open: "
+                             f"add --allow-host {host}, or give the key as --api-key {host}={variable} instead (it "
+                             "then stays out of the sandbox)")
+                continue
+            notes.append(f"kit {name}: its skills call {host} with {variable}, which this start does not give: add "
+                         f"--api-key {host}={variable} (the agent gets a placeholder, the connection proxy puts the key "
+                         f"in on the wire; keep it first: sandbox-ai secrets set {variable})")
+    return notes
+
+
 def shared_skills(root):
     """The skills/ folder ROOT (an agent folder of a built-in kit, BUILTIN_KITS/NAME/AGENT) shares with the kit's
     other agent folders, or None: only a built-in kit's agent folder with the SHARED_SKILLS_MARKER file has one."""
@@ -298,6 +363,34 @@ def shared_skills(root):
         return None
     folder = root.parent / "skills"
     return folder if folder.is_dir() and not folder.is_symlink() else None
+
+
+_listed = __import__("threading").local()  # .folders while listings() holds (shared_folder)
+
+
+@contextlib.contextmanager
+def listings():
+    """While it holds, scan lists a built-in kit's shared skills folder (shared_skills) once for all of the kit's
+    agents: `kits list` scanned it again for each of them (12 agents: 12 times, half of its time)."""
+    before = getattr(_listed, "folders", None)
+    _listed.folders = {} if before is None else before
+    try:
+        yield
+    finally:
+        _listed.folders = before
+
+
+def shared_folder(path):
+    """[(name, its path, its SKILL.md is a file)] of the shared skills folder PATH, sorted, hidden names left out: listed
+    once while listings() holds."""
+    folders = getattr(_listed, "folders", None)
+    found = folders.get(str(path)) if folders is not None else None
+    if found is None:
+        found = [(item.name, Path(item.path), (Path(item.path) / "SKILL.md").is_file())
+                 for item in sorted(os.scandir(path), key=lambda e: e.name) if not item.name.startswith(".")]
+        if folders is not None:
+            folders[str(path)] = found
+    return found
 
 
 def scan(agent, kit_sources):
@@ -320,25 +413,27 @@ def scan(agent, kit_sources):
             if name in entries:
                 if not path.is_dir():
                     raise ValueError(f"{label}: {path} must be a directory")
-                for item in sorted(os.scandir(path), key=lambda e: e.name):
-                    if item.name.startswith("."):
-                        continue
-                    problem = bad_name(item.name)
+                listed = shared_folder(path) if shared is not None and path == shared else \
+                    [(item.name, Path(item.path), None) for item in sorted(os.scandir(path), key=lambda e: e.name)
+                     if not item.name.startswith(".")]
+                for item, item_path, skill_file in listed:
+                    problem = bad_name(item)
                     if problem:
                         notes.append(f"{label}: {name}/ entry skipped: {problem}")
                         continue
-                    if item.name in entries[name] and entries[name][item.name][0] == BUILTIN_LABEL:
-                        notes.append(f"{label}: {name[:-1]} {item.name} replaces the built-in one")
-                    elif item.name in entries[name] and replaceable(entries[name][item.name][0]) \
+                    if item in entries[name] and entries[name][item][0] == BUILTIN_LABEL:
+                        notes.append(f"{label}: {name[:-1]} {item} replaces the built-in one")
+                    elif item in entries[name] and replaceable(entries[name][item][0]) \
                             and not replaceable(label):
-                        notes.append(f"{label}: {name[:-1]} {item.name} replaces the one of the "
-                                     f"{entries[name][item.name][0]}")
-                    elif item.name in entries[name]:
-                        raise ValueError(f"{name[:-1]} {item.name!r} comes from both {entries[name][item.name][0]} "
+                        notes.append(f"{label}: {name[:-1]} {item} replaces the one of the "
+                                     f"{entries[name][item][0]}")
+                    elif item in entries[name]:
+                        raise ValueError(f"{name[:-1]} {item!r} comes from both {entries[name][item][0]} "
                                          f"and {label}; remove or rename one")
-                    if name == "skills" and not (Path(item.path) / "SKILL.md").is_file():
-                        notes.append(f"{label}: skill {item.name} has no SKILL.md; the agent may ignore it")
-                    entries[name][item.name] = (label, Path(item.path))
+                    if name == "skills" and not (skill_file if skill_file is not None
+                                                 else (item_path / "SKILL.md").is_file()):
+                        notes.append(f"{label}: skill {item} has no SKILL.md; the agent may ignore it")
+                    entries[name][item] = (label, item_path)
             elif name == memory_name:
                 if not path.is_file():
                     raise ValueError(f"{label}: {path} must be a file")
@@ -530,6 +625,56 @@ def stage(agent, plan, staging, check, every_kind=False):
                 shorten_staged_skill(target / name, name, label, notes)
         mounts.append((target, f"/root/{LAYOUT[agent][kind]}"))
     return mounts, notes
+
+
+COMPANION_SKILL = "sandbox-ai-{agent}"  # the sandbox-ai skill of an agent beside the lead (--with AGENT)
+
+
+def companion_skill_text(text, agent):
+    """The built-in sandbox-ai skill TEXT of AGENT as COMPANION_SKILL: its front matter's name, and a description that
+    says whose it is (a skill's name is its folder's: the loaders refuse another)."""
+    name = COMPANION_SKILL.format(agent=agent)
+    head, sep, rest = text.partition("\n---\n")
+    if not text.startswith("---\nname: sandbox-ai\n") or not sep:
+        raise ValueError(f"the built-in sandbox-ai skill of {agent} has no front matter")
+    head = head.replace("\nname: sandbox-ai\n", f"\nname: {name}\n", 1).replace(
+        "\ndescription: ", f"\ndescription: For {AGENT_NAMES[agent]} (beside the sandbox's own agent, --with {agent}): ",
+        1)
+    return head + sep + rest
+
+
+def stage_companion_skills(lead, companions, staging, staged):
+    """The built-in sandbox-ai skill of each agent in the sandbox beside the LEAD (--with: COMPANIONS), where that agent
+    reads its skills (LAYOUT). A companion shares the lead's HOME and gets no kit of its own: without this it read no
+    sandbox-ai skill at all (Codex beside Claude Code: nothing in ~/.agents/skills) or only the lead's, written for
+    another agent (Codex beside Goose) - skill audit 2026-12-29. It is COMPANION_SKILL (companion_skill_text: its name
+    and description say whose), never a second `sandbox-ai`: several agents read more than their own folder (OpenCode
+    and Goose ~/.claude/skills too, Qwen Code ~/.agents/skills), where one name twice would leave it to the loader's
+    order which agent's text wins. STAGED: [(staged directory, sandbox path)] of the lead's stage(); a skills folder
+    there (or made here for an earlier companion) gets it beside the others; a folder nobody fills is made in STAGING
+    (companion-AGENT/skills). Returns the [(staged directory, sandbox path)] that are new, to be mounted read-only
+    like STAGED."""
+    folders = {dest: Path(source) for source, dest in staged if Path(source).name == "skills"}
+    added = []
+    for agent in dict.fromkeys(companions):
+        source = BUILTIN / agent / "skills" / "sandbox-ai" / "SKILL.md"
+        if agent == lead or "skills" not in LAYOUT.get(agent, {}) or not source.is_file():
+            continue
+        dest = f"/root/{LAYOUT[agent]['skills']}"
+        folder = folders.get(dest)
+        if folder is None:
+            folder = staging / f"companion-{agent}" / "skills"
+            folder.mkdir(mode=0o755, parents=True)
+            folders[dest] = folder
+            added.append((folder, dest))
+        name = COMPANION_SKILL.format(agent=agent)
+        if (folder / name).exists():
+            continue
+        text = companion_skill_text(source.read_text(encoding="utf-8"), agent)
+        (folder / name).mkdir(mode=0o755)
+        (folder / name / "SKILL.md").write_text(text, encoding="utf-8")
+        (folder / name / "SKILL.md").chmod(0o644)
+    return added
 
 
 def fd_path(fd, fallback):

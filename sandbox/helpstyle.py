@@ -31,7 +31,9 @@ command lines); the text itself is the same: in a pipe, with NO_COLOR or --no-co
 
 Every parser of sandbox-ai gets it: main.py calls install() before it runs a command's script (style() then sets
 this formatter on each parser as it parses, the parsers that chose one of their own are kept), the launcher passes
-Formatter itself. An error message keeps argparse's usage line ("usage: sandbox-ai net [-h] {list,show,...}").
+Formatter itself. An error message keeps argparse's usage line, its subcommands as COMMAND ("usage: sandbox-ai net
+[-h] COMMAND ..."), and an unknown subcommand is "invalid choice: 'X'" with the closest one or the help that lists
+them (never every name in one line: mcp has 28).
 
 Standard library only; Python 3.9 or later.
 """
@@ -170,6 +172,19 @@ def by_hand(paragraph):
         any(line[:1] in (" ", "\t") for line in lines[:1])
 
 
+class SimpleGap:
+    """A row's first cell and the gap after it, as GAP.match gives them (group 1, group 2; end())."""
+
+    def __init__(self, cell, gap):
+        self._groups = (cell + gap, cell, gap)
+
+    def group(self, number=0):
+        return self._groups[number]
+
+    def end(self):
+        return len(self._groups[0])
+
+
 GAP = LazyRegex(r"(\s*\S.*?\S)(\s{2,})(?=\S)")  # a hand-made table's first cell and the gap after it
 ITEM = LazyRegex(r"\s*(?:\d+\.|[-*\u2022])\s+(?=\S)")  # an item of a list: "  1. ", "- "
 GLUE = "\x00"  # a space inside [...] while a synopsis is wrapped: "[--add-os PKG]" stays on one line
@@ -193,6 +208,9 @@ def entries(lines):
             if last["column"] is not None and indent == last["column"] and last["texts"]:
                 last["texts"].append(rest)  # a row's text, continued
                 continue
+            if last["column"] is not None and last["texts"] and last["head"] and indent > last["indent"] + 4:
+                last["texts"].append(rest)  # (its text continued in the table's column, a row's own a little off)
+                continue
             if last["head"] and not last["texts"] and indent > last["indent"] and rest[:1] in "[(|-":
                 last["head"] += " " + rest  # a synopsis, continued
                 last["under"] = last["under"] or indent
@@ -209,6 +227,14 @@ def entries(lines):
             continue
         entry = {"indent": indent, "head": line, "under": None, "column": None, "texts": []}
         gap = GAP.match(line) if indent or line[:1] not in ("-", "*") else None
+        if gap and re.fullmatch(r"\s*-\w+,", gap.group(1)):
+            # (a short option aligned with a longer one's, "-p,  --pin VERSION   text": its long form, then the gap)
+            later = GAP.match(line[gap.end():])
+            gap = SimpleGap(line[:gap.end()] + later.group(1), later.group(2)) if later else None
+        if gap and line[gap.end():gap.end() + 1] == "[" and "sandbox-ai " in gap.group(1):
+            # (a synopsis with two spaces before its next option, "... --project DIR  [--agent A]": no text column)
+            line = entry["head"] = " " * indent + " ".join(rest.split())
+            gap = None
         item = ITEM.match(line)
         if item:  # "  1. A service ...", "- a point": the text under its first word
             entry.update(head=item.group(0).rstrip(), column=len(item.group(0)), texts=[line[len(item.group(0)):]])
@@ -228,6 +254,8 @@ def synopsis(line, width, under=None):
     if len(line) <= width:
         return [line]
     found = re.match(r"\s*sandbox-ai [\w-]+ (?:[a-z][\w-]* )?", line)  # (the command and its subcommand)
+    if under and under > width - 30:  # (a continuation that deep leaves no room: under the command's words instead)
+        under = None
     indent = under or (len(found.group(0)) if found else len(line) - len(line.lstrip()) + 4)
     glued, depth = [], 0
     for char in line.strip():
@@ -236,6 +264,9 @@ def synopsis(line, width, under=None):
     lead = " " * (len(line) - len(line.lstrip()))
     lines = textwrap.wrap("".join(glued), width, initial_indent=lead, subsequent_indent=" " * indent,
                           break_on_hyphens=False, break_long_words=False)
+    if any(len(piece) > width for piece in lines[1:]):  # (a [...] or (...) too long for that column: further left)
+        lines = textwrap.wrap("".join(glued), width, initial_indent=lead, subsequent_indent=lead + " " * 8,
+                              break_on_hyphens=False, break_long_words=False)
     return [piece.replace(GLUE, " ") for piece in lines]
 
 
@@ -299,6 +330,26 @@ def parent_hint(prog):
     return f"Run '{' '.join(words[:-1])} --help' for the other {' '.join(words[1:-1])} commands."
 
 
+def fitted(page, width):
+    """A help PAGE written by hand (sandbox-ai update --help, version --help) within WIDTH: as it is where it fits;
+    else its usage lines wrapped each (synopsis()), its other paragraphs laid out anew (paragraphs())."""
+    if all(len(line) <= width for line in page.split("\n")):
+        return page
+    parts = re.split(r"\n[ \t]*\n", page.strip("\n"))
+    out = []
+    for part in parts:
+        if part.startswith("Usage:"):
+            lines = []
+            for line in part.split("\n"):
+                lead = "Usage:  " if line.startswith("Usage:") else ""
+                wrapped = synopsis(" " * 8 + line[8:].lstrip(), width)
+                lines += [lead + wrapped[0][8:] if lead else wrapped[0], *wrapped[1:]]
+            out.append("\n".join(lines))
+        else:
+            out.append(paragraphs(part, width))
+    return "\n\n".join(out)
+
+
 class Formatter(argparse.RawDescriptionHelpFormatter):
     """The Docker-like help of a sandbox-ai command (see the module's text)."""
 
@@ -321,8 +372,10 @@ class Formatter(argparse.RawDescriptionHelpFormatter):
     def _usage_line(self, usage, actions, groups):
         if not self._page:  # only the usage: an error message's, argparse's full one
             return self._format_usage(usage, actions, groups, None)
-        if usage is not None:
-            return f"Usage:  {usage % dict(prog=self._prog)}\n\n"
+        if usage is not None:  # (one given by hand: wrapped between its words, as synopsis() wraps an example's)
+            lead = "Usage:  "
+            lines = synopsis(" " * len(lead) + usage % dict(prog=self._prog), self._width)
+            return lead + "\n".join(lines)[len(lead):] + "\n\n"
         words = [self._prog]
         if any(a.option_strings and a.help != argparse.SUPPRESS and not a.required and
                not isinstance(a, (argparse._HelpAction, argparse._VersionAction)) for a in actions):
@@ -369,6 +422,11 @@ class Formatter(argparse.RawDescriptionHelpFormatter):
         return {None: metavar, argparse.OPTIONAL: f"[{metavar}]", argparse.ZERO_OR_MORE: f"[{metavar}...]",
                 argparse.ONE_OR_MORE: f"{metavar}...", argparse.REMAINDER: f"[{metavar}...]"}.get(
             action.nargs, self._format_args(action, metavar))
+
+    def _metavar_formatter(self, action, default_metavar):
+        if not self._page and isinstance(action, argparse._SubParsersAction) and action.metavar is None:
+            return lambda size: ("COMMAND",) * size  # (an error's usage line: not every subcommand in braces)
+        return super()._metavar_formatter(action, default_metavar)
 
     def _get_default_metavar_for_positional(self, action):
         if not self._page or action.choices is not None:  # (an error's usage line as argparse writes it; choices)
@@ -491,7 +549,8 @@ class Formatter(argparse.RawDescriptionHelpFormatter):
                 hint = f"Run '{self._prog} COMMAND --help' for more information on a command."
             else:
                 hint = parent_hint(self._prog)
-            if hint:
+            if hint:  # (wrapped: "Run 'sandbox-ai approvals profiles COMMAND --help' ..." is wider than 80 columns)
+                hint = "\n".join(textwrap.wrap(hint, self._width, break_on_hyphens=False, break_long_words=False))
                 self._add_item(lambda: f"\n{hint}\n", [])
             self._commands = None
         return super().format_help()
@@ -501,10 +560,16 @@ class Formatter(argparse.RawDescriptionHelpFormatter):
         lines = ["Examples:"]
         for line, note in examples:
             text = "  " + line
-            if note and len(text) + 2 <= column:
+            # (never wider than the page: a note too long for its column goes below the line, indented by 8, wrapped)
+            fits = len(note or "") <= self._width - column
+            if note and fits and len(text) + 2 <= column:
                 lines.append(text.ljust(column) + note)
-            else:
-                lines += [text] + ([" " * column + note] if note else [])
+                continue
+            lines += synopsis(text, self._width)
+            if note:
+                lines += [" " * column + note] if fits else \
+                    ["        " + more for more in textwrap.wrap(note, self._width - 8, break_on_hyphens=False,
+                                                                 break_long_words=False)]
         return "\n".join(lines) + "\n"
 
 
@@ -580,3 +645,33 @@ def install():
         return formatter(self, *args, **kwargs)
     parse_known_args.sandbox_ai_style = get_formatter.sandbox_ai_style = True
     parser_class.parse_known_args, parser_class._get_formatter = parse_known_args, get_formatter
+
+
+def unknown_command(parser, action, value):
+    """An unknown subcommand VALUE of ACTION refused in one short line: "invalid choice: 'lisst' (did you mean
+    'list'?)", else "(see sandbox-ai net --help)" - argparse named every subcommand ("choose from 'list', 'tools', ..."). The
+    words "invalid choice: 'X'" stay (the app and a newer host read them). None for anything else."""
+    if not isinstance(action, argparse._SubParsersAction) or action.choices is None or value in action.choices:
+        return None
+    import difflib  # (only for a refusal: it loads heapq, which a polled command never needs - test_performance_imports_083)
+    close = difflib.get_close_matches(str(value), [str(name) for name in action.choices], 1, 0.7)
+    hint = f"did you mean '{close[0]}'?" if close else f"see {parser.prog} --help"
+    raise argparse.ArgumentError(None, f"invalid choice: {value!r} ({hint})")
+
+
+def install_check():
+    """An unknown subcommand refused in one short line by every parser of this process (unknown_command), from the
+    moment this module is loaded - a command with subcommands loads it for its Formatter. Idempotent (another copy
+    of this module finds it done)."""
+    parser_class = argparse.ArgumentParser
+    if getattr(parser_class._check_value, MARK, False):
+        return
+    check = parser_class._check_value
+
+    def check_value(self, action, value):
+        return unknown_command(self, action, value) or check(self, action, value)
+    check_value.sandbox_ai_style = True
+    parser_class._check_value = check_value
+
+
+install_check()

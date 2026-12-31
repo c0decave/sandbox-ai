@@ -35,7 +35,7 @@ class Who:
         self.sockets_now = sockets
         self.asked, self.uid = [], uid
 
-    def sockets(self):
+    def sockets(self, **_):  # (the filters of Attribution.sockets: this fake holds what is asked for)
         return [{"protocol": "tcp", "remote": (address, port), "state": state, "local": ("10.0.2.100", 40000 + n),
                  "uid": self.uid, "inode": n} for n, (address, port, state) in enumerate(self.sockets_now, 1)]
 

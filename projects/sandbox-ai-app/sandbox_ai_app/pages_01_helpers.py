@@ -627,6 +627,9 @@ def openable_url(text):
 ALLOW_SCOPES = (("allow", "once", N_("Allow once")), ("allow-for-run", "run", N_("Allow for this run")),
                 ("allow-always", "always", N_("Allow always")))
 SCOPE_OF = {action: scope for action, scope, _ in ALLOW_SCOPES}
+# What sandbox-ai says of an allowed lookup whose name points only at non-public addresses (approvals.PRIVATE_SAID): the
+# page asks whether to open them all the same (ApprovalsPage.private_offered, --private).
+PRIVATE_SAID = "resolves only to non-public addresses"
 ONCE_ONLY = ("canary", "browser")  # a canary's alarm (Continue) and a page to open: answered this once, nothing kept
 
 
