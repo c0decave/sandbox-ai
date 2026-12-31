@@ -161,6 +161,27 @@ def test_the_management_commands_fit_80_columns(env, argv, colour):
     assert not re.search(r"\b(None|True|False)\b|\{'|\['", plain(done.stdout))
 
 
+@pytest.mark.parametrize("kind", ["always", "default", "builtin", "user"])
+def test_a_kit_in_a_deep_folder_still_fits_80_columns_in_the_listing(monkeypatch, kind):
+    """`kits list` named each kit's folder whole: one word wrap() cannot break, and a long installation or checkout
+    path (CI #256: /home/runner/work/sandbox-ai/sandbox-ai/sandbox/builtin/kits/superpowers-plugin) ran past 80
+    columns, whatever this machine's own path is. The listing cuts it in its middle; `kits show` keeps it whole."""
+    spec = importlib.util.spec_from_file_location("sandbox_kitctl_deep_r2", ROOT / "sandbox/kitctl.py")
+    kitctl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kitctl)
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("HOME", "/home/alice")
+    path = "/opt/a-rather-long-installation-folder/lib/python3.12/site-packages/sandbox/builtin/kits/superpowers-plugin"
+    kit = {"name": "superpowers-plugin", "kind": kind, "path": path, "editable": True, "replaced": [],
+           "description": None, "agents": {}}
+    listed, shown = [], []
+    kitctl.render(kit, {"installed": {"plugins": []}}, listed.append)
+    assert listed and not too_wide("\n".join(listed)), listed
+    assert "superpowers-plugin" in "\n".join(listed) and "/opt/" in "\n".join(listed)  # (its start and its folder)
+    kitctl.render(kit, {"installed": {"plugins": []}}, shown.append, detail=True)
+    assert path in "".join(shown)
+
+
 def test_the_paths_are_the_ones_this_machine_reads_with_home_as_tilde(env):
     assert cli(env, "rules", "check").stdout.startswith("no rulesets: none of yours (~/config/sandbox-ai/rules.json),")
     assert cli(env, "packages", "list").stdout == "(none) for ~; --all: every project's\n"

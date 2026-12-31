@@ -115,6 +115,21 @@ def private_runtime_state(request, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("xdg-cache")))  # e.g. hosts list's status
 
 
+@pytest.fixture(autouse=True)
+def launch_log_secrets_of_the_test_alone():
+    """The values a test made secret in this process' launcher.log (launchlog.secret: shared by every module that
+    logs) are forgotten after it: test_deadend_r15 keeps a secret "again", and in the same CI part the line
+    "Podman answers podman pod ps again" of test_launch_log_scenarios was logged as "... pod ps [secret]" (CI #256).
+    What was secret before the test (made so while the test modules were imported) stays."""
+    shared = sys.modules.get("sandbox_ai_launchlog")
+    before = set(shared._secrets) if shared is not None else set()
+    yield
+    shared = sys.modules.get("sandbox_ai_launchlog")
+    if shared is not None:
+        with shared._lock:
+            shared._secrets.intersection_update(before)
+
+
 ANTHROPIC_DOMAINS = ("anthropic.com", "claude.ai", "claude.com")
 
 

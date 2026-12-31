@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -115,7 +116,9 @@ def test_a_supervisor_runs_in_a_scope_unit_of_its_own_where_a_user_manager_answe
         launch = next(call for call in calls if f"--unit={unit}" in call)
         assert launch[:4] == ["--user", "--scope", "--quiet", "--collect"]
         command = launch[launch.index("--") + 1:]
-        assert command[0] in (sys.executable, host.env.get("FAKE_PYTHON")) and command[1] == "-I"
+        # (the interpreter the launcher runs under: ./sandbox-ai execs `python3` from PATH - on a CI runner the
+        # system's /usr/bin/python3, not the tests' own interpreter: CI #256)
+        assert command[0] == shutil.which("python3", path=host.env["PATH"]) and command[1] == "-I", command
         assert command[2].endswith("agent_sandbox.py")
         assert "--pod-name" in command and f"agent-{run}" in command
         # systemd-run ran it in place: the recorded PID is the supervisor itself, which knows its unit.

@@ -108,10 +108,13 @@ def test_a_lookup_parses_only_the_lines_of_its_port_and_reads_up_to_its_holder(t
     one connection of a sandbox with 700 sockets and 110 processes. Now only the tables of its protocol are read, only
     the lines that hold its port parsed, and the processes read up to the first that holds the socket - the one a whole
     scan names."""
-    busy_proc(tmp_path)
+    # (800 TCP lines: every process' 20 descriptors are sockets of the table, whichever process a scan of this
+    # machine's folder lists first - 400 held only the first 20 processes' and the order of os.scandir is the file
+    # system's: on a CI runner its first was one without a TCP socket, CI #256)
+    busy_proc(tmp_path, lines=800)
     who = rt.Attribution(proc=tmp_path)
     full = who.sockets()
-    assert len(full) == 440
+    assert len(full) == 880
     first = int(next(entry.name for entry in os.scandir(tmp_path) if entry.name.isdigit()))  # (a scan's first process)
     target = next(s for s in full if s["inode"] == 50000 + (first - 100) * 20 + 7)
     counted.update(endpoint=0, readlink=0)

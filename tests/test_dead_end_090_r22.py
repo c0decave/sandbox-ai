@@ -202,6 +202,18 @@ def test_a_resume_plan_offers_to_resume_without_a_server_no_catalog_has(here):
     data = json.loads((directory / "session.json").read_text())
     data["options"] += ["--mcp", "nosuchsrv"]
     (directory / "session.json").write_text(json.dumps(data))
+    # (a Podman that has the agent's image, whatever this machine has: with the real one of a CI runner and no image
+    # the second plan was the refusal "the image of claude is not built" - SANDBOX_AI_NO_AUTO_BUILD=1, CI #256 -
+    # and without one no image was looked for at all)
+    import live_fakes
+    fake_bin = home.parent / "fake-bin"
+    fake_bin.mkdir()
+    (fake_bin / "podman").write_text(live_fakes.PODMAN.replace("PYTHON", sys.executable, 1))
+    (fake_bin / "podman").chmod(0o755)
+    store = home / ".local/share/containers/storage"
+    store.mkdir(parents=True)
+    (store / "fake-images.json").write_text(json.dumps({"localhost/claude-sandbox:latest": {"labels": {}}}))
+    env = {**env, "PATH": f"{fake_bin}:{env['PATH']}"}
 
     def sai(*args):
         done = subprocess.run([str(ROOT / "sandbox-ai"), *args], env=env, capture_output=True, text=True,

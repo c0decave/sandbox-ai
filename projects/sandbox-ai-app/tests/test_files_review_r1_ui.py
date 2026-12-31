@@ -19,7 +19,10 @@ pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME"), reason="s
 def errors_of(monkeypatch):
     """The errors the app's callbacks raise (widgets._Call.answer writes and notifies them): collected."""
     found = []
-    monkeypatch.setattr(applog, "notify", lambda level, where, text, *a, **k: found.append((level, where, text)))
+    # (only what is an error or a warning: with debug on - an earlier test of the same run - the background calls'
+    # DEBUG lines come here too: CI #256)
+    monkeypatch.setattr(applog, "notify", lambda level, where, text, *a, **k: found.append((level, where, text))
+                        if level != "DEBUG" else None)
     monkeypatch.setattr(applog, "write", lambda text, *a, **k: None)
     return found
 

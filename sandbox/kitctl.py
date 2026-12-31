@@ -351,6 +351,9 @@ def render(kit, data, out, detail=False):
     name, kind, installed = printable(kit["name"]), kit["kind"], set(data["installed"]["plugins"])
     first = next(iter(kit["agents"]), "claude")
     path = t.home_short(printable(kit["path"]))
+    if not detail:  # (the listing: a path is one word wrap() cannot break - one of a deep installation, a long
+        # checkout, ran past the terminal's width; cut in its middle to the line, "  (PATH);" - `kits show` has it whole)
+        path = t.path_shortened(path, t.width() - 5)
 
     def said(text):  # (a line of the kit, wrapped at the terminal's width under itself)
         for index, part in enumerate(t.wrap(text, t.width() - 4)):

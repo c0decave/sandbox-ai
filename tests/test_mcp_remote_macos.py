@@ -10,10 +10,12 @@ import os
 from pathlib import Path
 import queue
 import shlex
+import shutil
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -109,8 +111,9 @@ class MacAndVm:
         self.seen = tmp_path / "broker-path"
         bridge = tmp_path / "bridge.py"
         bridge.write_text(BRIDGE)
-        vmrun = tmp_path / "vmrun"
-        vmrun.mkdir()
+        # (the VM's XDG_RUNTIME_DIR is /run/user/UID there: a short folder - one below a long pytest folder put the
+        # broker's socket past the 107 bytes of a Unix socket's path: CI #256, /tmp/pytest-of-runner/...)
+        self.vmrun = vmrun = tempfile.mkdtemp(prefix="vmrun-", dir="/tmp")
         token = "0123456789abcdef"
         vm = [sys.executable, "-I", str(ROOT / "sandbox/mcp_machine.py"), "--internal-machine-run", str(self.state),
               token, str(self.sock), "--", sys.executable, "-I", str(bridge), str(self.sock), str(self.seen),
@@ -148,6 +151,7 @@ class MacAndVm:
         self.tether.terminate()
         self.tether.wait(40)
         self.log.close()
+        shutil.rmtree(self.vmrun, ignore_errors=True)
 
 
 @pytest.fixture

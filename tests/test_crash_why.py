@@ -509,6 +509,14 @@ def test_the_web_s_terminal_kills_are_kept(tmp_path, monkeypatch):
 
 # --- an orphaned start (its pod runs on): the hotfix's orphan cause, with what the life signs prove ------------------
 
+def this_boot():
+    """When this machine booted, as a supervisor keeps it in its run's facts: a boot time made up before it (an hour
+    before the run) said "the machine restarted" on a CI runner booted less than an hour ago (CI #256)."""
+    boot = E.boot_time()
+    assert boot is not None, "no btime in /proc/stat"
+    return boot
+
+
 def orphan_host(tmp_path):
     import live_fakes as F
     made = F.Host(tmp_path / "h")
@@ -523,7 +531,7 @@ def test_e2e_an_orphans_crash_and_last_heartbeat_are_said_by_list_why_and_its_no
     directory, _, env = orphaned(host, tmp_path)
     run, started = "claude-0badc0de", time.time() - 120
     (directory / "run-facts.json").write_text(json.dumps({"run": run, "started": started, "pid": 4242,
-                                                          "boot": started - 3600}))
+                                                          "boot": this_boot()}))
     # (what the supervisor kept: its crash.log - faulthandler's dump at its fault - and its last heartbeat)
     (directory / "crash.log").write_text(
         f"sandbox-ai supervisor: run {run}, PID 4242, started 2026-12-29T12:00:00Z\nFatal Python error: Segmentation "
@@ -553,7 +561,7 @@ def test_e2e_an_orphan_killed_without_a_word_says_what_was_ruled_out_not_a_sigki
     directory, _, env = orphaned(host, tmp_path)
     run, started = "claude-0badc0de", time.time() - 120
     (directory / "run-facts.json").write_text(json.dumps({"run": run, "started": started, "pid": 4242,
-                                                          "boot": started - 3600}))
+                                                          "boot": this_boot()}))
     (directory / "crash.log").write_text(f"sandbox-ai supervisor: run {run}, PID 4242, started x\n")
     data = json.loads(host.run("why", "web", "--json", env=env).stdout)
     cause = data["orphaned_cause"]
