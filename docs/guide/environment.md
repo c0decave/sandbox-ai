@@ -109,9 +109,40 @@ crashed every tab). Bubblewrap has no pod: `--browser` is refused there.
 **A browser that ends is said.** Its runtime starts it again when it ends (a
 closed window, a crash) and says how it ended (`signal SIGSEGV`, `exit status
 1`); after 20 ends within 10 minutes it is not started again, and says so.
-`sandbox-ai browser status NAME` and the app's view of the browser show both
-(the app: "Its browser does not run: …" instead of reconnecting); `browser
-stop`, then `browser start` starts it anew.
+A container that ended (its runtime killed, e.g. by the out-of-memory killer
+at the browser's 2 GiB limit, or the container stopped or removed) is said
+too, with its exit status. `sandbox-ai browser status NAME` and the app's view
+of the browser show all of it (the app: "Its browser does not run: …" and
+*Start it again* instead of reconnecting); `sandbox-ai browser start NAME`
+starts it anew. A browser tab closes by itself only when its session ended
+(said in the tab first), never while its session runs - also for a session on
+another host.
+
+**Where the browser's logs are.** RUNS is `$XDG_RUNTIME_DIR/sandbox-ai/runs`
+(Linux, e.g. `/run/user/1000/sandbox-ai/runs`), else
+`$XDG_STATE_HOME/sandbox-ai/runs` (`~/.local/state/sandbox-ai/runs`, also on
+macOS); RUN is the run's id (`sandbox-ai browser status NAME --json`: `run`,
+`container`).
+
+- `sandbox-ai browser status NAME` (`--json`: `display`, `container` with
+  exit code and `oom_killed`) - how it ended, and the way on.
+- `podman logs RUN-POD-service-browser` (the `container` of the status) - the
+  browser's own output while the run lasts; `podman inspect` of it says its
+  exit code and `OOMKilled`.
+- `~/.local/state/sandbox-ai/logs/PROJECT-HASH/service-browser-RUN.log` - that
+  output kept once the browser was stopped or the run ended (`sandbox-ai logs
+  NAME` lists the folder).
+- `RUNS/RUN.browser-vnc/display.json` - the runtime's word on its display:
+  `ended` (how it ended last, how often), `gone` (why it is not started again),
+  `refused`, `root`, its size.
+- macOS only: `RUNS/RUN.browser-view/relay.log` - the relay between the app
+  and the browser's container (`podman exec` into podman machine) and what it
+  could not do.
+- `sandbox-ai logs NAME --supervisor` (the session's `supervisor.log`, in
+  `~/.local/state/sandbox-ai/sessions/NAME/`) and `sandbox-ai logs --launcher`
+  (`~/.local/state/sandbox-ai/launcher.log`: every `browser start`/`stop`).
+- The app: `~/.local/state/sandbox-ai/app.log` (the `[browser]` lines: opened,
+  connected, lost, ended, closed and why).
 
 **Nothing of its own on the network.** Each of the browser's own calls home
 would be an approval question (and behind Tor a link between your visits), so

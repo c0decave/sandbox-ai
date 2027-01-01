@@ -112,9 +112,41 @@ abgelehnt.
 **Ein Browser, der endet, wird gesagt.** Seine Laufzeit startet ihn neu, wenn er
 endet (ein geschlossenes Fenster, ein Absturz), und sagt, wie er endete (`signal
 SIGSEGV`, `exit status 1`); nach 20 Enden in 10 Minuten wird er nicht mehr
-gestartet, und das wird gesagt. `sandbox-ai browser status NAME` und die Ansicht
-des Browsers in der App zeigen beides (die App: „Sein Browser läuft nicht: …“
-statt neu zu verbinden); `browser stop`, dann `browser start` startet ihn neu.
+gestartet, und das wird gesagt. Ein Container, der endete (seine Laufzeit
+beendet, etwa vom Out-of-Memory-Killer an der 2-GiB-Grenze des Browsers, oder
+der Container gestoppt oder entfernt), wird auch gesagt, mit seinem
+Exit-Status. `sandbox-ai browser status NAME` und die Ansicht des Browsers in
+der App zeigen all das (die App: „Sein Browser läuft nicht: …“ und *Neu
+starten* statt neu zu verbinden); `sandbox-ai browser start NAME` startet ihn
+neu. Ein Browser-Tab schließt sich nur von selbst, wenn seine Sitzung endete
+(vorher im Tab gesagt), nie während seine Sitzung läuft - auch für eine
+Sitzung auf einem anderen Host.
+
+**Wo die Logs des Browsers sind.** RUNS ist `$XDG_RUNTIME_DIR/sandbox-ai/runs`
+(Linux, z. B. `/run/user/1000/sandbox-ai/runs`), sonst
+`$XDG_STATE_HOME/sandbox-ai/runs` (`~/.local/state/sandbox-ai/runs`, auch auf
+macOS); RUN ist die Kennung des Laufs (`sandbox-ai browser status NAME
+--json`: `run`, `container`).
+
+- `sandbox-ai browser status NAME` (`--json`: `display`, `container` mit
+  Exit-Code und `oom_killed`) - wie er endete, und wie es weitergeht.
+- `podman logs RUN-POD-service-browser` (der `container` des Status) - die
+  eigene Ausgabe des Browsers, solange der Lauf dauert; `podman inspect` sagt
+  seinen Exit-Code und `OOMKilled`.
+- `~/.local/state/sandbox-ai/logs/PROJEKT-HASH/service-browser-RUN.log` - diese
+  Ausgabe, aufbewahrt, sobald der Browser gestoppt wurde oder der Lauf endete
+  (`sandbox-ai logs NAME` zeigt den Ordner).
+- `RUNS/RUN.browser-vnc/display.json` - was die Laufzeit zu ihrem Display sagt:
+  `ended` (wie er zuletzt endete, wie oft), `gone` (warum er nicht neu gestartet
+  wird), `refused`, `root`, seine Größe.
+- Nur macOS: `RUNS/RUN.browser-view/relay.log` - das Relais zwischen der App und
+  dem Container des Browsers (`podman exec` in podman machine) und was es nicht
+  tun konnte.
+- `sandbox-ai logs NAME --supervisor` (das `supervisor.log` der Sitzung, in
+  `~/.local/state/sandbox-ai/sessions/NAME/`) und `sandbox-ai logs --launcher`
+  (`~/.local/state/sandbox-ai/launcher.log`: jedes `browser start`/`stop`).
+- Die App: `~/.local/state/sandbox-ai/app.log` (die `[browser]`-Zeilen:
+  geöffnet, verbunden, verloren, beendet, geschlossen und warum).
 
 **Nichts Eigenes im Netz.** Jeder eigene Ruf des Browsers nach Hause wäre eine
 Freigabefrage (und hinter Tor eine Verbindung zwischen Ihren Besuchen), darum

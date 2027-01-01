@@ -22,6 +22,7 @@ from .i18n import tr
 
 SAVED = "browser-tabs"  # the app's state: [{"key", "name"}] of the browser tabs open when the app ended
 SAVED_LIMIT = 20
+LOCAL = "local"  # (backend.LOCAL: this machine)
 AUTO_CLOSE_MS = 3000  # as a terminal tab of a session that ended (terminal.AUTO_CLOSE_MS)
 ACTIVE = ("running", "paused", "starting")  # a start in these states keeps its browser's tab
 
@@ -264,14 +265,23 @@ class BrowserTabs:
     def sync(self, instances, trusted=True):
         """INSTANCES ({key: Instance} of this machine, as the Sessions page read them; TRUSTED: the read worked):
         a browser whose start ended says so and closes AUTO_CLOSE_MS later; one whose start runs again shows its
-        new display. The first trusted read reopens the browser tabs kept from the app's last run."""
+        new display. The first trusted read reopens the browser tabs kept from the app's last run. Each browser is
+        judged by the read of its own start's host (judged_by): this machine's read lists this machine's starts only
+        - a browser of another host's start was taken for ended by it and closed 3 s after it opened, without a word
+        (the user's report 2026-12-21, again 2027-01-01)."""
         if not trusted:
             return
         if not self.restored:
             self.restored = True
             self.restore(instances)
         for panel in self.panels():
-            instance = instances.get(panel.instance_key)
+            found = self.judged_by(panel, instances)
+            if found is None:  # (its host's read is not there, or failed: nothing is known of its start)
+                continue
+            key = panel.instance_key
+            instance = self.same_start(panel, found)
+            if panel.instance_key != key:
+                self.save()  # (kept for the app's next start under the key its start has now)
             if instance is not None and instance.state in ACTIVE:
                 renamed = bool(instance.name) and str(instance.name) != panel.name  # (sandbox-ai rename: its id stays)
                 if panel.ended_at is not None or renamed:
@@ -286,10 +296,41 @@ class BrowserTabs:
             if panel.ended_at is None:
                 panel.ended_at = time.monotonic()
                 self.retitle(panel, tr("{title} (ended)", title=title_of(panel.name)))
+                # (said where it is seen, not in app.log alone: the tab goes by itself in a moment)
+                panel.say(tr("Its session ended: its browser ended with it."), vnc_view.LINK_LOST)
                 applog.log("INFO", "browser", f"the browser of {printable(panel.name)}: its start ended - its "
                            f"{'window' if self.frame_of(panel) else 'tab'} closes by itself in "
                            f"{AUTO_CLOSE_MS / 1000:g} s")
                 QTimer.singleShot(AUTO_CLOSE_MS, lambda p=panel: self.close_ended(p))
+
+    def judged_by(self, panel, instances):
+        """The read PANEL's start is judged by ({key: Instance}), or None: this machine's (INSTANCES) for a start of
+        this machine; for one on another host that host's own last answer (the Sessions page's remote reads) - none
+        while it has not answered yet or its last read failed (a host out of reach has not ended its starts)."""
+        host = getattr(panel, "start_host", None)
+        if host in (None, LOCAL):
+            return instances
+        sessions = self.page.sessions_page() if self.page.sessions_page is not None else None
+        remote = getattr(sessions, "remote", None) or {}
+        if host not in remote or host in (getattr(sessions, "remote_problems", None) or {}):
+            return None
+        return {instance.key: instance for instance in remote[host]}
+
+    @staticmethod
+    def same_start(panel, found):
+        """PANEL's start in FOUND: by its key, else - a start listed by its run a moment before its session's row was
+        read (run:RUN, then session:ID) - by the display it shows (its browser's socket); its key follows then."""
+        instance = found.get(panel.instance_key)
+        if instance is not None or panel.forward is not None:
+            return instance
+        for key, other in found.items():
+            browser = vnc_view.browser_record(other)
+            if browser is not None and browser.get("vnc") and str(browser["vnc"]) == panel.path:
+                applog.log("INFO", "browser", f"the browser of {printable(panel.name)}: its start is listed as {key} "
+                                              f"now (was {panel.instance_key})")
+                panel.instance_key = key
+                return other
+        return None
 
     def close_ended(self, panel):
         try:

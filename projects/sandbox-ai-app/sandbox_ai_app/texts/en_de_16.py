@@ -2243,4 +2243,7 @@ TEXTS = {
     'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.': {
         'en': 'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.',
         'de': 'Das Release, das diesen {count} Hosts angeboten wird, ist älter als das dort installierte. Dieses ältere Release trotzdem installieren? Nur, wenn Sie wissen, warum das neuere nicht angeboten wird.'},
+    'Its session ended: its browser ended with it.': {
+        'en': 'Its session ended: its browser ended with it.',
+        'de': 'Seine Sitzung hat geendet: sein Browser mit ihr.'},
 }

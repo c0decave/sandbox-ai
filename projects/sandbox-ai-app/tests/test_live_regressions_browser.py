@@ -3,6 +3,7 @@ the user reported. The real app (MainWindow offscreen, its Sandboxes & sessions 
 and runs with sandbox-ai's own modules), a session and its run as sandbox-ai records them (session.json, run.json with
 the "browser" record the launcher writes - browser.record of SANDBOX_AI_HOME), and the browser's container faked by
 its VNC socket: a server on a Unix socket in a folder only this user can open, speaking RFB as x11vnc does."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -116,7 +117,7 @@ class Session:
         self.run_dir.parent.chmod(0o700)
         self.run_dir.chmod(0o700)
         pod = f"agent-session-{name}"
-        record = {"run": run, "agent": "claude", "backend": "podman", "workspace": str(workspace), "pid": os.getpid(),
+        record = {"run": run, "agent": "claude", "kind": "agent", "backend": "podman", "workspace": str(workspace), "pid": os.getpid(),
                   "session": pod, "session_dir": str(env / "s"), "name": name, "start": name, "pod": pod,
                   "started": "2026-11-14T10:00:05Z", "proxy": True, "browser": None}
         if browser:  # as agent_sandbox.register_run records it (browser.record), with the run's directory
@@ -158,6 +159,7 @@ class FakeDisplay:
 
     def __init__(self, path, width=4, height=2):
         self.path, self.width, self.height, self.connections = Path(path), width, height, 0
+        self.held = []  # its connections (drop: the container ended under them)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path.parent.chmod(0o700)
         self.server = socket.socket(socket.AF_UNIX)
@@ -173,6 +175,7 @@ class FakeDisplay:
             except OSError:
                 return
             self.connections += 1
+            self.held.append(connection)
             threading.Thread(target=self.answer, args=(connection,), daemon=True).start()
 
     def answer(self, connection):
@@ -194,6 +197,15 @@ class FakeDisplay:
 
     def close(self):
         self.server.close()
+
+    def drop(self):
+        """The container ended: the display is gone, its connections closed under the viewer."""
+        self.close()
+        for connection in self.held:
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(OSError):
+            os.unlink(self.path)
 
 
 @pytest.fixture
@@ -643,3 +655,96 @@ def test_reconnect_of_a_browser_tab_works_after_the_tries_are_used_up_and_says_s
     assert panel.status.text() != given_up and panel.link_state in (V.LINK_WAIT, V.LINK_INFO, V.LINK_OK)
     assert wait(lambda: panel.client.ready and server.connections == 1, 10), panel.status.text()
     assert "Reconnected" in panel.status.text() and panel.again.isEnabled()
+
+
+# == "Browser gestartet, er beendet sich einfach wieder" (2026-12-21, again 2027-01-01: "serious issue") ===============
+
+def test_a_browser_opened_while_its_start_was_listed_by_its_run_stays_once_the_session_is_listed(  # noqa: F811
+        window, env, sessions, display, wait):
+    """A start the Sessions page listed by its run for a moment (run:RUN: its session's row was not read yet) whose
+    browser was opened then: its tab closed 3 s after the next read, which listed it as session:ID - taken for a start
+    that ended. The same start is found by its display; the tab stays and follows the session's key."""
+    session = sessions()
+    display(session.vnc)
+    page = window.sandboxes
+    read_now(page)
+    listed = page.instances[f"session:{session.name}"]
+    early = backend.Instance("session", f"run:{session.run}", session.name, run=session.run, session=session.name,
+                             state="running", record=listed.record)
+    browsers = window.terminals.browsers
+    panel = browsers.open(early)
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    for _ in range(2):
+        read_now(page)
+        wait(lambda: False, 1.0)
+    tabs = window.terminals.tabs
+    assert panel.ended_at is None and tabs.indexOf(panel) >= 0, tabs.tabText(tabs.indexOf(panel))
+    assert panel.instance_key == f"session:{session.name}"
+    session.end_run()
+    read_now(page)
+    assert tabs.tabText(tabs.indexOf(panel)).endswith("(ended)"), "a start that really ended is still said so"
+
+
+def mac_layout(session):
+    """The run's record as on macOS (podman machine): the view connects to the host's own socket in RUN.browser-view,
+    the runtime writes its display's state into RUN.browser-vnc (shared with the VM) - browser.view_socket."""
+    view = session.run_dir.with_name(f"{session.run}.browser-view")
+    view.mkdir(mode=0o700)
+    vnc = session.vnc
+    vnc.parent.mkdir(mode=0o700, exist_ok=True)
+    session.record["browser"]["vnc"] = str(view / "vnc.sock")
+    (session.run_dir / "run.json").write_text(json.dumps(session.record))
+    state = {"size": [4, 2], "max": [2560, 1600], "min": [640, 480], "resizable": True, "why": None}
+    (vnc.parent / "display.json").write_text(json.dumps(state))
+    return view / "vnc.sock", vnc.parent, state
+
+
+def test_on_macos_the_view_reads_the_displays_state_beside_the_runs_directory_not_the_relays(  # noqa: F811
+        window, env, sessions, display, wait, monkeypatch):
+    """Live on the Mac (2027-01-01): the view read the display's state from the folder of the socket it connects to -
+    the relay's (RUN.browser-view), where there is none - so a display size chosen took the browser for one of an
+    older sandbox-ai and STOPPED it and started it again (each time, and the size never came), and an end of the
+    browser (its window closed, a crash) was never said in the view. It reads RUN.browser-vnc, as the runtime writes."""
+    session = sessions()
+    socket_path, folder, state = mac_layout(session)
+    display(socket_path)
+    page = window.sandboxes
+    read_now(page)
+    panel = page.open_browser(page.instances[f"session:{session.name}"])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    restarted = []
+    monkeypatch.setattr(panel, "start_again", lambda *a, **k: restarted.append(True))
+    assert panel.resizable() == (True, None) and not panel.older()
+    panel.choose_size((1600, 1000))
+    assert restarted == [], "a size is asked of the display, the browser is not stopped for it"
+    assert (folder / V.SIZE_REQUEST).read_text().strip() == "1600x1000"
+    (folder / "display.json").write_text(json.dumps({**state, "ended": {"why": "signal SIGKILL", "count": 1}}))
+    assert wait(lambda: "Its browser ended (signal SIGKILL); it starts again." in panel.status.text(), 10), \
+        panel.status.text()
+
+
+def test_a_browser_whose_container_ended_is_said_with_start_it_again(window, env, sessions, display, wait,  # noqa: F811
+                                                                      monkeypatch):
+    """Live on the Mac (2027-01-01): the browser's container ended (its runtime killed: nothing in it wrote why) and the
+    view said "... connecting again…" for two minutes, then only what the socket said; `browser status` called it
+    running. After a few tries the view asks `sandbox-ai browser status` (the real entry point, Podman faked): the
+    container ended - said, error first, with how it ended, and its button starts it again."""
+    session = sessions()
+    server = display(session.vnc)
+    page = window.sandboxes
+    read_now(page)
+    panel = page.open_browser(page.instances[f"session:{session.name}"])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    store = Path(subprocess.run(["podman", "info", "--format", "{{.Store.GraphRoot}}"], capture_output=True,
+                                text=True).stdout.strip())
+    store.mkdir(parents=True, exist_ok=True)
+    container = session.record["browser"]["container"]
+    (store / "fake-containers.json").write_text(json.dumps({container: {"args": [], "state": "exited",
+                                                                        "exit_code": 137, "oom_killed": True}}))
+    monkeypatch.setenv("FAKE_PODMAN_MEMBERS", "1")
+    server.drop()  # (its x11vnc went with the container)
+    assert wait(lambda: panel.gone, 30), panel.status.text()
+    text = panel.status.text()
+    assert text.startswith("Its browser does not run: its container ended"), text
+    assert "out-of-memory killer" in text and "exit status 137" in text, text
+    assert panel.again.text() == "Start it again" and panel.again.isEnabled()

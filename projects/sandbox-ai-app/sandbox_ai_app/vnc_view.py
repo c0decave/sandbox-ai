@@ -52,6 +52,7 @@ CUT_LIMIT = 1 << 20
 NAME_LIMIT = 4096
 RETRY_MS = 1000  # the socket is not there yet (the browser starts): looked for again this often
 RETRIES = 120
+STATUS_AFTER = 3  # failed tries to reach the display, then its start is asked whether its browser runs (ask_running)
 HANDSHAKE_MS = 8000  # a display that accepts and then says nothing (a hung x11vnc): given up after this long
 NOTICE_MS = 6000  # a message that only tells what just happened (a new identity, a size) stays this long
 ENCODING_RAW, ENCODING_COPYRECT, ENCODING_DESKTOP_SIZE = 0, 1, -223
@@ -528,6 +529,21 @@ def display_state(folder):
             "gone": printable_text(str(data["gone"])[:600]) if isinstance(data.get("gone"), str) else None}
 
 
+VIEW_SUFFIX, DISPLAY_SUFFIX = ".browser-view", ".browser-vnc"  # browser.view_dir, browser.vnc_dir
+
+
+def display_folder(path):
+    """The folder of the display whose socket the view connects to at PATH. On Linux the socket is the display's own
+    (RUN.browser-vnc/vnc.sock). On macOS (podman machine) it is the host's relay to it, RUN.browser-view/vnc.sock
+    (browser.view_socket): the display's state and the requests are beside it, in RUN.browser-vnc - read there, the
+    view had no state at all (live on the Mac, 2027-01-01: a size chosen stopped the browser and started it again,
+    and none of its ends was said)."""
+    folder = Path(path).parent
+    if folder.name.endswith(VIEW_SUFFIX) and len(folder.name) > len(VIEW_SUFFIX):
+        return folder.with_name(folder.name[:-len(VIEW_SUFFIX)] + DISPLAY_SUFFIX)
+    return folder
+
+
 def ended_of(value):
     """DISPLAY_STATE's "ended" ({"why", "count"}), checked; else None."""
     if not isinstance(value, dict) or not isinstance(value.get("why"), str) or \
@@ -851,7 +867,10 @@ class BrowserPanel(QWidget):
         self.handshake.setSingleShot(True)
         self.handshake.setInterval(HANDSHAKE_MS)
         self.handshake.timeout.connect(self.no_answer)
-        self.ended_seen = None  # the browser's ends said already (DISPLAY_STATE "ended": its count)
+        # the browser's ends said already (DISPLAY_STATE "ended": its count) - those before the view opened are not
+        # news; one right after it is (the first look came 2 s later and took it for old)
+        self.ended_seen = ((display_state(self.folder()) or {}).get("ended") or {}).get("count", 0) \
+            if forward is None else None
         self.ended_timer = QTimer(self)
         self.ended_timer.setInterval(ENDED_CHECK_MS)
         self.ended_timer.timeout.connect(self.check_ended)
@@ -1066,7 +1085,8 @@ class BrowserPanel(QWidget):
         return not able and self.forward is None and self.state is None and bool(self.name)
 
     def folder(self):
-        return Path(self.path).parent
+        """The display's folder: where its runtime writes DISPLAY_STATE and takes the requests (display_folder)."""
+        return display_folder(self.path)
 
     def resizable(self):
         """(True, None) when the display can change its size, else (False, why)."""
@@ -1258,7 +1278,7 @@ class BrowserPanel(QWidget):
         if self.forward is not None:  # (another host's browser: its tor takes new circuits there - tor new-identity)
             return self.new_identity_there()
         try:
-            write_request(Path(self.path).parent, NEW_IDENTITY, "1\n")
+            write_request(self.folder(), NEW_IDENTITY, "1\n")
         except OSError as exc:
             self.say(tr("No new identity: {why}", why=error_words(exc, named=False)), LINK_INFO)
             return False
@@ -1354,7 +1374,7 @@ class BrowserPanel(QWidget):
         self.lost(tr("The browser's display did not answer"))
 
     def connect_now(self):
-        if self.down or getattr(self, "start_failed", False):
+        if self.down or getattr(self, "start_failed", False) or self.gone:  # (gone: said, until Reconnect or Start)
             return
         self.timer.stop()
         self.handshake.stop()
@@ -1375,7 +1395,7 @@ class BrowserPanel(QWidget):
             return
         problem = socket_problem(self.path)
         if held is not None or (problem == tr("it is not there (yet)") and self.retries < RETRIES):
-            self.retries += 1
+            self.count_try()
             applog.log("DEBUG", "browser", f"the browser's display {self.path} is not there yet (try {self.retries} "
                                            f"of {RETRIES})")
             self.say(held[1] if held is not None else tr("Waiting for the browser's display (it starts)…"), LINK_WAIT)
@@ -1455,19 +1475,54 @@ class BrowserPanel(QWidget):
         """The connection failed or was closed. While its start runs the display may come back (the browser's
         container starts it again when its x11vnc or Xvfb ended, on the same socket): connected again by itself,
         RETRIES times RETRY_MS apart at most; a server that breaks the protocol is not asked again."""
-        if self.down or getattr(self, "start_failed", False):
+        if self.down or getattr(self, "start_failed", False) or self.gone:
             return
         if self.said_gone(display_state(self.folder()) if self.forward is None else None):
             return
         if not self.running or self.client.protocol_error or self.retries >= RETRIES:
             self.on_failed(why)
             return
-        self.retries += 1
+        self.count_try()
         applog.log("DEBUG", "browser", f"the browser's display {self.path}: {applog.redact(why)}; connecting again "
                                        f"(try {self.retries} of {RETRIES})")
         self.reconnecting = False  # (the first try of a Reconnect is over: the button can be pressed again)
         self.say(tr("{why} - connecting again…", why=why), LINK_WAIT)
         self.timer.start(RETRY_MS)
+
+    def count_try(self):
+        """One more try to reach the display; after STATUS_AFTER of them its start is asked whether its browser runs."""
+        self.retries += 1
+        if self.retries == STATUS_AFTER:
+            self.ask_running()
+
+    def ask_running(self):
+        """The display does not answer: `sandbox-ai browser status` on its start's host says whether its browser's
+        container still runs. One that ended - its runtime killed (the out-of-memory killer), its container stopped
+        or removed: nothing in it could write why - is said as its runtime's own end is (said_gone), with how it
+        ended and Start it again; never "connecting again…" for minutes (live on the Mac, 2027-01-01)."""
+        from . import unlock_offer
+        sai, name = unlock_offer.sai_of(self), self.name
+        status = getattr(sai, "browser_status", None)
+        if status is None or not name or self.down:
+            return
+        host = getattr(self.forward, "host", None) or "local"
+        me = __import__("weakref").ref(self)
+
+        def done(result, error):
+            panel = me()
+            if panel is None or panel.down or panel.gone or (panel.client.ready and panel.client.socket.state() ==
+                                                             QLocalSocket.LocalSocketState.ConnectedState):
+                return  # (connected again meanwhile, or said already)
+            if error is not None or not isinstance(result, dict):
+                applog.log("DEBUG", "browser", f"the browser of {name}: its status was not read: "
+                                               f"{applog.redact(str(error or result))[:300]}")
+                return
+            shown = result.get("display") if isinstance(result.get("display"), dict) else {}
+            gone = shown.get("gone")
+            if isinstance(gone, str) and gone:
+                panel.said_gone({"gone": printable_text(gone[:600])})
+        widgets.background(lambda: status(host, name), owner=self, timeout=90, done=done,
+                           what=f"browser status {name}")
 
     def said_gone(self, state):
         """STATE (display_state) says its browser is not started again (it ended too often, its runtime failed): said

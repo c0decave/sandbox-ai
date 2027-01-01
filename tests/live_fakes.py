@@ -38,7 +38,8 @@
           FAKE_PODMAN_MEMBERS=1: a running pod takes containers (browser_live.py): `create` keeps its arguments in
           GraphRoot/fake-containers.json, `init` and `start` know them (a browser's start makes its vnc.sock in the
           folder mounted at /sandbox-browser/vnc), `inspect --format {{.State.Pid}}` names one process for all (one
-          user namespace), `pod inspect --format {{.InfraContainerID}}` an infra container, `rm` and `logs` work.
+          user namespace), `pod inspect --format {{.InfraContainerID}}` an infra container, `rm` and `logs` work,
+          `container inspect` says its state (a test ends one: "state" exited, "exit_code", "oom_killed").
           FAKE_TOR_SCHEDULE: the Tor container of a Tor profile runs the real vpn_runtime.py with a fake tor whose
           bootstrap goes as the schedule says (FAKE_TOR, below; FAKE_TOR_SPEED, FAKE_TOR_DIR). FAKE_VPN_DIR: a VPN
           container runs the real vpn_runtime.py with the kernel stood in for (FAKE_VPN, below): a start's lent
@@ -403,6 +404,15 @@ if os.environ.get("FAKE_PODMAN_MEMBERS"):  # a running pod a container is added 
     if args[:1] == ["rm"]:
         made.pop(args[-1], None)
         members.write_text(json.dumps(made))
+        sys.exit(0)
+    if args[:2] == ["container", "inspect"]:  # its state; a test ends one: "state" exited, "exit_code", "oom_killed"
+        if args[-1] not in made:
+            print(f"Error: no such container {args[-1]}", file=sys.stderr)
+            sys.exit(125)
+        found = made[args[-1]]
+        print(json.dumps([{"Name": args[-1], "State": {
+            "Status": found["state"], "Running": found["state"] == "running", "ExitCode": found.get("exit_code", 0),
+            "OOMKilled": bool(found.get("oom_killed")), "FinishedAt": found.get("finished", "")}}]))
         sys.exit(0)
     if args[:1] == ["logs"]:
         print(f"fake output of {args[-1]}")

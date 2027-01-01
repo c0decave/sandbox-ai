@@ -567,6 +567,13 @@ def start(name, kind=None, control=None, profile=None, keep=False, dry_run=False
         refused = tor_browser_refusal(entry, record, option)
         if refused is not None:
             raise refused
+    ended = browser_ended(record, run) if isinstance(record.get("browser"), dict) and not dry_run else None
+    if ended:
+        # Its container ended (its runtime killed, the container stopped or removed): what is left of it goes - its
+        # output kept, as a stop keeps it - and it starts anew: `browser start` is the way on that `status` names.
+        out(f"  {shown}: its browser did not run any more ({ended}): started anew")
+        stop(name, out=lambda _line: None, run=run)
+        entry, record, data = target(name, option)
     if isinstance(record.get("browser"), dict):
         have = record["browser"]
         if have.get("kind") == kind and have.get("control") == control:
@@ -719,8 +726,7 @@ def stop(name, out=print, run=None):
     have = record.get("browser") if isinstance(record.get("browser"), dict) else None
     if have is None:
         raise Refused(f"{shown} has no browser now")
-    from types import SimpleNamespace
-    a = SimpleNamespace(podman_url=None, backend="podman", control_dir=Path(record["directory"]), run_id=record["run"])
+    a = run_namespace(record)
     container = have.get("container") or f"{record.get('pod')}-service-{COMPONENT}"
     if not isinstance(container, str) or not container.endswith(f"-service-{COMPONENT}"):
         raise Refused(f"{shown}: its browser's container is not known")
@@ -784,21 +790,92 @@ def restart_without(record, sandbox_path, out=print, run=None, popen=subprocess.
     return True
 
 
-def status(name):
-    """`sandbox-ai browser status START`: the browser the running start has, or none; whether one can be added now."""
+ENDED_STATES = ("exited", "stopped", "dead", "removed")  # a container in one of them runs no browser any more
+
+
+def run_namespace(record):
+    """What podman_command and vnc_dir take of the run RECORD (run.json)."""
+    from types import SimpleNamespace
+    return SimpleNamespace(podman_url=None, backend="podman", control_dir=Path(record["directory"]),
+                           run_id=record["run"])
+
+
+def container_state(a, container, run=None):
+    """The browser's container CONTAINER as Podman has it now: {"status", "running", "ended", "exit_code",
+    "oom_killed", "finished"} ("removed" when Podman knows none of that name); None when Podman gave no answer."""
+    run = run or subprocess.run
+    try:
+        done = run(launcher().podman_command(a, "container", "inspect", container), stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        if "no such container" in (done.stderr or "").lower():
+            return {"status": "removed", "running": False, "ended": True, "exit_code": None, "oom_killed": False,
+                    "finished": None}
+        return None
+    try:
+        state = json.loads(done.stdout)[0]["State"]
+        status = str(state.get("Status") or "").lower()
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return None
+    code = state.get("ExitCode")
+    return {"status": status, "running": status == "running", "ended": status in ENDED_STATES,
+            "exit_code": code if isinstance(code, int) and not isinstance(code, bool) else None,
+            "oom_killed": state.get("OOMKilled") is True,
+            "finished": state.get("FinishedAt") if isinstance(state.get("FinishedAt"), str) else None}
+
+
+def ended_words(found):
+    """How the browser's container ended (container_state), short: the display's "gone" when nothing in it said."""
+    if found["status"] == "removed":
+        return "its container is gone (removed)"
+    how = [f"exit status {found['exit_code']}"] if found.get("exit_code") is not None else []
+    if found.get("oom_killed"):
+        how.append("killed by the out-of-memory killer: its memory limit was reached")
+    elif found.get("exit_code") == 137:
+        how.append("killed (SIGKILL)")
+    return f"its container ended ({'; '.join(how) or found['status']})"
+
+
+def browser_ended(record, run=None):
+    """The words of why the browser RECORD names (run.json "browser") does not run any more - its runtime gave up
+    (its display's "gone"), its container ended or was removed -, else None (it runs, or Podman did not answer)."""
+    have = record.get("browser") if isinstance(record.get("browser"), dict) else None
+    container = (have or {}).get("container")
+    if not isinstance(container, str) or not container.endswith(f"-service-{COMPONENT}") or \
+            not record.get("directory") or not record.get("run"):
+        return None
+    a = run_namespace(record)
+    gone = (browser().display_state(browser().vnc_dir(a)) or {}).get("gone")
+    if gone:
+        return gone
+    found = container_state(a, container, run)
+    return ended_words(found) if found is not None and found["ended"] else None
+
+
+def status(name, run=None):
+    """`sandbox-ai browser status START`: the browser the running start has, or none; whether one can be added now.
+    A browser whose container ended (nothing in it could say so: its runtime killed, the container stopped or
+    removed) is said so in "display" "gone", as its runtime's own end is; "container": what Podman says of it."""
     entry, record, data = target(name, words(), need_live=False)
     have = record.get("browser") if isinstance(record.get("browser"), dict) else None
     data = data if isinstance(data, dict) else {}
-    state = None
+    state, found = None, None
     if have and record.get("directory") and record.get("run"):
-        from types import SimpleNamespace
-        state = browser().display_state(browser().vnc_dir(SimpleNamespace(control_dir=Path(record["directory"]),
-                                                                         run_id=record["run"])))
+        a = run_namespace(record)
+        state = browser().display_state(browser().vnc_dir(a))
+        container = have.get("container")
+        if isinstance(container, str) and container.endswith(f"-service-{COMPONENT}"):
+            found = container_state(a, container, run)
+        if found is not None and found["ended"] and not (state or {}).get("gone"):
+            state = {"size": None, "max": None, "min": None, "resizable": False, "why": None, "refused": False,
+                     "root": None, "ended": None, **(state or {}), "gone": ended_words(found)}
     return {"ok": True, "start": entry["name"], "run": record.get("run"),
             "browser": shown_record(have) if have else None,
             # its display's word (display.json): "refused" with why - the name of its X socket was another process's -
             # and "root": why its browser runs as the pod's root (without capabilities), not as its own user
-            "display": state,
+            "display": state, "container": found,
             "added_live": bool(have and have.get("live")),
             "can_start": have is None and COMPONENT in (record.get("components_live") or []),
             # what a start without KIND takes (None: it asks which browser opens now) and what it offers
@@ -1107,9 +1184,9 @@ def main(argv, out=print):
                                                      "it one now" if result["can_start"] else "")))
         shown = result.get("display") or {}
         name = printable(result["start"])
-        if shown.get("gone"):  # (its runtime gave up: said first, with what starts it anew - browser_runtime.main)
-            out(f"  error: its browser does not run: {printable(shown['gone'])} - sandbox-ai browser stop {name}, "
-                f"then sandbox-ai browser start {name}")
+        if shown.get("gone"):  # (its runtime gave up, its container ended: said first, with what starts it anew)
+            out(f"  error: its browser does not run: {printable(shown['gone'])} - sandbox-ai browser start {name} "
+                "starts it anew")
             # (started anew right here when asked - dead-end r9 s5a)
             restart_browser_offered(result["start"], Refused(f"{name}: its browser does not run", "restart-browser"),
                                     "status", out=out)

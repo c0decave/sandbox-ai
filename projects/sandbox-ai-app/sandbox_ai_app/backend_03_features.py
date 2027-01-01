@@ -1396,6 +1396,13 @@ class SandboxAIFeatures:
             raise ValueError("invalid start")
         return self.agents_json(host, ["browser", "stop", "--json", "--", start], timeout=300)
 
+    def browser_status(self, host, start):
+        """`sandbox-ai browser status START --json` on HOST (browser_live.status): its browser, its display's state and
+        whether its container still runs ("display" "gone": why it does not). AgentsRefused when it refuses."""
+        if not valid_run(start):
+            raise ValueError("invalid start")
+        return self.agents_json(host, ["browser", "status", "--json", "--", start], timeout=60)
+
     def browser_open(self, host, start, path):
         """`sandbox-ai browser open START PATH --json` on HOST (browser_live.open_target): PATH - a file or folder of
         one of the start's workspaces, as the host knows it (or an http(s) address) - in the running start's browser.

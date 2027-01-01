@@ -27,4 +27,5 @@ TEXTS = {
     'an older release than the installed one': 'wydanie starsze niż zainstalowane',
     'These shells in the tab end with it:': 'Te powłoki w karcie zakończą się razem z nią:',
     'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.': 'Wydanie oferowane tym {count} hostom jest starsze niż zainstalowane na nich. Zainstalować mimo to starsze wydanie? Tylko jeśli wiesz, dlaczego nowsze nie jest oferowane.',
+    'Its session ended: its browser ended with it.': 'Jego sesja się zakończyła: jego przeglądarka zakończyła się razem z nią.',
 }

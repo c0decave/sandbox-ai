@@ -469,3 +469,35 @@ def test_stale_forward_folders_of_an_app_that_did_not_end_are_cleared(qapp, remo
         assert other_app.exists() and mine.exists()
     finally:
         shutil.rmtree(base, ignore_errors=True)
+
+
+
+def test_a_hosts_browser_tab_stays_through_this_machines_reads_and_goes_with_its_start_there(remote, window,  # noqa: F811
+                                                                                             wait):
+    """The user's report (0.2.85, 2026-12-21, again 2027-01-01): the browser's window was there briefly and closed, no
+    error anywhere. A browser of a session on another host closed 3 s after this machine's next read (every few
+    seconds): that read lists this machine's starts only, and the host's start was not among them - taken for ended,
+    "(ended)" for a moment, then gone, only app.log said it. Its host's own read judges it: it stays while the host
+    lists it running (and while the host does not answer), and goes - said - once the host's read has it no more."""
+    instance = remote.instance()
+    assert wait(lambda: instance.key in window.sandboxes.instances, 30), "the app has read the host's starts"
+    sandboxes = window.sandboxes
+    instance = sandboxes.instances[instance.key]
+    panel = sandboxes.open_browser(instance)
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    tabs = window.terminals.tabs
+    for _ in range(3):  # this machine's reads: nothing of it runs here
+        sandboxes.apply(([], []), None)
+        wait(lambda: False, 1.2)
+        assert panel.ended_at is None and tabs.indexOf(panel) >= 0, tabs.tabText(tabs.indexOf(panel))
+        assert tabs.tabText(tabs.indexOf(panel)) == "Browser: web"
+    sandboxes.remote_problems["web1"] = "No route to host"  # the host does not answer: nothing is known of it
+    sandboxes.apply(([], []), None)
+    wait(lambda: False, 1.2)
+    assert panel.ended_at is None and tabs.indexOf(panel) >= 0
+    del sandboxes.remote_problems["web1"]
+    sandboxes.remote["web1"] = []  # its host's read: the start there has ended
+    sandboxes.apply(([], []), None)
+    assert tabs.tabText(tabs.indexOf(panel)) == "Browser: web (ended)"
+    assert "ended" in panel.status.text(), panel.status.text()
+    assert wait(lambda: tabs.indexOf(panel) < 0, 10), "its start ended there: its tab goes, as a local one's does"

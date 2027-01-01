@@ -102,6 +102,40 @@ def test_browser_start_status_stop_through_the_entry_point(session):
     assert json.loads((session.run / "run.json").read_text())["browser"] is None
 
 
+def test_a_browser_whose_container_ended_is_said_by_status_and_started_anew_by_start(session):
+    """Live on the Mac (2027-01-01; the user: "Browser gestartet, er beendet sich einfach wieder"): the browser's
+    container ended - its runtime killed, nothing in it could write why - and `browser status` still called it
+    running. Status asks Podman: said first, with how it ended and the way on; `browser start` starts it anew."""
+    host = session.host
+    host.add_image(BROWSER_IMAGE, labels={"sandbox-ai.role": "browser"})
+    assert host.run("browser", "start", "web", "--json").returncode == 0
+    made = containers(host)
+    made["agent-session-web-service-browser"].update(state="exited", exit_code=137, oom_killed=True)
+    (host.store / "fake-containers.json").write_text(json.dumps(made))
+    shown = host.run("browser", "status", "web")
+    assert shown.returncode == 0, shown.stderr
+    lines = shown.stdout.splitlines()
+    assert lines[1] == ("  error: its browser does not run: its container ended (exit status 137; killed by the "
+                        "out-of-memory killer: its memory limit was reached) - sandbox-ai browser start web starts "
+                        "it anew"), shown.stdout
+    answer = json.loads(host.run("browser", "status", "web", "--json").stdout)
+    assert answer["container"]["ended"] and answer["container"]["oom_killed"]
+    assert answer["display"]["gone"].startswith("its container ended (exit status 137")
+    again = host.run("browser", "start", "web")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "its browser did not run any more (its container ended (exit status 137" in again.stdout, again.stdout
+    assert "web has its browser now" in again.stdout, again.stdout
+    assert containers(host)["agent-session-web-service-browser"]["state"] == "running"
+    assert (session.logs / "service-browser-session-web.log").exists(), "the ended one's output is kept"
+    answer = json.loads(host.run("browser", "status", "web", "--json").stdout)
+    assert answer["container"]["running"] and not (answer["display"] or {}).get("gone")
+    made = containers(host)
+    del made["agent-session-web-service-browser"]  # removed from outside (podman rm, a system reset)
+    (host.store / "fake-containers.json").write_text(json.dumps(made))
+    answer = json.loads(host.run("browser", "status", "web", "--json").stdout)
+    assert answer["display"]["gone"] == "its container is gone (removed)"
+
+
 def test_a_missing_image_is_refused_with_its_build(session):
     """Without a terminal nothing is built: the refusal names the build, as a start does (the app offers it)."""
     done = session.host.run("browser", "start", "web", "--json")
@@ -287,8 +321,12 @@ def test_status_says_why_the_browser_ended_and_was_not_started_again(session):
     (vnc / "display.json").write_text(json.dumps({"size": [1280, 800], "resizable": True, "why": None,
                                                   "ended": {"why": "signal SIGSEGV", "count": 21}, "gone": gone}))
     shown = host.run("browser", "status", "web")
-    assert shown.stdout.splitlines()[1] == (f"  error: its browser does not run: {gone} - sandbox-ai browser stop web, "
-                                            "then sandbox-ai browser start web"), shown.stdout
+    assert shown.stdout.splitlines()[1] == (f"  error: its browser does not run: {gone} - sandbox-ai browser start "
+                                            "web starts it anew"), shown.stdout
     assert not any("started again" in line for line in shown.stdout.splitlines()[2:])
     answer = json.loads(host.run("browser", "status", "web", "--json").stdout)
     assert answer["display"]["gone"] == gone and answer["display"]["ended"] == {"why": "signal SIGSEGV", "count": 21}
+    again = host.run("browser", "start", "web")  # (the way on it names: the one that gave up goes, a new one starts)
+    assert again.returncode == 0 and f"its browser did not run any more ({gone}): started anew" in again.stdout, \
+        again.stdout + again.stderr
+    assert not (vnc / "display.json").exists() or "gone" not in (vnc / "display.json").read_text()

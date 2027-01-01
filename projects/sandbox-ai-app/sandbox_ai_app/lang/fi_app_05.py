@@ -27,4 +27,5 @@ TEXTS = {
     'an older release than the installed one': 'asennettua vanhempi julkaisu',
     'These shells in the tab end with it:': 'Nämä välilehden komentotulkit päättyvät sen mukana:',
     'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.': 'Näille {count} isännälle tarjottu julkaisu on vanhempi kuin niihin asennettu. Asennetaanko vanhempi julkaisu silti? Vain, jos tiedät, miksi uudempaa ei tarjota.',
+    'Its session ended: its browser ended with it.': 'Sen istunto päättyi: sen selain päättyi sen mukana.',
 }
