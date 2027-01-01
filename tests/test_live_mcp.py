@@ -558,3 +558,39 @@ def test_the_report_says_which_rows_ran_behind_the_vpn(tmp_path):
                                                                 "outcome": "passed", "vpn": "tor1"}))
     rows = LG.mcp_rows(tmp_path)
     assert rows[0]["vpn"] == "tor1"
+
+
+def test_a_server_that_ends_before_the_agent_asks_anything_is_said_to_its_first_request(tmp_path):
+    """CI #262: the server ended (crun's refusal) before the agent's initialize reached the relay - on a slow machine -
+    and the relay closed the connection at once: the agent saw its server gone without the reason. Its first request
+    is answered with the reason as one that was open then is."""
+    import socket as socket_module
+    directory = tmp_path / "s"
+    (directory / "radare2").mkdir(parents=True)
+    sock = directory / "radare2" / "server.sock"
+    dies = [sys.executable, "-c", "import sys; sys.stderr.write('Error: crun: cannot set limits without cgroups\\n');"
+                                  " sys.exit(126)"]
+    threading.Thread(target=RT.mcp_serve, args=(str(sock), dies), kwargs={"cwd": str(tmp_path),
+                                                                          "out": open(os.devnull, "w")},
+                     daemon=True).start()
+    for _ in range(100):
+        if sock.exists():
+            break
+        time.sleep(0.05)
+    agent = socket_module.socket(socket_module.AF_UNIX)
+    agent.settimeout(30)
+    agent.connect(str(sock))
+    time.sleep(1.5)  # (the server is gone before the agent says anything)
+    agent.sendall(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}).encode()
+                  + b"\n")
+    got = b""
+    while b"\n" not in got:
+        chunk = agent.recv(65536)
+        if not chunk:
+            break
+        got += chunk
+    agent.close()
+    assert got, "the relay closed the connection without a word"
+    message = json.loads(got.split(b"\n")[0])["error"]["message"]
+    assert "ended before it answered" in message and "cannot set limits without cgroups" in message, message

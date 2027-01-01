@@ -58,6 +58,10 @@ class McpConnection:
         self.cancelled = {}
         self.oversize = False  # the line the server is sending is longer than MCP_LINE_LIMIT and its start was dropped
         self.watching = False  # a thread answers the tool calls open longer than the gateway's call_timeout (overdue)
+        # ASKED_ANY: the agent sent a request on this connection; GONE: what a request that comes after the server
+        # ended is answered (server_ended) - a server that ends before the agent asks anything is said to its first
+        # request instead of a connection closed without a word (CI #262: a slow machine's initialize came late).
+        self.asked_any, self.gone = False, None
 
     list_changed = False  # the handshake's answer said the tool list may change (tools.listChanged)
 
@@ -168,6 +172,11 @@ class McpConnection:
             if method in McpToolPins.METHODS and isinstance(params.get("cursor"), str) and params["cursor"]:
                 entry["more"] = True  # a page after the first of a list (vet_list notes the whole list at its end)
             notifications = params.get("notifications") if method == "subscriptions/listen" else None
+            with self.lock:
+                self.asked_any, gone = True, self.gone
+            if gone is not None:
+                self.reply(ident, error=(-32000, gone))
+                return self.close_connection()
             with self.lock:
                 if key in self.pending:
                     return self.refuse(shown, -32600, "the id of a request still open")
@@ -344,10 +353,13 @@ class McpConnection:
         again) instead of waiting for answers that cannot come. (The relay went on reading the agent's lines: a call
         in flight when the server crashed waited until the agent's own timeout, and only the agent's next message
         ended the connection.)"""
+        said = "sandbox-ai: the MCP server ended before it answered"
         with self.lock:
             open_requests, self.pending = self.pending, {}
             held, self.held = self.held, None
             self.listens = {}
+            first = not self.asked_any and not open_requests  # (it ended before the agent asked anything)
+            self.gone = f"{said}; {mcp_show_hint(self.name)}"
         if any(request["method"] == "server/discover" for request in open_requests.values()):
             with self.gateway.lock:  # it ended on the era probe (some servers exit on any request before initialize)
                 self.gateway.era = self.gateway.era or "legacy"
@@ -355,10 +367,9 @@ class McpConnection:
             held["timer"].cancel()
             with contextlib.suppress(OSError):
                 self.send(held["line"])
-        said = "sandbox-ai: the MCP server ended before it answered"
         waiting = any(request["method"] != self.ASKED for request in open_requests.values())
         why = ""
-        if self.ended is not None and waiting:
+        if self.ended is not None and (waiting or first):
             # Why it ended (Podman's own line, its exit status): an agent and its human see the reason instead of a
             # server that "ends before the handshake" (the user, 2026-11-23); its supervisor.log has all of it.
             with contextlib.suppress(Exception):
@@ -369,6 +380,15 @@ class McpConnection:
             # start another instance of it (McpRelay.switch: sandbox-ai mcp change).
             why = getattr(self.process, "ended_why", None) or \
                 "its bridge on the host closed the connection without an answer: it was stopped or it ended"
+        if first:
+            with self.lock:
+                self.gone = said + (f" ({why})" if why else "") + f"; {mcp_show_hint(self.name)}"
+            # Its first request is answered with that (client_line); the connection ends then, or after a while.
+            closing = threading.Timer(MCP_GONE_GRACE, self.close_connection)
+            closing.daemon = True
+            with contextlib.suppress(RuntimeError):
+                closing.start()
+                return
         if waiting:
             said += (f" ({why})" if why else "") + f"; {mcp_show_hint(self.name)}"
             if self.ended is not None and not re.match(r"exit status [1-9]|ended by signal", why):
@@ -388,6 +408,10 @@ class McpConnection:
                         "server_ended": True, **({"unread": True} if unread else {}),
                         "ms": int((time.monotonic() - request["started"]) * 1000)})
                 self.reply(ident, error=(-32000, self.unread_text() if unread else said))
+        with contextlib.suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RDWR)
+
+    def close_connection(self):
         with contextlib.suppress(OSError):
             self.connection.shutdown(socket.SHUT_RDWR)
 

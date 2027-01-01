@@ -78,6 +78,7 @@ MCP_READ_BUFFER = 64 << 10
 MCP_INSTANCE_LIMIT = 16  # server instances (connections) at once
 MCP_EOF_GRACE = 10  # seconds an instance has to exit once its input ended, before it is terminated
 MCP_PENDING_LIMIT = 1000  # requests of one connection the server has not answered yet
+MCP_GONE_GRACE = 10  # seconds a connection whose server ended before the agent asked waits for its first request
 # What a call open while the human changes the server's limits or folders for the run is answered (McpRelay.switch).
 MCP_SWITCHED = ("the human restarted it for this sandbox with other limits or folders (sandbox-ai mcp change): call it "
                 "again - the agent's next connection reaches the new one")

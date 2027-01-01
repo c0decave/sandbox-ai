@@ -705,7 +705,10 @@ def test_window_board_start_on_a_host_opens_the_running_sessions_terminal(fleet,
     page.start_controls.start()
     assert wait(lambda: window.opened, 60), [text for _, text, _ in widgets.SHOWN]
     (argv, title), = window.opened
-    assert argv == window.sai.attach_argv("ct1", "q1") and title == "ct1: session q1"
+
+    def without_filter(words):  # (clipboard only to a host whose version is known: its status may come after the
+        return [word.replace("export SANDBOX_AI_TERMINAL_FILTER=clipboard; ", "") for word in words]  # tab: CI #262)
+    assert without_filter(argv) == without_filter(window.sai.attach_argv("ct1", "q1")) and title == "ct1: session q1"
     assert "q1 runs already: its terminal is opened" in window.statusBar().currentMessage()
 
 
