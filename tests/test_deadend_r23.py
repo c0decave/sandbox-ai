@@ -421,3 +421,24 @@ def test_the_web_list_of_a_host_shows_the_update_that_runs_there_and_follows_it(
     assert "Updating… image 3 of 14: building codex" in result["text"], result
     assert result["afterAll"] == [{"host": "ct1", "kind": "outdated-follow"}], "Update all follows it: no second run"
     assert result["opened"][-1] == {"host": "ct1", "kind": "outdated-follow"}
+
+
+def test_an_ended_update_is_not_running_while_another_process_looks_at_the_lock(tmp_path, monkeypatch):
+    """CI #261: the update in the background ended (its run says so) and, reading the list once more, held the lock
+    for its own look (running_update takes it to see whether it is free) - a follower looking just then named the
+    ended update as running in its answer. An ended run is never running; one that runs is, as before."""
+    o = load("outdated")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    run = o.UpdateRun(["image"], out=lambda text: None)
+    assert run.got
+    run.say("sandbox-ai outdated: image 1 of 1: building claude (sandbox-ai build claude)")
+    assert o.running_update()["line"].startswith("sandbox-ai outdated: image 1 of 1: building claude")
+    run.end({"images": [], "running": [], "restarted": [], "errors": []})
+    look = o.run_lock()  # (another process's look at the lock, just then)
+    assert look.got
+    try:
+        assert o.running_update() is None, "an ended update is not running"
+    finally:
+        look.release()
+    assert o.running_update() is None

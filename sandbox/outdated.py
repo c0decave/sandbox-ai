@@ -587,6 +587,8 @@ def running_update():
     finally:
         lock.release()
     run = read_run()
+    if run.get("ended"):  # (its end is written before its lock goes: the lock is another process's look at it, as
+        return None       # this one takes it - an ended update is never named running: CI #261)
     lines = [line for line in run.get("lines") or [] if isinstance(line, str)]
     progress = [line for line in lines if " of " in line and line.startswith("sandbox-ai outdated: image ")]
     found = {"pid": run.get("pid") if isinstance(run.get("pid"), int) else None,
