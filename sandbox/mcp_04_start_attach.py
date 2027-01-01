@@ -998,10 +998,14 @@ def stop_unused(ending=None, reached=(), dry_run=False, timeout=30, runs=None, o
     reaches it meanwhile keeps it; one that cannot be stopped is said and left, the others are stopped all the same.
     Returns [{"instance", "why", "stopped"}]. OUT: where what is said goes (default standard error)."""
     say = out or (lambda line: print(line, file=sys.stderr))
-    done = []
+    done, full = [], []
     for item in unused_instances(ending, reached, runs):
         instance = item["instance"]
         if dry_run:
+            done.append({**item, "stopped": False})
+            continue
+        if full:  # (a full disk: each later stop fails the same way - not tried, said once below)
+            full.append(instance)
             done.append({**item, "stopped": False})
             continue
         try:
@@ -1013,9 +1017,17 @@ def stop_unused(ending=None, reached=(), dry_run=False, timeout=30, runs=None, o
             done.append({**item, "stopped": True})
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             LOG.warning("mcp", f"{instance}: nothing uses it any more; it could not be stopped", exc)
-            say(f"agent-sandbox: MCP server {instance} serves nobody any more but could not be stopped ({exc}); "
-                f"sandbox-ai mcp stop {instance}")
+            if re.search(r"no space left on device|disk quota exceeded|database or disk is full|the disk is full",
+                         str(exc), re.I):
+                full.append(instance)
+                say(f"agent-sandbox: MCP server {instance} serves nobody any more but could not be stopped ({exc})")
+            else:
+                say(f"agent-sandbox: MCP server {instance} serves nobody any more but could not be stopped ({exc}); "
+                    f"sandbox-ai mcp stop {instance}")
             done.append({**item, "stopped": False})
+    if len(full) > 1:
+        say(f"agent-sandbox: {len(full) - 1} more MCP server(s) nobody uses not stopped: the disk is full (sandbox-ai "
+            "gc stops them once there is room)")
     return done
 
 

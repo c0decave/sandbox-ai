@@ -743,6 +743,16 @@ def apply_live(record, change, out):
                                    + (f" ({' '.join(why)[-400:]})" if why else ""))
     opened = []
     if wanted:
+        try:
+            # What it opens recorded first (with what is still open from before): a record written after the allow
+            # that did not fit (a full disk) lost it - a later change to a closed mode never took it back (fail open).
+            write_json(Path(record["directory"]) / LIVE_FILE,
+                       {**read_live(record), "opened": list(dict.fromkeys([*before, *wanted]))})
+        except OSError as exc:
+            change["notes"].append("the mode is set, but what it opens was not opened: its record could not be "
+                                   f"written ({exc.strerror or exc}; sandbox-ai gc --check shows what can be freed)")
+            wanted = []
+    if wanted:
         said, why = [], []
         record_now = {**record, "mode": answer.get("mode", change["_request"]["mode"])}
         with contextlib.suppress(Exception):
@@ -755,7 +765,10 @@ def apply_live(record, change, out):
                                    + (f" ({' '.join(why)[-400:]})" if why else ""))
     write_record(record, change, answer)
     live = read_live(record)
-    write_json(Path(record["directory"]) / LIVE_FILE, {**live, "opened": opened})
+    try:
+        write_json(Path(record["directory"]) / LIVE_FILE, {**live, "opened": opened})
+    except OSError as exc:  # (what was recorded before the allow stays: a later change takes back more, never less)
+        change["notes"].append(f"what the mode opened could not be recorded anew ({exc.strerror or exc})")
     note_history(record, change, "while it runs")
     change["applied"]["live"] = True
     return answer

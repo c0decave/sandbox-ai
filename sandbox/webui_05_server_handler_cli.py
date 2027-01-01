@@ -1398,17 +1398,29 @@ class Service:
                               [("Retry-After", str(int(wait) + 1))], code="too-many-logins",
                               params={"seconds": str(int(wait) + 1)})
         user_waits = self.limiter.wait(user_key) > 0
+        ok, counter, record, second = False, None, None, False
         try:
             with users_locked() as users:
                 record = users.get(user) if USER_NAME.fullmatch(user) else None
                 ok = check_password(password, (record or {}).get("password"))
                 second = bool(ok and record.get("totp"))  # False: a login you made without TOTP (--no-totp)
-                counter = (check_totp(record["totp"], code, record.get("totp_counter")) if second else
+                kept = (user, str(record.get("totp"))) if second else None  # (a new TOTP secret: counted anew)
+                used = max((value for value in (record.get("totp_counter") if ok else None, TOTP_USED.get(kept))
+                            if isinstance(value, int)), default=None)
+                counter = (check_totp(record["totp"], code, used) if second else
                            "password only") if ok else None
                 if second and counter is not None:
-                    record["totp_counter"] = counter
+                    record["totp_counter"] = TOTP_USED[kept] = counter
         except ValueError as exc:
             raise users_unreadable(exc) from None
+        except OSError as exc:
+            # (users.json - its TOTP counter - not written: a full disk. The code is kept as used in this process
+            # (TOTP_USED), the login goes on: the storage check behind it frees the disk - disk-full audit)
+            if counter is None and not ok:
+                raise Refused(507, f"the service cannot read its logins: {exc.strerror or exc}",
+                              code="users-unreadable") from None
+            LOG.warning("webui", f"{printable(user)[:64]}: the login's TOTP counter was not written (users.json)",
+                        exc)
         if not ok or counter is None:
             self.limiter.failed(*local, at_least=self.limiter.free if user_waits else 0)
             self.limiter.failed(user_key)

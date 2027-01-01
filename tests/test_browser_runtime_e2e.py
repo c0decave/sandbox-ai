@@ -129,6 +129,9 @@ def test_a_browser_whose_container_ended_is_said_by_status_and_started_anew_by_s
     assert (session.logs / "service-browser-session-web.log").exists(), "the ended one's output is kept"
     answer = json.loads(host.run("browser", "status", "web", "--json").stdout)
     assert answer["container"]["running"] and not (answer["display"] or {}).get("gone")
+    # (its runtime ran - its display's state is there, as it writes it at once - and then its container went; one
+    # never made yet, with no display state, is one still to come: check 5, test_browser_remote_ends.py)
+    (session.run.with_name("session-web.browser-vnc") / "display.json").write_text(json.dumps({"size": [1280, 800]}))
     made = containers(host)
     del made["agent-session-web-service-browser"]  # removed from outside (podman rm, a system reset)
     (host.store / "fake-containers.json").write_text(json.dumps(made))
@@ -330,3 +333,23 @@ def test_status_says_why_the_browser_ended_and_was_not_started_again(session):
     assert again.returncode == 0 and f"its browser did not run any more ({gone}): started anew" in again.stdout, \
         again.stdout + again.stderr
     assert not (vnc / "display.json").exists() or "gone" not in (vnc / "display.json").read_text()
+
+
+def test_a_browser_stop_on_a_full_disk_is_not_said_stopped(session, tmp_path):
+    """`browser stop` whose `podman rm` failed on a full disk: not "its browser was stopped" with run.json without it
+    (the container is still there, nothing offers its removal again) - the full disk said, the way on, run.json
+    keeps it; once there is room the same stop works."""
+    host = session.host
+    host.add_image(BROWSER_IMAGE, labels={"sandbox-ai.role": "browser"})
+    assert host.run("browser", "start", "web", "--json").returncode == 0
+    scenario = tmp_path / "full.json"
+    scenario.write_text(json.dumps({"fail": {"rm": "125:Error: write /home/alice/.local/share/containers/storage/"
+                                                   "overlay-containers/.tmp-containers.json: no space left on device"}}))
+    stopped = host.run("browser", "stop", "web", env={"FAKE_PODMAN_ORPHAN": str(scenario)})
+    assert stopped.returncode != 0 and "its browser was stopped" not in stopped.stdout, stopped.stdout
+    assert stopped.stderr.count("the disk is full") == 1 and "gc --check" in stopped.stderr, stopped.stderr
+    assert json.loads((session.run / "run.json").read_text())["browser"] is not None
+    assert "agent-session-web-service-browser" in containers(host)
+    again = host.run("browser", "stop", "web")
+    assert again.returncode == 0 and "its browser was stopped" in again.stdout, again.stderr
+    assert json.loads((session.run / "run.json").read_text())["browser"] is None

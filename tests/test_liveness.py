@@ -28,8 +28,9 @@ class FakePodman:
     def __init__(self):
         self.pods, self.calls, self.answer, self.full, self.depends = {}, [], True, False, set()
 
-    def add(self, name, status="Running", live=1, labels=None, infra=True):
-        self.pods[name] = {"status": status, "live": live, "labels": labels or {}, "infra": infra}
+    def add(self, name, status="Running", live=1, labels=None, infra=True, names=()):
+        self.pods[name] = {"status": status, "live": live, "labels": labels or {}, "infra": infra,
+                           "names": list(names)}
 
     def __call__(self, cmd, **kwargs):
         assert cmd[0] == "podman" and kwargs.get("timeout"), cmd
@@ -42,7 +43,9 @@ class FakePodman:
         if args[:2] == ["pod", "ps"]:
             listed = [{"Name": name, "Status": pod["status"], "InfraId": f"infra-{name}", "Labels": pod["labels"],
                        "Containers": [{"Id": f"infra-{name}", "Status": "running" if pod["infra"] else "exited"}]
-                       + [{"Id": f"{name}-{i}", "Status": "running"} for i in range(pod["live"])]}
+                       + [{"Id": f"{name}-{i}", "Status": "running",
+                           **({"Names": pod["names"][i]} if i < len(pod.get("names") or []) else {})}
+                          for i in range(pod["live"])]}
                       for name, pod in self.pods.items()]
             return SimpleNamespace(returncode=0, stdout=json.dumps(listed), stderr="")
         if args[:1] == ["rm"] and "--depend" in args:  # a container and all that depend on it
@@ -711,3 +714,62 @@ def test_the_end_of_a_run_removes_each_container_that_holds_its_pod(tmp_path, mo
     assert launcher.run_pod(a, tmp_path, tmp_path) == 0
     assert [cmd[-1] for cmd in calls if cmd[1:2] == ["rm"]] == held
     assert state["held"] == [] and "could not remove the pod" not in capsys.readouterr().err
+
+
+def test_a_pod_the_launcher_could_not_remove_on_a_full_disk_makes_room_and_says_the_disk(tmp_path, monkeypatch,
+                                                                                         capsys):
+    """Disk-full audit 2027-01-01: the end of a run on a full disk said "remove it with: podman pod rm --force POD" -
+    a line that fails the same way. Now room is made once without Podman (the leftovers of its builds and pulls) and
+    the pod removed once more; still full, the full disk is said with its way out."""
+    a = launcher.parse_args(["codex", "--offline"])
+    calls, made = [], []
+    full = "Error: write /home/alice/.local/share/containers/storage/db.sql: no space left on device\n"
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1:3] == ["pod", "rm"]:
+            return SimpleNamespace(returncode=125, stdout="", stderr=full)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    starts = launcher.load_starts_module()
+    monkeypatch.setattr(launcher, "load_starts_module", lambda: starts)
+    statedirs = starts.module("statedirs")
+    monkeypatch.setattr(statedirs, "podman_leftovers", lambda: [{"path": "/var/tmp/buildah1", "bytes": 5}])
+    monkeypatch.setattr(statedirs, "remove_podman_leftovers", lambda found: made.append(found) or
+                        {"removed": ["/var/tmp/buildah1"], "bytes": 5, "errors": []})
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda cmd: None)
+    monkeypatch.setattr(launcher, "wait_child", lambda child, heard=None: 0)
+    monkeypatch.setattr(launcher, "sandbox_outlived", lambda *args: None)
+    assert launcher.run_pod(a, tmp_path, tmp_path) == 0
+    removals = [cmd for cmd in calls if cmd[1:3] == ["pod", "rm"]]
+    assert len(removals) == 3 and len(made) == 1  # (--time 0, without it, once more after room was made)
+    err = capsys.readouterr().err
+    assert "the disk is full" in err and "sandbox-ai gc --check" in err and "remove it with: podman pod rm" not in err
+
+
+# --- an orphaned session's browser (check s3 of 2027-01-01) ---------------------------------------------------------
+
+def test_an_orphaned_sessions_listing_carries_its_browser_while_its_browser_container_runs(podman):
+    """Check s3 of 2027-01-01 (the app here, the session on a host): the launcher of a session was killed, its pod and
+    its browser's container ran on - its browser tab, once closed, could not be opened again: `list --json` of an
+    orphaned start had no "browser" (only a launcher's live run record gave it). It has, from the run's record, while
+    that browser's container runs (the pod listing the verdict read already: no Podman call of its own) - and none once
+    it has ended."""
+    make_session("web-shop")
+    directory = register("claude-3123c2f0", start="web-shop", name="web-shop")
+    record = json.loads((directory / "run.json").read_text())
+    pod = "agent-claude-3123c2f0"
+    vnc = str(directory.with_name("claude-3123c2f0.browser-vnc") / "vnc.sock")
+    record["browser"] = {"kind": "chromium", "control": "both", "profile": "fresh", "vnc": vnc,
+                         "container": f"{pod}-service-browser"}
+    (directory / "run.json").write_text(json.dumps(record))
+    podman.add(pod, live=2, labels=session_label("web-shop"), names=[f"{pod}-agent", f"{pod}-service-browser"])
+    entry = {e["id"]: e for e in st.entries()}["web-shop"]
+    assert entry["state"] == "orphaned"
+    assert entry["browser"] is not None and entry["browser"]["vnc"] == vnc and entry["browser"]["control"] == "both"
+    assert all(call[:2] == ["pod", "ps"] for call in podman.calls) and len(podman.calls) == 1, podman.calls
+    podman.add(pod, live=1, labels=session_label("web-shop"), names=[f"{pod}-agent"])  # its browser ended (OOM)
+    live._cache.clear()
+    entry = {e["id"]: e for e in st.entries()}["web-shop"]
+    assert entry["state"] == "orphaned" and entry["browser"] is None
+    assert st.main(["list", "--json"]) == 0

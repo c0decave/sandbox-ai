@@ -1044,14 +1044,31 @@ def remove(name, keep_image=False, podman=None, run=None):
             raise ValueError(f"{name} is the base of the variant(s) {', '.join(using)}; give them another base or "
                              "remove them first (sandbox-ai images extend VARIANT --no-base, or images remove VARIANT)")
         del found[name]
-        write_registry(found)
+        try:
+            write_registry(found)
+            full = None
+        except OSError as exc:
+            # A full disk: the registry's new copy does not fit - the image goes first (what frees), then it is
+            # written again; never "no space left" with nothing freed (disk-full audit 2027-01-01)
+            if keep_image or exc.errno not in (28, 122):  # (ENOSPC, EDQUOT)
+                raise
+            full = exc
     notes = []
     if not keep_image:
         podman = podman or images_module().podman()
         result = run_podman([*podman, "image", "rm", entry["image"]], run, timeout=120)
-        if result.returncode != 0 and "image not known" not in (result.stderr or ""):
-            notes.append(f"the image {entry['image']} stays: {(result.stderr or '').strip()[-300:]}")
-    images_module().remember("forget", name, image=entry["image"])
+        said = (result.stderr or "").strip()
+        if result.returncode != 0 and "image not known" not in said:
+            notes.append(f"the image {entry['image']} stays: " + (
+                "the disk is full - Podman cannot even write its image list (sandbox-ai gc --check shows what can be "
+                "freed)" if DISK_FULL.search(said) else said[-300:]))
+    if full is not None:
+        with registry_lock():
+            found = read_registry()
+            found.pop(name, None)
+            write_registry(found)  # (still full: said as the disk that is full - main.full_said)
+    with contextlib.suppress(OSError):  # (its history line: never the remove's failure)
+        images_module().remember("forget", name, image=entry["image"])
     return notes
 
 
@@ -2725,15 +2742,17 @@ def remove_volume(name, podman=None, run=None):
     return done.returncode == 0, (done.stderr or done.stdout or "").strip()[-300:]
 
 
-def forget_volumes(key, podman=None, run=None, keep=(), delete=(), state=None, failed=None):
+def forget_volumes(key, podman=None, run=None, keep=(), delete=(), state=None, failed=None, room=None):
     """Remove the kept data volumes of the start KEY (sandbox-ai delete) but those named in KEEP - of the sandbox-ai
     state STATE (STATE_LABEL; one without it, made before 0.2.84, too), never one of another state's. Never a volume
     of ARTEX's data (ARTEX_VOLUME: its findings) unless DELETE names it: those named there are removed by their name
     (the human said so), whatever a listing says. The names of those removed; FAILED (a list) gets (name, Podman's
-    words) of each that was not."""
+    words) of each that was not. A full disk (Podman cannot write its state): the rest is not tried (each would fail
+    the same way) - ROOM (statedirs.PodmanRoom) makes room once first where given."""
     podman = podman or images_module().podman()
     key = re.sub(r"[^A-Za-z0-9_.-]", "-", str(key))[:64]
     failed = [] if failed is None else failed
+    room = room or OnceFull()
     removed = []
     try:
         listed = run_podman([*podman, "volume", "ls", "--format", "json", "--filter", f"label={VOLUME_LABEL}={key}"],
@@ -2747,14 +2766,31 @@ def forget_volumes(key, podman=None, run=None, keep=(), delete=(), state=None, f
         if not isinstance(name, str) or name in keep or name in delete or ARTEX_VOLUME.fullmatch(name) or \
                 labels.get(VOLUME_LABEL) != key or (state and labels.get(STATE_LABEL) not in (None, state)):
             continue
-        done, said = remove_volume(name, podman, run)
-        (removed.append(name) if done else failed.append((name, said)))
+        said = attempt(room, lambda name=name: remove_volume(name, podman, run))
+        (removed.append(name) if said is None else failed.append((name, said)))
     for name in delete:
         if name in keep:
             continue
-        done, said = remove_volume(name, podman, run)
-        (removed.append(name) if done else failed.append((name, said or "Podman refused it")))
+        said = attempt(room, lambda name=name: remove_volume(name, podman, run))
+        (removed.append(name) if said is None else failed.append((name, said)))
     return removed
+
+
+DISK_FULL = re.compile(r"database or disk is full|no space left on device|disk quota exceeded", re.I)  # (statedirs)
+NOT_TRIED = "not tried: the disk is full (no space left on device)"  # (statedirs.NOT_TRIED)
+
+
+class OnceFull:
+    """A room (statedirs.PodmanRoom's attempt) that makes none: after the first full disk the rest is not tried."""
+
+    full = False
+
+    def attempt(self, call):
+        if self.full:
+            return NOT_TRIED
+        why = call()
+        self.full = bool(why and DISK_FULL.search(why))
+        return why
 
 
 def state_id(folder):
@@ -2772,7 +2808,7 @@ def volume_create_command(a, volume, l):
                             *(["--label", f"{OWNER_LABEL}={owner}"] if owner else []), volume)
 
 
-def leftover_volumes(keys, podman=None, run=None, remove=True, state=None):
+def leftover_volumes(keys, podman=None, run=None, remove=True, state=None, room=None, stayed=None):
     """`sandbox-ai gc`: the kept data volumes (VOLUME_LABEL: a --service's keep=yes; never ARTEX's, whose findings
     the human keeps or removes: artex_volumes, sandbox-ai artex data) whose start is gone - its key, as volume_key
     makes it, is none of KEYS (the starts there are) - removed unless REMOVE is False, never with --force (one a container uses stays for a later gc). A delete
@@ -2801,13 +2837,24 @@ def leftover_volumes(keys, podman=None, run=None, remove=True, state=None):
                 ARTEX_VOLUME.fullmatch(name):
             continue  # (ARTEX's data - its findings - goes only when the human says so: sandbox-ai artex data)
         if remove:
-            try:
-                if run_podman([*podman, "volume", "rm", name], run, timeout=60).returncode != 0:
-                    continue  # (a container uses it: a later gc)
-            except (OSError, subprocess.SubprocessError):
-                continue
+            # (ROOM: statedirs.PodmanRoom - a full disk made room for once, then not tried further; STAYED gets
+            # {"volume NAME": what Podman said}: gc says a full disk once)
+            why = attempt(room, lambda name=name: remove_volume(name, podman, run))
+            if why is not None:
+                if stayed is not None:
+                    stayed[f"volume {name}"] = why
+                continue  # (a container uses it: a later gc)
         found.append(name)
     return found
+
+
+def attempt(room, remove):
+    """REMOVE() -> (done, what Podman said) run through ROOM (statedirs.PodmanRoom) when there is one: None when
+    done, else what Podman said (NOT_TRIED once the disk is known full)."""
+    def call():
+        done, said = remove()
+        return None if done else (said or "Podman refused it")
+    return call() if room is None else room.attempt(call)
 
 
 # -- the command (sandbox-ai images pull|build-image|list; remove: images.py) --

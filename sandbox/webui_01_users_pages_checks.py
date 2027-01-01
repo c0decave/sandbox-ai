@@ -309,7 +309,31 @@ def rotation_time():
     return time.time()
 
 
+AUDIT_UNWRITTEN = []  # (the first failure of this process's audit log, said once)
+TOTP_USED = {}  # {(user, its TOTP secret): the newest TOTP counter accepted by this process}: a code is accepted once even where
+#                 users.json could not be written (a full disk) - login goes on, never a second use of that code
+
+
 def audit(event, **fields):
+    """EVENT (and FIELDS) appended to the audit log; True if written. A log that cannot be written - a full disk, a
+    quota - is said once in the service's log and costs only its line: never the login, the action or its refusal
+    (the storage check that frees the disk is behind them; disk-full audit 2027-01-01)."""
+    try:
+        audit_write(event, fields)
+    except OSError as exc:
+        if not AUDIT_UNWRITTEN:
+            AUDIT_UNWRITTEN.append(str(exc))
+            with contextlib.suppress(Exception):  # (the log itself on the full disk: the request goes on)
+                LOG.error("webui", "the audit log cannot be written (its lines are lost until it can)", exc)
+        return False
+    if AUDIT_UNWRITTEN:
+        AUDIT_UNWRITTEN.clear()
+        with contextlib.suppress(Exception):  # (a note only: the request goes on)
+            LOG.info("webui", "the audit log is written again")
+    return True
+
+
+def audit_write(event, fields):
     record = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, **fields}
     path = state_dir() / "audit.jsonl"
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -486,7 +510,9 @@ ERROR_CODES = ("no-host", "confirm-needed", "bad-path", "bad-name", "host-unreac
                # in the kit - Replace it)
                "login-missing", "schedule-running", "hook-there",
                # (dead-end R28: a delete of a session that runs - stopped and deleted after the row's one question)
-               "start-running")
+               "start-running",
+               # (disk-full audit 2027-01-01: a host's disk that is full - its storage check offered, run there)
+               "disk-full")
 
 # What a failed command said that the page has a fix for (Api.failed -> failure_code): no primary password yet (the
 # page sets one and keeps the secret), an image not built (Build it), a server's token not kept (its value field).
@@ -537,6 +563,11 @@ class DamagedStart(Exception):
 
 HOST_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 
+# (disk-full audit 2027-01-01: what a command says of a full disk - Podman's, SQLite's and the OS's words, gc's and the
+# launcher's own - before its fix block: the page offers that host's storage check, not a `sandbox-ai gc` to type)
+DISK_FULL_SAID = re.compile(r"no space left on (?:the )?device|disk quota exceeded|database or disk is full|"
+                            r"\bthe disk is full\b|a file system (?:sandbox-ai|Podman) writes is full", re.I)
+
 
 def failure_code(args, status, said, host=None):
     """(code, params) of a failed sandbox-ai command (its words SAID) that the page can fix in place, else None."""
@@ -550,6 +581,11 @@ def failure_code(args, status, said, host=None):
         return "canary-paused", {"name": found[1], "what": (found[2] or "").replace('\\"', '"'),
                                  "said": f"{found[1]} is paused by a canary", "http": 409,
                                  **({"host": there} if there else {})}
+    found = DISK_FULL_SAID.search(said)
+    if found:  # (said once, its line first: never a line per item of it)
+        start = said.rfind("\n", 0, found.start()) + 1
+        line = said[start:].split("\n", 1)[0].strip()
+        return "disk-full", {"said": line[:600] or said[:600], "http": 507, **({"host": host} if host else {})}
     if NO_PASSWORD_SAID.search(said):
         there = NO_PASSWORD_THERE.search(said)
         return "no-primary-password", ({"host": there[1]} if there else {})

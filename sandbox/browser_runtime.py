@@ -12,8 +12,9 @@ the run ends, forget_run_cas), starts the display
 with runtime.start_gui - Xvfb without TCP and without the abstract socket, whose name runtime.hold_display_name holds
 for as long as this runs (taken already, or no longer this runtime's before a browser starts: nothing of the display
 is used, DISPLAY_STATE says "refused" and why, and this ends), x11vnc on MOUNT/vnc/vnc.sock only - and
-then the browser, again when it is closed - and the display, with the browser, when its Xvfb or x11vnc ended (at
-most RESTARTS times in RESTART_WINDOW seconds together). SIGTERM (the run ends) stops them all. A URL the launcher
+then the browser, again when it is closed - x11vnc alone when it ended (the browser keeps its pages), and the display
+with the browser when its Xvfb ended (that end of the browser said in DISPLAY_STATE "ended", as its own is; at most
+RESTARTS times in RESTART_WINDOW seconds together). SIGTERM (the run ends) stops them all. A URL the launcher
 hands over (MOUNT/vnc/OPEN_REQUEST, browser.request_open: DeepSeek Harness' web UI) is opened: Chromium's second start
 hands it to the running one (a new tab), Firefox (--no-remote) is started again on it. A size asked for there
 (MOUNT/vnc/SIZE_REQUEST, browser.request_size: the app's Display size, `sandbox-ai browser size`) resizes the X screen
@@ -871,16 +872,31 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
                 if not restarts.allowed():
                     return gave_up(f"its display ended ({', '.join(gone)}) {restarts.limit + 1} times within "
                                    f"{restarts.window // 60} minutes; not started again")
-                print(f"sandbox-ai browser: its display ended ({', '.join(gone)}); started again", file=sys.stderr,
-                      flush=True)
-                for process in ([browser] if browser is not None else []) + list(reversed(display)):
-                    runtime.stop_process(process)
-                browser, display, stopped = None, [], True
-                for stale in (runtime.x_socket(cfg["display"]), Path(f"/tmp/.X{cfg['display'][1:]}-lock"),
-                              runtime.VNC_DIR / "vnc.sock"):
+                if gone == ["x11vnc"] and len(display) == 2 and hasattr(runtime, "start_vnc"):
+                    # Only the viewer's server ended (killed, crashed): it alone is started again - the X server and
+                    # the browser run on, its pages and the agent's DevTools connections stay (check 5, 2027-01-01:
+                    # all three were started again, the browser's end unsaid).
+                    print("sandbox-ai browser: its display's viewer server (x11vnc) ended; started again, the browser "
+                          "runs on", file=sys.stderr, flush=True)
+                    stale = runtime.VNC_DIR / "vnc.sock"
                     if stale.is_symlink() or stale.exists():
                         stale.unlink()
-                display = sized(runtime.start_gui(gui))
+                    display = [display[0], runtime.start_vnc(gui)]
+                else:
+                    print(f"sandbox-ai browser: its display ended ({', '.join(gone)}); started again, the browser "
+                          "with it", file=sys.stderr, flush=True)
+                    if browser is not None and not stopped:  # (it may have ended a moment before: its X is gone)
+                        # (the browser goes with its display: said as its own end is - the app's view says it)
+                        state(ended={"why": f"its display ended ({', '.join(gone)})",
+                                     "count": ((shown["ended"] or {}).get("count") or 0) + 1})
+                    for process in ([browser] if browser is not None else []) + list(reversed(display)):
+                        runtime.stop_process(process)
+                    browser, display, stopped = None, [], True
+                    for stale in (runtime.x_socket(cfg["display"]), Path(f"/tmp/.X{cfg['display'][1:]}-lock"),
+                                  runtime.VNC_DIR / "vnc.sock"):
+                        if stale.is_symlink() or stale.exists():
+                            stale.unlink()
+                    display = sized(runtime.start_gui(gui))
             wanted, refusal = take_size_request(vnc_folder, cfg)
             if refusal:
                 print(f"sandbox-ai browser: a size was refused: {refusal}", file=sys.stderr)

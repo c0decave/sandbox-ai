@@ -111,7 +111,7 @@ from .ui_sessions_live import net_said, SessionLiveMixin, start_of_plan  # noqa:
 from .ui_sessions_actions import (  # noqa: F401
     ask_artex_data, has_artex, NO_KEEP_ORPHAN, orphan_resumable, SessionActionsMixin,
 )
-from .ui_sessions_tools import orphan_mark, ORPHANS_TOLD, ORPHANS_TOLD_KEEP, SessionToolsMixin  # noqa: F401
+from .ui_sessions_tools import orphan_mark, BROWSER_COMING_SECONDS, ORPHANS_TOLD, ORPHANS_TOLD_KEEP, SessionToolsMixin  # noqa: F401
 from .ui_shell import (  # noqa: F401
     ACTIVE_TAB_STATES, AUTO_CLOSE_MS, BUILD_ORDER, CLOSED_AT_FIRST, COMPACT_NAV_WIDTH, DOCKS, escape_closes,
     FIRST_PAGES, FOLLOWERS, HISTORY_KEPT, InputWatch, instance_entry, KeepFocusOnActivation, KnownProjects,

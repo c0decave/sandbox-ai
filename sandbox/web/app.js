@@ -162,6 +162,7 @@ const ERROR_TEXTS = {
   "package-malicious": N_("{spec} is on the list of known malicious packages ({advisories}): an allow-list never covers it."),
   "upload-too-large": N_("The file is too large: {size}, an upload takes {limit} at most."),
   "no-space": N_("The service's disk has room for {free}, the file has {size}."),
+  "disk-full": N_("The disk of {host} is full."),
   "upload-gone": N_("The uploaded file is not kept any more: choose the file again."),
   "file-there": N_("{name} is in {root} on {host} already."),
   "prompt-there": N_("{host} keeps a prompt {name} already."),
@@ -234,9 +235,20 @@ function fixOffer(e, again) {
   if (!(e instanceof ApiError)) return retryOffer(e, again);
   const then = typeof again === "function" ? again : typeof e.again === "function" ? e.again : null;
   return updateOffer(e, then) || unlockOffer(e, then) || secretsOffer(e, then) || sshOffer(e, then) || installOffer(e, then)
-    || passwordOffer(e, then) || buildOffer(e, then) || thereOffer(e, then) || overlapOffer(e, then) || canaryOffer(e, then)
+    || passwordOffer(e, then) || buildOffer(e, then) || diskFullOffer(e) || thereOffer(e, then) || overlapOffer(e, then) || canaryOffer(e, then)
     || stoppedOffer(e, then) || pausedOffer(e, then) || loginMissingOffer(e, then) || restartOffer(e) || vpnOffer(e) || noHostOffer(e)
     || reloadOffer(e) || readAgainOffer(e) || retryOffer(e, then);
+}
+
+// A host's disk that is full (disk-full: Podman, a write, a quota): its storage check opened - what can be freed, each
+// with how much, ticked and applied right there (disk-full audit 2027-01-01: never a `sandbox-ai gc` to type).
+function diskFullOffer(e) {
+  if (!(e instanceof ApiError) || e.code !== "disk-full") return null;
+  const host = String((e.params && e.params.host) || state.host || "local");
+  return el("div", { class: "disk-full-offer" }, el("button", { class: "primary", onclick: () => {
+    const main = document.getElementById("main");
+    if (main) storageCard(main, host, null);
+  } }, t("Free space on {host}…", { host })));
 }
 
 // A refusal about what the page showed (no-server: that server is gone; doctor-again: the doctor's result is old):
@@ -5869,13 +5881,19 @@ function storageCard(main, host, name) {
       const chosen = plan.filter((item, i) => boxes[i].checked);
       if (!chosen.length) { toast("info", t("Tick what to do first."), ""); return; }
       confirmIn(actions, t("Run these {count} command(s) on {host}? What they remove is gone for good (caches and build output are made again when needed; compacted transcripts and packed HOMEs are read as before).", { count: chosen.length, host }), t("Yes, apply them"), async () => {
-        let done = 0;
+        let done = 0, full = null;
         for (const item of chosen) {
+          // (a full disk: said once - the items after it would fail the same way; its storage check stays offered)
+          if (full) break;
           try { await api("POST", hostPath("/gc/apply", host), { argv: item.argv, confirm: true }); done += 1; }
-          catch (e) { failed(t("Not done: {command}", { command: String(item.command || "") }))(e); }
+          catch (e) {
+            if (e instanceof ApiError && e.code === "disk-full") full = e;
+            failed(t("Not done: {command}", { command: String(item.command || "") }))(e);
+          }
         }
-        toast("success", t("Applied {count} item(s).", { count: done }), "");
-        load();
+        if (done) toast("success", t("Applied {count} item(s).", { count: done }), "");
+        await load();
+        if (full) result.prepend(errorNotice(full));
       }, { trigger: go });
     } }, t("Apply selected…"));
     actions.append(go);

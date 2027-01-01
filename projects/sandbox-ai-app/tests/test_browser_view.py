@@ -181,6 +181,71 @@ def test_the_socket_must_be_yours_alone(short):
         server.close()
 
 
+
+def test_a_display_socket_whose_path_is_too_long_for_a_unix_socket_still_connects(qapp, short):
+    """Live on the Mac (2027-01-01): the display's socket RUN.browser-view/vnc.sock under a longer state folder was 106
+    bytes - more than a Unix socket's path may be there (103) - and the view said "QLocalSocket::connectToServer: Invalid
+    name - connecting again…" 120 times, then "The browser's display did not answer", while the browser ran and its
+    display answered. Now a path that long is reached through a short link of its own (a folder only you can open), and
+    that link goes with the connection."""
+    folder = short / ("x" * 60) / ("y" * 40) / "claude-0123abcd.browser-view"
+    folder.mkdir(mode=0o700, parents=True)
+    path = folder / "vnc.sock"
+    assert len(os.fsencode(str(path))) > 108, "longer than every platform's sun_path"
+    back = os.getcwd()
+    os.chdir(folder)  # (bound by its name from its folder, as the relay on macOS does)
+    try:
+        server = unix_socket("vnc.sock")
+    finally:
+        os.chdir(back)
+    server.settimeout(0.05)
+    client = V.RfbClient()
+    seen, failures = [], []
+    client.connected.connect(lambda w, h, name: seen.append((w, h)))
+    client.failed.connect(failures.append)
+    connection = None
+    try:
+        assert V.socket_problem(path) is None
+        assert client.open(path)
+        deadline = time.monotonic() + 10
+        while connection is None and not failures and time.monotonic() < deadline:
+            qapp.processEvents()
+            try:
+                connection, _ = server.accept()
+            except (TimeoutError, socket.timeout):
+                pass
+        assert connection is not None and not failures, failures
+        connection.sendall(b"RFB 003.008\n" + b"\x01\x01" + struct.pack(">I", 0) + server_init(6, 4))
+        while not seen and not failures and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert seen == [(6, 4)] and not failures, (seen, failures)
+        link = client.link
+        assert link is not None and len(os.fsencode(str(link))) < 100 and os.path.realpath(link) == \
+            os.path.realpath(path)
+        assert os.stat(os.path.dirname(link)).st_mode & 0o077 == 0, "its folder is yours alone"
+        client.close()
+        assert client.link is None and not os.path.lexists(link) and not os.path.exists(os.path.dirname(link))
+    finally:
+        client.close()
+        if connection is not None:
+            connection.close()
+        server.close()
+
+
+def test_a_short_display_socket_is_connected_to_directly(qapp, short):
+    """The short path (every usual one) is connected to as it is: no link is made for it."""
+    folder = short / "run.browser-vnc"
+    folder.mkdir(mode=0o700)
+    server = unix_socket(folder / "vnc.sock")
+    client = V.RfbClient()
+    try:
+        assert client.open(folder / "vnc.sock") and client.link is None
+    finally:
+        client.close()
+        server.close()
+
+
 # -- the view and the window --
 
 def key_event(kind, key, modifiers=Qt.KeyboardModifier.NoModifier, text=""):

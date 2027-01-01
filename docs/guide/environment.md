@@ -109,14 +109,19 @@ crashed every tab). Bubblewrap has no pod: `--browser` is refused there.
 **A browser that ends is said.** Its runtime starts it again when it ends (a
 closed window, a crash) and says how it ended (`signal SIGSEGV`, `exit status
 1`); after 20 ends within 10 minutes it is not started again, and says so.
-A container that ended (its runtime killed, e.g. by the out-of-memory killer
+An x11vnc that ended is started again alone (the browser keeps its pages);
+when its X server ended, the browser is started again with it, said the same
+way - also for a browser on another host (its `sandbox-ai list --json` names
+it). A container that ended (its runtime killed, e.g. by the out-of-memory killer
 at the browser's 2 GiB limit, or the container stopped or removed) is said
 too, with its exit status. `sandbox-ai browser status NAME` and the app's view
 of the browser show all of it (the app: "Its browser does not run: …" and
 *Start it again* instead of reconnecting); `sandbox-ai browser start NAME`
 starts it anew. A browser tab closes by itself only when its session ended
 (said in the tab first), never while its session runs - also for a session on
-another host.
+another host, and for one that runs on without its supervisor (orphaned). On a
+macOS host the view's relay that ended is started again by the view (through
+`sandbox-ai browser status`).
 
 **Where the browser's logs are.** RUNS is `$XDG_RUNTIME_DIR/sandbox-ai/runs`
 (Linux, e.g. `/run/user/1000/sandbox-ai/runs`), else

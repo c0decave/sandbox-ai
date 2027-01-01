@@ -406,11 +406,22 @@ def control_path(entry, platform=None):
 FORWARD_REMOTE = re.compile(r"/[A-Za-z0-9_.@+=,~/-]{1,4000}")
 
 
-def forward_problem(remote):
+def socket_size(platform=None):
+    """The size of a socket's path on this machine (sun_path): 104 bytes on macOS and the BSDs, 108 on Linux."""
+    platform = sys.platform if platform is None else platform
+    return 108 if platform.startswith("linux") else 104
+
+
+def forward_problem(remote, platform=None):
     """Why REMOTE (the path of a socket on the host, as that host's own record names it) is not forwarded, or None: a
-    host chooses it, and ssh reads LOCAL:REMOTE by its colons."""
+    host chooses it, and ssh reads LOCAL:REMOTE by its colons. This machine's ssh also refuses a REMOTE as long as a
+    socket's path here may be (socket_size) - with only "Bad local forwarding specification" (live 2027-01-01)."""
     if not isinstance(remote, str) or not FORWARD_REMOTE.fullmatch(remote) or ".." in remote.split("/"):
         return "not a plain absolute path"
+    size, most = len(os.fsencode(remote)), socket_size(platform) - 1
+    if size > most:
+        return (f"its path there is too long for this machine's ssh to forward ({size} bytes, at most {most}): a "
+                "shorter XDG_STATE_HOME on that host makes it shorter")
     return None
 
 
@@ -434,12 +445,12 @@ def forward_folder(platform=None):
     raise ValueError("no private folder for the forward's socket (its path would be too long for a socket)")
 
 
-def forward_argv(name, local, remote, path=None):
+def forward_argv(name, local, remote, path=None, platform=None):
     """The command line that forwards the socket REMOTE on host NAME to the socket LOCAL here: this host's own ssh
     settings (ssh_base: its identity, port, known_hosts, ConnectTimeout, keep-alives, no prompt), on a connection of
     its own (never the shared one: the forward ends with the process), ExitOnForwardFailure, a stale LOCAL replaced.
     ValueError: no such host, a path ssh would read differently."""
-    problem = forward_problem(remote)
+    problem = forward_problem(remote, platform)
     if problem:
         raise ValueError(f"{remote!r}: {problem}")
     if not isinstance(local, (str, os.PathLike)) or not os.path.isabs(local) or re.search(r"[\s\"':%\0]", str(local)):
@@ -1403,7 +1414,12 @@ def ssh_failure(name, status, out, err, limit=500):
         return problem, f"sandbox-ai is not installed on {who} ({printable(tail_words(found, 200))})"
     # One line for the lists and the app: the remote's lines joined by "; " (not escaped: they showed as "\x0a").
     text = printable(tail_words("; ".join(lines), limit)) or f"exit status {status}"
-    if status == 255:
+    if status == 255 and re.search(r"no space left on device|disk quota exceeded", text, re.I):
+        # (ssh's own write failed - its connection socket in XDG_RUNTIME_DIR, known_hosts: a full disk, not a key or
+        # a host that cannot be reached; disk-full audit 2027-01-01)
+        text += (f" - the disk ssh writes to is full (on this machine, or on {who}): free space there (sandbox-ai gc "
+                 "--check shows what sandbox-ai can free)")
+    elif status == 255:
         text += SSH_HINT
     return None, text
 

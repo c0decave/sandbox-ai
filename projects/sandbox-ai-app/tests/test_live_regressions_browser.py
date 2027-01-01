@@ -418,6 +418,7 @@ def test_the_browser_tab_closes_when_its_session_ends(window, env, sessions, dis
     first.end_run()
     second.end_run()
     read_now(page)
+    read_now(page)  # (its end is confirmed by the next read too: browser_tabs.CONFIRM_READS)
     titles = [terminals.tabs.tabText(i) for i in range(terminals.tabs.count())]
     assert titles == [f"Browser: {first.name} (ended)"], titles
     assert browsers.frames[0].windowTitle() == f"Browser: {second.name} (ended)"
@@ -682,6 +683,7 @@ def test_a_browser_opened_while_its_start_was_listed_by_its_run_stays_once_the_s
     assert panel.instance_key == f"session:{session.name}"
     session.end_run()
     read_now(page)
+    read_now(page)  # (its end is confirmed by the next read too: browser_tabs.CONFIRM_READS)
     assert tabs.tabText(tabs.indexOf(panel)).endswith("(ended)"), "a start that really ended is still said so"
 
 
@@ -748,3 +750,151 @@ def test_a_browser_whose_container_ended_is_said_with_start_it_again(window, env
     assert text.startswith("Its browser does not run: its container ended"), text
     assert "out-of-memory killer" in text and "exit status 137" in text, text
     assert panel.again.text() == "Start it again" and panel.again.isEnabled()
+
+
+def test_a_paused_sessions_browser_says_it_stands_still_and_is_connected_again_on_resume(  # noqa: F811
+        window, env, sessions, display, wait):
+    """Live on the Mac (2027-01-01): a session paused in the app - its browser's container paused with it - and its
+    browser's tab went on saying "Connected" with its link green, while the browser stood still and took no key or
+    click. Now the tab says its session is paused (its title too), once; resumed, it is "Connected" again on the same
+    connection."""
+    session = sessions()
+    server = display(session.vnc)
+    page = window.sandboxes
+    read_now(page)
+    panel = page.open_browser(page.instances[f"session:{session.name}"])
+    assert wait(lambda: "Connected" in panel.status.text(), 10), panel.status.text()
+    terminals = window.terminals
+    browsers = terminals.browsers
+
+    def listed(state):
+        return {f"session:{session.name}": backend.Instance("session", f"session:{session.name}", session.name,
+                                                            session=session.name, state=state, record=session.record)}
+    browsers.sync(listed("paused"))
+    index = terminals.tabs.indexOf(panel)
+    assert terminals.tabs.tabText(index) == f"Browser: {session.name} (paused)"
+    assert "paused" in panel.status.text() and panel.link_state == V.LINK_WAIT, panel.status.text()
+    assert not panel.status.isHidden(), "said in the tab, not only by the link's colour"
+    browsers.sync(listed("paused"))
+    assert terminals.tabs.tabText(index) == f"Browser: {session.name} (paused)" and browsers.panels() == [panel]
+    browsers.sync(listed("running"))
+    assert terminals.tabs.tabText(index) == f"Browser: {session.name}"
+    assert "Connected" in panel.status.text() and panel.link_state == V.LINK_OK, panel.status.text()
+    assert server.connections == 1, "the same connection: nothing was connected again"
+
+
+def test_a_browser_that_gave_up_and_was_started_anew_elsewhere_is_connected_again_by_itself(  # noqa: F811
+        window, env, sessions, display, wait, monkeypatch):
+    """Live (2027-01-01, the app on Linux, the session on a Mac host): its browser gave up ("it ended 21 times within
+    10 minutes; not started again") - said, with Start it again - and was started anew from elsewhere (`sandbox-ai
+    hosts run mac1 browser start bs4s`, the web interface): it ran, and the tab went on saying "Its browser does not
+    run" for good (its button would have stopped the new one to start yet another). While it says so, the view asks
+    its start's host now and then whether its browser runs again, and once it does it connects to it by itself."""
+    monkeypatch.setattr(V, "GONE_CHECK_MS", 300)
+    session = sessions()
+    server = display(session.vnc)
+    page = window.sandboxes
+    read_now(page)
+    panel = page.open_browser(page.instances[f"session:{session.name}"])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    store = Path(subprocess.run(["podman", "info", "--format", "{{.Store.GraphRoot}}"], capture_output=True,
+                                text=True).stdout.strip())
+    store.mkdir(parents=True, exist_ok=True)
+    container = session.record["browser"]["container"]
+    states = store / "fake-containers.json"
+    states.write_text(json.dumps({container: {"args": [], "state": "exited", "exit_code": 1}}))
+    monkeypatch.setenv("FAKE_PODMAN_MEMBERS", "1")
+    server.drop()
+    assert wait(lambda: panel.gone, 30), panel.status.text()
+    wait(lambda: False, 1.5)  # (asked again while it is gone: still gone, nothing connected)
+    assert panel.gone and panel.again.text() == "Start it again" and server.connections == 1
+    states.write_text(json.dumps({container: {"args": [], "state": "running", "exit_code": 0}}))  # started anew
+    again = display(session.vnc)
+    assert wait(lambda: not panel.gone and again.connections == 1 and panel.link_state in (V.LINK_OK, V.LINK_INFO),
+                30), panel.status.text()
+    assert panel.client.ready and panel.again.text() == "Reconnect"
+    assert "Connected" in panel.status.text() or "Reconnected" in panel.status.text(), panel.status.text()
+
+
+def test_a_browser_tab_stays_while_its_session_runs_on_without_its_supervisor(window, env, sessions, display,  # noqa: F811
+                                                                             wait, monkeypatch):
+    """Check 5 (2027-01-01, the user: "closed again and again after about 5 s"): a session whose supervisor ended while
+    its pod runs on (orphaned: tmux killed, the out-of-memory killer) still runs its browser's container - its display
+    answers, its terminal tab stays (ui_shell.ACTIVE_TAB_STATES) - but the browser's tab took "orphaned" for ended and
+    closed 3 s later, saying "Its session ended: its browser ended with it". It stays, connected, as the terminal's does;
+    it goes once the session really ended (its pod too)."""
+    session = sessions()
+    server = display(session.vnc)
+    directory = Path(os.environ["XDG_STATE_HOME"]) / "sandbox-ai" / "sessions" / session.name
+    data = json.loads((directory / "session.json").read_text())
+    data.update({"pod": f"agent-session-{session.name}", "run": session.run})
+    (directory / "session.json").write_text(json.dumps(data))
+    page = window.sandboxes
+    read_now(page)
+    panel = page.open_browser(page.instances[f"session:{session.name}"])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    store = Path(subprocess.run(["podman", "info", "--format", "{{.Store.GraphRoot}}"], capture_output=True,
+                                text=True).stdout.strip())
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "fake-pods.json").write_text(json.dumps({f"agent-session-{session.name}": {}}))
+    monkeypatch.setenv("FAKE_PODMAN_POD_LIVE", "1")  # (its pod runs on)
+    session.supervisor.kill()  # its supervisor ends without its cleanup
+    session.supervisor.wait()
+    tabs = window.terminals.tabs
+    for _ in range(3):
+        read_now(page)
+        assert page.instances[f"session:{session.name}"].state == "orphaned"
+        wait(lambda: False, 1.2)
+    assert tabs.indexOf(panel) >= 0 and panel.ended_at is None, tabs.tabText(tabs.indexOf(panel))
+    assert tabs.tabText(tabs.indexOf(panel)) == f"Browser: {session.name}"
+    assert panel.client.ready and server.connections == 1, panel.status.text()
+    (directory / "exit.json").write_text(json.dumps({"run": session.run, "status": 0}))  # its end recorded (stop)
+    session.end_run()
+    read_now(page)
+    assert page.instances[f"session:{session.name}"].state == "stopped"
+    read_now(page)  # (its end is taken on the second read that does not list it running: browser_tabs.end_confirmed)
+    assert tabs.tabText(tabs.indexOf(panel)).endswith("(ended)")
+
+
+def test_a_browser_that_ended_with_its_display_is_still_said_once_the_view_is_connected_again(  # noqa: F811
+        window, env, sessions, display, wait):
+    """Check 5 (2027-01-01, live on the Mac): its X server ended, its runtime started the display and the browser
+    again (said now: DISPLAY_STATE "ended"); the view said it - and a moment later its reconnect said "Connected"
+    over it: nobody could read that the browser, its pages, had ended. The reconnect says it once more."""
+    session = sessions()
+    server = display(session.vnc)
+    page = window.sandboxes
+    read_now(page)
+    panel = page.open_browser(page.instances[f"session:{session.name}"])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    folder = session.vnc.parent
+    server.drop()  # (its display went)
+    assert wait(lambda: panel.link_state == V.LINK_WAIT, 10), panel.status.text()  # (connecting again)
+    (folder / "display.json").write_text(json.dumps({"size": [4, 2], "resizable": False, "why": "fixed",
+                                                    "ended": {"why": "its display ended (Xvfb)", "count": 1}}))
+    assert wait(lambda: "Its browser ended (its display ended (Xvfb))" in panel.status.text(), 10), \
+        panel.status.text()
+    display(session.vnc)  # its display is back
+    assert wait(lambda: panel.client.ready and panel.status.text().startswith("Connected"), 15), panel.status.text()
+    assert panel.status.text() == ("Connected again: 4×2 - its browser had ended (its display ended (Xvfb)) and was "
+                                   "started again."), panel.status.text()
+
+
+def test_a_browser_opened_while_its_container_is_not_made_yet_waits_for_it(window, env, sessions, display,  # noqa: F811
+                                                                          wait, monkeypatch):
+    """Check 5 (2027-01-01): run.json names the browser from the start's first moment (register_run), its container is
+    made later - with its pod, once the image is checked (seconds, a minute on a slow host). A view opened in between
+    found no display, asked `browser status` after three tries - "no such container": taken for one removed - and said
+    "Its browser does not run: its container is gone (removed)" and stopped trying, while the browser came up a
+    moment later. A container that was never there is one that is still to come (its display's state is not there
+    either: its runtime has not run); the view waits and connects once it is up."""
+    session = sessions()
+    monkeypatch.setenv("FAKE_PODMAN_MEMBERS", "1")  # (Podman knows no container of it yet)
+    page = window.sandboxes
+    read_now(page)
+    panel = page.open_browser(page.instances[f"session:{session.name}"])
+    wait(lambda: panel.gone, 8)
+    assert not panel.gone, panel.status.text()
+    assert "Waiting for the browser's display" in panel.status.text(), panel.status.text()
+    display(session.vnc)  # its container is up: its display answers
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()

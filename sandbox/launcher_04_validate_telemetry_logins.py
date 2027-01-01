@@ -1277,6 +1277,11 @@ def podman_fixes(a, message):
     if "loginctl enable-linger" in hint:
         return [FIXES.fix("host", "linger", lacking, "keep your user session (systemd) when you log out",
                           [["loginctl", "enable-linger"]], duration="seconds")]
+    if "no space left" in message.lower() or "disk quota exceeded" in message.lower():
+        # (a full disk: what can be freed listed with its sizes and freed where chosen - not a line to read)
+        return [FIXES.fix("host", "disk-full", "a file system Podman writes is full",
+                          "see what can be freed here, and free it", [["sandbox-ai", "gc", "--check"]],
+                          terminal=True)]
     if "sandbox-ai doctor" in hint:
         return [doctor_fix(lacking)]
     return []

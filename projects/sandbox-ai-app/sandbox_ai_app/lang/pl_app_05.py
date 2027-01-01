@@ -27,5 +27,13 @@ TEXTS = {
     'an older release than the installed one': 'wydanie starsze niż zainstalowane',
     'These shells in the tab end with it:': 'Te powłoki w karcie zakończą się razem z nią:',
     'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.': 'Wydanie oferowane tym {count} hostom jest starsze niż zainstalowane na nich. Zainstalować mimo to starsze wydanie? Tylko jeśli wiesz, dlaczego nowsze nie jest oferowane.',
+    'Connected again: {width}×{height} - its browser had ended ({why}) and was started again.': 'Połączono ponownie: {width}×{height} - jego przeglądarka zakończyła się ({why}) i została uruchomiona ponownie.',
     'Its session ended: its browser ended with it.': 'Jego sesja się zakończyła: jego przeglądarka zakończyła się razem z nią.',
+    '{title} (paused)': '{title} (wstrzymana)',
+    'Its session is paused: its browser stands still until the session is resumed.': 'Jego sesja jest wstrzymana: jego przeglądarka stoi, dopóki sesja nie zostanie wznowiona.',
+    'It is made again by itself in {seconds} s (try {count} of {total}).': 'Zostanie nawiązane ponownie samo za {seconds} s (próba {count} z {total}).',
+    "{host} does not answer: its browser's display is forwarded again once it does.": '{host} nie odpowiada: ekran jego przeglądarki zostanie ponownie przekazany, gdy tylko odpowie.',
+    '{name}: its browser is starting - it opens here once it is there.': '{name}: jego przeglądarka się uruchamia - otworzy się tutaj, gdy tylko będzie gotowa.',
+    'Its run is not listed with its browser after {seconds} s.': 'Po {seconds} s jego uruchomienie nadal nie jest wymienione z przeglądarką.',
+    'The browser of {name} did not come: {why}': 'Przeglądarka {name} się nie pojawiła: {why}',
 }

@@ -281,7 +281,11 @@ def run_event(control_dir, event, status=None, cause=None):
         if isinstance(cause, dict) and cause.get("ended_by"):  # why it ended, as its launcher knew it (endcause.py)
             details["ended_by"] = str(cause["ended_by"])[:40]
         if data.get("start"):
-            write_exit(data["start"], run, status, cause)
+            try:
+                write_exit(data["start"], run, status, cause)
+            except OSError as exc:  # (a full disk: the freeing below and the history line still come)
+                LOG.warning("starts", f"{data['name']}: the end of the run {run} could not be recorded (exit.json)",
+                            exc)
             prune_at_end(data["start"], run)  # the caches the run made in its kept HOME (prune_caches)
     return record(data["name"], event, ident, run, **details)
 
@@ -763,6 +767,36 @@ def record_services(record_):
     return found
 
 
+def display_ends(directory):
+    """How the browser of the run in DIRECTORY ended ({"ended": {"why", "count"} or None, "gone": why it is not
+    started again or None}: its display's state, RUN.browser-vnc/display.json), or None when it says nothing. The app's
+    view of a browser on another host reads it from this listing: a browser that ended there and was started again
+    was never said (check 5, 2027-01-01)."""
+    if not isinstance(directory, str) or not directory.startswith("/"):
+        return None
+    folder = Path(directory)
+    try:
+        state = module("browser").display_state(folder.with_name(folder.name + ".browser-vnc"))
+    except Exception:  # noqa: BLE001 - (a damaged state, a browser.py that cannot be read: the rest is listed)
+        return None
+    return {"ended": state.get("ended"), "gone": state.get("gone")} if state else None
+
+
+def orphan_browser(record_):
+    """The browser of the orphaned run RECORD_ (its launcher gone, its pod on: net.running's orphans) as record_browser
+    gives it, while its browser's container still runs (liveness.container_live: the pod listing its verdict read -
+    no Podman call of its own), else None. Check s3 of 2027-01-01: an orphaned session's browser ran on, and once its
+    tab was closed the app could not open it again - its listing had no browser."""
+    browser = record_browser(record_)
+    if browser is None or not browser.get("container"):
+        return None
+    try:
+        live = module("net").liveness().container_live(record_, browser["container"])
+    except Exception:  # noqa: BLE001 - (a listing never fails for it: no browser said then)
+        return None
+    return browser if live else None
+
+
 def record_browser(record_):
     """The sandbox's browser (--browser) a running sandbox records in its run.json: {kind, control, profile, vnc,
     cdp, container, tor}, checked (Tor Browser's also "inspected": false); None without one (or a damaged record)."""
@@ -781,8 +815,9 @@ def record_browser(record_):
         r"http://127\.0\.0\.1:[0-9]{1,5}/", opens.get("url")) else None
     ports = [port for port in value.get("host_ports") or [] if isinstance(port, int) and not isinstance(port, bool)
              and 0 < port < 65536][:20] if isinstance(value.get("host_ports"), list) else []
+    shown = display_ends(record_.get("directory"))
     return {"kind": value["kind"], "control": value["control"], "profile": profile, "vnc": vnc, "cdp": cdp,
-            "bidi": bidi,
+            "bidi": bidi, **({"display": shown} if shown else {}),
             "container": text(value.get("container")), "tor": value.get("tor") is True,
             # where 127.0.0.1 is in it: the page of the sandbox's loopback it opens on, the host's ports released
             "opens": {"page": opens["page"], "url": url} if url and opens.get("page") in ("cairn", "openhands")
@@ -1066,6 +1101,9 @@ def entries(include_all=False, prune=True):
         entry["killswitch"] = bool(record_.get("net_cut"))
         entry["services"] = record_services(record_)  # --service: the containers of your images beside the agent
         entry["browser"] = record_browser(record_)  # --browser: the app's Browser button opens its VNC socket
+        if entry["browser"] is None and entry.get("state") == "orphaned":  # (its launcher gone, its browser on?)
+            entry["browser"] = orphan_browser(orphans.get(entry.get("run")) if isinstance(entry.get("run"), str)
+                                              else None)
         # What a human may add while it runs (`sandbox-ai browser start`): the app offers "Start its browser now".
         entry["components_live"] = [c for c in record_.get("components_live") or [] if c in ("browser",)] \
             if isinstance(record_.get("components_live"), list) else []
@@ -1690,7 +1728,7 @@ def stop_all(out=print, wait=None, yes=False, ask=None, inside=None, keep=None):
             return lines, RuntimeError(f"it did not end (its stop ended with exit status {status})")
         return lines, None
     import concurrent.futures
-    failed = []
+    failed, full = [], []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(STOP_ALL_PARALLEL, len(targets))),
                                                thread_name_prefix="sandbox-ai-stop-all") as pool:
         running = [pool.submit(stop_one, entry) for entry in targets]
@@ -1703,7 +1741,12 @@ def stop_all(out=print, wait=None, yes=False, ask=None, inside=None, keep=None):
             if exc is not None:
                 failed.append(shown)
                 LOG.warning("starts", f"stop --all: {shown} was not stopped", exc)
-                print(f"sandbox-ai stop: {shown}: {printable(str(exc))}", file=sys.stderr)
+                if module("liveness").disk_full(str(exc)) and full:  # (a full disk: its words and fix said once)
+                    print(f"sandbox-ai stop: {shown}: not stopped - the disk is full (see above)", file=sys.stderr)
+                else:
+                    print(f"sandbox-ai stop: {shown}: {printable(str(exc))}", file=sys.stderr)
+                if module("liveness").disk_full(str(exc)):
+                    full.append(shown)
     LOG.log("WARNING" if failed else "INFO", "starts", f"stop --all: stopped {len(targets) - len(failed)} of "
                                                      f"{len(targets)}" + (f"; not stopped: {', '.join(failed)}"
                                                                           if failed else ""))
@@ -1953,12 +1996,13 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
                 if not dry_run:
                     sessions.prune(key)
     found = entries(True, prune=not dry_run)
+    room = None if dry_run else podman_room(result)  # (a full disk: room made once, said once - not per pod)
     if not expired_only:
-        leftover_pods(found, result, dry_run)
-        leftover_lends(result, dry_run)
+        leftover_pods(found, result, dry_run, room)
+        leftover_lends(result, dry_run, room)
         leftover_servers(result, dry_run)
-        leftover_cairn_volumes(result, dry_run)
-        leftover_service_volumes(result, dry_run)
+        leftover_cairn_volumes(result, dry_run, room)
+        leftover_service_volumes(result, dry_run, room)
         leftover_remote_mounts(result, dry_run)
     for entry in found:
         if cutoff is None or entry["kind"] == "mcp" or entry["state"] != "stopped" or not entry.get("keep"):
@@ -2034,6 +2078,38 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
         result["mcp_logs"] = module("statedirs").compact_mcp(dry_run=dry_run)
         result["log_days"] = expire_logs(dry_run)
         result["mcp_archives"] = module("statedirs").prune_build_archives(dry_run)
+    result["podman_leftovers"] = podman_leftovers_step(dry_run, result["skipped"])
+    if room is not None and room.tried and "disk_full" in result:
+        result["disk_full"]["still_full"] = any(disk_full_kept(result).values())  # (starts_02)
+    return result
+
+
+def podman_room(result):
+    """gc's Podman removals (leftover pods, volumes; images) on a possibly full disk: at the first "no space left"
+    room is made once without Podman (make_room_for_podman: RESULT["disk_full"]) and that removal tried again;
+    still full, the rest is not tried (statedirs.PodmanRoom)."""
+    def remove(_found):
+        room = make_room_for_podman(result, False)
+        result["disk_full"] = {**room, "still_full": True}
+        return {"removed": room["items"], "bytes": room["freed"]}
+    return module("statedirs").PodmanRoom(leftovers=lambda: [], remove=remove)
+
+
+def podman_leftovers_step(dry_run, skipped):
+    """gc's step: the leftovers of Podman builds and pulls that ended (statedirs.podman_leftovers: one's own in
+    $TMPDIR and /var/tmp, not written for 6 hours, never while a build or pull runs) removed - often gigabytes.
+    {"found", "bytes", "removed", "freed", "errors"}."""
+    statedirs = module("statedirs")
+    try:
+        found = statedirs.podman_leftovers()
+    except (OSError, ValueError, RuntimeError) as exc:
+        skipped.append({"name": "podman leftovers", "reason": str(exc)})
+        return {"found": 0, "bytes": 0, "removed": [], "freed": 0, "errors": []}
+    result = {"found": len(found), "bytes": sum(item["bytes"] for item in found), "removed": [], "freed": 0,
+              "errors": []}
+    if found and not dry_run:
+        gone = statedirs.remove_podman_leftovers(found)
+        result.update(removed=gone["removed"], freed=gone["bytes"], errors=gone["errors"])
     return result
 
 
@@ -2061,20 +2137,80 @@ def gc_only(result, dry_run, caches, images, logs_days, kinds, transcripts_days,
 
 
 def collect_images(result, images, dry_run):
-    """gc --images[=LEVEL]: the Podman images of that level removed (DRY_RUN: listed) into RESULT."""
+    """gc --images[=LEVEL]: the Podman images of that level removed (DRY_RUN: listed) into RESULT. A full disk
+    (Podman cannot even write its image list): room made without Podman first (make_room_for_podman), then the
+    images tried once more ("disk_full": what was freed, whether it is still full)."""
+    statedirs = module("statedirs")
     result["image_level"] = "unnamed" if images is True else images
     if result["image_level"] == "unnamed":
-        dangling = module("statedirs").dangling_images() or []
+        dangling = statedirs.dangling_images() or []
         result["images"] = [image["id"] for image in dangling]
         result["image_plan"] = [{"group": "sandbox_unnamed", **image, "names": []} for image in dangling]
-        if not dry_run and dangling:
-            result["images"], result["images_kept"] = module("statedirs").remove_images(result["images"])
+        remove = statedirs.remove_images
     else:
         result["image_plan"] = image_plan(result["image_level"])
-        refs = [ref for image in result["image_plan"] for ref in (image["names"] or [image["id"]])]
-        result["images"] = refs
-        if not dry_run and refs:
-            result["images"], result["images_kept"] = module("statedirs").remove_image_refs(refs)
+        result["images"] = [ref for image in result["image_plan"] for ref in (image["names"] or [image["id"]])]
+        remove = statedirs.remove_image_refs
+    if dry_run or not result["images"]:
+        return
+    wanted = list(result["images"])
+    result["images"], result["images_kept"] = remove(wanted)
+    if not any(statedirs.disk_full(why) for why in result["images_kept"].values()):
+        return
+    if "disk_full" in result:  # (room was made already for the pods or volumes before: not twice)
+        return
+    room = make_room_for_podman(result, dry_run)
+    again = [ref for ref in wanted if ref in result["images_kept"]]
+    removed, kept = remove(again) if room.get("freed") else ([], result["images_kept"])
+    result["images"] = [*result["images"], *removed]
+    result["images_kept"] = kept
+    result["disk_full"] = {**room, "still_full": any(statedirs.disk_full(why) for why in kept.values())}
+
+
+def podman_storage():
+    """Where Podman keeps its images here (rootless: $XDG_DATA_HOME/containers/storage; root: /var/lib/...), or None
+    where it is not on this machine (macOS: in Podman's machine)."""
+    if sys.platform == "darwin":
+        return None
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return Path("/var/lib/containers/storage")
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "containers" / "storage"
+
+
+def make_room_for_podman(result, dry_run):
+    """A full disk that keeps Podman from removing images: freed first what needs no Podman - the leftovers of Podman
+    builds and pulls that ended (statedirs.podman_leftovers), the old build archives, the download caches of the
+    stopped kept starts (what plain gc empties with prune_caches on; the tools fetch them again). {"freed", "items", "where", "free"}."""
+    statedirs = module("statedirs")
+    items = []
+    try:
+        gone = statedirs.remove_podman_leftovers(statedirs.podman_leftovers())
+        if gone["removed"]:
+            items.append({"what": f"{len(gone['removed'])} leftover(s) of Podman builds and pulls that ended",
+                          "bytes": gone["bytes"]})
+        result.setdefault("skipped", []).extend({"name": "podman leftovers", "reason": error}
+                                                for error in gone["errors"][:5])
+    except (OSError, ValueError, RuntimeError) as exc:
+        result.setdefault("skipped", []).append({"name": "podman leftovers", "reason": str(exc)})
+    try:
+        archives = statedirs.prune_build_archives(dry_run)
+        if archives.get("removed"):
+            items.append({"what": f"{len(archives['removed'])} old build archive(s)", "bytes": archives["freed"]})
+    except (OSError, ValueError, RuntimeError) as exc:
+        result.setdefault("skipped", []).append({"name": "build archives", "reason": str(exc)})
+    if not result.get("caches"):
+        try:
+            caches = prune_caches_auto(entries(True, prune=False), dry_run)  # (prune_caches off: kept)
+            if caches:
+                result["caches"] = caches
+                items.append({"what": f"the download caches of {len({item['name'] for item in caches})} stopped "
+                                      "start(s)", "bytes": sum(item["bytes"] for item in caches)})
+        except (OSError, ValueError, RuntimeError) as exc:
+            result.setdefault("skipped", []).append({"name": "caches", "reason": str(exc)})
+    where = podman_storage()
+    found = statedirs.space(where) if where is not None and where.exists() else None
+    return {"freed": sum(item["bytes"] for item in items), "items": items,
+            "where": str(where) if found else None, "free": found["free"] if found else None}
 
 
 def collect_logs(result, chosen, days, dry_run):
@@ -2155,6 +2291,7 @@ def expiring_by_default(found, when=None):
 def write_notice(path, data):
     """EXPIRY_FILE as DATA, replaced in one step; False when it could not be written."""
     import tempfile
+    temporary = None
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".expiry-", dir=path.parent)
@@ -2163,6 +2300,9 @@ def write_notice(path, data):
         os.replace(temporary, path)
         return True
     except OSError:
+        if temporary is not None:  # (a full disk: no half-written copy left for each gc and poll to add to)
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
         return False
 
 

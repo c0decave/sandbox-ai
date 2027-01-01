@@ -309,3 +309,45 @@ def test_a_hosts_refusal_of_the_size_is_said(qapp, tmp_path, monkeypatch):
     panel.choose_size((1600, 1000))
     assert any("no RandR" in text for text in said), said
     panel.close()
+
+
+def test_a_hosts_size_answer_of_a_size_asked_before_is_not_said_and_a_refusal_says_its_words(qapp, tmp_path,
+                                                                                            monkeypatch):
+    """Live on the Mac 2027-01-01 (Fit the display to the view, a browser on another host): the view grew smaller while
+    `browser size 1118x728` ran there; the next size was asked, the display took it, and the first one's answer came
+    8 s later - "did not take 1118x728" - and was said, as the raw JSON of the host's answer ("could not be asked for:
+    {\\n  "ok": false, ..."). An answer to a size asked before the last one is left alone; a refusal says its words."""
+    import json
+    from sandbox_ai_app import vnc_view as V
+    from test_browser_frame import connected
+    pending = []
+
+    class Sai:
+        def host_run(self, host, *args, timeout=120, **kw):
+            raise AssertionError("run through the deferred background only")
+
+    class Forward:
+        sai, host, local, users = Sai(), "lab", tmp_path / "vnc.sock", 1
+
+        def __getattr__(self, name):  # (check, remake, retarget, release: nothing to do in this test)
+            return lambda *a, **kw: None
+    monkeypatch.setattr(widgets, "background", lambda function, *a, done, **kw: pending.append(done))
+    said = []
+    panel = connected(V.BrowserPanel("Browser: web", "/run/there/vnc.sock", kind="chromium", name="web",
+                                     forward=Forward()))
+    monkeypatch.setattr(panel, "say", lambda text, *a: said.append(text))
+
+    def refusal(size):
+        return 1, json.dumps({"ok": False, "error": f"web: its browser's display did not take {size}", "status": 1},
+                             indent=2), ""
+    before = len(pending)  # (the panel's own background reads, if any, are not these)
+    panel.size_there((1118, 728))
+    first = pending[before]
+    panel.size_there((818, 488))
+    second = pending[before + 1]
+    first(refusal("1118x728"), None)  # (the first one's late answer: the display has the second size by now)
+    assert said == [], said
+    assert panel.size_asked == (818, 488), "the last size asked is still waited for"
+    second(refusal("818x488"), None)
+    assert len(said) == 1 and "did not take 818x488" in said[0] and "{" not in said[0] and '"ok"' not in said[0], said
+    panel.close()

@@ -111,3 +111,23 @@ def test_a_forward_folder_of_someone_else_or_open_to_others_is_not_used(known, m
     folder, _ = h.forward_folder()
     assert folder.parent != base, "an open folder is never used"
     assert not os.lstat(folder.parent).st_mode & 0o077
+
+
+def long_path(size):
+    """An absolute socket path of SIZE bytes (the shape of a host's browser display)."""
+    tail = "/runs/codex-f9a77dc7.browser-view/vnc.sock"
+    return "/home/alice/" + "d" * (size - len("/home/alice/") - len(tail)) + tail
+
+
+@pytest.mark.parametrize("platform, limit", [("darwin", 104), ("linux", 108)])
+def test_a_host_socket_path_too_long_for_this_machines_ssh_is_said_as_such(known, platform, limit):
+    """ssh checks the REMOTE path of -L LOCAL:REMOTE against this machine's socket size (104 bytes on macOS, 108 on
+    Linux) and refuses it with only "Bad local forwarding specification" (live on the Mac 2027-01-01: a host whose
+    XDG_STATE_HOME was deep, 106 bytes - the browser's tab said ssh's words and never connected). Said before ssh runs:
+    how long it is, the most this machine's ssh takes, and what fixes it on that host."""
+    assert len(long_path(limit - 1)) == limit - 1
+    assert h.forward_problem(long_path(limit - 1), platform=platform) is None
+    why = h.forward_problem(long_path(limit), platform=platform)
+    assert why is not None and f"{limit} bytes" in why and f"at most {limit - 1}" in why and "XDG_STATE_HOME" in why
+    with pytest.raises(ValueError, match="too long"):
+        h.forward_argv("web1", known / "x" / "v.sock", long_path(limit + 20), platform=platform)

@@ -1838,14 +1838,22 @@ def remove(target, keep_image=False, podman_url=None, run=subprocess.run):
     if target == agent:
         notes.append(f"the next sandbox-ai build {agent} leaves the extension out")
     elif not keep_image:
-        # A variant on a base of yours has its own base layers (and their preparation) too.
-        for image in [image_name(target, agent)] + ([f"localhost/{agent}-sandbox-{bare(target)}:base",
-                                                     prep_image(target, agent)] if based else []):
+        # A variant on a base of yours has its own base layers (and their preparation) too: each that stays is said
+        # (gigabytes). A full disk: said once, the rest not tried (each fails the same way - Podman cannot write).
+        images = [image_name(target, agent)] + ([f"localhost/{agent}-sandbox-{bare(target)}:base",
+                                                 prep_image(target, agent)] if based else [])
+        for number, image in enumerate(images):
             result = run(podman(podman_url) + ["image", "rm", image], capture_output=True,
                          text=True, timeout=120, stdin=subprocess.DEVNULL)
-            if result.returncode != 0 and "image not known" not in (result.stderr or "") and \
-                    image == image_name(target, agent):
-                notes.append(f"the image {image} stays: {(result.stderr or '').strip()[-300:]}")
+            said = (result.stderr or "").strip()
+            if result.returncode == 0 or "image not known" in said:
+                continue
+            if re.search(r"database or disk is full|no space left on device|disk quota exceeded", said, re.I):
+                notes.append("error: the disk is full - Podman cannot write its state: "
+                             + ", ".join(images[number:]) + " not removed (sandbox-ai gc --check shows what can be "
+                             "freed, these too: sandbox-ai gc --images=old removes them)")
+                break
+            notes.append(f"the image {image} stays: {said[-300:]}")
     remember("remove", target, agent=agent)
     return notes
 
@@ -2787,10 +2795,15 @@ def main(argv, out=print, run=subprocess.run, stdin=None, again=False):
                     out(note)
                 out(f"forgot your image {args.target}")
                 return 0
-            for note in remove(args.target, args.keep_image, args.podman_url, run):
-                out(note)
+            notes = remove(args.target, args.keep_image, args.podman_url, run)
+            for note in notes:
+                if not note.startswith("error: "):
+                    out(note)
             out(f"removed the extension {args.target}")
-            return 0
+            full = [note for note in notes if note.startswith("error: ")]
+            for note in full:  # (a full disk: its images stay - said last, on standard error, exit status 1)
+                print(f"sandbox-ai images: {note}", file=sys.stderr)
+            return 1 if full else 0
         if args.command == "templates":
             return services_module().main(["templates", *(["--json"] if as_json else [])], out=out, run=run)
         if args.command in ("pull", "build-image", "list"):

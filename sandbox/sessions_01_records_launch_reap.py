@@ -1966,6 +1966,9 @@ def reap_supervisor(name, process, run, out=None, notify=None):
                                cut_error=None if cut else error)
     state = (f"its network is cut (kill switch {cut}): nothing leaves it" if cut else
              f"its network could not be cut ({error}), so its pod was stopped" if stopped else
+             f"its network could not be cut ({error}) and its pod could not be stopped - the disk is full (Podman "
+             "cannot write its state): free space first (sandbox-ai gc --check shows what can be freed)"
+             if live.disk_full(said) else
              f"its network could not be cut ({error}) and its pod could not be stopped "
              f"({launcher().printable(said) or 'Podman did not answer'}): end it now: podman pod rm --force {pod}")
     advice = (f"Continue it: sandbox-ai resume {shown}" if stopped else

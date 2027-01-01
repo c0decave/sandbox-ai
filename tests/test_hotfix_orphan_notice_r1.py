@@ -331,3 +331,17 @@ def test_a_stop_while_podman_does_not_answer_says_so_not_that_it_is_not_running(
     assert said.startswith("sandbox-ai stop: Podman did not answer whether web runs") and "not stopped" in said, \
         done.stderr
     assert POD in pods_left(scenario)
+
+
+def test_a_stop_while_podman_cannot_list_on_a_full_disk_says_the_full_disk(host, tmp_path):
+    """`sandbox-ai stop NAME` while `podman pod ps` fails because the disk is full (Podman cannot write its
+    database): not "Podman did not answer ... once Podman answers" (no way on) - the full disk, the storage check."""
+    _, scenario, env = orphaned(host, tmp_path, noanswer=50)
+    data = json.loads(scenario.read_text())
+    data["noanswer_said"] = "Error: database or disk is full"
+    scenario.write_text(json.dumps(data))
+    done = host.run("stop", "web", env=env, timeout=200)
+    assert done.returncode != 0 and "is not running" not in done.stderr, done.stderr
+    said = done.stderr.splitlines()[-1]
+    assert "the disk is full - Podman cannot say whether web runs" in said and "gc --check" in said, done.stderr
+    assert "did not answer" not in said and POD in pods_left(scenario)

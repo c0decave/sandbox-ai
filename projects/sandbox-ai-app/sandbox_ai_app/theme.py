@@ -10,6 +10,7 @@ Text colours are chosen for a contrast of at least 4.5:1 against every backgroun
 of controls and the canvas grid at least 3:1 (WCAG 2.1); tests/test_theme.py checks every theme."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -507,7 +508,15 @@ def _paint(path, size, draw):
     draw(painter, size)
     painter.end()
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    pixmap.save(str(temporary), "PNG")
+    if not pixmap.save(str(temporary), "PNG"):
+        # (QPixmap.save says False, never raises: a full disk left an empty or cut image, which replaced the good
+        # one - ticked check boxes, the security switches among them, looked unticked. The one there stays; none
+        # there: the stylesheet does without - disk-full audit 2027-01-01)
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        if path.is_file() and path.stat().st_size > 0:
+            return
+        raise OSError(f"{path} could not be written")
     os.replace(temporary, path)
 
 

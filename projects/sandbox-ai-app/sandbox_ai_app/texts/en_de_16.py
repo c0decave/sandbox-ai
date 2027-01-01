@@ -2243,7 +2243,31 @@ TEXTS = {
     'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.': {
         'en': 'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.',
         'de': 'Das Release, das diesen {count} Hosts angeboten wird, ist älter als das dort installierte. Dieses ältere Release trotzdem installieren? Nur, wenn Sie wissen, warum das neuere nicht angeboten wird.'},
+    'Connected again: {width}×{height} - its browser had ended ({why}) and was started again.': {
+        'en': 'Connected again: {width}×{height} - its browser had ended ({why}) and was started again.',
+        'de': 'Wieder verbunden: {width}×{height} - sein Browser hatte geendet ({why}) und wurde neu gestartet.'},
     'Its session ended: its browser ended with it.': {
         'en': 'Its session ended: its browser ended with it.',
         'de': 'Seine Sitzung hat geendet: sein Browser mit ihr.'},
+    '{title} (paused)': {
+        'en': '{title} (paused)',
+        'de': '{title} (pausiert)'},
+    'Its session is paused: its browser stands still until the session is resumed.': {
+        'en': 'Its session is paused: its browser stands still until the session is resumed.',
+        'de': 'Seine Sitzung ist pausiert: sein Browser steht still, bis die Sitzung fortgesetzt wird.'},
+    'It is made again by itself in {seconds} s (try {count} of {total}).': {
+        'en': 'It is made again by itself in {seconds} s (try {count} of {total}).',
+        'de': 'Sie wird in {seconds} s von selbst neu aufgebaut (Versuch {count} von {total}).'},
+    "{host} does not answer: its browser's display is forwarded again once it does.": {
+        'en': "{host} does not answer: its browser's display is forwarded again once it does.",
+        'de': '{host} antwortet nicht: Die Anzeige seines Browsers wird wieder weitergeleitet, sobald er antwortet.'},
+    '{name}: its browser is starting - it opens here once it is there.': {
+        'en': '{name}: its browser is starting - it opens here once it is there.',
+        'de': '{name}: Sein Browser startet - er öffnet sich hier, sobald er da ist.'},
+    'Its run is not listed with its browser after {seconds} s.': {
+        'en': 'Its run is not listed with its browser after {seconds} s.',
+        'de': 'Sein Lauf ist nach {seconds} s nicht mit seinem Browser aufgeführt.'},
+    'The browser of {name} did not come: {why}': {
+        'en': 'The browser of {name} did not come: {why}',
+        'de': 'Der Browser von {name} ist nicht gekommen: {why}'},
 }

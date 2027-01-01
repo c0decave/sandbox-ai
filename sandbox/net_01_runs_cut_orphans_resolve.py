@@ -810,11 +810,15 @@ def cut_state(directory):
 
 
 def cut_record(directory):
-    """{"mode", "cuts": {by: mode}} of the run in DIRECTORY (CUT_FILE), {} when there is none."""
+    """{"mode", "cuts": {by: mode}} of the run in DIRECTORY (CUT_FILE), {} when there is none. One there whose words
+    cannot be read - a full disk let it be made but not written whole (write_cut_state) - is the strongest cut, "all":
+    a kill switch is never read as off because its record was cut short."""
     try:
         with open(Path(directory) / CUT_FILE, "rb") as stream:
             found = json.loads(stream.read(65536))
-    except (OSError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
+        return {"mode": "all", "cuts": {}}
+    except OSError:
         return {}
     if not isinstance(found, dict):
         return {}
@@ -847,8 +851,30 @@ def write_cut_state(directory, answer):
     goes), for net list, sandbox-ai list and the app."""
     mode = cut_label(answer.get("cut")) if isinstance(answer, dict) else None
     cuts = answer.get("cuts") if isinstance(answer, dict) and isinstance(answer.get("cuts"), dict) else {}
-    write_json(directory, CUT_FILE, {"mode": mode, "cuts": cuts,
-                                     "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())} if mode else None)
+    value = {"mode": mode, "cuts": cuts, "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())} if mode else None
+    try:
+        write_json(directory, CUT_FILE, value)
+    except OSError as exc:
+        if value is None or exc.errno not in (28, 122):  # (ENOSPC, EDQUOT)
+            raise
+        # A full disk: the cut holds in the sandbox, but the MCP servers given the internet read it from this file -
+        # it is made in place with what fits (cut_record: one that cannot be read is the strongest cut), said once.
+        mark_in_place(Path(directory) / CUT_FILE, json.dumps(value).encode())
+        print(f"agent-sandbox: warning: the disk is full - the kill switch {mode} holds, but its record "
+              f"({Path(directory) / CUT_FILE}) could not be written whole: until it can, its MCP servers given the "
+              "internet are cut fully (sandbox-ai gc --check shows what can be freed)", file=sys.stderr)
+
+
+def mark_in_place(path, content):
+    """CONTENT written into PATH itself (made, or emptied first - its old blocks freed), as much of it as fits; never
+    raises: what could not be written leaves a file that reads as damaged."""
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0), 0o600)
+        try:
+            os.write(fd, content)
+        finally:
+            os.close(fd)
 
 
 def team_servers(record):
@@ -980,6 +1006,12 @@ def apply_pending_cut(directory):
             return apply_pending_locked(directory)
     except FileNotFoundError:  # the run has ended: nothing to set
         return []
+    except OSError as exc:
+        if exc.errno not in (28, 122):  # (ENOSPC, EDQUOT)
+            raise
+        # No room for the lock file (a full tmpfs run folder, inodes out): no cut_one can take it either - the cuts
+        # kept are set without it, never lost, and the resume or the stop that thawed goes on (disk-full audit)
+        return apply_pending_locked(directory)
 
 
 def apply_pending_locked(directory):
@@ -1309,6 +1341,9 @@ def cut_orphan(record, mode, wait=ORPHAN_STOP_WAIT):
     if not stopped:
         LOG.error("net", f"kill switch {mode} for the orphaned {name} (run {run}): NOT cut ({why}) and its pod {pod} "
                          f"could not be stopped ({said or 'it still runs'})")
+        if liveness().disk_full(said):  # (never a podman line that fails the same way: the full disk, its fix)
+            raise ValueError(f"the kill switch could not reach it ({why}); "
+                             + liveness().stop_refused(name, pod, said))
         raise ValueError(f"the kill switch could not reach it ({why}) and its pod {pod} could not be stopped "
                          f"({printable(said) or 'it still runs'}): end it now: podman pod rm --force {pod}")
     starts = starts_module()

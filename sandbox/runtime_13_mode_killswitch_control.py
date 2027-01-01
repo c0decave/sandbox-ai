@@ -506,13 +506,30 @@ class RuntimeNetwork:
             if done:  # (a call that fails changes nothing: the ones before it are walked back)
                 self._undo(done, was, failure)
             raise
+        prior = (self.active, self.state, self.once, self.cuts, self.udp_ports)
         self.active = active
         self.state, self.once, self.cuts = state, once, cuts
         self.udp_ports = {pair: port for pair, port in udp.items() if pair in state.get("udp", ())}
         if self.allow_file is not None:
             allow = self._allow_list(state, once, cuts)
+            try:
+                write_new(self.allow_file, json.dumps(allow), 0o644)
+            except OSError as failure:
+                if cutting:
+                    # The kill switch holds in the firewall (its cut chain, the proxy's connections too); the proxy's
+                    # own copy of it (which closes what it forbids at once) could not be written: said, not undone.
+                    # (A cut lifted: the proxy's old list still cuts - stricter, never more open.)
+                    print(f"agent-sandbox: warning: the kill switch holds in the firewall, but the connection proxy's "
+                          f"list could not be written ({failure.strerror or failure}): it keeps the one before",
+                          file=sys.stderr)
+                    return
+                # (a full disk: the proxy would go on with the old list - a name revoked in the firewall still
+                # allowed there. The firewall is walked back: nothing was changed, said by the error.)
+                self.active, self.state, self.once, self.cuts, self.udp_ports = prior
+                if done:
+                    self._undo(done, was, failure)
+                raise
             self.written_names = allow.get("names")
-            write_new(self.allow_file, json.dumps(allow), 0o644)
 
     def _applied(self, effect, active):
         """Keep what a call that nft applied did: the sets' elements in LOADED, the rules (ACTIVE: which chains do
@@ -1461,11 +1478,30 @@ def starting_cuts(network, directory=None):
         if not shown["cut"]:
             (directory / CUT_STATE).unlink(missing_ok=True)
         else:
-            temporary = directory / f".{CUT_STATE}.{os.getpid()}"
-            temporary.write_text(json.dumps({"mode": shown["cut"], "cuts": shown["cuts"],
-                                             "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
-            os.replace(temporary, directory / CUT_STATE)
+            write_cut_record(directory, {"mode": shown["cut"], "cuts": shown["cuts"],
+                                         "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     return shown
+
+
+def write_cut_record(directory, value):
+    """VALUE into the run's CUT_STATE (what net list shows, and the one word the run's MCP servers given the internet
+    read), replaced whole; on a full disk made in place with what fits - one that cannot be read is the strongest
+    cut (net.cut_record, mcp_session_egress.cut_reader): never a kill switch that reads as off. Never raises."""
+    temporary = directory / f".{CUT_STATE}.{os.getpid()}"
+    content = json.dumps(value).encode()
+    try:
+        temporary.write_bytes(content)
+        os.replace(temporary, directory / CUT_STATE)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        with contextlib.suppress(OSError):
+            fd = os.open(directory / CUT_STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_CLOEXEC", 0), 0o600)
+            try:
+                os.write(fd, content)
+            finally:
+                os.close(fd)
 
 
 # --- the launcher's watch: never a sandbox without its supervisor on the host ------------------------------------
@@ -1539,10 +1575,8 @@ def watch_launcher(network, stop, end=None, directory=None, interval=LAUNCHER_WA
                 stream.write(json.dumps(entry))
         if cut:
             with contextlib.suppress(Exception):  # what net list shows (as starting_cuts)
-                temporary = directory / f".{CUT_STATE}.{os.getpid()}"
-                temporary.write_text(json.dumps({"mode": cut, "cuts": shown.get("cuts", {}),
-                                                 "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
-                os.replace(temporary, directory / CUT_STATE)
+                write_cut_record(directory, {"mode": cut, "cuts": shown.get("cuts", {}),
+                                             "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         else:
             (end or (lambda _text: os.kill(os.getpid(), signal.SIGTERM)))(text)
         return why

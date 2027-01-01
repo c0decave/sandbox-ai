@@ -183,7 +183,9 @@ def test_net_cut_never_says_done_when_neither_the_cut_nor_the_stop_is_confirmed(
     status, lines = run_net("cut", "claude-0e7d6eda", "all", "--json")
     [entry] = json.loads("\n".join(lines))["runs"]
     assert status == 1 and entry["ok"] is False and entry["stopped"] is False and entry["cut"] is None
-    assert "could not be stopped" in entry["error"] and "podman pod rm --force agent-claude-0e7d6eda" in entry["error"]
+    # (a full disk: the full disk and the storage check, not "podman pod rm --force", which fails the same way)
+    assert "the disk is full" in entry["error"] and "cannot be stopped" in entry["error"]
+    assert "gc --check" in entry["error"] and "podman pod rm --force" not in entry["error"]
     status, lines = run_net("cut", "claude-0e7d6eda", "all")
     assert status == 1 and lines[0].startswith("claude-0e7d6eda: NOT cut")
 

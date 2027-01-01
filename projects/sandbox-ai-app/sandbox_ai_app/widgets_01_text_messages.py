@@ -702,8 +702,11 @@ def set_notice(label, text, level=None):
     return label
 
 
-NO_ROOM_SAID = re.compile(r"cannot hold the state that is coming|No space left on device|not enough (?:free )?"
-                          r"(?:disk )?space|too little room", re.IGNORECASE)
+NO_ROOM_SAID = re.compile(r"cannot hold the state that is coming|No space left on (?:the )?device|not enough (?:free )?"
+                          r"(?:disk )?space|too little room|disk quota exceeded|database or disk is full|"
+                          # (sandbox-ai's own words of a full disk: gc, a stop Podman could not do, the launcher's
+                          # full_text, uninstall - disk-full audit 2027-01-01: none offered Free space…)
+                          r"\bthe disk is full\b|a file system (?:sandbox-ai|Podman) writes is full", re.IGNORECASE)
 
 
 def backend_valid_run(name):
@@ -720,7 +723,33 @@ def no_room(text):
         return True
     from .files import OS_ERRORS
     import errno as _errno
-    return any(i18n.text_in(code, OS_ERRORS[_errno.ENOSPC]) in text for code in i18n.LANGUAGES if i18n.spoken(code))
+    return any(i18n.text_in(code, OS_ERRORS[number]) in text for code in i18n.LANGUAGES if i18n.spoken(code)
+               for number in (_errno.ENOSPC, _errno.EDQUOT))
+
+
+def room_button(box, parent, text, then=None, host=None):
+    """When TEXT (a warning's) says a disk is full (no_room): "Free space…" ("Free space on HOST…") in BOX - the
+    storage check of HOST (the host the command ran on; None: this machine), then THEN (what failed) once it is
+    closed - beside OK, never a line to copy (disk-full audit 2027-01-01: Settings' "Not saved", the Board's "Not
+    written", a bulk action's failures offered only OK). The button, or None."""
+    if not no_room(text):
+        return None
+    from . import storage_view, unlock_offer
+    sai = unlock_offer.sai_of(parent if _alive(parent) else None)
+    if sai is None:
+        return None
+    host = host or "local"
+    button = box.addButton(tr("Free space…") if host == "local" else tr("Free space on {host}…", host=host),
+                           QMessageBox.ButtonRole.AcceptRole)
+    button.setObjectName("room_offer_button")
+
+    def open_check(*_):
+        shown = storage_view.open_dialog(parent.window() if _alive(parent) else None, sai, host)
+        finished = getattr(shown, "finished", None)
+        if finished is not None and callable(then):
+            finished.connect(lambda *_: then())
+    button.clicked.connect(open_check)
+    return button
 
 
 def free_space(label, host, then):
@@ -1814,6 +1843,7 @@ def inform(parent, title_text, text, details=None, warning=False, modal=True, de
         with contextlib.suppress(Exception):  # (a host's SSH failure whose fix was not asked in the box's place)
             from . import ssh_offer
             ssh_offer.box_button(box, parent, fixable, unlock, ran_on=unlock_host)
+        room_button(box, parent, fixable, unlock, unlock_host)
     if block_fix is not None:
         said_fix.box_button(box, parent, block_fix, unlock, ran_on=unlock_host)
     ok = box.addButton(tr("OK"), QMessageBox.ButtonRole.AcceptRole)

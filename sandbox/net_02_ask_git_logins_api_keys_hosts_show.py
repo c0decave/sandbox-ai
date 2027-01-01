@@ -564,8 +564,13 @@ def hosts_lock(record):
 
 
 def update_hosts_locked(record, names, remove=()):
+    """update_hosts under its lock. On a full disk (ENOSPC, a quota) nothing is half done: names.json - what lets a
+    name be taken back - is replaced whole, before the hosts file with what is added and after it without what is
+    dropped, and the hosts file gets its room first (reserve_room: a cut last line pinned a shortened name)."""
     hosts_file = Path(record["session_dir"]) / "hosts"
+    names_file = Path(record["directory"]) / "names.json"
     added = remembered(record)
+    kept = json.loads(json.dumps(added))  # (what it was: the removed ones still in it until the hosts file is done)
     dropped = {tuple(line) for host in remove for line in added.pop(host, {}).get("lines", [])}
     lines = [line for line in hosts_file.read_text().splitlines() if tuple(line.split()[:2]) not in dropped]
     known = {tuple(line.split()[:2]) for line in lines}
@@ -578,11 +583,82 @@ def update_hosts_locked(record, names, remove=()):
                 lines.append(f"{address} {host}")
                 known.add((address, host))
                 entry["lines"].append([address, host])
-    with open(hosts_file, "r+") as stream:  # the same file: the sandbox has it bound to /etc/hosts
-        stream.write("\n".join(lines) + "\n")
-        stream.truncate()
-    (Path(record["directory"]) / "names.json").write_text(json.dumps(added))
+                kept.setdefault(host, {"addresses": [], "lines": []})["lines"].append([address, host])
+    original = remembered(record) if names else None
+    if names:  # (recorded before it is there: a name in the hosts file can always be taken back by name)
+        kept.update({host: {**kept.get(host, {"lines": []}), "addresses": added[host]["addresses"]} for host in names
+                     if host in added})  # (a name whose addresses the file has already: no line of its own)
+        replace_json(names_file, kept)
+    try:
+        rewrite_in_place(hosts_file, ("\n".join(lines) + "\n").encode())  # (bound to the sandbox's /etc/hosts)
+    except OSError:
+        if original is not None:  # (not added after all: its record as it was - where that fits)
+            with contextlib.suppress(OSError):
+                replace_json(names_file, original)
+        raise
+    replace_json(names_file, added)
     return added
+
+
+def replace_json(target, value):
+    """VALUE as JSON into TARGET, replaced whole (a temporary file beside it, removed when it fails)."""
+    import tempfile
+    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(json.dumps(value))
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def rewrite_in_place(path, content):
+    """PATH's content CONTENT, in the same file (a bind mount sees it at once), never cut short: its room is taken
+    first (posix_fallocate - a full disk fails there, with nothing changed); a write that fails after all puts back
+    what was there (which fits)."""
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+    try:
+        old = b""
+        while True:
+            chunk = os.pread(fd, 1 << 16, len(old))
+            if not chunk:
+                break
+            old += chunk
+        reserve_room(fd, len(content))
+        try:
+            write_at(fd, content)
+            os.ftruncate(fd, len(content))
+        except OSError:
+            with contextlib.suppress(OSError):
+                write_at(fd, old)
+                os.ftruncate(fd, len(old))
+            raise
+    finally:
+        os.close(fd)
+
+
+def reserve_room(fd, size):
+    """SIZE bytes of the file FD allocated now: ENOSPC or a quota raises before anything is written; a file system
+    (or system: macOS) without fallocate is written as before."""
+    import errno
+    allocate = getattr(os, "posix_fallocate", None)
+    if allocate is None or size <= 0:
+        return
+    try:
+        allocate(fd, 0, size)
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise
+    except ValueError:
+        pass
+
+
+def write_at(fd, content):
+    done = 0
+    while done < len(content):
+        done += os.pwrite(fd, content[done:], done)
 
 
 def bare(net):

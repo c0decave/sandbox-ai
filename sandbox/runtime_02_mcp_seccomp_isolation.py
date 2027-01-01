@@ -2551,3 +2551,36 @@ def wait_child(child, heard=None):
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+
+
+def start_vnc(cfg, proven=False):
+    """x11vnc on the display of CFG (start_gui's, runtime_03), on its private Unix socket only: started once it accepts
+    connections and proven to listen nowhere else. Alone (PROVEN False: the display's name is proven first, as before
+    its first start) it is the browser's runtime's way when x11vnc ended and its X server runs on - the browser keeps
+    its pages (check 5, 2027-01-01: all of the display was started again, and the browser with it, unsaid)."""
+    if cfg.get("private") and not proven:
+        prove_display(cfg["display"])
+    # No TCP listener; only the private Unix socket. -rfbport 0 ends only x11vnc's IPv4 listener: its
+    # IPv6 one stays on [::]:5900 without a password (in a pod, the agent's and the services' to reach) unless
+    # -rfbportv6 -1 and -noipv6 end it too. Started only once it accepts connections, and proven to listen
+    # nowhere else (inet_listeners); otherwise the run stops with what was found.
+    errors = tempfile.TemporaryFile()
+    process = subprocess.Popen(DROP_ALL + ["x11vnc", "-display", cfg["display"], "-unixsock",
+                                           str(VNC_DIR / "vnc.sock"), "-rfbport", "0",
+                                           "-rfbportv6", "-1", "-noipv6", "-forever",
+                                           "-shared", "-nopw", "-quiet",
+                                           *([] if cfg.get("selection") else ["-nosel"]),
+                                           *(["-xrandr"] if cfg.get("resizable") else []),
+                                           *(["-noshm"] if cfg.get("private") or cfg.get("no_shm") else [])],
+                               stdout=subprocess.DEVNULL, stderr=errors)
+    try:
+        wait_for_unix_listener(VNC_DIR / "vnc.sock", process, errors, "x11vnc")
+        if not proven:  # (start_gui checks both of its own)
+            listening = inet_listeners(process.pid) if isinstance(getattr(process, "pid", None), int) else []
+            if listening:
+                raise RuntimeError(f"x11vnc listens on the network ({', '.join(listening)}): the display would be "
+                                   "open to every process of the sandbox's network")
+    except BaseException:
+        stop_process(process)
+        raise
+    return process

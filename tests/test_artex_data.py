@@ -322,6 +322,22 @@ def test_artex_data_delete_refuses_another_state_s_volume(podman):
     assert podman.names() == ["sandbox-ai-svc-theirs_artex-0"]
 
 
+def test_artex_data_delete_on_a_full_disk_says_it_once_and_tries_no_more(podman, monkeypatch, capsys):
+    full = ("Error: write /home/alice/.local/share/containers/storage/volumes/.tmp-volumes.json: "
+            "no space left on device")
+    names = [f"sandbox-ai-svc-gone{n}_artex-0" for n in range(3)]
+    podman.rows = [{"Name": name, "Labels": labels(f"gone{n}", owner=str(n) * 16)} for n, name in enumerate(names)]
+    tried = []
+    monkeypatch.setattr(sv, "remove_volume", lambda name, **k: (tried.append(name), (False, full))[1])
+    lines = []
+    assert artex_module().data_command(SimpleNamespace(action="delete", volume=names, yes=True), lines.append,
+                                       artex_l()) == 1
+    said = capsys.readouterr().err
+    assert tried == names[:1], "each later one fails the same way: not tried"
+    assert said.count("the disk is full") == 1 and "and the 2 after it not removed" in said, said
+    assert "gc --check" in said and not lines
+
+
 def test_artex_data_list_says_when_podman_does_not_answer(podman):
     podman.ls_fails = "timeout"
     with pytest.raises(ValueError, match="Podman did not answer"):

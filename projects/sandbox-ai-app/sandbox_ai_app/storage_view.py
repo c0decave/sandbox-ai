@@ -258,9 +258,15 @@ class StorageDialog(QDialog):
 
     # --- reading ------------------------------------------------------------------------------------------------
 
+    after_apply = None  # (what the last Apply could not do: kept above the plan measured after it)
+
+    def kept_status(self, text):
+        """TEXT in the status line, below what the last Apply could not do (after_apply) while there is that."""
+        self.status.setText("\n".join(part for part in (self.after_apply, text) if part))
+
     def load(self):
         self.busy = True
-        self.status.setText(tr("Measuring… (sandbox-ai gc --check)"))
+        self.kept_status(tr("Measuring… (sandbox-ai gc --check)"))
         self.update_buttons()
         background(lambda: self.sai.storage_check(self.host, self.name, dry_run=True), owner=self.owner,
                    what="sandbox-ai gc --check --dry-run", timeout=900, done=self.loaded)
@@ -270,7 +276,8 @@ class StorageDialog(QDialog):
             return
         self.busy = False
         if error is not None:
-            self.status.setText(tr("Not measured: {error}", error=printable_text(error)))
+            self.kept_status(tr("Not measured: {error}", error=printable_text(error)))
+            self.after_apply = None
             self.update_buttons()
             return
         self.result = result
@@ -292,9 +299,10 @@ class StorageDialog(QDialog):
             self.tree.addTopLevelItem(row)
         self.tree.blockSignals(False)
         tables.fit_columns(self.tree, force=True)
-        self.status.setText(tr("Nothing could be freed.") if not self.items else
-                            tr("{count} item(s); the biggest first. Hover one for its command.",
-                               count=len(self.items)))
+        self.kept_status(tr("Nothing could be freed.") if not self.items else
+                         tr("{count} item(s); the biggest first. Hover one for its command.",
+                            count=len(self.items)))
+        self.after_apply = None
         self.update_buttons()
         if self.report_tree is not None:
             self.report_note.setText(tr("Measuring where the space is… (sandbox-ai gc --report)"))
@@ -362,6 +370,8 @@ class StorageDialog(QDialog):
                     done.append((argv, None))
                 except (OSError, ValueError, TimeoutError) as exc:
                     done.append((argv, error_words(exc)))
+                    if widgets.no_room(done[-1][1]):  # (a full disk: each later one would fail the same way)
+                        break
             return done
         background(run, owner=self.owner, work=True, what="sandbox-ai gc (the storage check's plan)", timeout=None,
                    done=self.applied_done)
@@ -375,9 +385,14 @@ class StorageDialog(QDialog):
             self.update_buttons()
             return
         failed = [(argv, why) for argv, why in result if why]
-        self.status.setText(tr("Applied {count} item(s).", count=len(result) - len(failed)) + "".join(
-            "\n" + tr("Not done: {command}: {error}", command=printable(" ".join(argv)), error=printable_text(why))
-            for argv, why in failed))
+        said = "\n".join(tr("Not done: {command}: {error}", command=printable(" ".join(argv)),
+                             error=printable_text(why)) for argv, why in failed)
+        done = len(result) - len(failed)
+        self.status.setText("\n".join(part for part in (
+            tr("Applied {count} item(s).", count=done) if done or not failed else "", said) if part))
+        # (what failed stays above the plan measured again - a full disk said once, first, never wiped by
+        # "Measuring…": disk-full audit 2027-01-01)
+        self.after_apply = said or None
         if callable(self.applied):
             self.applied(self.host)
         self.load()

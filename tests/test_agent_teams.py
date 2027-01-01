@@ -423,3 +423,25 @@ def test_the_namespace_of_team_start_carries_its_options():
         argparse.ArgumentParser.parse_args = original
     assert [(n.name, n.agents, n.workspace, n.options) for n in seen] == [("review", "claude,codex", "/w",
                                                                           ["--allow-pypi"])] * 2
+
+
+def test_a_team_stop_on_a_full_disk_says_it_whole_and_once(tmp_path, monkeypatch):
+    """`team stop` on a full disk: each member's stop fails the same way - its full-disk line whole (the last 300
+    characters of a long standard error cut its start, "error: the disk is full", off), once; every member is still
+    stopped (asked), the later ones say "see above"."""
+    team.start("app", ["claude", "codex", "qwen"], tmp_path, [], lambda line: None,
+               lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", ""))
+    full = ("sandbox-ai stop: error: the disk is full - Podman cannot write its state: the pod agent-session-x not "
+            "removed (sandbox-ai gc --check shows what can be freed)\n" + "  its processes ended; " * 20)
+    asked = []
+
+    def run(argv, **kwargs):
+        asked.append(argv[3:5])
+        return subprocess.CompletedProcess(argv, 1 if argv[3] == "stop" and argv[4].startswith("app-") else 0, "", full)
+    lines = []
+    running = {"claude": "running", "codex": "running", "qwen": "running"}
+    assert team.stop("app", lines.append, run, running, asking=False) == 1
+    assert [a for a in asked if a[0] == "stop" and a[1].startswith("app-")] == [
+        ["stop", "app-qwen"], ["stop", "app-codex"], ["stop", "app-claude"]], "every member is still stopped"
+    assert sum("error: the disk is full" in line for line in lines) == 1, lines
+    assert sum("the disk is full (see above)" in line for line in lines) == 2, lines

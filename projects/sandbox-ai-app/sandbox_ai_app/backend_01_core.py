@@ -47,6 +47,20 @@ def own_refusal(data):
         bool(data["error"].strip()) and set(data) <= REFUSAL_KEYS
 
 
+DISK_FULL_LINE = re.compile(r"no space left on (?:the )?device|disk quota exceeded|database or disk is full|"
+                            r"\bthe disk is full\b|a file system (?:sandbox-ai|Podman) writes is full", re.I)
+
+
+def failure_words(text, most=500):
+    """What a failed command said, MOST characters of it: from its line of a full disk on where it has one (gc says
+    it first; a tail would cut it off and no Free space… is offered), else its end."""
+    text = printable_text(str(text or "")).strip()
+    found = DISK_FULL_LINE.search(text)
+    if found:
+        return text[text.rfind("\n", 0, found.start()) + 1:][:most]
+    return text[-most:]
+
+
 class SandboxAICore:
     """One sandbox-ai installation."""
 
@@ -570,8 +584,28 @@ class SandboxAICore:
     # -- state --
 
     def runs(self):
-        """{run: record} of the sandboxes running now (the registry of `sandbox-ai net`)."""
-        return self.module("net").running()
+        """{run: record} of the sandboxes running now (the registry of `sandbox-ai net`). Within a look of instances()
+        the orphaned ones (their launcher gone, their pod on) go into LOOK.orphans on the way (orphan_browser)."""
+        orphans = getattr(LOOK, "orphans", None)
+        return self.module("net").running(orphans) if isinstance(orphans, dict) else self.module("net").running()
+
+    def orphan_browser(self, name, ids):
+        """The browser of the orphaned session NAME ({name: id} IDS), as `sandbox-ai list --json` names it there
+        (starts.orphan_browser): its run's record among LOOK.orphans (this look's), while its browser's container
+        runs (liveness.container_live: the pod listing the look's verdict read) - or None. Check s3 of 2027-01-01: an
+        orphaned session's browser ran on, and once its tab was closed it could not be opened again."""
+        orphans = getattr(LOOK, "orphans", None)
+        run = runs_of_starts(orphans, ids).get(name) if orphans else None
+        record = orphans.get(run) if run else None
+        browser = record.get("browser") if isinstance(record, dict) else None
+        if not isinstance(browser, dict) or not isinstance(browser.get("container"), str):
+            return None
+        try:
+            live = self.module("net").liveness().container_live(record, browser["container"])
+        except Exception as exc:  # noqa: BLE001 - (an older sandbox-ai, a damaged record: a look never fails for it)
+            applog.swallowed("backend", f"orphan_browser {name}", exc)
+            return None
+        return browser if live else None
 
     def sessions(self):
         """[[name, agent, backend, status, workspace, created]] of the named sessions."""
@@ -2265,6 +2299,7 @@ class SandboxAICore:
         have not registered (yet: a sandbox being set up, or a sandbox-ai too old to register). Read with
         sandbox-ai's own modules and /proc; nothing is started or signalled."""
         problems = []
+        LOOK.orphans = {}  # (the runs whose launcher is gone and whose pod runs: an orphaned session's browser)
         try:
             runs = self.runs()
         except Exception as exc:  # noqa: BLE001 - the page shows what it can, and why
@@ -2296,7 +2331,7 @@ class SandboxAICore:
         try:
             return self.instances_found(runs, rows, servers, ids, problems, proc)
         finally:
-            LOOK.records = None
+            LOOK.records = LOOK.orphans = None
 
     def instances_found(self, runs, rows, servers, ids, problems, proc):
         """instances(), once read: the rows of every start, MCP server and launcher (LOOK.records: this look's)."""
@@ -2327,6 +2362,9 @@ class SandboxAICore:
                     with contextlib.suppress(Exception):  # (a record that cannot be read: no keep, Resume stays off - never the whole list lost)
                         sessions = self.module("sessions")
                         record = {**record, "keep": bool(sessions.keeps_home(self.session_record(sessions, ident)))}
+                    browser = self.orphan_browser(name, ids)  # (its browser on: it can be opened again, as there)
+                    if browser is not None:
+                        record = {**record, "browser": browser}
             if isinstance(sizes.get(ident), dict):
                 record = {**record, "storage": sizes[ident]}
             found.append(Instance("session", f"session:{ident}", name, run=run, session=name, project=workspace,

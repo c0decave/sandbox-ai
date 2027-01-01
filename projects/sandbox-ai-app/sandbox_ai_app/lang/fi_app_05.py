@@ -27,5 +27,13 @@ TEXTS = {
     'an older release than the installed one': 'asennettua vanhempi julkaisu',
     'These shells in the tab end with it:': 'Nämä välilehden komentotulkit päättyvät sen mukana:',
     'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.': 'Näille {count} isännälle tarjottu julkaisu on vanhempi kuin niihin asennettu. Asennetaanko vanhempi julkaisu silti? Vain, jos tiedät, miksi uudempaa ei tarjota.',
+    'Connected again: {width}×{height} - its browser had ended ({why}) and was started again.': 'Yhdistetty uudelleen: {width}×{height} - sen selain oli päättynyt ({why}) ja käynnistettiin uudelleen.',
     'Its session ended: its browser ended with it.': 'Sen istunto päättyi: sen selain päättyi sen mukana.',
+    '{title} (paused)': '{title} (keskeytetty)',
+    'Its session is paused: its browser stands still until the session is resumed.': 'Sen istunto on keskeytetty: sen selain on pysähdyksissä, kunnes istuntoa jatketaan.',
+    'It is made again by itself in {seconds} s (try {count} of {total}).': 'Se muodostetaan uudelleen itsestään {seconds} s kuluttua (yritys {count}/{total}).',
+    "{host} does not answer: its browser's display is forwarded again once it does.": '{host} ei vastaa: sen selaimen näyttö välitetään uudelleen heti kun se vastaa.',
+    '{name}: its browser is starting - it opens here once it is there.': '{name}: sen selain käynnistyy - se avautuu tähän heti kun se on valmis.',
+    'Its run is not listed with its browser after {seconds} s.': 'Sen ajoa ei ole listattu selaimen kanssa {seconds} s jälkeen.',
+    'The browser of {name} did not come: {why}': 'Kohteen {name} selain ei tullut: {why}',
 }

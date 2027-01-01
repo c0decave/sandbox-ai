@@ -1244,14 +1244,22 @@ class Plan:
         self.paused = True
         marker = self.marker()
         if marker is not None:
+            said = " ".join(str((record or {}).get("summary") or "").split())[:300]
             try:
-                said = " ".join(str((record or {}).get("summary") or "").split())[:300]
-                marker.write_text(f"canary\n{said}\n")  # (never thawed unasked: fixes.canary_gate)
-                # (the mark that outlives the paused file - a stop, an end, a reboot: fixes.CANARY_MARK)
+                # (the mark that outlives the paused file - a stop, an end, a reboot: fixes.CANARY_MARK) first: on a
+                # full disk, made but its words not written, it still says a canary's (fixes.canary_lines) - the
+                # paused file alone, left empty, would read as the human's pause, which a plain resume thaws
                 (marker.parent / "canary-mark").write_text(f"canary\n{said}\n")
             except OSError as exc:
-                launch_log().error("canary", f"{self.run}: paused, but the canary's mark could not be written "
-                                             f"({marker.parent}): a resume would not ask about the canary", exc)
+                launch_log().error("canary", f"{self.run}: paused, but the canary's mark could not be written whole "
+                                             f"({marker.parent})", exc)
+            try:
+                marker.write_text(f"canary\n{said}\n")  # (never thawed unasked: fixes.canary_gate)
+            except OSError as exc:
+                marked = os.path.lexists(marker.parent / "canary-mark")
+                launch_log().error("canary", f"{self.run}: paused, but its paused file could not be written "
+                                             f"({marker.parent})" + ("" if marked else ": a resume would not ask "
+                                                                     "about the canary"), exc)
         self.record({"event": "paused", "canary": None, "action": "pause",
                      "summary": f"paused; continue with sandbox-ai canaries resume {self.run}"})
         return True

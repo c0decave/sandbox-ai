@@ -596,6 +596,14 @@ class ProxyServer(ProxyServerExchange):
             answer = self.who.request("taint", {"source": source}).result(2.0) or {}
             if isinstance(answer.get("taint"), dict):
                 self.taint_state, self.taint_mtime = answer["taint"], None
+                if answer["taint"].get("tainted"):
+                    # (kept here too, until the supervisor's mirror changes: one it could not write - a full /run,
+                    # its write suppressed - left the old untainted file, which the next look read as untainted)
+                    try:
+                        seen = written_anew(self.taint_file, None) if self.taint_file is not None else None
+                    except OSError:
+                        seen = None
+                    self.local_taint = {**answer["taint"], "_mirror": seen}
                 return
         self.local_taint = {"tainted": True, "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                             "source": source, "sources": 1, "_mirror": self.taint_mtime}

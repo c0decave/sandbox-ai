@@ -1370,7 +1370,8 @@ def test_adding_to_a_new_kit_creates_it_first(logged_in):
     logged_in.runner.answers[("kits", "new")] = (1, "", "sandbox-ai kits: no space left on device")
     del logged_in.runner.calls[:]
     status, out = logged_in("POST", "/api/hosts/ct1/kits/other/add-skill", {"path": "/x", "create": True, "confirm": True})
-    assert status == 502 and "no space left" in out["error"]
+    # (a full disk: 507 with the code disk-full - the page offers its storage check - the host's words kept)
+    assert status == 507 and out.get("code") == "disk-full" and "no space left" in out["error"], out
     assert [args[1] for _, args in logged_in.runner.calls] == ["list", "new"]
 
 

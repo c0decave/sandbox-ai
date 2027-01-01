@@ -423,15 +423,25 @@ CANARY_MARK = "canary-mark"  # in the start's directory: a canary paused it, and
 def canary_lines(directory):
     """The lines of what says a canary paused the start in DIRECTORY and was not answered: its paused file while it
     is paused ("canary", then what it met: canary.py), else its durable mark (CANARY_MARK: the same lines, kept when
-    the paused file goes with a stop, an end, a reboot - and brought by an import of a marked archive). [] for none."""
+    the paused file goes with a stop, an end, a reboot - and brought by an import of a marked archive). [] for none.
+    Only canary code writes CANARY_MARK: one there whose words a full disk cut short (empty, "can", unreadable) is a
+    canary's still - never read as the human's pause (an empty paused file), which a plain resume thaws."""
     for name in ("paused", CANARY_MARK):
         try:
-            with open(Path(str(directory)) / name, "rb") as stream:
+            path = Path(str(directory)) / name
+        except TypeError:
+            return []
+        try:
+            with open(path, "rb") as stream:
                 lines = stream.read(2048).decode(errors="replace").splitlines()
-        except (OSError, TypeError):
+        except OSError:
+            if name == CANARY_MARK and os.path.lexists(path):
+                return ["canary", ""]
             continue
         if lines and lines[0].startswith("canary"):
             return lines
+        if name == CANARY_MARK:
+            return ["canary", ""]
     return []
 
 

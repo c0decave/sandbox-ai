@@ -803,21 +803,7 @@ def start_gui(cfg):
         if cfg.get("private"):
             prove_display(cfg["display"])  # (after each start of Xvfb, before x11vnc connects)
         if cfg["vnc"]:
-            # No TCP listener; only the private Unix socket. -rfbport 0 ends only x11vnc's IPv4 listener: its
-            # IPv6 one stays on [::]:5900 without a password (in a pod, the agent's and the services' to reach) unless
-            # -rfbportv6 -1 and -noipv6 end it too. Started only once it accepts connections, and proven to listen
-            # nowhere else (inet_listeners); otherwise the run stops with what was found.
-            errors = tempfile.TemporaryFile()
-            processes.append(subprocess.Popen(DROP_ALL + ["x11vnc", "-display", cfg["display"], "-unixsock",
-                                                          str(VNC_DIR / "vnc.sock"), "-rfbport", "0",
-                                                          "-rfbportv6", "-1", "-noipv6", "-forever",
-                                                          "-shared", "-nopw", "-quiet",
-                                                          *([] if cfg.get("selection") else ["-nosel"]),
-                                                          *(["-xrandr"] if cfg.get("resizable") else []),
-                                                          *(["-noshm"] if cfg.get("private") or cfg.get("no_shm")
-                                                            else [])],
-                                              stdout=subprocess.DEVNULL, stderr=errors))
-            wait_for_unix_listener(VNC_DIR / "vnc.sock", processes[-1], errors, "x11vnc")
+            processes.append(start_vnc(cfg, proven=True))
         for name, process in zip(("Xvfb", "x11vnc"), processes):
             listening = inet_listeners(process.pid) if isinstance(getattr(process, "pid", None), int) else []
             if listening:

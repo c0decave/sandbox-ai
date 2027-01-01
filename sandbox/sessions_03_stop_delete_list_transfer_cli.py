@@ -304,6 +304,10 @@ def stop_locked(name, timeout, by=None):
         # "stopped" only because Podman said nothing of its pod (it hangs, its store stays locked): no "is not
         # running" - its pod may run on (the lead, 2026-12-29)
         pod = launcher().printable(str(data.get("pod")))
+        if liveness().disk_full(liveness().refusal(podman_url_of(data))):
+            # (a full disk: Podman cannot even list its pods - said as that, with the way on, not "did not answer")
+            raise ValueError(f"the disk is full - Podman cannot say whether {shown} runs (its pod {pod}): it was not "
+                             "stopped; free space (sandbox-ai gc --check shows what can be freed), then stop it again")
         raise ValueError(f"Podman did not answer whether {shown} runs (its pod {pod}): it was not stopped, and whether it still runs cannot be told; stop it again once Podman "
                          "answers")
     hold_released(name)  # (a relayed move's hold of it ends with its stop: R3-2)
@@ -410,7 +414,12 @@ def stop_orphaned(name, data, timeout=30, recorded=False):
     stopped, said = liveness().stop_pod(pod, url, timeout)
     if not stopped:
         raise ValueError(liveness().stop_refused(shown, pod, said))
-    starts().write_exit(name, run, None)
+    try:
+        starts().write_exit(name, run, None)
+    except OSError as exc:  # (a full disk: its pod is stopped - the rest of its end goes on, said once)
+        print(f"agent-sandbox: warning: {shown}'s end could not be recorded (exit.json: "
+              f"{exc.strerror or exc}){' - the disk is full' if exc.errno in (28, 122) else ''}; the stop goes on",
+              file=sys.stderr)
     starts().record(display(name, data), "exit", name, run, status=None)
     liveness().kill_unit(data.get("unit"), data.get("unit_manager"), run)  # (what its gone supervisor left in it)
     launcher().FIXES.canary_keep(session_dir(name))  # (its end is no answer to a canary: the mark stays)
@@ -747,8 +756,14 @@ def forget_service_volumes(key, keep=(), delete=()):
         return [*delete]
     for volume in removed:
         print(f"agent-sandbox: removed the data volume {volume} of its services", file=sys.stderr)
+    full = [volume for volume, said in failed if services.DISK_FULL.search(said or "")]
+    if full:  # (said once, first: every one fails the same way, the rest was not tried)
+        print(f"agent-sandbox: error: the disk is full - Podman cannot write its state: {len(full)} data volume(s) "
+              "of its services not removed (sandbox-ai gc removes them once there is room; sandbox-ai gc --check "
+              "shows what can be freed)", file=sys.stderr)
     for volume, said in failed:
-        print(f"agent-sandbox: error: the data volume {volume} was not removed: {said}", file=sys.stderr)
+        if volume not in full:
+            print(f"agent-sandbox: error: the data volume {volume} was not removed: {said}", file=sys.stderr)
     return [volume for volume, _ in failed]
 
 

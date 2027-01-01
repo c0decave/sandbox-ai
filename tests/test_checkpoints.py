@@ -790,3 +790,29 @@ def test_class_review_r2c10_create_for_a_start_that_is_not_there_says_so(tmp_pat
                           env=env, stdin=subprocess.DEVNULL, timeout=60)
     assert done.returncode != 0 and "has checkpoints" not in done.stderr, done.stderr[-1000:]
     assert "nothing named nosuch runs or is kept (see: sandbox-ai list)" in done.stderr, done.stderr[-1000:]
+
+
+def test_a_delete_on_a_full_disk_is_done_and_its_usage_counted_anew(tmp_path, monkeypatch):
+    """`checkpoint delete` (and gc's prune) on a full disk: the checkpoint and its content go - the store's usage.json
+    that no longer fits afterwards no longer makes the delete an error; it is removed (the next prune counts anew),
+    and no half-written file stays beside it."""
+    import errno
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a").write_text("a")
+    one = C.take(str(ws), roots(ws), prune_after=False)
+    (ws / "a").write_text("b")
+    two = C.take(str(ws), roots(ws), prune_after=False)
+    store = C.Store.of(str(ws))
+    store.set_usage(123)
+    assert store.usage() == 123
+
+    def full(fd, data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(C, "write_all", full)
+    assert C.delete([one["id"]]) == [one["id"]]
+    assert [m["id"] for m in C.listing()] == [two["id"]]
+    assert store.usage() is None and not list(store.dir.glob(".usage.json.*"))
+    monkeypatch.undo()
+    C.prune(store)
+    assert store.usage() is not None, "counted anew"

@@ -179,6 +179,23 @@ def alive(pid):
         return False
 
 
+def ended_there(remote, sandboxes):
+    """The start has ended on the host: its reads list it no more - two answers of the host in a row, which confirm
+    its end (browser_tabs.CONFIRM_READS: one read alone closed the tab of a session that ran on), each judged by a read
+    of this machine."""
+    remote.listed.write_text("[]")
+    for _ in range(2):
+        sandboxes.remote["web1"] = []  # (a new answer of the host each time)
+        sandboxes.apply(([], []), None)
+
+
+def read_once_more(sandboxes, wait):
+    """The host's next answer (its long poll: the fake answers at once), judged by this machine's next read."""
+    before = sandboxes.remote.get("web1")
+    assert wait(lambda: sandboxes.remote.get("web1") is not before, 30)
+    sandboxes.apply(([], []), None)
+
+
 # -- why it opens now ---------------------------------------------------------------------------------------------
 
 
@@ -290,20 +307,39 @@ def test_the_app_quitting_ends_every_forward(qapp, remote, panels, wait):
     assert BF._forwards == {}
 
 
-def test_a_forward_that_dropped_is_said_and_made_again_by_reconnect(qapp, remote, panels, wait):
+def test_a_forward_that_dropped_is_said_made_again_by_itself_a_few_times_then_by_reconnect(qapp, remote, panels, wait,
+                                                                                          monkeypatch):
+    """A dropped forward (the network, the host) is said with its reason, then made again BY ITSELF - a bounded number
+    of tries with a growing pause (FORWARD_AGAIN_MS), as a local browser's view reconnects by itself -, and once those
+    tries are used up it waits for Reconnect. Was (until check s3 of 2027-01-01): "not made again and again by itself"
+    - it stayed ended until the human pressed Reconnect, while a local browser came back alone; now deliberately
+    bounded, never an endless loop of ssh."""
+    monkeypatch.setattr(V, "FORWARD_AGAIN_MS", (300, 300, 300))
     panel = panels(remote, remote.instance())
     assert wait(lambda: panel.client.ready, 15)
     (pid,) = remote.running()
     os.kill(pid, signal.SIGKILL)  # the network or the host went away: ssh ends
-    assert wait(lambda: panel.link_state == V.LINK_LOST, 15), panel.status.text()
+    assert wait(lambda: "made again by itself" in panel.status.text(), 15), panel.status.text()
     text = panel.status.text()
-    assert "web1" in text and "ended" in text and "Reconnect makes it again" in text, text
-    assert len(remote.calls()) == 1, "not made again and again by itself"
+    # (check s3, 2027-01-01: ssh killed says nothing - "…display ended Reconnect makes it again." was one sentence)
+    assert "web1" in text and "display ended. " in text and "(try 1 of 3)" in text, text
+    assert wait(lambda: len(remote.calls()) == 2 and panel.link_state == V.LINK_OK and not panel.client.dead, 15), \
+        panel.status.text()
+    assert remote.calls()[1] == remote.calls()[0], "the same forward again"
+    assert len(remote.running()) == 1, "one forward again, not two"
+    # dropped again while the host cannot be reached: each try fails, three of them, then it waits for Reconnect
+    monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host 192.0.2.10 port 2222: Connection refused")
+    (pid,) = remote.running()
+    os.kill(pid, signal.SIGKILL)
+    assert wait(lambda: len(remote.calls()) == 5 and panel.status.text().endswith("Reconnect makes it again."), 20), \
+        (len(remote.calls()), panel.status.text())
+    assert "Connection refused" in panel.status.text() and panel.link_state == V.LINK_LOST, panel.status.text()
+    wait(lambda: False, 1.5)
+    assert len(remote.calls()) == 5, "its tries used up: no more by itself"
+    monkeypatch.delenv("FAKE_SSH_FAIL")
     panel.reconnect()
     assert wait(lambda: panel.client.ready and "Connected" in panel.status.text(), 15), panel.status.text()
-    assert len(remote.calls()) == 2 and remote.calls()[1] == remote.calls()[0], "the same forward again"
-    assert remote.display.connections == 2
-    assert len(remote.running()) == 1, "one forward again, not two"
+    assert len(remote.calls()) == 6 and len(remote.running()) == 1
 
 
 def test_a_forward_that_cannot_be_made_says_why_and_is_not_tried_again_by_itself(qapp, remote, panels, wait,
@@ -496,8 +532,326 @@ def test_a_hosts_browser_tab_stays_through_this_machines_reads_and_goes_with_its
     wait(lambda: False, 1.2)
     assert panel.ended_at is None and tabs.indexOf(panel) >= 0
     del sandboxes.remote_problems["web1"]
-    sandboxes.remote["web1"] = []  # its host's read: the start there has ended
-    sandboxes.apply(([], []), None)
+    ended_there(remote, sandboxes)  # its host's reads: the start there has ended
     assert tabs.tabText(tabs.indexOf(panel)) == "Browser: web (ended)"
     assert "ended" in panel.status.text(), panel.status.text()
     assert wait(lambda: tabs.indexOf(panel) < 0, 10), "its start ended there: its tab goes, as a local one's does"
+
+
+def test_a_hosts_browser_opened_while_its_start_was_listed_by_its_run_stays_once_its_session_is_listed(  # noqa: F811
+        remote, window, wait):
+    """Check s3 of 2027-01-01 (the app here, the session on a host): a start the host lists by its run first (list
+    --json: "id" its run, a moment before its session's row carries it) and by its session a read later has another
+    key (host:H:RUN, then host:H:ID). A local browser tab finds its start again by its display (same_start); one of
+    another host did not - its panel's socket is its forward's, never the host's path - and it was taken for ended:
+    "(ended)", closed 3 s later, while its browser ran on. Found again by the host's socket its forward carries."""
+    sandboxes = window.sandboxes
+    session = remote.instance()
+    record = {**session.record, "kind": "run"}
+    by_run = backend.Instance("run", backend.remote_key("web1", "claude-5e55a0b1"), "web", state="running",
+                              host="web1", ident="claude-5e55a0b1", record=record)
+    remote.list_it(by_run)
+    sandboxes.refresh_remote(["web1"])
+    assert wait(lambda: by_run.key in sandboxes.instances, 30), list(sandboxes.instances)
+    panel = sandboxes.open_browser(sandboxes.instances[by_run.key])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    remote.list_it(session)  # the next read of the host: its session's row
+    sandboxes.refresh_remote(["web1"])
+    assert wait(lambda: session.key in sandboxes.instances and by_run.key not in sandboxes.instances, 30)
+    tabs = window.terminals.tabs
+    for _ in range(2):
+        sandboxes.apply(([], []), None)  # this machine's reads judge the tabs (BrowserTabs.sync)
+        wait(lambda: False, 1.2)
+        assert panel.ended_at is None and tabs.indexOf(panel) >= 0, panel.status.text()
+    assert tabs.tabText(tabs.indexOf(panel)) == "Browser: web" and panel.instance_key == session.key
+    assert panel.client.ready and len(remote.calls()) == 1, "the same forward carries it on"
+    assert BF._forwards.get(session.key) is panel.forward and by_run.key not in BF._forwards
+    assert sandboxes.open_browser(sandboxes.instances[session.key]) is panel and len(remote.calls()) == 1
+    remote.list_it(backend.Instance("session", backend.remote_key("web1", "other"), "other", state="running",
+                                    host="web1", ident="other", record={"name": "other", "kind": "session",
+                                                                        "state": "running", "browser": None}))
+    sandboxes.refresh_remote(["web1"])
+    assert wait(lambda: session.key not in sandboxes.instances, 30)
+    sandboxes.apply(([], []), None)
+    read_once_more(sandboxes, wait)  # (its end confirmed by the host's next read: CONFIRM_READS)
+    assert tabs.tabText(tabs.indexOf(panel)) == "Browser: web (ended)", "its start ended there: it goes, said"
+
+
+def test_a_forward_ended_as_the_app_quits_logs_no_error_when_its_process_object_goes_first(qapp, remote, panels,
+                                                                                           wait, monkeypatch):
+    """Check s3 of 2027-01-01: the app quit with two browser tabs of a host open - "QProcess: Destroyed while process
+    ("ssh") is still running" and an ERROR in app.log for each forward: its ssh killed, the event loop over before its
+    finish was seen, the QProcess went with the app and its finish (sent as it went) asked the object being deleted
+    to deleteLater() - "Internal C++ object (PySide6.QtCore.QProcess) already deleted"."""
+    import shiboken6
+    panel = panels(remote, remote.instance())
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    raised = []
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: raised.append(exc))
+    BF.stop_all()  # (the app's aboutToQuit)
+    dying = list(BF._dying)
+    assert dying, "its ssh was killed, its finish not seen yet"
+    for process in dying:
+        shiboken6.delete(process)  # (the app's objects go: no event loop any more)
+    assert raised == [], [str(exc[1]) for exc in raised]
+    assert wait(lambda: remote.running() == [], 10)
+
+
+def test_a_hosts_browser_tabs_come_back_at_the_next_start_once_that_host_answers(remote, window, wait,  # noqa: F811
+                                                                                 logged):
+    """Check s3 of 2027-01-01 (the app here, the sessions on a host): the app quit with two browser tabs of a host's
+    sessions open; at its next start neither came back, and app.log said "not reopened: s3-chrome (It does not run.)"
+    while both ran on: the tabs kept were judged by this machine's first read alone, which lists no start of another
+    host - and the list kept was written anew without them, so they were lost for good. Now each is judged by its own
+    host's read: reopened once that host has answered (kept while it has not), left out when it lists it no more."""
+    from sandbox_ai_app import browser_tabs
+    sandboxes, terminals = window.sandboxes, window.terminals
+    running = remote.instance()
+    store = terminals.store
+    kept = [{"key": running.key, "name": "web"}, {"key": backend.remote_key("web1", "gone"), "name": "gone"},
+            {"key": backend.remote_key("far", "away"), "name": "away"}]
+    store.set(browser_tabs.SAVED, kept)
+    terminals.browsers.restored = False  # (the app's next start)
+    sandboxes.remote.pop("web1", None)  # (no host has answered yet)
+    sandboxes.apply(([], []), None)  # this machine's first read
+    assert [terminals.tabs.tabText(i) for i in range(terminals.tabs.count())] == []
+    assert store.get(browser_tabs.SAVED) == kept, "kept while their hosts have not answered"
+    sandboxes.refresh_remote(["web1"])
+    assert wait(lambda: running.key in sandboxes.instances, 30)
+    sandboxes.apply(([], []), None)
+    tabs = [terminals.tabs.tabText(i) for i in range(terminals.tabs.count())]
+    assert tabs == ["Browser: web"], tabs
+    panel = terminals.tabs.widget(0)
+    assert panel.forward is not None and wait(lambda: panel.client.ready, 15), panel.status.text()
+    said = [e["message"] for e in logged if e["where"] == "browser" and "last run" in e["message"]]
+    assert any("reopened web" in line and "not reopened: gone (It does not run.)" in line for line in said), said
+    assert store.get(browser_tabs.SAVED) == [{"key": running.key, "name": "web", "host": "web1"}, kept[2]], \
+        "the one of the host that has not answered is kept for later"
+
+
+def test_a_browser_tab_stays_while_its_session_is_orphaned_and_its_pod_runs_on(remote, window, wait):  # noqa: F811
+    """Check s3 of 2027-01-01: the launcher (supervisor) of a session on the host was killed - `list` says
+    "orphaned: its supervisor is gone, its pod still runs", its browser's container ran on (Up 41 minutes), its
+    terminal tab stayed (ui_shell.ACTIVE_TAB_STATES) - and its browser tab closed 3 s later: "its start ended". An
+    orphaned start keeps its browser's tab as it keeps its terminal's; it goes once the start is stopped."""
+    sandboxes = window.sandboxes
+    instance = remote.instance()
+    assert wait(lambda: instance.key in sandboxes.instances, 30)
+    panel = sandboxes.open_browser(sandboxes.instances[instance.key])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    remote.list_it(remote.instance(state="orphaned"))
+    sandboxes.refresh_remote(["web1"])
+    assert wait(lambda: sandboxes.instances[instance.key].state == "orphaned", 30)
+    tabs = window.terminals.tabs
+    for _ in range(2):
+        sandboxes.apply(([], []), None)
+        wait(lambda: False, 1.2)
+        assert panel.ended_at is None and tabs.indexOf(panel) >= 0, panel.status.text()
+    assert panel.client.ready and tabs.tabText(tabs.indexOf(panel)) == "Browser: web"
+    remote.list_it(remote.instance(state="stopped"))
+    sandboxes.refresh_remote(["web1"])
+    assert wait(lambda: sandboxes.instances.get(instance.key) is None or
+                sandboxes.instances[instance.key].state == "stopped", 30)
+    sandboxes.apply(([], []), None)
+    read_once_more(sandboxes, wait)  # (its end confirmed by the host's next read: CONFIRM_READS)
+    assert tabs.tabText(tabs.indexOf(panel)) == "Browser: web (ended)"
+def test_a_dropped_forward_says_its_reason_and_the_way_on_as_two_sentences(qapp):
+    # (live check 2027-01-01: the forward's ssh killed said "... the browser's display ended Reconnect makes it again."
+    # - ssh said nothing on its way out, and its reason ran into the next sentence)
+    forward = BF.Forward(None, "mac", "/home/alice/run/vnc.sock")
+    forward.state = "dropped"
+    for line, ends in (("", "display ended. Reconnect makes it again."),
+                       ("client_loop: send disconnect: Broken pipe", "Broken pipe. Reconnect makes it again."),
+                       ("Connection to mac closed.", "mac closed. Reconnect makes it again.")):
+        forward.why = forward.reason(line)
+        kind, text = forward.check()
+        assert kind == "lost" and text.endswith(ends), text
+    forward.state = "failed"
+    forward.why = forward.reason("")
+    assert forward.check()[1].endswith("could not be made. Reconnect makes it again."), forward.check()[1]
+
+
+def test_a_hosts_browser_tab_comes_back_at_the_apps_next_start_once_its_host_has_answered(remote, window, wait,  # noqa: F811
+                                                                                          logged):
+    """Live check 2027-01-01 (app on Linux, the session on a Mac host): the app quit and started again while the
+    session ran on - its terminal tab came back, its browser tab did not, and app.log said "not reopened: s2-chromium
+    (It does not run.)". The tabs kept were judged by this machine's first read alone, which lists this machine's starts
+    only; the entry was dropped for good. A host's browser tab is judged by its host's read: kept while that host has
+    not answered yet, reopened once it lists the start running, left out (and said why) once it does not."""
+    from sandbox_ai_app import browser_tabs
+    instance = remote.instance()
+    sandboxes = window.sandboxes
+    assert wait(lambda: instance.key in sandboxes.instances, 30), "the app has read the host's starts"
+    terminals = window.terminals
+    store, browsers = terminals.store, terminals.browsers
+    gone = backend.remote_key("web1", "gone")
+    kept = [{"key": instance.key, "name": "web", "host": "web1"}, {"key": gone, "name": "gone", "host": "web1"}]
+    store.set(browser_tabs.SAVED, kept)
+    browsers.restored = False  # (the app's next start)
+    sandboxes.remote_problems["web1"] = "not answered yet"  # its host's read is not there yet: nothing known of it
+    sandboxes.apply(([], []), None)  # this machine's first read
+    assert not browsers.panels(), "nothing known of it yet: not opened"
+    assert store.get(browser_tabs.SAVED) == kept, "kept until its host has answered, not dropped"
+    del sandboxes.remote_problems["web1"]  # the host answers: its start runs there
+    sandboxes.remote["web1"] = [sandboxes.instances[instance.key]]
+    sandboxes.apply(([], []), None)
+    panel = browsers.find(instance.key)
+    assert panel is not None and panel.forward is not None, [terminals.tabs.tabText(i) for i in
+                                                              range(terminals.tabs.count())]
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    said = [e["message"] for e in logged if e["where"] == "browser"]
+    assert any("reopened web" in line and "not reopened: gone (It does not run.)" in line for line in said), said
+    assert store.get(browser_tabs.SAVED) == [kept[0]], "the one that runs is kept, the ended one is not"
+    sandboxes.apply(([], []), None)  # later reads of this machine: it stays
+    assert browsers.find(instance.key) is panel and panel.ended_at is None
+
+
+def test_a_hosts_browser_whose_session_ended_keeps_saying_so_until_its_tab_closes(remote, window, wait,  # noqa: F811
+                                                                                   monkeypatch):
+    """Live check 2027-01-01 (session on a Mac host stopped from Sessions): its tab said "(ended)", but the line in it
+    read "QLocalSocket: Remote closed" - the view's next try to reach the display (it had dropped a moment before)
+    failed after the end was said and put the socket's words over it. Once its start ended the view tries no more and
+    what it says stays: its session ended."""
+    from sandbox_ai_app import browser_tabs
+    monkeypatch.setattr(browser_tabs, "AUTO_CLOSE_MS", 4000)  # (long enough to see a try after the end)
+    instance = remote.instance()
+    sandboxes = window.sandboxes
+    assert wait(lambda: instance.key in sandboxes.instances, 30), "the app has read the host's starts"
+    panel = sandboxes.open_browser(sandboxes.instances[instance.key])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    remote.display.drop()  # the session is stopped there: its browser's display goes first
+    assert wait(lambda: "connecting again" in panel.status.text(), 10), panel.status.text()
+    ended_there(remote, sandboxes)  # ... then the host's reads have the start no more
+    tabs = window.terminals.tabs
+    assert tabs.tabText(tabs.indexOf(panel)) == "Browser: web (ended)"
+    ended = panel.status.text()
+    assert "session ended" in ended, ended
+    wait(lambda: False, 2.5)  # (past the next try: RETRY_MS)
+    assert panel.status.text() == ended and panel.link_state == V.LINK_LOST, panel.status.text()
+    assert not panel.timer.isActive(), "no more tries after its start ended"
+    assert wait(lambda: tabs.indexOf(panel) < 0, 10), "its tab goes by itself"
+
+
+def test_a_forward_ended_as_the_app_quits_leaves_no_error_behind(qapp, tmp_path, monkeypatch):
+    """Live check 2027-01-01: each quit of the app with a host's browser open wrote an ERROR to app.log - "Internal C++
+    object (PySide6.QtCore.QProcess) already deleted" at browser_forward.py's reaper: the forward's ssh, killed by
+    stop_all, was still running when the app's end destroyed its QProcess, whose last finished signal then reached the
+    reaper with the object gone. Reaped once, quietly, whenever its finish comes."""
+    import shiboken6
+
+    class Sai:
+        def forward_folder(self):
+            folder = tmp_path / "fwd" / "f1"
+            folder.mkdir(parents=True)
+            return folder, folder / "v.sock"
+
+        def forward_argv(self, host, local, remote):
+            return [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "time.sleep(30)"]
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: errors.append(exc))
+    forward = BF.Forward(Sai(), "mac", "/home/alice/run/vnc.sock", key="k1")
+    assert forward.start()
+    process = forward.process
+    assert process.waitForStarted(5000)
+    forward.stop()  # (stop_all as the app quits: killed, kept until its finish is seen)
+    assert process in BF._dying
+    shiboken6.delete(process)  # the app's end destroys it while its ssh is still being reaped
+    qapp.processEvents()
+    assert not errors, [str(exc[1]) for exc in errors]
+    assert process not in BF._dying
+def test_a_hosts_browser_tab_open_when_the_app_ended_comes_back_once_its_host_answers(remote, window, wait):  # noqa: F811
+    """Live on the Mac 2027-01-01: the browser tab of a session on another host, open when the app ended, never came
+    back at the app's next start, while that session and its browser ran on ("not reopened: ... (It does not run.)"):
+    the tabs kept were judged by this machine's first read alone, which lists this machine's starts only. A tab of a
+    host's start waits for that host's read: reopened when it lists the start running with its browser, left out (and
+    said) when it lists it no more - kept meanwhile, also while the host does not answer."""
+    from sandbox_ai_app import browser_tabs
+    instance = remote.instance()
+    tabs = window.terminals.browsers
+    store = window.terminals.store
+    sandboxes = window.sandboxes
+    tabs.restored = False
+    store.set(browser_tabs.SAVED, [{"key": instance.key, "name": "web"}])
+    sandboxes.remote_problems["web1"] = "No route to host"  # its host has not answered yet
+    sandboxes.remote.pop("web1", None)
+    sandboxes.apply(([], []), None)  # this machine's first read: nothing of it runs here
+    assert tabs.find(instance.key) is None
+    assert store.get(browser_tabs.SAVED) == [{"key": instance.key, "name": "web"}], "kept while its host is not read"
+    del sandboxes.remote_problems["web1"]
+    assert wait(lambda: instance.key in sandboxes.instances, 30), "the app has read the host's starts"
+    assert wait(lambda: (sandboxes.apply(([], []), None), tabs.find(instance.key))[1] is not None, 15), \
+        "reopened once its host lists it running"
+    panel = tabs.find(instance.key)
+    assert panel.forward is not None and wait(lambda: panel.client.ready, 15), panel.status.text()
+    # a kept tab of a start its host lists no more: left out, not kept
+    panel_key = instance.key
+    tabs.close(panel)
+    tabs.restored = False
+    store.set(browser_tabs.SAVED, [{"key": "host:web1:gone", "name": "gone"}])
+    sandboxes.apply(([], []), None)
+    assert tabs.find("host:web1:gone") is None and panel_key != "host:web1:gone"
+    assert store.get(browser_tabs.SAVED) == []
+def test_a_hosts_browser_tab_comes_back_after_an_app_restart_check_s4(remote, window,  # noqa: F811
+                                                                                          wait):
+    """Live (2027-01-01, the app on Linux, the session on a Mac host): the app quit with the browser tabs of two
+    sessions on the host open, and started again - "browser tabs of the app's last run: reopened none; not reopened:
+    bs4r (It does not run.); bs4s (It does not run.)", while both ran. The first read of this machine judged them
+    (only this machine's starts are in it) and dropped them from what is kept. Now each is judged by its own host's
+    read: kept until that host has answered, then reopened while it runs there; one its host no longer runs is left
+    out, said."""
+    from sandbox_ai_app import browser_tabs
+    instance = remote.instance()
+    sandboxes, terminals = window.sandboxes, window.terminals
+    assert wait(lambda: instance.key in sandboxes.instances, 30), "the app has read the host's starts"
+    store = terminals.store
+    saved = [{"key": instance.key, "name": "web"}, {"key": backend.remote_key("web1", "gone"), "name": "gone"}]
+    # the app's next start: nothing of the host is read yet, this machine's first read comes first
+    sandboxes.remote.pop("web1", None)
+    store.set(browser_tabs.SAVED, saved)
+    browsers = terminals.browsers
+    browsers.restored = False
+    sandboxes.apply(([], []), None)
+    assert browsers.panels() == [] and store.get(browser_tabs.SAVED) == saved, "kept until its host answers"
+    sandboxes.remote_problems["web1"] = "No route to host"  # its host does not answer (yet): still kept
+    sandboxes.apply(([], []), None)
+    assert browsers.panels() == [] and store.get(browser_tabs.SAVED) == saved
+    del sandboxes.remote_problems["web1"]
+    sandboxes.remote["web1"] = [instance]  # its host's read: it runs there
+    sandboxes.apply(([], []), None)
+    tabs = terminals.tabs
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["Browser: web"]
+    (panel,) = browsers.panels()
+    assert panel.forward is not None and wait(lambda: panel.client.ready, 15), panel.status.text()
+    assert store.get(browser_tabs.SAVED) == [{"key": instance.key, "name": "web", "host": "web1"}], "the one it runs no more is left out"
+    sandboxes.apply(([], []), None)  # later reads: it stays, opened once
+    assert browsers.panels() == [panel]
+
+
+def test_a_hosts_browser_that_ended_and_came_back_there_is_said_in_its_tab(remote, window, wait):  # noqa: F811
+    """Check 5 (2027-01-01, the user's setup: the app here, the session on a host): a browser on another host that
+    ended (its window closed, a crash) was started again there by its runtime and the tab never said it - the view
+    looked for its display's state beside a local socket only. The host's listing names it now (list --json browser
+    "display"); each of this machine's reads says a new end in the tab, once; one from before the tab opened is not
+    news. A browser its runtime does not start again any more is said with Start it again."""
+    instance = remote.instance()
+    instance.record["browser"]["display"] = {"ended": {"why": "its window was closed", "count": 1}, "gone": None}
+    remote.list_it(instance)
+    assert wait(lambda: instance.key in window.sandboxes.instances, 30), "the app has read the host's starts"
+    sandboxes = window.sandboxes
+    panel = sandboxes.open_browser(sandboxes.instances[instance.key])
+    assert wait(lambda: panel.client.ready, 15), panel.status.text()
+    sandboxes.apply(([], []), None)
+    assert "ended" not in panel.status.text(), "an end from before the tab opened is not news"
+
+    def listed(display):
+        again = remote.instance()
+        again.record["browser"]["display"] = display
+        sandboxes.remote["web1"] = [again]
+        sandboxes.apply(([], []), None)
+    listed({"ended": {"why": "signal SIGSEGV", "count": 2}, "gone": None})
+    assert panel.status.text() == "Its browser ended (signal SIGSEGV); it starts again.", panel.status.text()
+    listed({"ended": {"why": "it ended", "count": 21}, "gone": "it ended 21 times within 10 minutes"})
+    assert panel.gone and panel.status.text().startswith("Its browser does not run: it ended 21 times"), \
+        panel.status.text()
+    assert panel.again.text() == "Start it again"

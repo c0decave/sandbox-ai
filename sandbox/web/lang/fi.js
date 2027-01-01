@@ -4116,4 +4116,6 @@ addLanguage("fi", {
   "Install the older release…": "Asenna vanhempi julkaisu…",
   "Install the older release on all of them…": "Asenna vanhempi julkaisu kaikkiin…",
   "an older release than the installed one": "asennettua vanhempi julkaisu",
+  "The disk of {host} is full.": "Isännän {host} levy on täynnä.",
+  "Free space on {host}…": "Vapauta tilaa isännällä {host}…",
 });

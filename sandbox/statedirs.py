@@ -33,6 +33,7 @@ cannot be read is counted ("unreadable") and passed. Standard library only, Pyth
 import argparse
 import collections
 import contextlib
+import errno
 import gzip
 import importlib.util
 import json
@@ -828,7 +829,154 @@ def remove_images(images, run=subprocess.run, timeout=120):
             removed.append(ident)
         else:
             stayed[ident] = (result.stderr or "").strip()[-200:]
+            if disk_full(stayed[ident]):
+                not_tried(images, ident, stayed, lambda ref: re.fullmatch(r"[0-9a-f]{12,64}", str(ref)))
+                break
     return removed, stayed
+
+
+# A full disk: Podman writes its whole image list anew for every removal (overlay-images/images.json, through a
+# temporary file beside it) - with no room for that, every `podman image rm` fails the same way (user report
+# 2027-01-01: 17 times "no space left on device", nothing freed). The first such failure ends the removals; gc makes
+# room without Podman (make_room_for_podman) and tries once more.
+DISK_FULL = re.compile(r"no space left on device|disk quota exceeded|database or disk is full", re.I)
+NOT_TRIED = "not tried: the disk is full (no space left on device)"
+
+
+def disk_full(why):
+    """Whether WHY (what a command said) is a full disk (or quota)."""
+    return isinstance(why, str) and bool(DISK_FULL.search(why))
+
+
+def not_tried(refs, failed, stayed, valid):
+    """The refs of REFS after FAILED (a full disk) into STAYED as not tried (each fails the same way)."""
+    seen = False
+    for ref in refs:
+        ref = str(ref)
+        if ref == failed:
+            seen = True
+        elif seen and valid(ref) and ref not in stayed:
+            stayed[ref] = NOT_TRIED
+
+
+# Leftovers of Podman builds and pulls that ended (killed, a full disk, a reboot): buildah's working folders and the
+# blobs containers/image downloads into, in $TMPDIR or /var/tmp - often gigabytes, and removed without Podman (which
+# cannot write on a full disk). Only one's own, only those not written for LEFTOVER_HOURS, never while a build, pull,
+# load, push or commit of Podman or buildah runs (podman_busy).
+PODMAN_LEFTOVER = re.compile(r"buildah\d+|container_images_[a-z_]*?\d+")
+LEFTOVER_HOURS = 6
+PODMAN_WRITERS = {"build", "buildx", "bud", "pull", "load", "import", "push", "commit", "save", "from", "run",
+                  "create", "play", "kube"}
+
+
+def podman_busy(proc="/proc"):
+    """Whether a Podman or buildah command that writes into the temporary folder (a build, pull, load, ...) runs now
+    (Linux: /proc; elsewhere nothing is seen - and no leftover is taken, podman_leftovers)."""
+    try:
+        pids = [entry.name for entry in os.scandir(proc) if entry.name.isdigit()]
+    except OSError:
+        return True  # (not seen: taken as busy, nothing is removed)
+    for pid in pids:
+        try:
+            argv = Path(proc, pid, "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        words = [os.path.basename(arg.decode(errors="replace")) for arg in argv if arg]
+        if words and words[0] in ("podman", "buildah") and PODMAN_WRITERS & set(words[1:4]):
+            return True
+    return False
+
+
+def podman_leftovers(roots=None, now=None, busy=podman_busy, hours=LEFTOVER_HOURS):
+    """[{"path", "bytes"}] of the leftovers of Podman builds and pulls in ROOTS ($TMPDIR, else /var/tmp): one's own, not
+    written for HOURS, not links; [] while a build or pull runs (BUSY) or where /proc is not there (macOS: Podman
+    builds in its machine)."""
+    if roots is None:
+        if not os.path.isdir("/proc"):
+            return []
+        roots = [os.environ.get("TMPDIR") or "/var/tmp"]  # (where buildah and containers/image put them)
+    if busy():
+        return []
+    now = time.time() if now is None else now
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    found, seen, scan = [], set(), Scan()
+    for root in roots:
+        try:
+            real = os.path.realpath(root)
+            if real in seen:
+                continue
+            seen.add(real)
+            listing = list(os.scandir(real))
+        except OSError:
+            continue
+        for entry in listing:
+            if not PODMAN_LEFTOVER.fullmatch(entry.name):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or (uid is not None and info.st_uid != uid) \
+                    or info.st_mtime > now - hours * 3600:
+                continue
+            found.append({"path": entry.path, "bytes": scan.size(entry.path)})
+    return sorted(found, key=lambda item: -item["bytes"])
+
+
+class PodmanRoom:
+    """Podman removals one after the other on a possibly full disk (Podman writes its lists anew for each): the first
+    "no space left" makes room once without Podman (the leftovers of its builds and pulls, podman_leftovers) and
+    tries that removal again; still full, every later one is not tried (NOT_TRIED: each would fail the same way).
+    FREED: the bytes made room with; FULL: still full."""
+
+    def __init__(self, leftovers=None, remove=None):
+        self.full, self.tried, self.freed = False, False, 0
+        self.leftovers, self.remove = leftovers or podman_leftovers, remove or remove_podman_leftovers
+
+    def attempt(self, call):
+        """CALL() -> None (done) or what Podman said: that, NOT_TRIED once the disk is known full."""
+        if self.full:
+            return NOT_TRIED
+        why = call()
+        if why and disk_full(why) and not self.tried:
+            self.tried = True
+            try:
+                gone = self.remove(self.leftovers())
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                gone = {"removed": [], "bytes": 0}
+            self.freed = gone["bytes"]
+            if gone["removed"]:
+                why = call()
+        if why and disk_full(why):
+            self.full = True
+        return why
+
+
+def remove_podman_leftovers(found, run=subprocess.run):
+    """The leftovers FOUND (podman_leftovers) removed - a build's files of the user namespace's other ids through
+    `podman unshare rm -rf` (which writes nothing of Podman's). {"removed", "bytes", "errors"}."""
+    result = {"removed": [], "bytes": 0, "errors": []}
+    for item in found:
+        path = item["path"]
+        try:
+            if os.path.islink(path) or not os.path.lexists(path):
+                continue
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+                if os.path.lexists(path):
+                    run(["podman", "unshare", "rm", "-rf", "--", path], capture_output=True, text=True, timeout=300,
+                        stdin=subprocess.DEVNULL)
+            else:
+                os.unlink(path)
+        except (OSError, subprocess.SubprocessError) as exc:
+            result["errors"].append(f"{path}: {exc}")
+            continue
+        if os.path.lexists(path):
+            result["errors"].append(f"{path}: not all of it could be removed")
+            continue
+        result["removed"].append(path)
+        result["bytes"] += item["bytes"]
+    return result
 
 
 # Podman's images by what they are to sandbox-ai (image_groups): why Podman's "reclaimable" (every image no container
@@ -982,6 +1130,9 @@ def remove_image_refs(refs, run=subprocess.run, timeout=120):
             removed.append(ref)
         else:
             stayed[ref] = (result.stderr or "").strip()[-200:]
+            if disk_full(stayed[ref]):
+                not_tried(refs, ref, stayed, lambda other: IMAGE_REF.fullmatch(other) and not other.startswith("-"))
+                break
     return removed, stayed
 
 
@@ -1507,6 +1658,7 @@ def compact(log_root=None, live_runs=(), busy_dirs=(), dry_run=False, budget=Non
         folders = sorted(p for p in log_root.iterdir() if p.is_dir() and not p.is_symlink())
     except OSError:
         folders = []
+    full = False  # (a compression or split the disk could not take: the later ones are not tried - the drops are)
     for folder in folders:
         try:
             entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
@@ -1554,6 +1706,8 @@ def compact(log_root=None, live_runs=(), busy_dirs=(), dry_run=False, budget=Non
                 if dry_run:
                     result["compressed"].append({"path": entry.path, "bytes": Scan.used(info)})
                     continue
+                if full:
+                    continue
                 if match.re is PER_RUN and match.group(1) == "connections" and not match.group(4):
                     with contextlib.suppress(OSError):  # (a rotation that never emptied the log: no duplicates)
                         removed = undo_cut_rotation(entry.path)
@@ -1563,8 +1717,8 @@ def compact(log_root=None, live_runs=(), busy_dirs=(), dry_run=False, budget=Non
                     saved = compress(entry.path)
                 except OSError as exc:
                     result["errors"].append(f"{entry.path}: {exc}")
-                    if getattr(exc, "errno", None) == 28:  # ENOSPC: nothing more fits
-                        return result
+                    # ENOSPC, a quota: nothing more fits - the rest not compressed, but the caps still drop
+                    full = full or getattr(exc, "errno", None) in (errno.ENOSPC, errno.EDQUOT)
                     continue
                 result["compressed"].append({"path": entry.path, "bytes": Scan.used(info)})
                 result["saved"] += saved
@@ -1575,12 +1729,13 @@ def compact(log_root=None, live_runs=(), busy_dirs=(), dry_run=False, budget=Non
                 if dry_run:
                     result["split"].append({"path": entry.path, "bytes": Scan.used(info) - SHARED_KEEP})
                     continue
+                if full:
+                    continue
                 try:
                     saved = split(entry.path, keep=SHARED_KEEP, when=now)
                 except OSError as exc:
                     result["errors"].append(f"{entry.path}: {exc}")
-                    if getattr(exc, "errno", None) == 28:
-                        return result
+                    full = full or getattr(exc, "errno", None) in (errno.ENOSPC, errno.EDQUOT)
                     continue
                 result["split"].append({"path": entry.path, "bytes": Scan.used(info) - SHARED_KEEP})
                 result["saved"] += saved

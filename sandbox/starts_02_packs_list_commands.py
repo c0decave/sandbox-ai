@@ -309,6 +309,8 @@ def global_plan(measured):
               (part("rootfs").get("bytes", 0), "the MCP root file systems no server uses"),
               (part("mcp_archives").get("bytes", 0), f"{part('mcp_archives').get('count', 0)} source archive(s) of "
                "mcp add --build unused for 14 days"),
+              (part("podman_leftovers").get("bytes", 0), f"{part('podman_leftovers').get('count', 0)} leftover(s) "
+               "of Podman builds and pulls that ended"),
               (old_logs, f"{aged.get('found', 0)} log file(s) older than {aged.get('days')} days (log_days)"),
               (due.get("bytes", 0), f"{due.get('count', 0)} kept start(s) past their expiry, with their HOME")]
     pieces = [(value, text) for value, text in pieces if value]
@@ -571,7 +573,7 @@ def show_home_items(items, verb, out=print, colour=None):
            footer=[size(sum(item["bytes"] for item in items)), "", "", "Total"] if len(rows) > 1 else None)
 
 
-def leftover_pods(found, result, dry_run):
+def leftover_pods(found, result, dry_run, room=None):
     """The leftover pods of the local Podman (liveness.leftover_pods) into RESULT["pods"], removed unless DRY_RUN; the
     pods that still run although no start of FOUND uses them into RESULT["orphaned_pods"]. Nothing without Podman."""
     liveness = module("liveness")
@@ -591,11 +593,12 @@ def leftover_pods(found, result, dry_run):
     if pods is None:
         return
     names = [name for name, _ in pods]
-    result["pods"] = names if dry_run else liveness.remove_pods(names)
+    result["pods"] = names if dry_run else liveness.remove_pods(names, room=room,
+                                                                  stayed=result.setdefault("podman_kept", {}))
     result["orphaned_pods"] = liveness.unknown_live_pods(in_use) or []
 
 
-def leftover_lends(result, dry_run):
+def leftover_lends(result, dry_run, room=None):
     """The folders (macOS: and the Podman volumes) of lent VPN tunnels that starts left behind which ended without
     their cleanup (killed, a reboot) into RESULT["lends"] - the runs' names - removed unless DRY_RUN (vpn.py
     lend_leftovers). A run counts as ended only when its launcher holds no lock on its folder, no run of that name is
@@ -615,7 +618,8 @@ def leftover_lends(result, dry_run):
         # lent tunnels are looked at and removed without it)
         vpn = launcher().load_vpn_module() if "agent_sandbox" in _modules else module("vpn")
         result["lends"] = vpn.lend_leftovers(
-            alive, ["podman"] if sys.platform == "darwin" else None, remove=not dry_run)
+            alive, ["podman"] if sys.platform == "darwin" else None, remove=not dry_run,
+            **({} if room is None else {"room": room, "stayed": result.setdefault("podman_kept", {})}))
     except (OSError, ValueError) as exc:
         LOG.warning("starts", "gc: the lent VPN tunnels' leftovers were not looked at", exc)
 
@@ -629,7 +633,7 @@ def leftover_servers(result, dry_run):
     result["servers"] = end_unused_servers(dry_run=dry_run)
 
 
-def leftover_cairn_volumes(result, dry_run):
+def leftover_cairn_volumes(result, dry_run, room=None):
     """The Podman volumes of Cairn's relay (macOS) that runs which ended without their cleanup left behind into
     RESULT["cairn_volumes"] - the runs' names - removed unless DRY_RUN (liveness.leftover_cairn_volumes). A run is
     alive while it is registered or orphaned, or Podman lists a running container in its pod or does not answer."""
@@ -641,10 +645,11 @@ def leftover_cairn_volumes(result, dry_run):
         if run in live:
             return True
         return liveness.pod_live(liveness.pod_of({"run": run})) is not False
-    result["cairn_volumes"] = liveness.leftover_cairn_volumes(alive, remove=not dry_run)
+    result["cairn_volumes"] = liveness.leftover_cairn_volumes(alive, remove=not dry_run, room=room,
+                                                              stayed=result.setdefault("podman_kept", {}))
 
 
-def leftover_service_volumes(result, dry_run):
+def leftover_service_volumes(result, dry_run, room=None):
     """The kept data volumes (ARTEX's, kept with the session by default; a --service's keep=yes) of starts that are
     gone into RESULT["service_volumes"] - the volumes' names - removed unless DRY_RUN (services.leftover_volumes).
     A start is there while its directory is (sessions.root()); a root that cannot be read removes nothing."""
@@ -658,7 +663,8 @@ def leftover_service_volumes(result, dry_run):
         result["skipped"].append({"name": "data volumes", "reason": str(exc)})
         return
     services = module("services")
-    result["service_volumes"] = services.leftover_volumes(keys, remove=not dry_run, state=services.state_id(root))
+    result["service_volumes"] = services.leftover_volumes(keys, remove=not dry_run, state=services.state_id(root),
+                                                          room=room, stayed=result.setdefault("podman_kept", {}))
     # ARTEX's data whose session is gone stays (its findings: the human removes it), but it is said, so that the
     # disk does not fill unnoticed: sandbox-ai artex data list | delete.
     if keys is not None:
@@ -685,6 +691,42 @@ def leftover_remote_mounts(result, dry_run):
                                for run, source, point, why in found]
 
 
+def disk_full_kept(result):
+    """What gc could not remove because the disk is full (Podman cannot even write its lists): {"image": [ref],
+    "pod": [name], "volume": [name]} - empty lists where nothing stayed for it."""
+    statedirs = module("statedirs")
+    kept = {"image": [ref for ref, why in (result.get("images_kept") or {}).items() if statedirs.disk_full(why)],
+            "pod": [], "volume": []}
+    for what, why in (result.get("podman_kept") or {}).items():
+        kind, _, name = str(what).partition(" ")
+        if statedirs.disk_full(why) and kind in kept:
+            kept[kind].append(name)
+    return kept
+
+
+def show_disk_full(result, out=print, colour=None):
+    """A full disk that kept Podman from removing images (pods, volumes), said once, first (the error; what was freed
+    to make room below it) - not once per image."""
+    statedirs, t = module("statedirs"), module("textout")
+    kept = disk_full_kept(result)
+    if not any(kept.values()):
+        return
+    room = result.get("disk_full") or {}
+    size = statedirs.human
+    where = room.get("where")
+    disk = f" ({launcher_printable(where)}: {size(room.get('free') or 0)} free)" if where else ""
+    what = ", ".join(f"{len(names)} {kind}(s)" for kind, names in kept.items() if names)
+    out(t.style(f"error: the disk is full{disk} - Podman cannot even write its lists: {what} not removed", "error",
+                t.colour_enabled() if colour is None else colour))
+    for item in room.get("items") or []:
+        out(f"  freed first: {item['what']} ({size(item['bytes'])})")
+    if not room.get("items"):
+        out("  nothing here could be freed without Podman: remove files of your own on that disk, then run this "
+            "again (sandbox-ai gc --usage: what sandbox-ai keeps there)")
+    elif room.get("still_full"):
+        out("  still not enough room: remove files of your own on that disk, then run this again")
+
+
 def show_gc(result, out=print, as_json=False, colour=None):
     """What gc did (or would do: --dry-run), one line per action; what it left alone in the warning colour."""
     if as_json:
@@ -698,6 +740,7 @@ def show_gc(result, out=print, as_json=False, colour=None):
         said(t.style(line, "warn", colour) if line.startswith(("left alone", "left as it was")) else line)
     printable = launcher_printable
     verb = "would remove" if result["dry_run"] else "removed"
+    show_disk_full(result, said, colour)
     for name in result["leftovers"]:
         out(f"{verb} the leftovers of {printable(name)} (ended; its HOME was not kept)")
     for entry in result["removed"]:
@@ -776,8 +819,10 @@ def show_gc(result, out=print, as_json=False, colour=None):
     rules = result.get("rules") or {}
     for action in rules.get("actions") or []:
         out(f"storage rule: {'would ' if result['dry_run'] else ''}{printable(module('storage').action_text(action))}")
+    statedirs = module("statedirs")
     for ident, why in (result.get("images_kept") or {}).items():
-        out(f"left alone: the image {printable(ident)}: {printable(why)}")
+        if not statedirs.disk_full(why):  # (a full disk: said once, show_disk_full)
+            out(f"left alone: the image {printable(ident)}: {printable(why)}")
     for item in result.get("log_folders") or []:
         project = item.get("project")
         out(f"{verb} the log folder {printable(item['name'])} ({size(item['bytes'])}; last written "
@@ -828,6 +873,13 @@ def show_gc(result, out=print, as_json=False, colour=None):
             + size(archives["freed"] if not result["dry_run"] else archives["bytes"]) + ")")
     for error in (archives.get("errors") or [])[:5]:
         out(f"left as it was: {printable(error)}")
+    leftovers = result.get("podman_leftovers") or {}
+    if leftovers.get("found"):
+        out(("would remove" if result["dry_run"] else "removed")
+            + f" {leftovers['found'] if result['dry_run'] else len(leftovers['removed'])} leftover(s) of Podman builds "
+            "and pulls that ended (" + size(leftovers["bytes"] if result["dry_run"] else leftovers["freed"]) + ")")
+    for error in (leftovers.get("errors") or [])[:5]:
+        out(f"left as it was: {printable(error)}")
     for item in result.get("checkpoints") or []:
         if item.get("error"):
             out(f"left as it was: the checkpoints of {printable(item.get('project') or item['store'])}: "
@@ -844,7 +896,7 @@ def show_gc(result, out=print, as_json=False, colour=None):
     for directory in result["damaged"]:
         out(f"left alone: {printable(directory)} is damaged (no readable session.json); remove it by hand")
     if not (result["leftovers"] or result["removed"] or result["histories"] or result.get("pods")
-            or result.get("pruned")
+            or result.get("pruned") or any(disk_full_kept(result).values())
             or result.get("lends") or result.get("servers") or result.get("cairn_volumes") or result.get("service_volumes")
             or result.get("caches")
             or result.get("images")
@@ -954,6 +1006,8 @@ def usage(days=None, logs_days=None):
         "log_days": expire_logs(dry_run=True),
         # the source archives of mcp add --build that plain gc removes (unused for 14 days)
         "mcp_archives": build_archives_usage(),
+        # the leftovers of Podman builds and pulls that ended, which plain gc removes
+        "podman_leftovers": podman_leftovers_usage(),
         "rootfs": rootfs_usage(),
         "caches": {"count": sum(1 for item in stopped_kept if item["home"]["caches"]),
                    "bytes": sum(sum(item["home"]["caches"].values()) for item in stopped_kept)},
@@ -973,6 +1027,15 @@ def usage(days=None, logs_days=None):
 
 
 PACK_DAYS = 30  # gc --usage names what gc --pack --older-than 30 would pack
+
+
+def podman_leftovers_usage():
+    """{"count", "bytes"} of the leftovers of Podman builds and pulls that plain gc removes."""
+    try:
+        found = module("statedirs").podman_leftovers()
+    except (OSError, ValueError, RuntimeError):
+        found = []
+    return {"count": len(found), "bytes": sum(item["bytes"] for item in found)}
 
 
 def build_archives_usage():
@@ -1017,7 +1080,8 @@ def free_by_part(would):
     old_logs = aged.get("bytes", 0) if aged.get("found") and not (
         aged.get("removed_from") and (seconds(aged["removed_from"]) or 0) > time.time()) else 0
     return {"starts": starts_, "logs": entry("compress").get("saves", 0) + old_logs,
-            "data": entry("rootfs").get("bytes", 0), "cache": entry("mcp_archives").get("bytes", 0),
+            "data": entry("rootfs").get("bytes", 0),
+            "cache": entry("mcp_archives").get("bytes", 0) + entry("podman_leftovers").get("bytes", 0),
             "podman_images": entry("images").get("bytes", 0)}
 
 
@@ -2565,12 +2629,17 @@ def main(argv, out=print, ask=None, err=None):
                                    ask=ask):
                         out("nothing compacted")
                         return 1
-            show_gc(gc(args.older_than, args.dry_run, compact=not args.no_compact, caches=args.caches,
-                       images=args.images, logs_days=logs_days, kinds=kinds,
-                       transcripts_days=args.transcripts, homes=args.home, compact_days=compact_days,
-                       only=args.only, models=args.models, keep_per_project=args.keep_per_project,
-                       **({} if confirmed is None else {"only_ids": confirmed}),
-                       **({} if args.min_age is None else {"min_age": args.min_age})), out, args.json)
+            collected = gc(args.older_than, args.dry_run, compact=not args.no_compact, caches=args.caches,
+                           images=args.images, logs_days=logs_days, kinds=kinds,
+                           transcripts_days=args.transcripts, homes=args.home, compact_days=compact_days,
+                           only=args.only, models=args.models, keep_per_project=args.keep_per_project,
+                           **({} if confirmed is None else {"only_ids": confirmed}),
+                           **({} if args.min_age is None else {"min_age": args.min_age}))
+            show_gc(collected, out, args.json)
+            if any(disk_full_kept(collected).values()):
+                if args.json:  # (the app and the web page say the error, not "applied": the words on stderr)
+                    show_disk_full(collected, lambda line: print(line, file=sys.stderr), False)
+                return 1  # (the images stayed: the disk is full)
             return 0
         if args.command == "shell":
             return shell(args.name, shell_command, False if args.no_tty else None, out)

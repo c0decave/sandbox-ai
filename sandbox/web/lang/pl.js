@@ -4116,4 +4116,6 @@ addLanguage("pl", {
   "Install the older release…": "Zainstaluj starsze wydanie…",
   "Install the older release on all of them…": "Zainstaluj starsze wydanie na wszystkich…",
   "an older release than the installed one": "wydanie starsze niż zainstalowane",
+  "The disk of {host} is full.": "Dysk {host} jest pełny.",
+  "Free space on {host}…": "Zwolnij miejsce na {host}…",
 });

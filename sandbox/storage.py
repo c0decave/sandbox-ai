@@ -491,10 +491,29 @@ def ensure_continuable(home):
 
 
 def write_json(path, document):
+    """DOCUMENT written to PATH through a temporary file beside it - removed again when the write fails (a full disk:
+    never a half-written file left to fill it further)."""
     path = Path(path)
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temp.write_text(json.dumps(document, indent=1))
-    os.replace(temp, path)
+    try:
+        temp.write_text(json.dumps(document, indent=1))
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise
+
+
+def kept_note(path, document):
+    """write_json for the check's own bookkeeping (its growth history, its last check, the rules' actions not said
+    yet): a failure - a full disk, where the check is the way out - costs only that note, never the check. True if
+    written."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, document)
+    except OSError:
+        return False
+    return True
 
 
 def read_state(name, env=None):
@@ -532,9 +551,7 @@ def remember(sizes, now=None, env=None):
     """This check's SIZES ({id: (name, bytes)}) added to the history (the oldest beyond HISTORY_KEEP go)."""
     checks = history(env) + [{"time": iso(time.time() if now is None else now),
                               "starts": {key: {"name": name, "bytes": size} for key, (name, size) in sizes.items()}}]
-    root = state_root(env)
-    root.mkdir(parents=True, exist_ok=True)
-    write_json(root / HISTORY, {"checks": checks[-HISTORY_KEEP:]})
+    return kept_note(state_root(env) / HISTORY, {"checks": checks[-HISTORY_KEEP:]})
 
 
 def last_sizes(env=None):
@@ -565,9 +582,7 @@ def note_actions(actions, env=None):
     found = read_state(STATE, env)
     unsaid = found.get("unsaid") if isinstance(found.get("unsaid"), list) else []
     found["unsaid"] = (unsaid + actions)[-200:]
-    root = state_root(env)
-    root.mkdir(parents=True, exist_ok=True)
-    write_json(root / STATE, found)
+    return kept_note(state_root(env) / STATE, found)
 
 
 def take_unsaid(env=None, keep=False):
@@ -576,16 +591,14 @@ def take_unsaid(env=None, keep=False):
     unsaid = found.get("unsaid") if isinstance(found.get("unsaid"), list) else []
     if unsaid and not keep:
         found["unsaid"] = []
-        write_json(state_root(env) / STATE, found)
+        kept_note(state_root(env) / STATE, found)  # (not written: said once more at the next check)
     return [entry for entry in unsaid if isinstance(entry, dict)]
 
 
 def remember_check(summary, env=None):
     found = read_state(STATE, env)
     found["last_check"] = summary
-    root = state_root(env)
-    root.mkdir(parents=True, exist_ok=True)
-    write_json(root / STATE, found)
+    return kept_note(state_root(env) / STATE, found)
 
 
 def notice(total, threshold, grew, actions, where="here"):

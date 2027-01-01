@@ -301,13 +301,30 @@ def keep_log(a, record, container, run, component=COMPONENT):
     return None
 
 
-def remove(a, record, container, run, component=COMPONENT):
-    """The browser's container (or the service COMPONENT's) removed, its output kept first; never raises."""
+def remove(a, record, container, run, component=COMPONENT, failed=None):
+    """The browser's container (or the service COMPONENT's) removed, its output kept first; never raises. FAILED (a
+    list): gets Podman's words when it did not remove it (one that is gone already is removed)."""
     kept = keep_log(a, record, container, run, component)
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        run(launcher().podman_command(a, "rm", "--force", "--time", "5", container), stdin=subprocess.DEVNULL,
-            capture_output=True, timeout=120)
+    try:
+        done = run(launcher().podman_command(a, "rm", "--force", "--time", "5", container), stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if failed is not None:
+            failed.append(str(exc) or type(exc).__name__)
+        return kept
+    said = done.stderr if isinstance(done.stderr, str) else (done.stderr or b"").decode(errors="replace")
+    if failed is not None and done.returncode != 0 and "no such container" not in said:
+        failed.append(said.strip()[-300:] or f"exit status {done.returncode}")
     return kept
+
+
+def not_removed(shown, what, failed):
+    """The refusal of a stop whose container Podman did not remove (FAILED: its words): a full disk said as one."""
+    said = failed[0]
+    if services().DISK_FULL.search(said):
+        return Refused(f"{shown}: {what} was not stopped - the disk is full: Podman cannot write its state (sandbox-ai "
+                       "gc --check shows what can be freed), then stop it again")
+    return Refused(f"{shown}: {what} was not stopped - Podman did not remove its container: {printable(said)}")
 
 
 def wait_ready(a, record, service, ask, sleep=time.sleep, clock=time.monotonic):
@@ -731,7 +748,10 @@ def stop(name, out=print, run=None):
     if not isinstance(container, str) or not container.endswith(f"-service-{COMPONENT}"):
         raise Refused(f"{shown}: its browser's container is not known")
     with mcp().run_lock(record):
-        kept = remove(a, record, container, run)
+        failed = []
+        kept = remove(a, record, container, run, failed=failed)
+        if failed:  # (still there: run.json keeps it, so the same stop removes it once Podman can)
+            raise not_removed(shown, "its browser", failed)
         browser().remove_vnc_dir(browser().vnc_dir(a))
         mcp().starts_module().rewrite_json(run_json(record), {"browser": None, "components_added": added_entries(
             record)})
@@ -817,7 +837,7 @@ def container_state(a, container, run=None):
     try:
         state = json.loads(done.stdout)[0]["State"]
         status = str(state.get("Status") or "").lower()
-    except (ValueError, LookupError, TypeError, AttributeError):
+    except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
         return None
     code = state.get("ExitCode")
     return {"status": status, "running": status == "running", "ended": status in ENDED_STATES,
@@ -847,11 +867,43 @@ def browser_ended(record, run=None):
             not record.get("directory") or not record.get("run"):
         return None
     a = run_namespace(record)
-    gone = (browser().display_state(browser().vnc_dir(a)) or {}).get("gone")
-    if gone:
-        return gone
+    shown = browser().display_state(browser().vnc_dir(a))
+    if (shown or {}).get("gone"):
+        return shown["gone"]
     found = container_state(a, container, run)
-    return ended_words(found) if found is not None and found["ended"] else None
+    return ended_words(found) if ended_for_certain(found, shown) else None
+
+
+def ended_for_certain(found, shown):
+    """The browser's container (FOUND: container_state) ended - not one still to come: run.json names the browser from
+    the start's first moment, its container is made later (with its pod, the image checked); Podman's "no such
+    container" with no display state (SHOWN: its runtime never ran) is that one. Taken for removed, the app's view
+    said "its container is gone" and stopped trying while the browser came up (check 5, 2027-01-01)."""
+    return found is not None and found["ended"] and not (found["status"] == "removed" and shown is None)
+
+
+def serve_view_again(record, have, found):
+    """macOS (podman machine): the host's relay to the display of the browser HAVE (browser.start_view_relay, started
+    with the browser only) started again when nothing serves its socket while the browser's container runs (FOUND:
+    container_state) - it ended (killed, crashed) and the app's view said "Remote closed - connecting again…" for two
+    minutes, then only that, the browser running on (check 5, 2027-01-01). True when it was started."""
+    l = launcher()
+    a = run_namespace(record)
+    a.browser_control = have.get("control")
+    b = browser()
+    if found is None or not found.get("running") or not b.human_sees(a) or not l.on_machine(a):
+        return False
+    namespace = l.launcher_namespace()
+    folder = b.vnc_dir(a, namespace)
+    if not folder.is_dir():
+        return False
+    try:
+        return b.start_view_relay(b.view_dir(a, namespace), [folder, Path(record["directory"])],
+                                  b.view_command(a, namespace, record.get("pod"))) is not None
+    except (OSError, ValueError) as exc:  # (said where it is asked; the view goes on trying)
+        print(f"sandbox-ai browser: {printable(str(record.get('run')))}: its view's relay was not started again: "
+              f"{printable(exc)}", file=sys.stderr)
+        return False
 
 
 def status(name, run=None):
@@ -868,10 +920,13 @@ def status(name, run=None):
         container = have.get("container")
         if isinstance(container, str) and container.endswith(f"-service-{COMPONENT}"):
             found = container_state(a, container, run)
-        if found is not None and found["ended"] and not (state or {}).get("gone"):
+        if ended_for_certain(found, state) and not (state or {}).get("gone"):
             state = {"size": None, "max": None, "min": None, "resizable": False, "why": None, "refused": False,
                      "root": None, "ended": None, **(state or {}), "gone": ended_words(found)}
+    view = "served again" if have and record.get("directory") and record.get("run") and \
+        serve_view_again(record, have, found) else None
     return {"ok": True, "start": entry["name"], "run": record.get("run"),
+            **({"view": view} if view else {}),
             "browser": shown_record(have) if have else None,
             # its display's word (display.json): "refused" with why - the name of its X socket was another process's -
             # and "root": why its browser runs as the pod's root (without capabilities), not as its own user

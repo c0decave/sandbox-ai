@@ -86,7 +86,8 @@ def test_the_check_catches_a_missing_name(tmp_path):
 # SandboxAI methods that run a command, ask the keyring or read big logs (the window must keep polling the
 # approvals meanwhile, or questions are refused after a minute). Declared here; test_every_slow_backend_method_is_declared
 # finds every method of backend.py that runs a process, sleeps or calls one of these, and wants it here too.
-BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's answers for a whole sandbox: approvals_bulk.py, in a thread)
+BLOCKING_SAI = {"browser_status",  # (0.2.92: the view asks whether its browser's container runs: widgets.background)
+                "answer_all", "block_new",  # (2026-12-12: the Approvals page's answers for a whole sandbox: approvals_bulk.py, in a thread)
                 "llm_tunnels", "llm_tunnel_close", "llm_tunnel_offer", "open_llm_tunnel",  # (0.2.76: the LLM tunnels: the page, the start's preparation)
                 "local_list_json", "host_policy",  # (0.2.76: `sandbox-ai policy show` on the board's host: BoardPolicy, in the background)
                 "host_mcp_logs", "remove_orphan_secret", "host_receive_rules",  # (0.2.53: mcp logs NAME there; rules receive over SSH)

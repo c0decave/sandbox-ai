@@ -154,7 +154,9 @@ def test_the_browsers_display_comes_back_when_its_x11vnc_or_xvfb_ends(victim, vn
     crash, the out-of-memory killer in a container of 2 GB beside a browser), the container ran on without a display -
     the app's Browser tab said "closed", Reconnect was refused, for the rest of the run. Run here with the real
     browser_runtime.main, its real display and a stand-in browser: the display is started again (its stale sockets
-    gone first), the browser with it, and the VNC socket answers again."""
+    gone first), the browser with it, and the VNC socket answers again. Check 5 (2027-01-01, live on the Mac): an x11vnc
+    that ended took the X server and the browser down with it - its pages, the agent's DevTools connections gone,
+    unsaid; x11vnc alone is started again now, the browser runs on (an Xvfb that ended: all of it, said)."""
     mount = tmp_path / "mount"
     mount.mkdir()
     (mount / "vnc").symlink_to(vnc_dir)  # (the socket's path must stay short)
@@ -164,8 +166,9 @@ def test_the_browsers_display_comes_back_when_its_x11vnc_or_xvfb_ends(victim, vn
         "profile": "fresh", "tor": False}))
     real = load("sandbox_runtime_hotfix_browser_main", "sandbox/runtime.py")
     displays, browsers, handlers = [], [], []
-    start_gui = real.start_gui
+    start_gui, start_vnc, viewers = real.start_gui, real.start_vnc, []
     real.start_gui = lambda cfg: displays.append(start_gui(cfg)) or displays[-1]
+    real.start_vnc = lambda cfg, **kw: viewers.append(start_vnc(cfg, **kw)) or viewers[-1]
 
     class Browser:
         def __init__(self, argv, **_kwargs):
@@ -204,20 +207,28 @@ def test_the_browsers_display_comes_back_when_its_x11vnc_or_xvfb_ends(victim, vn
             steps["killed"] = process.pid
             process.kill()
             process.wait()
-        elif steps["killed"] is not None and len(displays) == 2 and answers() and len(browsers) == 2:
+        elif steps["killed"] is not None and answers() and (
+                len(displays) == 2 and len(browsers) == 2 if victim == "Xvfb" else len(viewers) == 2):
             handlers[0]()  # SIGTERM: the run ends
     try:
         assert browser_runtime.main(mount, tmp_path / "home", real, Browser, tick) == 0
     finally:
-        for processes in displays:
+        for processes in displays + [viewers[1:]]:
             for process in processes:
                 real.stop_process(process)
         for stale in (Path(f"/tmp/.X11-unix/X{display[1:]}"), Path(f"/tmp/.X{display[1:]}-lock")):
             if stale.exists() and not any(process.poll() is None for processes in displays for process in processes):
                 stale.unlink()
+    assert all(process.poll() is not None for processes in displays + [viewers] for process in processes)
+    if victim == "x11vnc":
+        # (start_gui's own x11vnc is the first of VIEWERS: it starts it through start_vnc)
+        assert len(displays) == 1 and len(viewers) == 2, "x11vnc alone was started again"
+        assert len(browsers) == 1, "the browser ran on (its pages stay)"
+        return
     assert len(displays) == 2, "the display was started again"
-    assert all(process.poll() is not None for process in displays[0] + displays[1])
     assert browsers[0].ended is not None and len(browsers) == 2, "the browser on the new display"
+    state = json.loads((vnc_dir / "display.json").read_text())
+    assert state["ended"] == {"why": "its display ended (Xvfb)", "count": 1}, "the browser's end with it is said"
 
 
 def test_a_display_that_listens_on_the_network_stops_the_start(monkeypatch, tmp_path):

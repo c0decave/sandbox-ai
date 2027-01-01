@@ -1895,7 +1895,8 @@ class SandboxAIProjects:
             raise ValueError("invalid number of days")
         data = self.host_json(host, "gc", *([f"--older-than={days}"] if days is not None else []),
                               *(["--caches"] if caches else []), *(["--dry-run"] if dry_run else []), "--json",
-                              timeout=300 if dry_run else 1800)  # (compressing gigabytes of logs takes minutes)
+                              timeout=300 if dry_run else 1800, strict=not dry_run)  # (compressing gigabytes of
+        # logs takes minutes; exit 1: a full disk kept things from going - its words, never "Removed")
         if not isinstance(data, dict):
             raise ValueError("not what sandbox-ai gc says")
         return data
@@ -1958,7 +1959,7 @@ class SandboxAIProjects:
         argv = storage_argv(argv)
         status, out, err = self.host_run(host, *argv, "--json", timeout=3600)
         if status != 0:
-            raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
+            raise ValueError(failure_words(err or out) or f"exit status {status}")
         try:
             found = json.loads(out)
         except (ValueError, RecursionError):
@@ -2304,10 +2305,11 @@ class SandboxAIProjects:
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}")
         return data
 
-    def host_json(self, name, *args, timeout=120, too_old=False):
+    def host_json(self, name, *args, timeout=120, too_old=False, strict=False):
         """The JSON `sandbox-ai ARGS` prints on host NAME; ValueError with what it said. TOO_OLD: a host's answer that
         it does not know the command or an option yet is HostTooOld (too_old_error: the update from here is offered
-        where it is shown), never its raw usage line."""
+        where it is shown), never its raw usage line. STRICT: an exit status but 0 is a failure with its words
+        although it printed JSON (gc on a full disk: its JSON, exit 1, the error on stderr - never "Removed")."""
         status, out, err = self.host_run(name, *args, timeout=timeout)
         try:
             data = json.loads(out)
@@ -2318,6 +2320,8 @@ class SandboxAIProjects:
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}") from None
         if status and own_refusal(data):  # (its refusal as JSON, exit 1 - `images --json` without Podman: never the answer)
             raise ValueError(printable_text(data["error"]).strip()[-500:])
+        if status and strict:
+            raise ValueError(failure_words(err or "") or f"exit status {status}")
         return data
 
     def host_receive_rules(self, name, rules):

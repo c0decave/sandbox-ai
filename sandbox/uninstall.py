@@ -492,14 +492,18 @@ def remove_podman(found, run=subprocess.run):
     after it: again while that frees more), the volumes and networks - never forced: what something else still uses
     stays. {what: why} of what stayed."""
     stayed = {}
+    room = module("statedirs").PodmanRoom()  # (a full disk: room made once without Podman, then said once - purge)
 
     def podman(*arguments):
-        try:
-            result = run(["podman", *arguments], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as exc:
-            return str(exc)[-200:]
-        return None if result.returncode == 0 else ((result.stderr or "").strip()[-200:] or f"exit status "
-                                                    f"{result.returncode}")
+        def call():
+            try:
+                result = run(["podman", *arguments], capture_output=True, text=True, timeout=120,
+                             stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return str(exc)[-200:]
+            return None if result.returncode == 0 else ((result.stderr or "").strip()[-200:] or f"exit status "
+                                                        f"{result.returncode}")
+        return room.attempt(call)
     for container in found["containers"]:
         why = podman("rm", container["id"])
         if why:
@@ -802,8 +806,16 @@ def purge(found, args, out):
         with contextlib.suppress(OSError):
             os.rmdir(folder)  # (when nothing stayed in it)
     if found["podman"]:
+        full = []
         for what, why in remove_podman(found["podman"]).items():
-            problems.append(f"Podman: {what}: {why}")
+            if module("statedirs").disk_full(why):
+                full.append(what)
+            else:
+                problems.append(f"Podman: {what}: {why}")
+        if full:  # (said once, first: not once per container, image and volume)
+            problems.insert(0, f"Podman: the disk is full - it cannot even write its lists: {len(full)} of its "
+                               "containers, pods, images or volumes not removed; free room on that disk, then run "
+                               "this again")
     store, names = found["keyring"]
     if args.secrets and store is not None:
         for name in names:

@@ -728,7 +728,13 @@ def remember_for_resume(entry, record, data, out=None):
             refused = not_applied(record)
             items = [item for item in carried_over(entry, record, data)
                      if not (item["id"] in refused and item["source"] == "approval")]
-            write_released(key, items, record.get("run"))
+            kept = write_released(key, items, record.get("run"))
+        if items and not kept:  # (never "kept" when its file could not be written: a full disk)
+            if out is not None:
+                out(f"{printable(entry['name'])}: warning: the {len(items)} item{'s' if len(items) != 1 else ''} "
+                    "released for this run could not be kept with the session (its file could not be written - is "
+                    "the disk full?): its next resume does not ask about them")
+            return []
         if items and out is not None:
             out(f"{printable(entry['name'])}: {len(items)} item{'s' if len(items) != 1 else ''} released for this run "
                 "kept with the session: its next resume asks whether to release them again")

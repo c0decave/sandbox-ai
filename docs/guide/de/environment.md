@@ -112,7 +112,10 @@ abgelehnt.
 **Ein Browser, der endet, wird gesagt.** Seine Laufzeit startet ihn neu, wenn er
 endet (ein geschlossenes Fenster, ein Absturz), und sagt, wie er endete (`signal
 SIGSEGV`, `exit status 1`); nach 20 Enden in 10 Minuten wird er nicht mehr
-gestartet, und das wird gesagt. Ein Container, der endete (seine Laufzeit
+gestartet, und das wird gesagt. Ein x11vnc, der endete, wird allein neu
+gestartet (der Browser behält seine Seiten); endete sein X-Server, wird der
+Browser mit ihm neu gestartet und das ebenso gesagt - auch für einen Browser
+auf einem anderen Host (sein `sandbox-ai list --json` nennt es). Ein Container, der endete (seine Laufzeit
 beendet, etwa vom Out-of-Memory-Killer an der 2-GiB-Grenze des Browsers, oder
 der Container gestoppt oder entfernt), wird auch gesagt, mit seinem
 Exit-Status. `sandbox-ai browser status NAME` und die Ansicht des Browsers in
@@ -120,7 +123,9 @@ der App zeigen all das (die App: „Sein Browser läuft nicht: …“ und *Neu
 starten* statt neu zu verbinden); `sandbox-ai browser start NAME` startet ihn
 neu. Ein Browser-Tab schließt sich nur von selbst, wenn seine Sitzung endete
 (vorher im Tab gesagt), nie während seine Sitzung läuft - auch für eine
-Sitzung auf einem anderen Host.
+Sitzung auf einem anderen Host und für eine, die ohne ihren Supervisor
+weiterläuft (verwaist). Auf einem macOS-Host startet die Ansicht ihr Relais,
+das endete, neu (über `sandbox-ai browser status`).
 
 **Wo die Logs des Browsers sind.** RUNS ist `$XDG_RUNTIME_DIR/sandbox-ai/runs`
 (Linux, z. B. `/run/user/1000/sandbox-ai/runs`), sonst

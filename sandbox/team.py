@@ -1407,6 +1407,9 @@ def keep_module():
     return load_module("keep_for_team", "keep.py")
 
 
+FULL_SAID = LazyRegex(r"the disk is full|no space left on device|disk quota exceeded|database or disk is full", re.I)
+
+
 def stop(name, out=print, run=subprocess.run, states=None, data=None, keep=None, asking=True):
     """Stop every member that runs (or is paused) and the board; 1 if one of them could not be stopped. First what
     the members got during their run that the project file lacks: one question for all on a terminal, or as KEEP
@@ -1416,7 +1419,7 @@ def stop(name, out=print, run=subprocess.run, states=None, data=None, keep=None,
     states = member_states(data) if states is None else states
     if asking and any(states.get(agent) not in ("stopped", "gone") for agent in data["members"]):
         keep_module().at_team_stop(data["name"], decision=keep, out=out)
-    status = 0
+    status, full_said = 0, False
     for agent in reversed(data["members"]):
         if states.get(agent) in ("stopped", "gone"):
             out(f"sandbox-ai team: {session_of(data, agent)}: {states[agent]}")
@@ -1425,9 +1428,16 @@ def stop(name, out=print, run=subprocess.run, states=None, data=None, keep=None,
                    stdin=subprocess.DEVNULL, capture_output=True, text=True)
         if done.returncode != 0:
             status = 1
-        out(f"sandbox-ai team: {session_of(data, agent)}: " + ("stopped" if done.returncode == 0 else
-                                                               printable((done.stderr or "").strip()[-300:])
-                                                               or "not stopped"))
+        said = (done.stderr or "").strip()
+        full = next((line for line in said.splitlines() if FULL_SAID.search(line)), None)
+        if done.returncode != 0 and full is not None:
+            # A full disk: its line whole (the last 300 characters cut its start off), once - each member after it
+            # fails the same way (each is still stopped: its processes end, its pod stays).
+            words = "not stopped - the disk is full (see above)" if full_said else printable(full.strip())
+            full_said = True
+        else:
+            words = "stopped" if done.returncode == 0 else printable(said[-300:]) or "not stopped"
+        out(f"sandbox-ai team: {session_of(data, agent)}: {words}")
     run([sys.executable, "-I", str(HERE / "mcp.py"), "stop", server_name(name)], stdin=subprocess.DEVNULL,
         capture_output=True, text=True)
     return status

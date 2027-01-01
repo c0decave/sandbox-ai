@@ -5,6 +5,7 @@ import contextlib
 import functools
 import os
 import re
+import time
 
 from PySide6.QtWidgets import QInputDialog
 from PySide6.QtCore import QTimer
@@ -24,6 +25,9 @@ from .ui_hooks import ask_first, background, inform, short_notice, warn
 
 ORPHANS_TOLD = "orphans_told"  # the app's state: the orphaned runs told ("HOST KEY RUN"), so a restart tells none again
 ORPHANS_TOLD_KEEP = 300
+# Browser clicked while a session's browser comes up (its run not registered yet, right after its start or resume): its
+# tab opens once a read has it; after this long without it, why not is said (browser_waited)
+BROWSER_COMING_SECONDS = 90
 
 
 def orphan_mark(host, instance):
@@ -232,10 +236,15 @@ class SessionToolsMixin:
             button.setToolTip(safe_tooltip(tr("Not now: {why}", why=why)))
 
     def wants_browser(self, instance):
-        """Whether the kept start INSTANCE of this machine has the browser in its options (--browser): its run may
-        have been started without it (the Board's part added later)."""
-        if instance is None or instance.kind != "session" or getattr(instance, "host", LOCAL) != LOCAL:
+        """Whether the kept start INSTANCE has the browser in its options (--browser): its run may have been started
+        without it (the Board's part added later), or its browser still comes up (browser_coming). Of another host:
+        its listing's "browser_preset" from its start (its options there; check s2 of 2027-01-01)."""
+        if instance is None or instance.kind != "session":
             return False
+        if getattr(instance, "host", LOCAL) != LOCAL:
+            record = getattr(instance, "record", None) or {}
+            preset = record.get("browser_preset") if isinstance(record, dict) else None
+            return isinstance(preset, dict) and preset.get("from") == "start"
         ident = getattr(instance, "ident", instance.name)
         if hasattr(self.sai, "session_options"):  # (also a session the listing has not read yet: its own file)
             options = self.sai.session_options(ident)
@@ -264,12 +273,73 @@ class SessionToolsMixin:
                 "now starts it.")
         return why
 
+    def browser_coming(self, instance):
+        """INSTANCE is a running session whose options have the browser, listed without it because its run is not
+        registered yet (right after its start or resume: this machine's or its host's listing has the session running
+        before its run): its browser comes up. Check s2 of 2027-01-01: Browser then said "This start has no browser
+        of its own (start it with --browser)"."""
+        from . import vnc_view
+        if instance is None or instance.kind != "session" or instance.state != "running" or \
+                str(getattr(instance, "key", "")).startswith("ended:"):
+            return False
+        if vnc_view.browser_record(instance) is not None or not self.wants_browser(instance):
+            return False
+        if getattr(instance, "host", LOCAL) == LOCAL:
+            return not getattr(instance, "run", None)
+        record = getattr(instance, "record", None) or {}
+        return isinstance(record, dict) and not record.get("run_dir")
+
+    def wait_for_browser(self, instance):
+        """Browser of a session whose browser comes up: said, and its tab opens once a read has it (browser_waited) -
+        its host is read again now."""
+        waits = self.__dict__.setdefault("browser_waits", {})
+        name, host = printable(getattr(instance, "name", "") or "?"), getattr(instance, "host", LOCAL) or LOCAL
+        waits[instance.key] = (time.monotonic() + BROWSER_COMING_SECONDS, name)
+        applog.log("INFO", "browser", f"the browser of {name} is asked for while it comes up (its run is not "
+                                      f"listed yet): it opens once it is there")
+        self.status_message(tr("{name}: its browser is starting - it opens here once it is there.", name=name))
+        with contextlib.suppress(RuntimeError, AttributeError):
+            if host != LOCAL:
+                self.refresh_remote([host])
+            else:
+                self.refresh_soon(again=True)
+        widgets.single_shot(int(BROWSER_COMING_SECONDS * 1000) + 100, self, self.browser_waited)  # (none once the page is gone)
+        return None
+
+    def browser_waited(self):
+        """After each read (and when a wait is over): a browser asked for while it came up opens once its start is
+        listed with it; one that did not come (its start ended, its run came without it, the wait is over) is said."""
+        from . import vnc_view
+        waits = self.__dict__.get("browser_waits")
+        if not waits:
+            return
+        now = time.monotonic()
+        for key, (until, name) in list(waits.items()):
+            instance = (getattr(self, "instances", None) or {}).get(key)
+            if instance is not None and instance.state == "running" and vnc_view.browser_record(instance) is not None:
+                del waits[key]
+                applog.log("INFO", "browser", f"the browser of {name} is there now: it opens")
+                self.open_browser(instance)
+                continue
+            if instance is not None and self.browser_coming(instance) and now < until:
+                continue
+            del waits[key]
+            why = (self.browser_why(instance) if instance is not None and not self.browser_coming(instance) else None) \
+                or (tr("It does not run.") if instance is None or instance.state != "running" else
+                    tr("Its run is not listed with its browser after {seconds} s.", seconds=BROWSER_COMING_SECONDS))
+            applog.log("WARNING", "browser", f"the browser of {name} did not come: {applog.redact(why)}")
+            inform(self, tr("Browser"), tr("The browser of {name} did not come: {why}", name=name, why=why),
+                   warning=True, modal=False)
+
     def open_browser(self, instance=None):
         """The live browser of INSTANCE (default: the selected start): a tab of Terminals beside its terminal
-        (browser_opener), else a window of its own. When it cannot be shown, a dialog says why (and app.log)."""
+        (browser_opener), else a window of its own. When it cannot be shown, a dialog says why (and app.log); while
+        its browser comes up (browser_coming) that is said and its tab opens once it is there."""
         from . import browser_start, vnc_view
         instance = instance or self.current()
         name = printable(getattr(instance, "name", "") or "?") if instance is not None else "-"
+        if self.browser_coming(instance):
+            return self.wait_for_browser(instance)
         if browser_start.can_start(instance):
             # Started without it: Start its browser now (asked: the default, or another), then its live view.
             return self.start_browser(instance)

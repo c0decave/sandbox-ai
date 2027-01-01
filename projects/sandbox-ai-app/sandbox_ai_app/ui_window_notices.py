@@ -366,11 +366,21 @@ class WindowNoticesMixin:
                    done=self.storage_checked)
         return True
 
+    storage_full_said = False  # (the storage check failed on a full disk: said once, until a check answers)
+
     def storage_checked(self, result, error):
         self.storage_running = False
         if error is not None or not isinstance(result, dict):
             applog.log("INFO", "storage", f"the storage check did not answer: {printable_text(error)}")
+            from . import widgets
+            if error is not None and widgets.no_room(printable_text(error)) and not self.storage_full_said:
+                # (the one moment the notice matters most was silent: a full disk - said, with the way out)
+                self.storage_full_said = True
+                self.notify(tr("Storage"), printable_text(error), level="error",
+                            action=(tr("Free space…"), lambda: (self.show_page("sandboxes"),
+                                                                 self.sandboxes.optimize(LOCAL))))
             return
+        self.storage_full_said = False
         self.sandboxes.refresh_soon(again=True)  # (the Size column: the sizes of this check)
         text = storage_notice(result)
         if text:

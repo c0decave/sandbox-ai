@@ -56,7 +56,9 @@ def test_a_pod_podman_cannot_remove_keeps_its_run_directory_is_ended_or_cut_and_
     result = host.run("claude", env={"FAKE_PODMAN_RUN": "1:0", "FAKE_PODMAN_POD_RM_FAIL": f"125:{NO_SPACE}"})
     err = result.stderr
     assert "runs on without its supervisor" in err and "no space left on device" in err
-    assert "its network could not be cut" in err and "end it now: podman pod rm --force agent-claude-" in err
+    # (a full disk: not "podman pod rm --force", which fails the same way - the full disk and the storage check)
+    assert "its network could not be cut" in err and "the disk is full: free space first (sandbox-ai gc --check" in err
+    assert "podman pod rm --force" not in err
     assert "Save your work in it, then: sandbox-ai stop" in err
     calls = host.calls()
     assert any(call[:2] == ["pod", "kill"] for call in calls)  # (the cut is not confirmed: the pod is ended instead)

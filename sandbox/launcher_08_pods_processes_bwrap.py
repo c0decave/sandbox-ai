@@ -1342,8 +1342,19 @@ def run_pod(a, session, home):
                                            timeout=POD_REMOVE_SECONDS)
                         removed = remove()
                         said = str(getattr(removed, "stderr", "") or "").strip()
+                    if failed(removed) and liveness.disk_full(said):
+                        # A full disk (Podman cannot write its state): room made once without Podman - the
+                        # leftovers of its builds and pulls that ended - and the pod removed once more
+                        with contextlib.suppress(Exception):  # (no room made: the pod's message below says so)
+                            statedirs = load_starts_module().module("statedirs")
+                            if statedirs.remove_podman_leftovers(statedirs.podman_leftovers())["removed"]:
+                                removed = remove()
+                                said = str(getattr(removed, "stderr", "") or "").strip()
                     if failed(removed) and "no such pod" not in said.lower():
-                        print(f"agent-sandbox: could not remove the pod {name} "
+                        print(f"agent-sandbox: error: the disk is full - Podman cannot write its state, so the pod "
+                              f"{name} could not be removed: free space (sandbox-ai gc --check shows what can be "
+                              "freed), then sandbox-ai gc removes it" if liveness.disk_full(said) else
+                              f"agent-sandbox: could not remove the pod {name} "
                               f"({printable(said.splitlines()[-1] if said else '?')}); remove it with: podman pod rm "
                               f"--force {name}", file=sys.stderr)
                 if timed_out or (failed(removed) and "no such pod" not in said.lower()):
@@ -1409,8 +1420,9 @@ def sandbox_outlived(a, pod, why):
     if directory is not None:
         live.record_supervisor_end(directory, reason, "launcher", cut=cut, cut_error=error, pod=pod, run=a.run_id)
     state = (f"its network is cut (kill switch {cut}): nothing leaves it" if cut else
-             f"its network could not be cut ({error}) and Podman did not end it either - end it now: podman pod rm "
-             f"--force {pod}")
+             f"its network could not be cut ({error}) and Podman did not end it either - " + (
+                 "the disk is full: free space first (sandbox-ai gc --check shows what can be freed)"
+                 if live.disk_full(why) else f"end it now: podman pod rm --force {pod}"))
     text = (f"the sandbox {name} runs on without its supervisor: {printable(reason)}; {state}. Save your work in it, "
             f"then: sandbox-ai stop {name}, then: sandbox-ai resume {name}")
     LOG.error("pod", text)

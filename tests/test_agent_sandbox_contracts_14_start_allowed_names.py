@@ -1792,3 +1792,27 @@ def test_confined_from_config(scenario):
         assert "the agent's command was not found" in said.getvalue()
     else:
         assert rt.confined_from_config("companion:qwen")[-1] == "companion:qwen"
+
+
+def test_start_vnc(scenario, monkeypatch):
+    """x11vnc alone on the display (the browser's runtime when x11vnc ended and Xvfb runs on): the display's name proven
+    first, started once it listens, refused when it listens on the network (sad); from start_gui (edge: proven) neither
+    is done twice."""
+    started, stopped, proven, waited = [], [], [], []
+    process = SimpleNamespace(pid=4242, poll=lambda: None)
+    monkeypatch.setattr(rt.subprocess, "Popen", lambda cmd, **kwargs: started.append(cmd) or process)
+    monkeypatch.setattr(rt, "prove_display", lambda display: proven.append(display) or True)
+    monkeypatch.setattr(rt, "wait_for_unix_listener", lambda path, p, errors, name: waited.append((str(path), name)))
+    monkeypatch.setattr(rt, "inet_listeners", lambda pid: ["tcp [::]:5900"] if scenario == "sad" else [])
+    monkeypatch.setattr(rt, "stop_process", stopped.append)
+    cfg = {"display": ":42", "screen": "1280x800x24", "vnc": True, "selection": True,
+           **({"private": True, "resizable": True} if scenario != "edge" else {})}
+    if scenario == "sad":
+        with pytest.raises(RuntimeError, match="listens on the network"):
+            rt.start_vnc(cfg)
+        assert stopped == [process]
+        return
+    assert rt.start_vnc(cfg, proven=scenario == "edge") is process
+    assert started[0][-2:] == ["-xrandr", "-noshm"] if scenario == "happy" else started[0][-1] == "-quiet"
+    assert "x11vnc" in started[0] and "-unixsock" in started[0]
+    assert proven == ([":42"] if scenario == "happy" else []) and len(waited) == 1 and stopped == []

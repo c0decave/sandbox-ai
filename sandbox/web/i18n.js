@@ -4338,6 +4338,8 @@ const TEXTS = {
   "Install the older release…": { "de": "Älteres Release installieren…" },
   "Install the older release on all of them…": { "de": "Älteres Release auf allen installieren…" },
   "an older release than the installed one": { "de": "ein älteres Release als das installierte" },
+  "The disk of {host} is full.": { "de": "Die Festplatte von {host} ist voll." },
+  "Free space on {host}…": { "de": "Speicher auf {host} freigeben…" },
 };
 
 loadLanguage(LANGUAGE);

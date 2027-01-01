@@ -2163,7 +2163,8 @@ class Api(ApiChanges, ApiSettings):
                     f"{key} {item}" for key, item in more[:10]) + (" ..." if len(more) > 10 else "")
                               + "): nothing was removed; preview it again", code="changed-meanwhile",
                               params={"host": params["host"]})
-        return self.json_of(params["host"], ["gc", "--json", *days], 300)
+        # (exit 1 with its JSON: a full disk kept things from going - its words on stderr, a failure, never "done")
+        return self.json_of(params["host"], ["gc", "--json", *days], 300, ok=(0,))
 
     def storage_report(self, params, body):
         """sandbox-ai gc --report --json: where the space of the kept starts is, per project and per start, by what it
@@ -2181,7 +2182,7 @@ class Api(ApiChanges, ApiSettings):
         """One item of the storage check's plan: {"argv": the item's argv} run on the host (only gc's forms the plan
         names: storage_argv), asked first (the page shows the plan)."""
         confirmed(body, "storage-apply")
-        return self.json_of(params["host"], [*storage_argv(body.get("argv")), "--json"], 3600)
+        return self.json_of(params["host"], [*storage_argv(body.get("argv")), "--json"], 3600, ok=(0,))
 
     def review_home(self, params, body):
         """sandbox-ai resume NAME --review-home --json: what changed in the start files of its kept HOME since its

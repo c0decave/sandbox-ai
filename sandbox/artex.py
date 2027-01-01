@@ -1249,9 +1249,20 @@ def data_command(args, out=print, l=None, run=None, ask=None):
         if str(answer or "").strip().lower() not in ("y", "yes", "j", "ja"):
             out("nothing deleted")
             return 1
-    services, failed = l.load_services_module(), 0
+    services, failed, room = l.load_services_module(), 0, None
     for volume in args.volume:
+        if room is not None:  # (a full disk: each later one fails the same way - said once, not tried)
+            failed += 1
+            continue
         removed, said = services.remove_volume(volume, run=run)
+        if not removed and services.DISK_FULL.search(said or ""):
+            room = volume
+            print(f"sandbox-ai artex: error: the disk is full - Podman cannot write its state: {volume}"
+                  + (f" and the {len(args.volume) - args.volume.index(volume) - 1} after it"
+                     if volume != args.volume[-1] else "") + " not removed (sandbox-ai gc --check shows what can be "
+                  "freed)", file=sys.stderr)
+            failed += 1
+            continue
         if removed:
             out(f"removed ARTEX's data: {volume}")
             try:

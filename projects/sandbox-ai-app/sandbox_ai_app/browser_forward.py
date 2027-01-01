@@ -9,7 +9,8 @@ view connects to LOCAL as to the socket of a local browser (the same VNC client,
   folder - never a path a sandbox mounts), its socket's path short enough for macOS (104 bytes).
 - It lives as long as the browser's tab or window: ended when it closes (Forward.stop), when the start ends, and when
   the app quits (stop_all); a forward an app that crashed left behind is ended at the next one's start (sweep).
-- A forward that drops (the network, the host) is said in the tab, with its reason; Reconnect makes it again.
+- A forward that drops (the network, the host) is said in the tab, with its reason, and made again by itself a few
+  times (vnc_view.FORWARD_AGAIN_MS, while the host answers); then Reconnect makes it again.
 - What the remote's record names (its socket's path) is checked before it is used (hosts.forward_problem).
 """
 from __future__ import annotations
@@ -151,9 +152,11 @@ class Forward(QObject):
         """None when the socket is there and ssh runs; else (kind, text): "wait" - ssh connects -, or "lost" - it ended
         (its reason) - or "failed" - it could not be made."""
         if self.state in ("dropped", "failed", "idle", "stopped"):
+            why = (self.why or tr("The connection to {host} for the browser's display is not there",
+                                  host=printable(self.host))).rstrip()
+            # (its reason is a sentence of its own: ssh's last words often end without a full stop, or there are none)
             return ("lost" if self.state == "dropped" else "failed",
-                    (self.why or tr("The connection to {host} for the browser's display is not there",
-                                    host=printable(self.host))) + " " + tr("Reconnect makes it again."))
+                    why + ("" if why.endswith((".", "!", "?", "…")) else ".") + " " + tr("Reconnect makes it again."))
         if not self.alive():
             self.read_error()
             self.end("dropped" if self.was_up else "failed")
@@ -198,7 +201,7 @@ class Forward(QObject):
                 # finish is seen, or by init)
                 process.setParent(None)
                 _dying.add(process)
-                process.finished.connect(lambda *_a, p=process: (_dying.discard(p), p.deleteLater()))
+                process.finished.connect(lambda *_a, p=process: reaped(p))
                 process.kill()
             else:
                 process.deleteLater()
@@ -216,6 +219,15 @@ class Forward(QObject):
         if self.local is not None:
             with contextlib.suppress(OSError):
                 os.unlink(self.local)
+
+
+def reaped(process):
+    """An ended forward's ssh has finished: forgotten and its QProcess deleted - unless the app's end destroyed it
+    already (its last finished signal comes from its destructor then: "already deleted" was an ERROR in app.log at
+    each quit with a host's browser open, live check 2027-01-01)."""
+    _dying.discard(process)
+    with contextlib.suppress(RuntimeError):
+        process.deleteLater()
 
 
 def last_line(text):
@@ -242,6 +254,14 @@ def of(sai, instance, browser=None):
     _forwards[key] = found
     found.start()
     return found
+
+
+def rekey(forward, key):
+    """FORWARD is found by KEY from now on (its start is listed by another key: its run first, then its session)."""
+    if _forwards.get(forward.key) is forward:
+        del _forwards[forward.key]
+    forward.key = key
+    _forwards.setdefault(key, forward)
 
 
 def stop_all():

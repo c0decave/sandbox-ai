@@ -789,6 +789,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
                           **{i.key: i for found in self.remote.values() for i in found}}
         self.show_instances()
         self.fleet_changed.emit(self.fleet())
+        self.browser_waited()  # (a browser asked for while it came up: opened once it is there)
 
     def fleet(self):
         """{host: {"running": starts running or paused, "seen": time.time() of the last answer or None, "problem":
@@ -1008,6 +1009,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         self.refresh_ssh()  # the SSH sessions of a run with an SSH proxy
         self.updated.emit(local)  # the other pages act on this account's own
         self.fleet_changed.emit(self.fleet())
+        self.browser_waited()  # (a browser asked for while it came up: opened once it is there)
 
     def refresh_ssh(self):
         """The SSH sessions box after each look: read in the background, shown while a running sandbox has an SSH proxy -

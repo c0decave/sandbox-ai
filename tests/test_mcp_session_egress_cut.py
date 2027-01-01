@@ -85,6 +85,8 @@ def test_the_cut_of_a_run_is_read_from_its_directory_and_the_strongest_holds(tmp
     (two / "cut.json").write_text(json.dumps({"mode": "remote"}))
     assert read() == "all", "the internet and the local network cut together: everything"
     (two / "cut.json").write_text("{damaged")
+    assert read() == "all", "one that cannot be read is the strongest cut: a record a full disk cut short"
+    (two / "cut.json").unlink()
     assert read() == "local"
 
 

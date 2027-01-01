@@ -150,9 +150,11 @@ def test_podman_fixes(scenario):
         assert tun["commands"] == [["sudo", "modprobe", "tun"]] and tun["verdict"] == "manual"
         (pasta,) = s.podman_fixes(a, 'Error: could not find pasta: exec: "pasta": executable file not found')
         assert pasta["kind"] == "tool" and pasta["name"] == "pasta" and pasta["verdict"] == "manual"
-    else:  # a cause no command lifts (a full disk): no fix; none known: the doctor's (r9 slice 1: not a line to copy);
+    else:  # a full disk: the storage check on a terminal (what can be freed, freed where chosen - user report
+        # 2027-01-01: no room even to remove images); none known: the doctor's (r9 slice 1: not a line to copy);
         # an image Podman does not have: its build
-        assert s.podman_fixes(a, "no space left on device") == []
+        (room,) = s.podman_fixes(a, "no space left on device")
+        assert room["commands"] == [["sandbox-ai", "gc", "--check"]] and room["terminal"]
         (doctor,) = s.podman_fixes(a, "Error: something else entirely")
         assert doctor["commands"] == [["sandbox-ai", "doctor"]] and doctor["missing"] == \
             "Podman failed before the sandbox started"

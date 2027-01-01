@@ -421,7 +421,10 @@ def remove(start, name, out=print, run=None):
     from types import SimpleNamespace
     a = SimpleNamespace(podman_url=None, backend="podman", control_dir=Path(record["directory"]), run_id=record["run"])
     with bl.mcp().run_lock(record):
-        kept = bl.remove(a, record, container, run, name)
+        failed = []
+        kept = bl.remove(a, record, container, run, name, failed=failed)
+        if failed:  # (still there: run.json keeps it, so the same stop removes it once Podman can)
+            raise bl.not_removed(shown, f"the service {printable(name)}", failed)
         with contextlib.suppress(OSError), bl.mcp().net_module().hosts_lock(record):
             hosts_names(Path(record.get("session_dir") or "") / "hosts", name, add=False)
         current = bl.mcp().starts_module().read_json(bl.run_json(record)) or {}

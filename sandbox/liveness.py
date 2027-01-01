@@ -75,6 +75,7 @@ ENDED_POD_STATES = ("Exited", "Stopped", "Error", "Dead")
 RUNNER = subprocess.run
 _cache = {}
 _hung = {}  # Podman URL ("": the local one): its last listing got no answer in time (timed_out)
+_refused = {}  # Podman URL: what it said when its last listing failed (refusal; a full disk said as one)
 
 
 def podman(url, *args):
@@ -170,9 +171,23 @@ def pods(url=None, fresh=False, clock=time.monotonic, limit=PODMAN_TIMEOUT):
                     and str(c.get("Status", "")).lower() in LIVE_STATES]
             labels = pod.get("Labels") if isinstance(pod.get("Labels"), dict) else {}
             found[pod["Name"]] = {"status": str(pod.get("Status") or ""), "live": len(live), "labels": labels,
-                                  "containers": len(containers)}
+                                  "containers": len(containers),
+                                  # the names of those that run ("Names": one name; a list in some versions)
+                                  "names": [name for c in live for name in (
+                                      [c.get("Names")] if isinstance(c.get("Names"), str) else
+                                      c.get("Names") if isinstance(c.get("Names"), list) else [])
+                                      if isinstance(name, str)]}
     _cache[key] = (clock(), found)
+    if found is None:
+        _refused[key] = why
+    else:
+        _refused.pop(key, None)
     return found
+
+
+def refusal(url=None):
+    """What Podman (URL) said when its last listing (pods) failed, "" when it answered."""
+    return _refused.get(url or "", "")
 
 
 def timed_out(url=None):
@@ -188,6 +203,19 @@ def pod_live(pod, url=None, fresh=False, limit=PODMAN_TIMEOUT):
     if found is None:
         return None
     return bool(found.get(pod, {}).get("live"))
+
+
+def container_live(record, name):
+    """Whether the container NAME of the run RECORD's pod runs (or is paused) as Podman listed its pods last (pods:
+    kept CACHE_SECONDS - a listing's verdict read it already): True, False, or None when Podman does not answer."""
+    pod = pod_of(record)
+    if pod is None or not isinstance(name, str) or not name:
+        return False
+    url = record.get("podman_url") if isinstance(record.get("podman_url"), str) else None
+    found = pods(url)
+    if found is None:
+        return None
+    return name in (found.get(pod) or {}).get("names", [])
 
 
 def verdict(record):
@@ -261,7 +289,7 @@ CAIRN_VOLUME_PREFIX = "sandbox-ai-cairn-"  # (cairn.relay_volume)
 CAIRN_VOLUME_RUN = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
-def leftover_cairn_volumes(alive, remove=True, url=None):
+def leftover_cairn_volumes(alive, remove=True, url=None, room=None, stayed=None):
     """`sandbox-ai gc`: the Podman volumes of Cairn's relay (cairn.relay_volume: macOS) of runs that have ended -
     ALIVE(run) False; one it cannot judge (it raises) stays - removed unless REMOVE is False, without --force, which
     Podman refuses while a container uses one (it stays for a later gc). The runs' names. An ended run's cleanup
@@ -285,13 +313,10 @@ def leftover_cairn_volumes(alive, remove=True, url=None):
         except Exception:  # noqa: BLE001 - what cannot be judged is never removed
             continue
         if remove:
-            try:
-                gone = LOG.run("liveness", f"remove the volume {name} of an ended run",
-                               podman(url, "volume", "rm", name), runner=RUNNER, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                               timeout=PODMAN_TIMEOUT, check=False)
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if gone.returncode != 0:
+            why = podman_attempt(room, podman(url, "volume", "rm", name), f"remove the volume {name} of an ended run")
+            if why is not None:
+                if stayed is not None:  # (ROOM, STAYED: as remove_pods - a full disk said once, by gc)
+                    stayed[f"volume {name}"] = why
                 continue  # (a container uses it: a later gc)
         found.append(run)
     return found
@@ -789,18 +814,32 @@ def unknown_live_pods(in_use=(), url=None):
                   and name not in in_use and info["live"])
 
 
-def remove_pods(names, url=None):
-    """`podman pod rm NAME` (without --force) for each of NAMES; the names removed."""
+def podman_attempt(room, command, what, timeout=PODMAN_TIMEOUT):
+    """COMMAND (a Podman removal) run - through ROOM (statedirs.PodmanRoom: on a full disk room is made once, then
+    the rest is not tried) when there is one. None when it was done, else what Podman said."""
+    def call():
+        try:
+            done = LOG.run("liveness", what, command, runner=RUNNER, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=timeout, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return str(exc)[-200:] or "Podman did not answer"
+        return None if done.returncode == 0 else (
+            (done.stderr or "").strip()[-200:] if isinstance(done.stderr, str) else "") or \
+            f"exit status {done.returncode}"
+    return call() if room is None else room.attempt(call)
+
+
+def remove_pods(names, url=None, room=None, stayed=None):
+    """`podman pod rm NAME` (without --force) for each of NAMES; the names removed. ROOM: a full disk made room for
+    once, then not tried further (podman_attempt); STAYED (a dict) gets {"pod NAME": what Podman said}."""
     removed = []
     for name in names:
-        try:
-            done = LOG.run("liveness", f"remove the leftover pod {name}", podman(url, "pod", "rm", name), runner=RUNNER,
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=PODMAN_TIMEOUT * 3,
-                           check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if done.returncode == 0:
+        why = podman_attempt(room, podman(url, "pod", "rm", name), f"remove the leftover pod {name}",
+                             PODMAN_TIMEOUT * 3)
+        if why is None:
             removed.append(name)
+        elif stayed is not None:
+            stayed[f"pod {name}"] = why
     _cache.pop(url or "", None)
     return removed
 

@@ -84,3 +84,43 @@ def test_a_new_start_tab_on_a_host_is_made_with_its_tag_through_the_page(tmp_pat
     finally:
         page.close_all()
         page.deleteLater()
+
+
+class TwoInstallsSai:
+    """Two hosts of sandbox-ai hosts on the same machine (the same ssh target), each with an installation of its own
+    (--command): a system one and a test one, say."""
+    COMMANDS = {"main": "~/sai-main/bin/sandbox-ai", "test": "~/sai-test/bin/sandbox-ai"}
+
+    def __init__(self, hosts):
+        self.hosts = hosts
+
+    def hosts_supported(self):
+        return True
+
+    def host_entries(self):
+        return [{"name": name, "kind": "ssh"} for name in self.COMMANDS]
+
+    def host_terminal(self, name, *args, env=None):
+        entry = {"ssh": "alice@nas", "command": self.COMMANDS[name]}
+        return ["ssh", "-tt", "-p", "22", "--", "alice@nas", self.hosts.remote_command(entry, list(args), env=env)]
+
+
+def test_a_start_on_the_second_of_two_hosts_of_one_machine_runs_its_own_installation(tmp_path):
+    """Live on the Mac 2027-01-01: the Board started a session on host "selflong" (same ssh target as host "self", its
+    own --command); its terminal tab took the tab's host by the ssh options alone - the first host of that target - and
+    made the command line again for it (tag_remote_start): the start ran the other host's sandbox-ai, and its session
+    (and its browser) was on the wrong installation."""
+    from types import SimpleNamespace
+    from sandbox_ai_app import terminal
+    hosts = hosts_module(tmp_path)
+    sai = TwoInstallsSai(hosts)
+    argv = sai.host_terminal("test", "codex", "--browser", "chromium", "--session", "s1")
+    page = SimpleNamespace(sai=sai)
+    assert terminal.TerminalsPage.host_of(page, argv) == "test"
+    assert terminal.TerminalsPage.host_of(page, sai.host_terminal("main", "codex")) == "main"
+    # tagged for the host it goes to: still that host's own installation
+    tagged = terminal.tag_remote_start(sai, "test", argv, "0123abcd")
+    assert "sai-test/bin/sandbox-ai" in tagged[-1] and "sai-main" not in tagged[-1]
+    assert hosts.neutral_script(tagged[-1]).startswith("export SANDBOX_AI_APP_TAB=0123abcd; ")
+    # told another host of that machine by mistake: the command line stays as it is (never another installation's)
+    assert terminal.tag_remote_start(sai, "main", argv, "0123abcd") == argv

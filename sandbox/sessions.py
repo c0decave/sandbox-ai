@@ -69,6 +69,11 @@ if __name__ == "__main__":
         sys.exit(cli(sys.argv[1:]))
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         line = f"sandbox-ai session: {exc}"
+        if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            try:  # (a full disk: what could not be written, which file system, the fix - not "[Errno 28] ...")
+                line = f"sandbox-ai session: {launcher().full_text(exc) or exc}"
+            except Exception:  # noqa: BLE001 - the words only: Python's own then
+                pass
         try:  # (the reason of a start that failed red and bold on a terminal: textout)
             spec = importlib.util.spec_from_file_location("sandbox_ai_textout_session", HERE / "textout.py")
             textout = importlib.util.module_from_spec(spec)

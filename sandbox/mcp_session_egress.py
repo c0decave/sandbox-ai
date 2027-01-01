@@ -123,13 +123,20 @@ def cut_effect(mode):
 
 def cut_reader(directories):
     """READ() -> the effect (cut_effect) of the kill switches of the runs in DIRECTORIES() (their cut.json, which their
-    supervisors write as they confirm a cut): the strongest of them. A file that cannot be read says nothing."""
+    supervisors write as they confirm a cut): the strongest of them. A file that cannot be opened says nothing; one
+    whose words cannot be read - a full disk let it be made but not written whole - is the strongest cut (net.cut_record:
+    a kill switch never reads as off because its record was cut short)."""
     def read():
         modes = set()
         for directory in directories():
-            with contextlib.suppress(OSError, ValueError, RecursionError):
-                data = json.loads((Path(str(directory)) / CUT_FILE).read_text())
-                modes.update(str(data.get("mode") or "").split("+") if isinstance(data, dict) else [])
+            try:
+                data = json.loads((Path(str(directory)) / CUT_FILE).read_bytes()[:65536])
+            except (ValueError, RecursionError):
+                modes.add("all")
+                continue
+            except OSError:
+                continue
+            modes.update(str(data.get("mode") or "").split("+") if isinstance(data, dict) else ["all"])
         return cut_effect("+".join(sorted(modes)))
     return read
 

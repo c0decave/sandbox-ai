@@ -474,9 +474,15 @@ def _states_file():
             written = json.dumps(known).encode()
             fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
             try:
-                os.write(fd, written)
-            finally:
+                done = 0
+                while done < len(written):  # (a full disk writes part of it: never renamed into place half done)
+                    done += os.write(fd, written[done:])
+            except BaseException:
                 os.close(fd)
+                with contextlib.suppress(OSError):
+                    os.unlink(fresh)  # (one left per polling process on a full disk)
+                raise
+            os.close(fd)
             os.replace(fresh, target)
             _read.update(path=str(target), raw=written, known=dict(known), stamp=None)  # (just written: not trusted)
     finally:

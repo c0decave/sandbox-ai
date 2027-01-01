@@ -430,7 +430,13 @@ class Store:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     def set_usage(self, value):
-        write_json(self.dir / "usage.json", {"bytes": int(value), "at": iso(time.time())})
+        """The store's usage recorded; never raises: one that cannot be written (a full disk - after a delete or a
+        prune that freed space, which is done) is removed, so the next prune counts it anew (usage None)."""
+        try:
+            write_json(self.dir / "usage.json", {"bytes": int(value), "at": iso(time.time())})
+        except OSError:
+            with contextlib.suppress(OSError):
+                (self.dir / "usage.json").unlink()
 
     def taking(self):
         """The mark of a checkpoint being written (taking.json): one that is there while the store is not locked was
@@ -548,10 +554,15 @@ def write_json(path, document, compress=False):
         data = gzip.compress(data, compresslevel=3, mtime=0)
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        write_all(fd, data)
-    finally:
-        os.close(fd)
-    os.replace(temp, path)
+        try:
+            write_all(fd, data)
+        finally:
+            os.close(fd)
+        os.replace(temp, path)
+    except BaseException:  # (a full disk: no half-written file left beside it)
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise
 
 
 def read_meta(path):

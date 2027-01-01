@@ -261,13 +261,15 @@ def not_lent(a, profile, ready, required, say):
     say(f"warning: {message}")
 
 
-def lend_leftovers(alive, volumes=None, remove=True):
+def lend_leftovers(alive, volumes=None, remove=True, room=None, stayed=None):
     """What killed starts left of their lent tunnels (`sandbox-ai gc`): the folders in lend_root() - and, with VOLUMES
     (the podman command, where the sockets lie in Podman volumes: macOS), the volumes sandbox-ai-lend-RUN - of runs
     that have ended. Removed unless REMOVE is False; the runs' names. Never one of a live run: not a folder whose
     lock a launcher holds (hold_lend_folder), not one whose run ALIVE(run) says still runs or cannot be judged
     (asked before the lock is taken: it may ask Podman), and a volume is removed without --force, which Podman
-    refuses while a container uses it. Only a run's name is ever touched, and never through a link."""
+    refuses while a container uses it. Only a run's name is ever touched, and never through a link. ROOM
+    (statedirs.PodmanRoom): a full disk made room for once, the rest of the volumes not tried; STAYED (a dict) gets
+    {"volume NAME": what Podman said} of a volume that stayed (its folder went: the run is still named)."""
     root = lend_root()
     try:
         folders = {entry.name for entry in os.scandir(root) if RUN_ID.fullmatch(entry.name)}
@@ -308,9 +310,18 @@ def lend_leftovers(alive, volumes=None, remove=True):
             elif run not in listed:
                 continue  # gone meanwhile
             if run in listed and remove:
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    podman_run([*volumes, "volume", "rm", listed[run]], capture_output=True, text=True, timeout=60,
-                               check=False)
+                def call(name=listed[run]):
+                    try:
+                        done = podman_run([*volumes, "volume", "rm", name], capture_output=True, text=True,
+                                          timeout=60, check=False)
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        return str(exc)[-200:] or "Podman did not answer"
+                    return None if done.returncode == 0 else (
+                        (done.stderr or "").strip()[-200:] if isinstance(done.stderr, str) else "") or \
+                        f"exit status {done.returncode}"
+                why = call() if room is None else room.attempt(call)
+                if why is not None and stayed is not None:
+                    stayed[f"volume {listed[run]}"] = why
             found.append(run)
     if found:
         LOG.info("vpn", f"lent tunnels of ended runs {'removed' if remove else 'found'}: {', '.join(found)}")

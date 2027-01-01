@@ -128,6 +128,9 @@ def launch_log_secrets_of_the_test_alone():
     if shared is not None:
         with shared._lock:
             shared._secrets.intersection_update(before)
+        # (a launcher run in a test turns its debug echo on - launchlog.to_stderr -: after test_agent_profiles
+        # test_warner read "agent-sandbox: debug: warning ..." twice; the echo is the test's own too)
+        shared._to_stderr["on"] = False
 
 
 ANTHROPIC_DOMAINS = ("anthropic.com", "claude.ai", "claude.com")

@@ -300,10 +300,14 @@ def tag_remote_start(sai, host, argv, tag):
         return argv
     try:
         tagged = [str(arg) for arg in sai.host_terminal(host, *words[1:], env={TAB_TAG: tag})]
+        # (ARGV is HOST's own, its installation too: two hosts of one machine - the same ssh target, each its own
+        # --command - have the same ssh options and the same words; the other's command line was taken for it, and
+        # the start ran the other installation - live on the Mac 2027-01-01)
+        same = remote_program(tagged[-1]) == remote_program(argv[-1])
     except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai here (no env): the tab as before
         applog.swallowed("terminal", "tag_remote_start: the start's tag cannot go to the host", _exc)
         return argv
-    return tagged if tagged[:-1] == argv[:-1] and remote_words(tagged[-1]) == words else argv
+    return tagged if same and tagged[:-1] == argv[:-1] and remote_words(tagged[-1]) == words else argv
 
 
 def start_of_argv(argv):
@@ -1185,15 +1189,29 @@ def neutral_script(line):
     return script[head.end():] if head else script
 
 
+def remote_tokens(command):
+    """The shell words of the command an ssh terminal hands another host (neutral_script undone), or None."""
+    try:
+        lexer = shlex.shlex(neutral_script(command), posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def remote_program(command):
+    """The program the command an ssh terminal hands another host runs (the first one exec runs: that host's
+    installation of sandbox-ai - its --command, ~/.local/bin/sandbox-ai or the one on PATH), or None."""
+    tokens = remote_tokens(command) or []
+    return next((token for index, token in enumerate(tokens) if index and tokens[index - 1] == "exec"), None)
+
+
 def remote_words(command):
     """The words of `sandbox-ai ...` in the command an ssh terminal hands another host (hosts.remote_command: `exec
     sandbox-ai ARGS`, or the same in an if/else that looks for it, inside /bin/sh -c '...' since 0.1.228; the program
     is the first one exec runs), or None when it is not one."""
-    try:
-        lexer = shlex.shlex(neutral_script(command), posix=True, punctuation_chars=";&|")
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
+    tokens = remote_tokens(command)
+    if tokens is None:
         return None
     for index, token in enumerate(tokens):
         if index and tokens[index - 1] == "exec":  # sandbox-ai, from PATH, ~/.local/bin or the host's own command
@@ -2119,6 +2137,7 @@ class TerminalsPage(TabEntries, QWidget):
         except Exception as _exc:  # noqa: BLE001 - no hosts file: no host
             applog.swallowed("terminal", "TerminalsPage.host_of: no hosts file: no host", _exc)
             return None
+        matches = []
         for name in names:
             try:
                 prefix = list(self.sai.host_terminal(name, "list"))[:-1]
@@ -2126,8 +2145,18 @@ class TerminalsPage(TabEntries, QWidget):
                 applog.swallowed("terminal", "TerminalsPage.host_of failed (went on without it)", _exc)
                 continue
             if prefix and argv[:len(prefix)] == prefix:
-                return name
-        return None
+                matches.append(name)
+        if len(matches) > 1:
+            # Hosts of one machine (the same ssh target, each with its own --command): the one whose command line
+            # ARGV is - its installation too -, not the first of them (live on the Mac 2027-01-01)
+            program = remote_program(argv[-1])
+            for name in matches if program else ():
+                try:
+                    if remote_program(list(self.sai.host_terminal(name, "list"))[-1]) == program:
+                        return name
+                except Exception as _exc:  # noqa: BLE001
+                    applog.swallowed("terminal", "TerminalsPage.host_of: a host's command line", _exc)
+        return matches[0] if matches else None
 
     def remembered(self):
         """The tabs of starts that run on when the app ends (sessions in tmux, attached starts), in their order:

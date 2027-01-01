@@ -1734,7 +1734,9 @@ def test_sandbox_outlived(scenario, tmp_path, monkeypatch):
         found = s.sandbox_outlived(a, pod, "Error: no space left on device")
         assert ["pod", "kill", pod] in podman.calls and found["cut"] is None and found["cut_error"]
         assert a.sandbox_outlived is found and (a.control_dir / "supervisor-ended.json").exists()
-        assert "end it now: podman pod rm --force " + pod in told[0][1]
+        # (a full disk: the way out is room, not a pod rm that fails the same way - disk-full audit 2027-01-01)
+        assert "the disk is full: free space first (sandbox-ai gc --check" in told[0][1]
+        assert "podman pod rm --force" not in told[0][1]
         podman.kills = True  # Podman can kill it: it ends, nothing is kept for it
         del a.sandbox_outlived
         assert s.sandbox_outlived(a, pod, "Error: no space left on device") is None

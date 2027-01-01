@@ -1138,3 +1138,32 @@ def test_class_review_r2c8_a_folder_given_for_a_file_is_named_not_its_fd(tmp_pat
     done = main_py(tmp_path, *args, str(folder))
     assert done.returncode != 0 and f"{folder}: not a regular file" in done.stderr, done.stderr[-1000:]
     assert "Errno" not in done.stderr
+
+
+def test_a_variant_removed_on_a_full_disk_says_it_once_and_tries_no_more(config, capsys, monkeypatch):
+    """`images remove VARIANT` (one on a base of yours: three images) on a full disk: the first `podman image rm`
+    fails on it - said once on standard error with the way on, exit status 1, the base and its preparation not tried
+    (each fails the same way); a base that stayed for another reason is said, no longer dropped unseen."""
+    assert im.main(["new", "gpu", "--from", "claude"]) == 0
+    real_load = im.load
+    monkeypatch.setattr(im, "load", lambda target, **k: ({**real_load(target, **k)[0], "base": "debian"},
+                                                         *real_load(target, **k)[1:]))
+    full = ("Error: write /home/alice/.local/share/containers/storage/overlay-images/.tmp-images.json: no space left "
+            "on device")
+    tried = []
+    capsys.readouterr()
+    assert im.main(["remove", "gpu"], run=lambda argv, **k: tried.append(argv[-1]) or
+                   subprocess.CompletedProcess(argv, 125, "", full)) == 1
+    said = capsys.readouterr()
+    assert tried == ["localhost/claude-sandbox-gpu:latest"], tried
+    assert said.err.count("the disk is full") == 1 and "gc --images=old" in said.err and "gc --check" in said.err
+    assert "localhost/claude-sandbox-gpu:base" in said.err and "removed the extension gpu" in said.out
+    assert im.main(["new", "gpu", "--from", "claude"]) == 0
+    answers = iter([(0, ""), (125, "Error: image used by 1234abcd: image is in use by a container"),
+                    (1, "image not known")])
+
+    def answer(argv, **k):
+        status, said = next(answers)
+        return subprocess.CompletedProcess(argv, status, "", said)
+    assert im.main(["remove", "gpu"], run=answer) == 0
+    assert "the image localhost/claude-sandbox-gpu:base stays: Error: image used by" in capsys.readouterr().out

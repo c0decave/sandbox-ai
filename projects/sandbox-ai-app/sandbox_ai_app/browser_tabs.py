@@ -4,10 +4,12 @@ of its start - "Browser: NAME" with a browser icon -, its live view (vnc_view.Br
 One tab per start: asked for again (Sessions: the Browser button or its right click, a tab's menu), its
 tab is shown. Its right click: Open in its own window (a window of the desktop, on the app's screen, raised; its
 "Back into the tabs" puts it back beside its terminal), Focus in Sessions, Close tab, Close other tabs.
-It follows its start as the terminal tabs do (the Sessions page's reads): when the start ends, the tab (or its window)
-says so and closes AUTO_CLOSE_MS later unless the start runs again meanwhile; a start that runs again with another run
-(a resumed session) is connected to its new display. The browser tabs open when the app ends come back at its next
-start - only those whose start still runs with a browser that shows a display; the others are left out and logged.
+It follows its start as the terminal tabs do (the Sessions page's reads): when the start ends - its host lists it
+stopped after the run it showed (said_ended), or CONFIRM_READS reads of its own host in a row do not list it running (a
+failed read never counts; one such read asks its host once more at once) -, the tab (or its window) says so and closes
+AUTO_CLOSE_MS later unless the start runs again meanwhile; a start that runs again with another run (a resumed
+session) is connected to its new display. The browser tabs open when the app ends come back at its next start - only
+those whose start still runs with a browser that shows a display; the others are left out and logged.
 """
 from __future__ import annotations
 
@@ -24,7 +26,12 @@ SAVED = "browser-tabs"  # the app's state: [{"key", "name"}] of the browser tabs
 SAVED_LIMIT = 20
 LOCAL = "local"  # (backend.LOCAL: this machine)
 AUTO_CLOSE_MS = 3000  # as a terminal tab of a session that ended (terminal.AUTO_CLOSE_MS)
-ACTIVE = ("running", "paused", "starting")  # a start in these states keeps its browser's tab
+# a start in these states keeps its browser's tab - an orphaned one too (its supervisor gone, its pod and browser on:
+# its terminal's tab stays, ui_shell.ACTIVE_TAB_STATES; check s3, 2027-01-01: its browser's tab closed in 3 s)
+ACTIVE = ("running", "paused", "starting", "orphaned")
+# the reads of a start's own host in a row that do not list it running before its end is taken: one read alone closed
+# the tab of a session that ran on (live checks 2027-01-01: a read while its run was written, a glitch of the host)
+CONFIRM_READS = 2
 
 
 def raise_window(window, near):
@@ -88,6 +95,7 @@ class BrowserTabs:
 
     def __init__(self, page):
         self.page, self.frames, self.restored = page, [], False
+        self.pending = []  # the tabs kept from the app's last run whose host has not answered yet (restore_pending)
 
     # -- what is open --
 
@@ -141,6 +149,10 @@ class BrowserTabs:
                                       forward=browser_forward.of(self.page.sai, instance, browser))  # (another host)
         panel.instance_key, panel.name = instance.key, name
         panel.tab_kind, panel.start_host = "browser", getattr(instance, "host", None)  # (its tab's icon: tab_icons)
+        if panel.forward is not None:  # (its ends before the tab opened are not news: follow_remote)
+            panel.ended_seen = ((vnc_view.remote_display(instance) or {}).get("ended") or {}).get("count", 0)
+        panel.host_answers = lambda: self.host_answers(panel.start_host)  # (a dropped forward: tried while it does)
+        panel.started_seen = started_of(instance)  # (an end its host says after it: said_ended)
         tor_view.bind_panel(panel, self.page.sai, instance)
         panel.back.clicked.connect(lambda _=False, p=panel: self.to_tabs(p))
         beside = self.terminal_index(instance.key)
@@ -274,6 +286,8 @@ class BrowserTabs:
         if not self.restored:
             self.restored = True
             self.restore(instances)
+        elif self.pending:
+            self.restore_pending(instances)
         for panel in self.panels():
             found = self.judged_by(panel, instances)
             if found is None:  # (its host's read is not there, or failed: nothing is known of its start)
@@ -283,17 +297,22 @@ class BrowserTabs:
             if panel.instance_key != key:
                 self.save()  # (kept for the app's next start under the key its start has now)
             if instance is not None and instance.state in ACTIVE:
+                panel.unlisted = []
+                panel.started_seen = started_of(instance) or getattr(panel, "started_seen", None)
                 renamed = bool(instance.name) and str(instance.name) != panel.name  # (sandbox-ai rename: its id stays)
                 if panel.ended_at is not None or renamed:
                     panel.ended_at, panel.name = None, str(instance.name or panel.name)
                     panel.title = title_of(panel.name)
                     self.retitle(panel, panel.title)
+                    panel.paused = False  # (its title anew: "(paused)" again below while it is)
                     self.save()
                 browser = vnc_view.browser_record(instance)
                 if browser is not None and browser.get("vnc"):
                     panel.retarget(browser["vnc"])
+                self.follow_pause(panel, instance.state == "paused")
+                panel.follow_remote(vnc_view.remote_display(instance))  # (another host's: its ends said there)
                 continue
-            if panel.ended_at is None:
+            if panel.ended_at is None and self.end_confirmed(panel, instances, instance):
                 panel.ended_at = time.monotonic()
                 self.retitle(panel, tr("{title} (ended)", title=title_of(panel.name)))
                 # (said where it is seen, not in app.log alone: the tab goes by itself in a moment)
@@ -303,11 +322,94 @@ class BrowserTabs:
                            f"{AUTO_CLOSE_MS / 1000:g} s")
                 QTimer.singleShot(AUTO_CLOSE_MS, lambda p=panel: self.close_ended(p))
 
+    def follow_pause(self, panel, paused):
+        """Its start PAUSED (its browser's container is paused with it: the display stands still and takes no key or
+        click) or running again: said in the tab and its title, once - never "Connected" with its link green while
+        it stands still (live on the Mac, 2027-01-01); resumed, the connection that stayed is said again."""
+        if paused == bool(getattr(panel, "paused", False)):
+            return
+        panel.paused = paused
+        applog.log("INFO", "browser", f"the browser of {printable(panel.name)}: its start is "
+                                      f"{'paused' if paused else 'running again'}")
+        if paused:
+            self.retitle(panel, tr("{title} (paused)", title=panel.title))
+            panel.say(tr("Its session is paused: its browser stands still until the session is resumed."),
+                      vnc_view.LINK_WAIT)
+            return
+        self.retitle(panel, panel.title)
+        image = panel.client.image
+        if panel.client.ready:
+            panel.say(tr("Connected: {width}×{height}", width=image.width(), height=image.height()), vnc_view.LINK_OK)
+        else:
+            panel.reconnect()  # (its connection did not outlast the pause: connected again at once)
+
+
+    def end_confirmed(self, panel, instances, instance):
+        """Whether PANEL's start has ended for certain: the read it is judged by now is the CONFIRM_READS-th read of its
+        host in a row (each counted once: this machine's reads, the host's own answers) that does not list it running.
+        The first such read asks its host once more at once - a read while its run was being written, a glitch of the
+        host, closed a tab of a session that ran on (live checks 2027-01-01)."""
+        host = getattr(panel, "start_host", None)
+        if said_ended(panel, instance):
+            applog.log("INFO", "browser", f"the browser of {printable(panel.name)}: {printable(host or LOCAL)} lists its "
+                                          f"start {printable(instance.state)}, ended after its start")
+            return True
+        read = self.read_token(host, instances)
+        seen = getattr(panel, "unlisted", None)
+        if seen is None:
+            seen = panel.unlisted = []
+        if not any(read is earlier for earlier in seen):  # (the same read seen again - a read of another host: not
+            seen.append(read)  # counted twice)
+            del seen[:-CONFIRM_READS]
+            if len(seen) < CONFIRM_READS:
+                state = getattr(instance, "state", None) if instance is not None else None
+                applog.log("INFO", "browser", f"the browser of {printable(panel.name)}: the read of "
+                           f"{printable(host or LOCAL)} does not list its start running ("
+                           + (f"listed {printable(state)}" if state else "not listed")
+                           + ") - its host is read once more before its end is taken")
+                self.read_again(host)
+        return len(seen) >= CONFIRM_READS
+
+    def read_token(self, host, instances):
+        """What stands for the last read of HOST: this machine's read (INSTANCES, a new dict each read), another host's
+        last answer (a new list each answer)."""
+        if host in (None, LOCAL):
+            return instances
+        sessions = self.page.sessions_page() if self.page.sessions_page is not None else None
+        return (getattr(sessions, "remote", None) or {}).get(host)
+
+    def read_again(self, host):
+        """HOST's starts read once more now (the Sessions page's own reads, in the background)."""
+        sessions = self.page.sessions_page() if self.page.sessions_page is not None else None
+        try:
+            if host in (None, LOCAL):
+                refresh = getattr(sessions, "refresh_soon", None)
+                if callable(refresh):
+                    refresh()
+            else:
+                refresh = getattr(sessions, "refresh_remote", None)
+                if callable(refresh):
+                    refresh([host])
+        except RuntimeError:  # (the page is gone: the app ends)
+            pass
+
+    def host_answers(self, host):
+        """Whether HOST answers the Sessions page's reads (this machine always; a host not read yet: as far as it is
+        known, yes) - a dropped forward of its browser is made again only then (vnc_view.forward_retry)."""
+        if host in (None, LOCAL):
+            return True
+        sessions = self.page.sessions_page() if self.page.sessions_page is not None else None
+        return host not in (getattr(sessions, "remote_problems", None) or {})
+
     def judged_by(self, panel, instances):
         """The read PANEL's start is judged by ({key: Instance}), or None: this machine's (INSTANCES) for a start of
         this machine; for one on another host that host's own last answer (the Sessions page's remote reads) - none
         while it has not answered yet or its last read failed (a host out of reach has not ended its starts)."""
-        host = getattr(panel, "start_host", None)
+        return self.read_of(getattr(panel, "start_host", None), instances)
+
+    def read_of(self, host, instances):
+        """The last read of HOST's starts ({key: Instance}): INSTANCES for this machine; another host's own last answer,
+        or None while it has not answered yet or its last read failed."""
         if host in (None, LOCAL):
             return instances
         sessions = self.page.sessions_page() if self.page.sessions_page is not None else None
@@ -319,16 +421,21 @@ class BrowserTabs:
     @staticmethod
     def same_start(panel, found):
         """PANEL's start in FOUND: by its key, else - a start listed by its run a moment before its session's row was
-        read (run:RUN, then session:ID) - by the display it shows (its browser's socket); its key follows then."""
+        read (run:RUN, then session:ID; host:H:RUN, then host:H:ID on another host) - by the display it shows (its
+        browser's socket; another host's: the one its forward carries); its key follows then (its forward's too)."""
         instance = found.get(panel.instance_key)
-        if instance is not None or panel.forward is not None:
+        if instance is not None:
             return instance
+        # (another host's: the panel's socket is its forward's here - the host's own path is the one it carries)
+        shown = panel.forward.remote if panel.forward is not None else panel.path
         for key, other in found.items():
             browser = vnc_view.browser_record(other)
-            if browser is not None and browser.get("vnc") and str(browser["vnc"]) == panel.path:
+            if browser is not None and browser.get("vnc") and str(browser["vnc"]) == shown:
                 applog.log("INFO", "browser", f"the browser of {printable(panel.name)}: its start is listed as {key} "
                                               f"now (was {panel.instance_key})")
                 panel.instance_key = key
+                if panel.forward is not None:
+                    browser_forward.rekey(panel.forward, key)
                 return other
         return None
 
@@ -355,28 +462,89 @@ class BrowserTabs:
         store = getattr(self.page, "store", None)
         if store is None or not self.restored:  # (before the first read: what the last run kept is not lost)
             return
-        store.set(SAVED, [{"key": panel.instance_key, "name": panel.name} for panel in self.panels()
-                          if isinstance(panel.instance_key, str) and panel.ended_at is None][:SAVED_LIMIT])
+        entries = [{"key": panel.instance_key, "name": panel.name,
+                    **({"host": panel.start_host} if getattr(panel, "start_host", None) not in (None, LOCAL) else {})}
+                   for panel in self.panels() if isinstance(panel.instance_key, str) and panel.ended_at is None]
+        keys = {entry["key"] for entry in entries}
+        entries += [entry for entry in self.pending if entry["key"] not in keys]  # (their host has not answered yet)
+        store.set(SAVED, entries[:SAVED_LIMIT])
 
     def restore(self, instances):
-        """The browser tabs open when the app ended, again - each only if its start still runs here with a browser
-        that shows a display (vnc_view.why_not); the others are left out and logged."""
+        """The browser tabs open when the app ended, again - each only if its start still runs with a browser that
+        shows a display (vnc_view.why_not); the others are left out and logged. Each is judged by the read of its own
+        start's host (read_of): one of another host waits for that host's answer (restore_pending) - this machine's
+        read lists this machine's starts only, and took it for ended (live check 2027-01-01)."""
         store = getattr(self.page, "store", None)
         saved = store.get(SAVED, []) if store is not None else []
-        saved = [entry for entry in saved if isinstance(entry, dict) and isinstance(entry.get("key"), str)
-                 ][:SAVED_LIMIT] if isinstance(saved, list) else []
-        if not saved:
+        self.pending = [entry for entry in saved if isinstance(entry, dict) and isinstance(entry.get("key"), str)
+                        ][:SAVED_LIMIT] if isinstance(saved, list) else []
+        if not self.pending:
             self.save()  # (a browser opened before the first read is kept now)
             return
-        opened, skipped = [], []
-        for entry in saved:
-            instance = instances.get(entry["key"])
+        self.restore_pending(instances)
+
+    def restore_pending(self, instances):
+        """The kept tabs whose host has answered: reopened (in the background) while their start runs there with a
+        browser, else left out, both logged; the others wait for their host's next read."""
+        opened, skipped, waiting = [], [], []
+        for entry in self.pending:
+            found = self.read_of(host_of_entry(entry), instances)
+            if found is None:
+                waiting.append(entry)
+                continue
+            instance = found.get(entry["key"])
             why = vnc_view.why_not(instance) if instance is not None else tr("It does not run.")
-            if why is None and instance.state == "running":
-                self.open(instance, activate=False)
+            if why is None and instance.state in ("running", "orphaned"):  # (orphaned: its browser runs on)
+                if self.find(instance.key) is None:
+                    self.open(instance, activate=False)
                 opened.append(printable(instance.name))
             else:
                 skipped.append(f"{printable(str(entry.get('name') or entry['key']))} ({why or tr('It does not run.')})")
-        applog.log("INFO", "browser", "browser tabs of the app's last run: reopened " + (", ".join(opened) or "none")
-                   + (f"; not reopened: {'; '.join(skipped)}" if skipped else ""))
+        self.pending = waiting
+        if opened or skipped:
+            applog.log("INFO", "browser", "browser tabs of the app's last run: reopened " + (", ".join(opened) or "none")
+                       + (f"; not reopened: {'; '.join(skipped)}" if skipped else "")
+                       + (f"; waiting for the read of {', '.join(sorted({host_of_entry(e) for e in waiting}))}"
+                          if waiting else ""))
         self.save()
+
+
+def stamp(value):
+    """An ISO time of a listing ("2027-01-01T17:44:26Z") as a datetime, or None."""
+    import datetime
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        found = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return found if found.tzinfo is not None else None
+
+
+def started_of(instance):
+    """When INSTANCE's run started, as its listing says ("started"), or None."""
+    record = getattr(instance, "record", None) or {}
+    return stamp(record.get("started") if isinstance(record, dict) else None) or stamp(getattr(instance, "started", None))
+
+
+def said_ended(panel, instance):
+    """Whether its host says explicitly that PANEL's start ended: listed stopped (or ended) with the time of its end
+    ("ended": its exit record) after the start PANEL showed - never an end of a run before it (a stale exit record)."""
+    if instance is None or instance.state not in ("stopped", "ended"):
+        return False
+    record = getattr(instance, "record", None) or {}
+    ended = stamp(record.get("ended") if isinstance(record, dict) else None)
+    started = getattr(panel, "started_seen", None)
+    return ended is not None and started is not None and ended > started
+
+
+def host_of_entry(entry):
+    """The host of a kept tab's start: its "host", else the one its key names (backend.remote_key: host:HOST:ID - a
+    tab kept by an app before the host was kept), else this machine."""
+    host = entry.get("host")
+    if isinstance(host, str) and host:
+        return host
+    key = entry.get("key") or ""
+    if key.startswith("host:") and key.count(":") >= 2:
+        return key.split(":", 2)[1] or LOCAL
+    return LOCAL

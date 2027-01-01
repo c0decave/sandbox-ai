@@ -158,7 +158,8 @@ if os.environ.get("FAKE_PODMAN_ORPHAN") and (args[:2] in (["pod", "ps"], ["pod",
     # its "StartedAt" (Unix seconds) what `ps` says of it. A container whose
     # "resists" names a step ("pod stop", "pod kill", "pod rm", "rm", "rm --time 0") stays "stopping" through it (a
     # process that does not end, a conmon gone); its Pid (a real process of the test) ended, it is gone at the next
-    # step. "noanswer": the next N `pod ps` fail as a locked store does. Every call is logged as ever.
+    # step. "noanswer": the next N `pod ps` fail as a locked store does ("noanswer_said": with these words). Every
+    # call is logged as ever.
     scenario_file = Path(os.environ["FAKE_PODMAN_ORPHAN"])
     scenario = json.loads(scenario_file.read_text())
     pods_ = scenario.setdefault("pods", {})
@@ -194,12 +195,14 @@ if os.environ.get("FAKE_PODMAN_ORPHAN") and (args[:2] in (["pod", "ps"], ["pod",
         if scenario.get("noanswer"):
             scenario["noanswer"] -= 1
             save_scenario()
-            print("Error: acquiring lock 3 for pod: database is locked", file=sys.stderr)
+            print(scenario.get("noanswer_said") or "Error: acquiring lock 3 for pod: database is locked", file=sys.stderr)
             sys.exit(125)
         print(json.dumps([{"Name": name, "Status": "Running" if any(live_state(c) for c in pod["containers"]) else
                            "Exited", "InfraId": next((c["Id"] for c in pod["containers"] if c.get("infra")), ""),
                            "Labels": pod.get("labels") or {},
-                           "Containers": [{"Id": c["Id"], "Status": c["State"]} for c in pod["containers"]]}
+                           "Containers": [{"Id": c["Id"], "Status": c["State"],
+                                           **({"Names": c["Names"]} if c.get("Names") else {})}
+                                          for c in pod["containers"]]}
                           for name, pod in pods_.items()]))
         sys.exit(0)
     if args[:2] in (["pod", "inspect"], ["pod", "exists"]):
