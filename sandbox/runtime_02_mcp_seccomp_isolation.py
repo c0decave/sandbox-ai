@@ -58,10 +58,11 @@ class McpConnection:
         self.cancelled = {}
         self.oversize = False  # the line the server is sending is longer than MCP_LINE_LIMIT and its start was dropped
         self.watching = False  # a thread answers the tool calls open longer than the gateway's call_timeout (overdue)
-        # ASKED_ANY: the agent sent a request on this connection; GONE: what a request that comes after the server
-        # ended is answered (server_ended) - a server that ends before the agent asks anything is said to its first
-        # request instead of a connection closed without a word (CI #262: a slow machine's initialize came late).
-        self.asked_any, self.gone = False, None
+        # SAID_ANY: the agent sent a line on this connection; GONE: what a request that comes after the server ended
+        # is answered (server_ended) - a server that ends before the agent said anything is said to its first request
+        # instead of a connection closed without a word (CI #262: a slow machine's initialize came late). Once the
+        # agent said something, the end is its connection's end at once, as before (CI #263).
+        self.said_any, self.gone = False, None
 
     list_changed = False  # the handshake's answer said the tool list may change (tools.listChanged)
 
@@ -110,6 +111,8 @@ class McpConnection:
         """Check one line from the agent: pass it on, or answer it here."""
         if not line.strip():
             return
+        with self.lock:
+            self.said_any = True
         try:
             message, duplicated = Ruleset.parse_json(line.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -173,7 +176,7 @@ class McpConnection:
                 entry["more"] = True  # a page after the first of a list (vet_list notes the whole list at its end)
             notifications = params.get("notifications") if method == "subscriptions/listen" else None
             with self.lock:
-                self.asked_any, gone = True, self.gone
+                gone = self.gone
             if gone is not None:
                 self.reply(ident, error=(-32000, gone))
                 return self.close_connection()
@@ -358,7 +361,7 @@ class McpConnection:
             open_requests, self.pending = self.pending, {}
             held, self.held = self.held, None
             self.listens = {}
-            first = not self.asked_any and not open_requests  # (it ended before the agent asked anything)
+            first = not self.said_any and not open_requests  # (it ended before the agent said anything)
             self.gone = f"{said}; {mcp_show_hint(self.name)}"
         if any(request["method"] == "server/discover" for request in open_requests.values()):
             with self.gateway.lock:  # it ended on the era probe (some servers exit on any request before initialize)
